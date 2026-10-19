@@ -9,6 +9,7 @@ pub enum TabKind {
     Blank,
     Board {
         board_code: String,
+        page: u32,
         site: String,
     },
     Thread {
@@ -28,6 +29,14 @@ pub enum TabKind {
 }
 
 impl TabKind {
+    pub fn board(board_code: impl Into<String>, site: impl Into<String>) -> Self {
+        Self::Board {
+            board_code: board_code.into(),
+            page: 1,
+            site: site.into(),
+        }
+    }
+
     pub fn is_container(&self) -> bool {
         matches!(self, TabKind::Container)
     }
@@ -136,6 +145,7 @@ impl TabTree {
             "/g/ - Technology".to_string(),
             TabKind::Board {
                 board_code: "g".to_string(),
+                page: 1,
                 site: "4chan.org".to_string(),
             },
         );
@@ -157,6 +167,7 @@ impl TabTree {
             "/v/ - Video Games".to_string(),
             TabKind::Board {
                 board_code: "v".to_string(),
+                page: 1,
                 site: "4chan.org".to_string(),
             },
         );
@@ -691,10 +702,7 @@ mod tests {
         let child1 = tree.add_tab(
             Some(container_id),
             "Child Tab 1".to_string(),
-            TabKind::Board {
-                board_code: "g".to_string(),
-                site: "4chan.org".to_string(),
-            },
+            TabKind::board("g", "4chan.org"),
         );
 
         let child2 = tree.add_tab(
@@ -722,10 +730,7 @@ mod tests {
         let child1 = tree.add_tab(
             Some(container_id),
             "Sub 1".to_string(),
-            TabKind::Board {
-                board_code: "g".to_string(),
-                site: "4chan.org".to_string(),
-            },
+            TabKind::board("g", "4chan.org"),
         );
 
         let visible = tree.flatten_visible();
@@ -750,10 +755,7 @@ mod tests {
         let child1 = tree.add_tab(
             Some(c1),
             "Child 1".to_string(),
-            TabKind::Board {
-                board_code: "g".to_string(),
-                site: "4chan.org".to_string(),
-            },
+            TabKind::board("g", "4chan.org"),
         );
         let c2 = tree.add_container(None, "C2".to_string());
 
@@ -816,10 +818,7 @@ mod tests {
         let tab = tree.add_tab(
             Some(c2),
             "Leaf Tab".to_string(),
-            TabKind::Board {
-                board_code: "g".to_string(),
-                site: "4chan.org".to_string(),
-            },
+            TabKind::board("g", "4chan.org"),
         );
 
         let path = tree.get_path(tab);
@@ -849,10 +848,7 @@ mod tests {
         let leaf = tree.add_tab(
             Some(c3),
             "Leaf Tab".to_string(),
-            TabKind::Board {
-                board_code: "g".to_string(),
-                site: "4chan.org".to_string(),
-            },
+            TabKind::board("g", "4chan.org"),
         );
 
         let visible = tree.flatten_visible();
@@ -883,10 +879,7 @@ mod tests {
         let child = tree.add_tab(
             Some(c1),
             "New Child".to_string(),
-            TabKind::Board {
-                board_code: "v".to_string(),
-                site: "4chan.org".to_string(),
-            },
+            TabKind::board("v", "4chan.org"),
         );
 
         assert!(!tree.get_node(c1).unwrap().is_collapsed);

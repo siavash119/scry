@@ -127,10 +127,7 @@ pub fn Navbar(
                                     if let Some(active) = active_tab && matches!(active.kind, TabKind::Blank) {
                                         if let Some(node) = tree.write().get_node_mut(active.id) {
                                             node.title = title;
-                                            node.kind = TabKind::Board {
-                                                board_code: clean_board,
-                                                site: "4chan.org".to_string(),
-                                            };
+                                            node.kind = TabKind::board(&clean_board, "4chan.org");
                                         }
                                     } else {
                                         let active_is_container = tree.read().get_active_tab().map(|t| t.is_container()).unwrap_or(false);
@@ -142,10 +139,7 @@ pub fn Navbar(
                                         tree.write().add_tab(
                                             parent_id,
                                             title,
-                                            TabKind::Board {
-                                                board_code: clean_board,
-                                                site: "4chan.org".to_string(),
-                                            },
+                                            TabKind::board(&clean_board, "4chan.org"),
                                         );
                                     }
                                     address_input.set(String::new());
@@ -166,10 +160,7 @@ pub fn Navbar(
                                 if let Some(active) = active_tab && matches!(active.kind, TabKind::Blank) {
                                     if let Some(node) = tree.write().get_node_mut(active.id) {
                                         node.title = title;
-                                        node.kind = TabKind::Board {
-                                            board_code: clean_board,
-                                            site: "4chan.org".to_string(),
-                                        };
+                                        node.kind = TabKind::board(&clean_board, "4chan.org");
                                     }
                                 } else {
                                     let active_is_container = tree.read().get_active_tab().map(|t| t.is_container()).unwrap_or(false);
@@ -181,10 +172,7 @@ pub fn Navbar(
                                     tree.write().add_tab(
                                         parent_id,
                                         title,
-                                        TabKind::Board {
-                                            board_code: clean_board,
-                                            site: "4chan.org".to_string(),
-                                        },
+                                        TabKind::board(&clean_board, "4chan.org"),
                                     );
                                 }
                                 address_input.set(String::new());
@@ -206,10 +194,7 @@ pub fn Navbar(
                                 if let Some(active) = active_tab && matches!(active.kind, TabKind::Blank) {
                                     if let Some(node) = tree.write().get_node_mut(active.id) {
                                         node.title = format!("/{}/ - Board", board);
-                                        node.kind = TabKind::Board {
-                                            board_code: board.to_string(),
-                                            site: "4chan.org".to_string(),
-                                        };
+                                        node.kind = TabKind::board(board, "4chan.org");
                                     }
                                 } else {
                                     let active_is_container = tree.read().get_active_tab().map(|t| t.is_container()).unwrap_or(false);
@@ -221,10 +206,7 @@ pub fn Navbar(
                                     tree.write().add_tab(
                                         parent_id,
                                         format!("/{}/ - Board", board),
-                                        TabKind::Board {
-                                            board_code: board.to_string(),
-                                            site: "4chan.org".to_string(),
-                                        },
+                                        TabKind::board(board, "4chan.org"),
                                     );
                                 }
                             },

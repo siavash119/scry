@@ -1,9 +1,12 @@
 use dioxus::prelude::*;
+use crate::components::board_view::BoardView;
+use crate::model::settings::AppSettings;
 use crate::model::tab::{TabId, TabKind, TabNode, TabTree};
 
 #[component]
 pub fn ContentArea(
     mut tree: Signal<TabTree>,
+    settings: Signal<AppSettings>,
     on_new_container: EventHandler<Option<TabId>>,
     on_new_tab: EventHandler<Option<TabId>>,
 ) -> Element {
@@ -21,6 +24,17 @@ pub fn ContentArea(
                                 tree: tree,
                                 on_new_tab: on_new_tab,
                                 on_new_container: on_new_container,
+                            }
+                        }
+                    } else if let TabKind::Board { board_code, page, site } = &node.kind {
+                        rsx! {
+                            BoardView {
+                                board_code: board_code.clone(),
+                                page: *page,
+                                site: site.clone(),
+                                tree: tree,
+                                tab_id: node.id,
+                                settings: settings,
                             }
                         }
                     } else {
@@ -200,10 +214,7 @@ fn ContainerDashboard(
                                 tree.write().add_tab(
                                     Some(node_id),
                                     format!("/{}/ - {}", board_code, board_name),
-                                    TabKind::Board {
-                                        board_code: board_code.to_string(),
-                                        site: "4chan.org".to_string(),
-                                    },
+                                    TabKind::board(board_code, "4chan.org"),
                                 );
                             },
                             span { class: "card-emoji", "{board_emoji}" }
@@ -267,8 +278,8 @@ fn TabContentView(node: TabNode, mut tree: Signal<TabTree>) -> Element {
         TabKind::Blank => {
             "Empty tab - enter a board code (e.g. /g/) or thread URL in the address bar above".to_string()
         }
-        TabKind::Board { board_code, site } => {
-            format!("Viewing board /{}/ on {}", board_code, site)
+        TabKind::Board { board_code, page, site } => {
+            format!("Viewing board /{}/ (Page {}) on {}", board_code, page, site)
         }
         TabKind::Thread { board_code, thread_no, site, .. } => {
             format!("Viewing thread #{} on /{}/ ({})", thread_no, board_code, site)

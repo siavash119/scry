@@ -27,3 +27,12 @@ i do not see the updated tree structure in the sidebar when i drag and drop tabs
 ```
 keybinds work, but dragging and dropping with the mouse still does not.
 ```
+
+
+```
+proceed to milestone 2: Basic API parsing/modeling of board, catalog, index, thread, post, and archive
+```
+
+```
+move to milestone 3: Index page viewing with threads and posts
+```

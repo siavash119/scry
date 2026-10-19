@@ -1,0 +1,83 @@
+pub mod archive;
+pub mod board;
+pub mod catalog;
+pub mod client;
+pub mod endpoint;
+pub mod index;
+pub mod post;
+
+pub use archive::Archive;
+pub use board::{Board, BoardCooldowns, BoardsResponse};
+pub use catalog::{CatalogExt, CatalogPage, CatalogResponse, CatalogThread};
+pub use client::ChanClient;
+pub use endpoint::ChanSite;
+pub use index::{IndexPage, PageThread, PageThreadStub, ThreadsIndexResponse, ThreadsPage};
+pub use post::{Post, Thread};
+
+use std::fmt;
+
+#[derive(Debug)]
+pub enum ApiError {
+    Json(serde_json::Error),
+    InvalidFormat(String),
+}
+
+impl fmt::Display for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ApiError::Json(err) => write!(f, "JSON parse error: {}", err),
+            ApiError::InvalidFormat(msg) => write!(f, "Invalid API format: {}", msg),
+        }
+    }
+}
+
+impl std::error::Error for ApiError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ApiError::Json(err) => Some(err),
+            ApiError::InvalidFormat(_) => None,
+        }
+    }
+}
+
+impl From<serde_json::Error> for ApiError {
+    fn from(err: serde_json::Error) -> Self {
+        ApiError::Json(err)
+    }
+}
+
+/// Parses the `/boards.json` endpoint response.
+pub fn parse_boards(json_str: &str) -> Result<BoardsResponse, ApiError> {
+    let response: BoardsResponse = serde_json::from_str(json_str)?;
+    Ok(response)
+}
+
+/// Parses the `/{board}/catalog.json` endpoint response.
+pub fn parse_catalog(json_str: &str) -> Result<CatalogResponse, ApiError> {
+    let pages: CatalogResponse = serde_json::from_str(json_str)?;
+    Ok(pages)
+}
+
+/// Parses the `/{board}/thread/{thread_no}.json` endpoint response.
+pub fn parse_thread(json_str: &str) -> Result<Thread, ApiError> {
+    let thread: Thread = serde_json::from_str(json_str)?;
+    Ok(thread)
+}
+
+/// Parses the `/{board}/archive.json` endpoint response.
+pub fn parse_archive(json_str: &str) -> Result<Archive, ApiError> {
+    let thread_ids: Vec<u64> = serde_json::from_str(json_str)?;
+    Ok(Archive::new(thread_ids))
+}
+
+/// Parses a single index page from `/{board}/{page}.json` (e.g. `1.json`).
+pub fn parse_index_page(json_str: &str) -> Result<IndexPage, ApiError> {
+    let index: IndexPage = serde_json::from_str(json_str)?;
+    Ok(index)
+}
+
+/// Parses the `/{board}/threads.json` index endpoint response.
+pub fn parse_threads_index(json_str: &str) -> Result<ThreadsIndexResponse, ApiError> {
+    let pages: ThreadsIndexResponse = serde_json::from_str(json_str)?;
+    Ok(pages)
+}

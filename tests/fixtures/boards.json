@@ -1,0 +1,79 @@
+{
+  "boards": [
+    {
+      "board": "g",
+      "title": "Technology",
+      "ws_board": 1,
+      "per_page": 15,
+      "pages": 10,
+      "max_filesize": 4194304,
+      "max_webm_filesize": 3145728,
+      "max_comment_chars": 2000,
+      "max_webm_duration": 120,
+      "bump_limit": 500,
+      "image_limit": 150,
+      "cooldowns": {
+        "threads": 30,
+        "replies": 7,
+        "images": 15
+      },
+      "meta_description": "/g/ is 4chan's board for technology.",
+      "spoilers": 1,
+      "custom_spoilers": 1,
+      "is_archived": 1,
+      "board_flags": {
+        "PC": "PC",
+        "MAC": "Mac",
+        "LIN": "Linux"
+      },
+      "country_flags": 1,
+      "user_ids": 0,
+      "oekaki": 0,
+      "sjis_tags": 0,
+      "code_tags": 1,
+      "math_tags": 1,
+      "text_only": 0,
+      "forced_anon": 0,
+      "webm_audio": 1,
+      "require_subject": 0,
+      "min_image_width": 200,
+      "min_image_height": 200
+    },
+    {
+      "board": "v",
+      "title": "Video Games",
+      "ws_board": 1,
+      "per_page": 15,
+      "pages": 10,
+      "max_filesize": 4194304,
+      "max_webm_filesize": 3145728,
+      "max_comment_chars": 2000,
+      "max_webm_duration": 120,
+      "bump_limit": 500,
+      "image_limit": 150,
+      "cooldowns": {
+        "threads": 30,
+        "replies": 7,
+        "images": 15
+      },
+      "meta_description": "/v/ is 4chan's board for discussing video games.",
+      "spoilers": 1,
+      "custom_spoilers": 3,
+      "is_archived": 1,
+      "country_flags": 0,
+      "user_ids": 0,
+      "code_tags": 0,
+      "math_tags": 0,
+      "text_only": 0,
+      "forced_anon": 0,
+      "webm_audio": 1,
+      "require_subject": 0
+    }
+  ],
+  "troll_flags": {
+    "AC": "Anarcho-Capitalist",
+    "AN": "Anarchist",
+    "BL": "Black Lives Matter",
+    "CF": "Confederate"
+  }
+}

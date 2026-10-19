@@ -25,8 +25,10 @@
     2. can click to open thread
 
 5. Thread view
-    1. All posts with images
+    1. All posts and images
     2. Can merge multiple threads into one view
+    3. Able to view just posts with images
+    4. Able to view all images like a gallery
 
 6. Archive view
     1. Can view and open previously opened threads saved in original JSON format with original and thumbnail images

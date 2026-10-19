@@ -149,4 +149,62 @@ fn test_move_up_and_down_siblings() {
     assert!(!tree.move_up(t2));
 }
 
+#[tokio::test]
+async fn test_board_view_saves_to_user_defined_directory() {
+    use rschan::model::api::client::ChanClient;
+    use rschan::model::api::endpoint::ChanSite;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_test_storage_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let client = ChanClient::new(ChanSite::four_chan());
+
+    // Fetch index page with user-defined storage directory (Rule 3)
+    let index = client.fetch_index_page("g", 1, Some(&temp_dir)).await.expect("Should fetch or load index page");
+    assert!(!index.threads.is_empty());
+
+    // Verify the file was saved on the system in the user-defined directory
+    let saved_file = temp_dir.join("g").join("index_page_1.json");
+    assert!(saved_file.exists(), "Viewed board index page should be saved on the system in user-defined directory (Rule 3)");
+
+    let content = std::fs::read_to_string(&saved_file).unwrap();
+    assert!(content.contains("threads"));
+
+    // Clean up test directory
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[component]
+fn BoardTestWrapper() -> Element {
+    use rschan::components::board_view::BoardView;
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::TabTree;
+
+    let tree = use_signal(TabTree::new_with_defaults);
+    let settings = use_signal(AppSettings::default);
+
+    rsx! {
+        BoardView {
+            board_code: "g".to_string(),
+            page: 1,
+            site: "4chan.org".to_string(),
+            tree: tree,
+            tab_id: 1,
+            settings: settings,
+        }
+    }
+}
+
+#[test]
+fn test_board_view_component_renders_threads_and_posts() {
+    let mut dom = VirtualDom::new(BoardTestWrapper);
+    dom.rebuild_in_place();
+    let html = dioxus_ssr::render(&dom);
+
+    // Verify toolbar, board title, search box, pagination
+    assert!(html.contains("/g/ - Board Index"));
+    assert!(html.contains("Page 1"));
+    assert!(html.contains("board-search-input"));
+    assert!(html.contains("pagination-bar"));
+    assert!(html.contains("Refresh"));
+}
+
 

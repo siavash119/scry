@@ -1,3 +1,4 @@
+pub mod board_view;
 pub mod content;
 pub mod modal;
 pub mod navbar;
