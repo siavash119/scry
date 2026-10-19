@@ -1,0 +1,1142 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+pub type TabId = u64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TabKind {
+    Container,
+    Blank,
+    Board {
+        board_code: String,
+        site: String,
+    },
+    Thread {
+        board_code: String,
+        thread_no: u64,
+        title: String,
+        site: String,
+    },
+    Catalog {
+        board_code: String,
+        site: String,
+    },
+    Custom {
+        url: String,
+        title: String,
+    },
+}
+
+impl TabKind {
+    pub fn is_container(&self) -> bool {
+        matches!(self, TabKind::Container)
+    }
+
+    pub fn default_icon(&self) -> &'static str {
+        match self {
+            TabKind::Container => "📁",
+            TabKind::Blank => "📄",
+            TabKind::Board { .. } => "📌",
+            TabKind::Thread { .. } => "💬",
+            TabKind::Catalog { .. } => "📋",
+            TabKind::Custom { .. } => "🌐",
+        }
+    }
+
+    pub fn display_type(&self) -> &'static str {
+        match self {
+            TabKind::Container => "Container",
+            TabKind::Blank => "New Tab",
+            TabKind::Board { .. } => "Board",
+            TabKind::Thread { .. } => "Thread",
+            TabKind::Catalog { .. } => "Catalog",
+            TabKind::Custom { .. } => "Custom",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabNode {
+    pub id: TabId,
+    pub parent_id: Option<TabId>,
+    pub children: Vec<TabId>,
+    pub title: String,
+    pub kind: TabKind,
+    pub is_collapsed: bool,
+    pub unread_count: usize,
+}
+
+impl TabNode {
+    pub fn new(id: TabId, parent_id: Option<TabId>, title: String, kind: TabKind) -> Self {
+        Self {
+            id,
+            parent_id,
+            children: Vec::new(),
+            title,
+            kind,
+            is_collapsed: false,
+            unread_count: 0,
+        }
+    }
+
+    pub fn is_container(&self) -> bool {
+        self.kind.is_container()
+    }
+
+    pub fn is_empty_container(&self) -> bool {
+        self.is_container() && self.children.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlatTabItem {
+    pub id: TabId,
+    pub depth: usize,
+    pub title: String,
+    pub kind: TabKind,
+    pub is_collapsed: bool,
+    pub has_children: bool,
+    pub children_count: usize,
+    pub is_active: bool,
+    pub is_container: bool,
+    pub parent_id: Option<TabId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabTree {
+    pub nodes: HashMap<TabId, TabNode>,
+    pub root_tabs: Vec<TabId>,
+    pub active_tab_id: Option<TabId>,
+    next_id: u64,
+}
+
+impl Default for TabTree {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TabTree {
+    pub fn new() -> Self {
+        Self {
+            nodes: HashMap::new(),
+            root_tabs: Vec::new(),
+            active_tab_id: None,
+            next_id: 1,
+        }
+    }
+
+    pub fn new_with_defaults() -> Self {
+        let mut tree = Self::new();
+
+        // 1. Create a parent container tab with children
+        let main_group = tree.add_container(None, "Technology Group".to_string());
+        tree.add_tab(
+            Some(main_group),
+            "/g/ - Technology".to_string(),
+            TabKind::Board {
+                board_code: "g".to_string(),
+                site: "4chan.org".to_string(),
+            },
+        );
+        tree.add_tab(
+            Some(main_group),
+            "/g/ - Catalog".to_string(),
+            TabKind::Catalog {
+                board_code: "g".to_string(),
+                site: "4chan.org".to_string(),
+            },
+        );
+
+        // 2. Create an empty container/parent tab to showcase Milestone 1 requirement
+        let empty_container = tree.add_container(None, "Empty Container".to_string());
+
+        // 3. Create a top-level board tab
+        let v_tab = tree.add_tab(
+            None,
+            "/v/ - Video Games".to_string(),
+            TabKind::Board {
+                board_code: "v".to_string(),
+                site: "4chan.org".to_string(),
+            },
+        );
+
+        // Activate the empty container tab to highlight Milestone 1 functionality
+        tree.select_tab(empty_container);
+
+        // Suppress unused warning for v_tab
+        let _ = v_tab;
+
+        tree
+    }
+
+    fn next_id(&mut self) -> TabId {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// Adds an empty container/parent tab at root or under a parent container.
+    pub fn add_container(&mut self, parent_id: Option<TabId>, title: String) -> TabId {
+        self.add_tab(parent_id, title, TabKind::Container)
+    }
+
+    /// Adds a new tab into the tree.
+    pub fn add_tab(&mut self, parent_id: Option<TabId>, title: String, kind: TabKind) -> TabId {
+        let id = self.next_id();
+        let valid_parent = parent_id.filter(|pid| self.nodes.contains_key(pid));
+
+        let node = TabNode::new(id, valid_parent, title, kind);
+        self.nodes.insert(id, node);
+
+        if let Some(pid) = valid_parent {
+            if let Some(parent_node) = self.nodes.get_mut(&pid) {
+                parent_node.children.push(id);
+                // Automatically uncollapse parent so the user sees the newly added tab
+                parent_node.is_collapsed = false;
+            }
+        } else {
+            self.root_tabs.push(id);
+        }
+
+        self.active_tab_id = Some(id);
+        id
+    }
+
+    pub fn get_node(&self, id: TabId) -> Option<&TabNode> {
+        self.nodes.get(&id)
+    }
+
+    pub fn get_node_mut(&mut self, id: TabId) -> Option<&mut TabNode> {
+        self.nodes.get_mut(&id)
+    }
+
+    pub fn select_tab(&mut self, id: TabId) {
+        if self.nodes.contains_key(&id) {
+            self.active_tab_id = Some(id);
+        }
+    }
+
+    pub fn get_active_tab(&self) -> Option<&TabNode> {
+        self.active_tab_id.and_then(|id| self.nodes.get(&id))
+    }
+
+    pub fn toggle_collapse(&mut self, id: TabId) {
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.is_collapsed = !node.is_collapsed;
+        }
+    }
+
+    pub fn set_collapsed(&mut self, id: TabId, collapsed: bool) {
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.is_collapsed = collapsed;
+        }
+    }
+
+    pub fn rename_tab(&mut self, id: TabId, new_title: String) {
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.title = new_title;
+        }
+    }
+
+    /// Checks if `target_id` is a descendant of `ancestor_id` (used to prevent circular trees).
+    pub fn is_descendant(&self, ancestor_id: TabId, target_id: TabId) -> bool {
+        let mut current = self.nodes.get(&target_id).and_then(|n| n.parent_id);
+        let mut visited = std::collections::HashSet::new();
+        while let Some(pid) = current {
+            if pid == ancestor_id {
+                return true;
+            }
+            if !visited.insert(pid) {
+                break;
+            }
+            current = self.nodes.get(&pid).and_then(|n| n.parent_id);
+        }
+        false
+    }
+
+    /// Detaches a node from its current parent's children list or root_tabs without deleting it.
+    fn detach_from_parent(&mut self, id: TabId) {
+        let old_parent = self.nodes.get(&id).and_then(|n| n.parent_id);
+        if let Some(pid) = old_parent {
+            if let Some(parent) = self.nodes.get_mut(&pid) {
+                parent.children.retain(|&c| c != id);
+            }
+        } else {
+            self.root_tabs.retain(|&r| r != id);
+        }
+    }
+
+    /// Drops `dragged_id` onto `target_parent_id`, making `dragged_id` a child of `target_parent_id`.
+    /// Returns true if successful, false if disallowed (e.g. self drop or cycle).
+    pub fn drop_into(&mut self, dragged_id: TabId, target_parent_id: TabId) -> bool {
+        if dragged_id == target_parent_id {
+            return false;
+        }
+        if !self.nodes.contains_key(&dragged_id) || !self.nodes.contains_key(&target_parent_id) {
+            return false;
+        }
+        if self.is_descendant(dragged_id, target_parent_id) {
+            return false;
+        }
+
+        self.detach_from_parent(dragged_id);
+
+        if let Some(node) = self.nodes.get_mut(&dragged_id) {
+            node.parent_id = Some(target_parent_id);
+        }
+        if let Some(target) = self.nodes.get_mut(&target_parent_id) {
+            target.children.retain(|&c| c != dragged_id);
+            target.children.push(dragged_id);
+            target.is_collapsed = false; // Automatically uncollapse so new child is visible
+        }
+        true
+    }
+
+    /// Drops `dragged_id` before `target_sibling_id`, making them siblings.
+    pub fn drop_before(&mut self, dragged_id: TabId, target_sibling_id: TabId) -> bool {
+        if dragged_id == target_sibling_id {
+            return false;
+        }
+        if !self.nodes.contains_key(&dragged_id) || !self.nodes.contains_key(&target_sibling_id) {
+            return false;
+        }
+        if self.is_descendant(dragged_id, target_sibling_id) {
+            return false;
+        }
+
+        let target_parent = self.nodes.get(&target_sibling_id).and_then(|n| n.parent_id);
+
+        self.detach_from_parent(dragged_id);
+
+        if let Some(node) = self.nodes.get_mut(&dragged_id) {
+            node.parent_id = target_parent;
+        }
+
+        if let Some(pid) = target_parent {
+            if let Some(parent) = self.nodes.get_mut(&pid) {
+                if let Some(pos) = parent.children.iter().position(|&c| c == target_sibling_id) {
+                    parent.children.insert(pos, dragged_id);
+                } else {
+                    parent.children.push(dragged_id);
+                }
+            }
+        } else if let Some(pos) = self.root_tabs.iter().position(|&r| r == target_sibling_id) {
+            self.root_tabs.insert(pos, dragged_id);
+        } else {
+            self.root_tabs.push(dragged_id);
+        }
+        true
+    }
+
+    /// Drops `dragged_id` after `target_sibling_id`, making them siblings under the same parent.
+    pub fn drop_after(&mut self, dragged_id: TabId, target_sibling_id: TabId) -> bool {
+        if dragged_id == target_sibling_id {
+            return false;
+        }
+        if !self.nodes.contains_key(&dragged_id) || !self.nodes.contains_key(&target_sibling_id) {
+            return false;
+        }
+        if self.is_descendant(dragged_id, target_sibling_id) {
+            return false;
+        }
+
+        let target_parent = self.nodes.get(&target_sibling_id).and_then(|n| n.parent_id);
+
+        self.detach_from_parent(dragged_id);
+
+        if let Some(node) = self.nodes.get_mut(&dragged_id) {
+            node.parent_id = target_parent;
+        }
+
+        if let Some(pid) = target_parent {
+            if let Some(parent) = self.nodes.get_mut(&pid) {
+                if let Some(pos) = parent.children.iter().position(|&c| c == target_sibling_id) {
+                    parent.children.insert(pos + 1, dragged_id);
+                } else {
+                    parent.children.push(dragged_id);
+                }
+            }
+        } else if let Some(pos) = self.root_tabs.iter().position(|&r| r == target_sibling_id) {
+            self.root_tabs.insert(pos + 1, dragged_id);
+        } else {
+            self.root_tabs.push(dragged_id);
+        }
+        true
+    }
+
+    /// Moves a tab/container (and all its children) to the end of root_tabs.
+    pub fn move_to_root_end(&mut self, dragged_id: TabId) -> bool {
+        if !self.nodes.contains_key(&dragged_id) {
+            return false;
+        }
+        self.detach_from_parent(dragged_id);
+        if let Some(node) = self.nodes.get_mut(&dragged_id) {
+            node.parent_id = None;
+        }
+        self.root_tabs.push(dragged_id);
+        true
+    }
+
+    /// Counts the total number of recursive descendants for a given node.
+    pub fn count_descendants(&self, id: TabId) -> usize {
+        let mut desc = Vec::new();
+        self.collect_descendants(id, &mut desc);
+        desc.len()
+    }
+
+    /// Moves a tab/container up among its immediate siblings.
+    pub fn move_up(&mut self, id: TabId) -> bool {
+        if !self.nodes.contains_key(&id) {
+            return false;
+        }
+        let parent_id = self.nodes.get(&id).and_then(|n| n.parent_id);
+        if let Some(pid) = parent_id {
+            if let Some(parent) = self.nodes.get_mut(&pid)
+                && let Some(pos) = parent.children.iter().position(|&c| c == id)
+                && pos > 0
+            {
+                parent.children.swap(pos, pos - 1);
+                return true;
+            }
+        } else if let Some(pos) = self.root_tabs.iter().position(|&r| r == id)
+            && pos > 0
+        {
+            self.root_tabs.swap(pos, pos - 1);
+            return true;
+        }
+        false
+    }
+
+    /// Moves a tab/container down among its immediate siblings.
+    pub fn move_down(&mut self, id: TabId) -> bool {
+        if !self.nodes.contains_key(&id) {
+            return false;
+        }
+        let parent_id = self.nodes.get(&id).and_then(|n| n.parent_id);
+        if let Some(pid) = parent_id {
+            if let Some(parent) = self.nodes.get_mut(&pid)
+                && let Some(pos) = parent.children.iter().position(|&c| c == id)
+                && pos + 1 < parent.children.len()
+            {
+                parent.children.swap(pos, pos + 1);
+                return true;
+            }
+        } else if let Some(pos) = self.root_tabs.iter().position(|&r| r == id)
+            && pos + 1 < self.root_tabs.len()
+        {
+            self.root_tabs.swap(pos, pos + 1);
+            return true;
+        }
+        false
+    }
+
+    pub fn can_move_up(&self, id: TabId) -> bool {
+        let parent_id = self.nodes.get(&id).and_then(|n| n.parent_id);
+        if let Some(pid) = parent_id {
+            if let Some(parent) = self.nodes.get(&pid) {
+                parent.children.iter().position(|&c| c == id).is_some_and(|pos| pos > 0)
+            } else {
+                false
+            }
+        } else {
+            self.root_tabs.iter().position(|&r| r == id).is_some_and(|pos| pos > 0)
+        }
+    }
+
+    pub fn can_move_down(&self, id: TabId) -> bool {
+        let parent_id = self.nodes.get(&id).and_then(|n| n.parent_id);
+        if let Some(pid) = parent_id {
+            if let Some(parent) = self.nodes.get(&pid) {
+                parent.children.iter().position(|&c| c == id).is_some_and(|pos| pos + 1 < parent.children.len())
+            } else {
+                false
+            }
+        } else {
+            self.root_tabs.iter().position(|&r| r == id).is_some_and(|pos| pos + 1 < self.root_tabs.len())
+        }
+    }
+
+    /// Checks if a tab can have its indentation increased (i.e. has a preceding sibling).
+    pub fn can_increase_indent(&self, id: TabId) -> bool {
+        let parent_id = self.nodes.get(&id).and_then(|n| n.parent_id);
+        if let Some(pid) = parent_id {
+            if let Some(parent) = self.nodes.get(&pid) {
+                parent.children.iter().position(|&c| c == id).is_some_and(|pos| pos > 0)
+            } else {
+                false
+            }
+        } else {
+            self.root_tabs.iter().position(|&r| r == id).is_some_and(|pos| pos > 0)
+        }
+    }
+
+    /// Checks if a tab can have its indentation decreased (i.e. has a parent).
+    pub fn can_decrease_indent(&self, id: TabId) -> bool {
+        self.nodes.get(&id).and_then(|n| n.parent_id).is_some()
+    }
+
+    /// Increases indentation of `id` by making it a child of its immediate preceding sibling.
+    pub fn increase_indent(&mut self, id: TabId) -> bool {
+        if !self.nodes.contains_key(&id) {
+            return false;
+        }
+        let parent_id = self.nodes.get(&id).and_then(|n| n.parent_id);
+
+        let prev_sibling = if let Some(pid) = parent_id {
+            if let Some(parent) = self.nodes.get(&pid) {
+                let Some(pos) = parent.children.iter().position(|&c| c == id) else { return false; };
+                if pos == 0 { return false; }
+                parent.children[pos - 1]
+            } else {
+                return false;
+            }
+        } else {
+            let Some(pos) = self.root_tabs.iter().position(|&r| r == id) else { return false; };
+            if pos == 0 { return false; }
+            self.root_tabs[pos - 1]
+        };
+
+        self.drop_into(id, prev_sibling)
+    }
+
+    /// Decreases indentation of `id` by moving it to become a sibling following its parent.
+    pub fn decrease_indent(&mut self, id: TabId) -> bool {
+        if !self.nodes.contains_key(&id) {
+            return false;
+        }
+        let Some(parent_id) = self.nodes.get(&id).and_then(|n| n.parent_id) else {
+            return false; // Already at root level
+        };
+
+        self.drop_after(id, parent_id)
+    }
+
+    /// Removes a tab and all its recursive descendants cleanly.
+    /// Safely updates active_tab_id and root_tabs.
+    pub fn remove_tab(&mut self, id: TabId) -> Option<TabNode> {
+        if !self.nodes.contains_key(&id) {
+            return None;
+        }
+
+        // Gather all descendants to remove
+        let mut to_remove = Vec::new();
+        self.collect_descendants(id, &mut to_remove);
+        to_remove.push(id);
+
+        // Determine next active tab if current active is being deleted
+        let is_active_being_deleted = self
+            .active_tab_id
+            .map(|active| to_remove.contains(&active))
+            .unwrap_or(false);
+
+        let parent_id = self.nodes.get(&id).and_then(|n| n.parent_id);
+
+        // Remove from parent's children list or root_tabs
+        if let Some(pid) = parent_id {
+            if let Some(parent) = self.nodes.get_mut(&pid) {
+                parent.children.retain(|&child_id| child_id != id);
+            }
+        } else {
+            self.root_tabs.retain(|&root_id| root_id != id);
+        }
+
+        // Remove all collected nodes from HashMap
+        let target_node = self.nodes.remove(&id);
+        for desc_id in &to_remove {
+            self.nodes.remove(desc_id);
+        }
+
+        // Safely determine new active tab if needed
+        if is_active_being_deleted {
+            self.active_tab_id = if let Some(pid) = parent_id {
+                if self.nodes.contains_key(&pid) {
+                    Some(pid)
+                } else {
+                    self.root_tabs.first().copied()
+                }
+            } else {
+                self.root_tabs.first().copied()
+            };
+        }
+
+        target_node
+    }
+
+    fn collect_descendants(&self, id: TabId, result: &mut Vec<TabId>) {
+        if let Some(node) = self.nodes.get(&id) {
+            for &child_id in &node.children {
+                result.push(child_id);
+                self.collect_descendants(child_id, result);
+            }
+        }
+    }
+
+    /// Returns breadcrumb trail from root to the specified tab.
+    pub fn get_path(&self, id: TabId) -> Vec<TabId> {
+        if !self.nodes.contains_key(&id) {
+            return Vec::new();
+        }
+
+        let mut path = Vec::new();
+        let mut current = Some(id);
+        let mut visited = std::collections::HashSet::new();
+
+        while let Some(curr_id) = current {
+            if !visited.insert(curr_id) {
+                break; // Cycle guard
+            }
+            path.push(curr_id);
+            current = self.nodes.get(&curr_id).and_then(|n| n.parent_id);
+        }
+
+        path.reverse();
+        path
+    }
+
+    /// Flattens the visible tree for rendering in the tree-style tabs sidebar.
+    /// Hidden children of collapsed nodes are excluded.
+    pub fn flatten_visible(&self) -> Vec<FlatTabItem> {
+        let mut list = Vec::new();
+        for &root_id in &self.root_tabs {
+            self.flatten_recursive(root_id, 0, &mut list);
+        }
+        list
+    }
+
+    fn flatten_recursive(&self, id: TabId, depth: usize, list: &mut Vec<FlatTabItem>) {
+        if let Some(node) = self.nodes.get(&id) {
+            let is_active = self.active_tab_id == Some(id);
+            let has_children = !node.children.is_empty();
+
+            list.push(FlatTabItem {
+                id: node.id,
+                depth,
+                title: node.title.clone(),
+                kind: node.kind.clone(),
+                is_collapsed: node.is_collapsed,
+                has_children,
+                children_count: node.children.len(),
+                is_active,
+                is_container: node.is_container(),
+                parent_id: node.parent_id,
+            });
+
+            // If not collapsed, recursively add children
+            if !node.is_collapsed {
+                for &child_id in &node.children {
+                    self.flatten_recursive(child_id, depth + 1, list);
+                }
+            }
+        }
+    }
+
+    /// Moves selection to the next visible tab in the sidebar tree.
+    pub fn select_next(&mut self) {
+        let visible = self.flatten_visible();
+        if visible.is_empty() {
+            return;
+        }
+
+        if let Some(active) = self.active_tab_id
+            && let Some(idx) = visible.iter().position(|item| item.id == active)
+        {
+            let next_idx = (idx + 1) % visible.len();
+            self.active_tab_id = Some(visible[next_idx].id);
+            return;
+        }
+        self.active_tab_id = Some(visible[0].id);
+    }
+
+    /// Moves selection to the previous visible tab in the sidebar tree.
+    pub fn select_prev(&mut self) {
+        let visible = self.flatten_visible();
+        if visible.is_empty() {
+            return;
+        }
+
+        if let Some(active) = self.active_tab_id
+            && let Some(idx) = visible.iter().position(|item| item.id == active)
+        {
+            let prev_idx = if idx == 0 { visible.len() - 1 } else { idx - 1 };
+            self.active_tab_id = Some(visible[prev_idx].id);
+            return;
+        }
+        self.active_tab_id = Some(visible[0].id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_create_empty_container() {
+        let mut tree = TabTree::new();
+        let container_id = tree.add_container(None, "Empty Group".to_string());
+
+        let node = tree.get_node(container_id).expect("Node should exist");
+        assert_eq!(node.title, "Empty Group");
+        assert!(node.is_container());
+        assert!(node.is_empty_container());
+        assert_eq!(tree.active_tab_id, Some(container_id));
+        assert_eq!(tree.root_tabs.len(), 1);
+    }
+
+    #[test]
+    fn test_add_children_to_container() {
+        let mut tree = TabTree::new();
+        let container_id = tree.add_container(None, "My Container".to_string());
+
+        let child1 = tree.add_tab(
+            Some(container_id),
+            "Child Tab 1".to_string(),
+            TabKind::Board {
+                board_code: "g".to_string(),
+                site: "4chan.org".to_string(),
+            },
+        );
+
+        let child2 = tree.add_tab(
+            Some(container_id),
+            "Child Tab 2".to_string(),
+            TabKind::Catalog {
+                board_code: "g".to_string(),
+                site: "4chan.org".to_string(),
+            },
+        );
+
+        let container_node = tree.get_node(container_id).unwrap();
+        assert!(!container_node.is_empty_container());
+        assert_eq!(container_node.children.len(), 2);
+        assert_eq!(container_node.children, vec![child1, child2]);
+
+        let child1_node = tree.get_node(child1).unwrap();
+        assert_eq!(child1_node.parent_id, Some(container_id));
+    }
+
+    #[test]
+    fn test_collapse_and_flatten_visible() {
+        let mut tree = TabTree::new();
+        let container_id = tree.add_container(None, "Tech".to_string());
+        let child1 = tree.add_tab(
+            Some(container_id),
+            "Sub 1".to_string(),
+            TabKind::Board {
+                board_code: "g".to_string(),
+                site: "4chan.org".to_string(),
+            },
+        );
+
+        let visible = tree.flatten_visible();
+        assert_eq!(visible.len(), 2);
+        assert_eq!(visible[0].id, container_id);
+        assert_eq!(visible[0].depth, 0);
+        assert_eq!(visible[1].id, child1);
+        assert_eq!(visible[1].depth, 1);
+
+        // Collapse container
+        tree.toggle_collapse(container_id);
+        let visible_collapsed = tree.flatten_visible();
+        assert_eq!(visible_collapsed.len(), 1);
+        assert_eq!(visible_collapsed[0].id, container_id);
+        assert!(visible_collapsed[0].is_collapsed);
+    }
+
+    #[test]
+    fn test_remove_container_and_descendants() {
+        let mut tree = TabTree::new();
+        let c1 = tree.add_container(None, "C1".to_string());
+        let child1 = tree.add_tab(
+            Some(c1),
+            "Child 1".to_string(),
+            TabKind::Board {
+                board_code: "g".to_string(),
+                site: "4chan.org".to_string(),
+            },
+        );
+        let c2 = tree.add_container(None, "C2".to_string());
+
+        assert_eq!(tree.nodes.len(), 3);
+        assert_eq!(tree.active_tab_id, Some(c2));
+
+        // Delete C1
+        tree.remove_tab(c1);
+
+        assert_eq!(tree.nodes.len(), 1);
+        assert!(!tree.nodes.contains_key(&c1));
+        assert!(!tree.nodes.contains_key(&child1));
+        assert!(tree.nodes.contains_key(&c2));
+        assert_eq!(tree.root_tabs, vec![c2]);
+    }
+
+    #[test]
+    fn test_remove_nonexistent_tab_never_crashes() {
+        let mut tree = TabTree::new();
+        let res = tree.remove_tab(9999);
+        assert!(res.is_none());
+    }
+
+    #[test]
+    fn test_select_next_prev() {
+        let mut tree = TabTree::new();
+        let t1 = tree.add_container(None, "T1".to_string());
+        let t2 = tree.add_container(None, "T2".to_string());
+        let t3 = tree.add_container(None, "T3".to_string());
+
+        tree.select_tab(t1);
+        assert_eq!(tree.active_tab_id, Some(t1));
+
+        tree.select_next();
+        assert_eq!(tree.active_tab_id, Some(t2));
+
+        tree.select_next();
+        assert_eq!(tree.active_tab_id, Some(t3));
+
+        tree.select_next();
+        assert_eq!(tree.active_tab_id, Some(t1));
+
+        tree.select_prev();
+        assert_eq!(tree.active_tab_id, Some(t3));
+    }
+
+    #[test]
+    fn test_rename_tab() {
+        let mut tree = TabTree::new();
+        let id = tree.add_container(None, "Old Name".to_string());
+        tree.rename_tab(id, "New Name".to_string());
+        assert_eq!(tree.get_node(id).unwrap().title, "New Name");
+    }
+
+    #[test]
+    fn test_get_path_breadcrumbs() {
+        let mut tree = TabTree::new();
+        let c1 = tree.add_container(None, "Root Container".to_string());
+        let c2 = tree.add_container(Some(c1), "Nested Container".to_string());
+        let tab = tree.add_tab(
+            Some(c2),
+            "Leaf Tab".to_string(),
+            TabKind::Board {
+                board_code: "g".to_string(),
+                site: "4chan.org".to_string(),
+            },
+        );
+
+        let path = tree.get_path(tab);
+        assert_eq!(path, vec![c1, c2, tab]);
+    }
+
+    #[test]
+    fn test_empty_tree_operations_never_crash() {
+        let mut tree = TabTree::new();
+        tree.select_next();
+        tree.select_prev();
+        tree.toggle_collapse(42);
+        tree.set_collapsed(42, true);
+        tree.rename_tab(42, "Nope".to_string());
+        assert!(tree.remove_tab(42).is_none());
+        assert_eq!(tree.flatten_visible().len(), 0);
+        assert!(tree.get_active_tab().is_none());
+        assert_eq!(tree.get_path(42), Vec::<TabId>::new());
+    }
+
+    #[test]
+    fn test_deeply_nested_containers_and_flatten() {
+        let mut tree = TabTree::new();
+        let c1 = tree.add_container(None, "Level 0".to_string());
+        let c2 = tree.add_container(Some(c1), "Level 1".to_string());
+        let c3 = tree.add_container(Some(c2), "Level 2".to_string());
+        let leaf = tree.add_tab(
+            Some(c3),
+            "Leaf Tab".to_string(),
+            TabKind::Board {
+                board_code: "g".to_string(),
+                site: "4chan.org".to_string(),
+            },
+        );
+
+        let visible = tree.flatten_visible();
+        assert_eq!(visible.len(), 4);
+        assert_eq!(visible[0].depth, 0);
+        assert_eq!(visible[1].depth, 1);
+        assert_eq!(visible[2].depth, 2);
+        assert_eq!(visible[3].depth, 3);
+        assert_eq!(visible[3].id, leaf);
+
+        // Collapse Level 1 (c2): c3 and leaf should become hidden, c1 and c2 remain visible
+        tree.set_collapsed(c2, true);
+        let visible_after = tree.flatten_visible();
+        assert_eq!(visible_after.len(), 2);
+        assert_eq!(visible_after[0].id, c1);
+        assert_eq!(visible_after[1].id, c2);
+        assert!(visible_after[1].is_collapsed);
+    }
+
+    #[test]
+    fn test_adding_child_uncollapses_parent() {
+        let mut tree = TabTree::new();
+        let c1 = tree.add_container(None, "Parent".to_string());
+        tree.set_collapsed(c1, true);
+        assert!(tree.get_node(c1).unwrap().is_collapsed);
+
+        // Adding child to c1 should automatically uncollapse it
+        let child = tree.add_tab(
+            Some(c1),
+            "New Child".to_string(),
+            TabKind::Board {
+                board_code: "v".to_string(),
+                site: "4chan.org".to_string(),
+            },
+        );
+
+        assert!(!tree.get_node(c1).unwrap().is_collapsed);
+        let visible = tree.flatten_visible();
+        assert_eq!(visible.len(), 2);
+        assert_eq!(visible[1].id, child);
+    }
+
+    #[test]
+    fn test_empty_container_flag_and_removal() {
+        let mut tree = TabTree::new();
+        let c = tree.add_container(None, "Dynamic Container".to_string());
+        assert!(tree.get_node(c).unwrap().is_empty_container());
+
+        let t = tree.add_tab(
+            Some(c),
+            "Child".to_string(),
+            TabKind::Catalog {
+                board_code: "g".to_string(),
+                site: "4chan.org".to_string(),
+            },
+        );
+        assert!(!tree.get_node(c).unwrap().is_empty_container());
+
+        // Remove child, container becomes empty again
+        tree.remove_tab(t);
+        assert!(tree.get_node(c).unwrap().is_empty_container());
+    }
+
+    #[test]
+    fn test_new_with_defaults_includes_empty_container() {
+        let tree = TabTree::new_with_defaults();
+        assert!(!tree.root_tabs.is_empty());
+
+        let has_empty_container = tree
+            .nodes
+            .values()
+            .any(|n| n.is_container() && n.is_empty_container());
+        assert!(
+            has_empty_container,
+            "Default tree should include an empty container tab showcasing Milestone 1"
+        );
+
+        // Active tab should be set and valid
+        let active = tree.get_active_tab();
+        assert!(active.is_some());
+    }
+
+    #[test]
+    fn test_create_new_tab_and_new_container_defaults() {
+        let mut tree = TabTree::new();
+        let container_id = tree.add_container(None, "New container".to_string());
+        assert_eq!(tree.get_node(container_id).unwrap().title, "New container");
+        assert!(tree.get_node(container_id).unwrap().is_empty_container());
+
+        let tab_id = tree.add_tab(Some(container_id), "New tab".to_string(), TabKind::Blank);
+        assert_eq!(tree.get_node(tab_id).unwrap().title, "New tab");
+        assert_eq!(tree.get_node(tab_id).unwrap().kind, TabKind::Blank);
+        assert_eq!(tree.active_tab_id, Some(tab_id));
+        assert_eq!(tree.get_node(container_id).unwrap().children, vec![tab_id]);
+    }
+
+    #[test]
+    fn test_drop_into_makes_child_and_uncollapses() {
+        let mut tree = TabTree::new();
+        let a = tree.add_container(None, "A".to_string());
+        let b = tree.add_tab(None, "B".to_string(), TabKind::Blank);
+        tree.set_collapsed(a, true);
+
+        assert_eq!(tree.root_tabs, vec![a, b]);
+        assert!(tree.get_node(a).unwrap().is_collapsed);
+
+        let success = tree.drop_into(b, a);
+        assert!(success);
+        assert_eq!(tree.root_tabs, vec![a]);
+        assert_eq!(tree.get_node(a).unwrap().children, vec![b]);
+        assert_eq!(tree.get_node(b).unwrap().parent_id, Some(a));
+        assert!(!tree.get_node(a).unwrap().is_collapsed);
+    }
+
+    #[test]
+    fn test_drop_into_cycle_prevention() {
+        let mut tree = TabTree::new();
+        let a = tree.add_container(None, "A".to_string());
+        let b = tree.add_container(Some(a), "B".to_string());
+        let c = tree.add_tab(Some(b), "C".to_string(), TabKind::Blank);
+
+        // Cannot drop A into itself
+        assert!(!tree.drop_into(a, a));
+
+        // Cannot drop A into its child B or grandchild C
+        assert!(!tree.drop_into(a, b));
+        assert!(!tree.drop_into(a, c));
+
+        // Tree structure remains unmodified
+        assert_eq!(tree.root_tabs, vec![a]);
+        assert_eq!(tree.get_node(a).unwrap().children, vec![b]);
+        assert_eq!(tree.get_node(b).unwrap().children, vec![c]);
+    }
+
+    #[test]
+    fn test_drop_between_makes_siblings() {
+        let mut tree = TabTree::new();
+        let a = tree.add_container(None, "A".to_string());
+        let c = tree.add_container(None, "C".to_string());
+        let b = tree.add_tab(None, "B".to_string(), TabKind::Blank);
+
+        assert_eq!(tree.root_tabs, vec![a, c, b]);
+
+        // Drop B before C: should place B between A and C
+        let success = tree.drop_before(b, c);
+        assert!(success);
+        assert_eq!(tree.root_tabs, vec![a, b, c]);
+        assert_eq!(tree.get_node(b).unwrap().parent_id, None);
+
+        // Drop A after B: root becomes [B, A, C]
+        let success2 = tree.drop_after(a, b);
+        assert!(success2);
+        assert_eq!(tree.root_tabs, vec![b, a, c]);
+
+        // Nested sibling dropping
+        let p = tree.add_container(None, "P".to_string());
+        let c1 = tree.add_tab(Some(p), "C1".to_string(), TabKind::Blank);
+        let c3 = tree.add_tab(Some(p), "C3".to_string(), TabKind::Blank);
+        let s = tree.add_tab(None, "S".to_string(), TabKind::Blank);
+
+        // Drop S before C3: P's children become [C1, S, C3]
+        assert!(tree.drop_before(s, c3));
+        assert_eq!(tree.get_node(p).unwrap().children, vec![c1, s, c3]);
+        assert_eq!(tree.get_node(s).unwrap().parent_id, Some(p));
+    }
+
+    #[test]
+    fn test_increase_and_decrease_indent() {
+        let mut tree = TabTree::new();
+        let a = tree.add_container(None, "A".to_string());
+        let b = tree.add_container(None, "B".to_string());
+        let c = tree.add_tab(None, "C".to_string(), TabKind::Blank);
+
+        // A cannot increase indent (it is the first sibling)
+        assert!(!tree.can_increase_indent(a));
+        assert!(!tree.increase_indent(a));
+
+        // B has previous sibling A -> can increase indent
+        assert!(tree.can_increase_indent(b));
+        assert!(tree.increase_indent(b));
+        assert_eq!(tree.root_tabs, vec![a, c]);
+        assert_eq!(tree.get_node(a).unwrap().children, vec![b]);
+        assert_eq!(tree.get_node(b).unwrap().parent_id, Some(a));
+
+        // B cannot increase indent again because it is the only child of A
+        assert!(!tree.can_increase_indent(b));
+        assert!(!tree.increase_indent(b));
+
+        // C has previous sibling A at root -> can increase indent into A
+        assert!(tree.can_increase_indent(c));
+        assert!(tree.increase_indent(c));
+        assert_eq!(tree.root_tabs, vec![a]);
+        assert_eq!(tree.get_node(a).unwrap().children, vec![b, c]);
+
+        // C is now second child in A, so it has previous sibling B -> can indent into B!
+        assert!(tree.can_increase_indent(c));
+        assert!(tree.increase_indent(c));
+        assert_eq!(tree.get_node(a).unwrap().children, vec![b]);
+        assert_eq!(tree.get_node(b).unwrap().children, vec![c]);
+        assert_eq!(tree.get_node(c).unwrap().parent_id, Some(b));
+
+        // Now test decreasing indent:
+        // C is inside B -> decrease indent makes C a sibling of B under A
+        assert!(tree.can_decrease_indent(c));
+        assert!(tree.decrease_indent(c));
+        assert_eq!(tree.get_node(a).unwrap().children, vec![b, c]);
+        assert_eq!(tree.get_node(c).unwrap().parent_id, Some(a));
+
+        // C decreases indent again -> becomes sibling after A at root
+        assert!(tree.can_decrease_indent(c));
+        assert!(tree.decrease_indent(c));
+        assert_eq!(tree.root_tabs, vec![a, c]);
+        assert_eq!(tree.get_node(c).unwrap().parent_id, None);
+
+        // C is now at root -> cannot decrease indent further
+        assert!(!tree.can_decrease_indent(c));
+        assert!(!tree.decrease_indent(c));
+    }
+
+    #[test]
+    fn test_drag_parent_moves_all_descendants_together() {
+        let mut tree = TabTree::new();
+
+        // Build a hierarchy:
+        // P (parent)
+        //   ├── C1 (child 1)
+        //   └── C2 (child 2)
+        //         └── GC1 (grandchild)
+        let p = tree.add_container(None, "Parent P".to_string());
+        let c1 = tree.add_tab(Some(p), "Child 1".to_string(), TabKind::Blank);
+        let c2 = tree.add_container(Some(p), "Child 2".to_string());
+        let gc1 = tree.add_tab(Some(c2), "Grandchild 1".to_string(), TabKind::Blank);
+
+        // Another target container T at root
+        let t = tree.add_container(None, "Target T".to_string());
+
+        assert_eq!(tree.count_descendants(p), 3);
+        assert_eq!(tree.root_tabs, vec![p, t]);
+
+        // 1. Move P into Target T: P and all 3 descendants move into T
+        assert!(tree.drop_into(p, t));
+
+        // Check structure
+        assert_eq!(tree.root_tabs, vec![t]);
+        assert_eq!(tree.get_node(t).unwrap().children, vec![p]);
+        assert_eq!(tree.get_node(p).unwrap().parent_id, Some(t));
+        assert_eq!(tree.get_node(p).unwrap().children, vec![c1, c2]);
+        assert_eq!(tree.get_node(c1).unwrap().parent_id, Some(p));
+        assert_eq!(tree.get_node(c2).unwrap().parent_id, Some(p));
+        assert_eq!(tree.get_node(c2).unwrap().children, vec![gc1]);
+        assert_eq!(tree.get_node(gc1).unwrap().parent_id, Some(c2));
+
+        // Verify full visible tree order and nesting depths
+        let visible = tree.flatten_visible();
+        assert_eq!(visible.len(), 5);
+        assert_eq!(visible[0].id, t);
+        assert_eq!(visible[0].depth, 0);
+        assert_eq!(visible[1].id, p);
+        assert_eq!(visible[1].depth, 1);
+        assert_eq!(visible[2].id, c1);
+        assert_eq!(visible[2].depth, 2);
+        assert_eq!(visible[3].id, c2);
+        assert_eq!(visible[3].depth, 2);
+        assert_eq!(visible[4].id, gc1);
+        assert_eq!(visible[4].depth, 3);
+
+        // 2. Outdent P: P moves out to become a sibling after T at root
+        // All of P's descendants must move with P!
+        assert!(tree.decrease_indent(p));
+        assert_eq!(tree.root_tabs, vec![t, p]);
+        assert_eq!(tree.get_node(p).unwrap().parent_id, None);
+        assert_eq!(tree.get_node(p).unwrap().children, vec![c1, c2]);
+        assert_eq!(tree.get_node(c2).unwrap().children, vec![gc1]);
+
+        let visible2 = tree.flatten_visible();
+        assert_eq!(visible2[0].id, t);
+        assert_eq!(visible2[0].depth, 0);
+        assert_eq!(visible2[1].id, p);
+        assert_eq!(visible2[1].depth, 0); // P is at root
+        assert_eq!(visible2[2].id, c1);
+        assert_eq!(visible2[2].depth, 1); // C1 still inside P
+        assert_eq!(visible2[3].id, c2);
+        assert_eq!(visible2[3].depth, 1); // C2 still inside P
+        assert_eq!(visible2[4].id, gc1);
+        assert_eq!(visible2[4].depth, 2); // GC1 still inside C2
+    }
+}

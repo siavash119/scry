@@ -1,0 +1,29 @@
+### Session 1
+
+```
+I am building a desktop application to view and interact with the 4chan.org imageboard.
+
+This application will be written in rust using the dioxus framework.
+
+Some notables features include tree style tab sidebar, auto-archiving viewed threads, reply notifications, quick post form, multiple thread merging, state saving/restoring.
+
+Please view PLAN.md, FEATURES.md, RULES.md, REFERENCES.md, and MILESTONES.md for information. Please work on MILESTONE 1.
+```
+
+```
+creating a new tab or container should not open a dialog window. Just make a new tab with the name "New tab" or "New container".
+```
+
+```
+implement drag and drop re-ordering for the tabs and containers. dropping a tab or container on top of another tab should add the tab or container to the tab's children. dropping in-between two tabs should make the tabs siblings.
+
+Add keybinds to increase and decrease indentation.
+```
+
+```
+i do not see the updated tree structure in the sidebar when i drag and drop tabs/containers
+```
+
+```
+keybinds work, but dragging and dropping with the mouse still does not.
+```
