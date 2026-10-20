@@ -220,7 +220,6 @@ fn ThreadTestWrapper() -> Element {
         ThreadView {
             board_code: "g".to_string(),
             thread_no: 100000000,
-            merged_thread_nos: vec![99999990],
             site: "4chan.org".to_string(),
             tree: tree,
             tab_id: 1,
@@ -235,21 +234,73 @@ fn test_thread_view_component_renders_all_posts_and_images() {
     dom.rebuild_in_place();
     let html = dioxus_ssr::render(&dom);
 
-    // Verify thread title, view mode buttons (FEATURES.md 5.3 & 5.4), and merge button (FEATURES.md 5.2)
+    // Verify thread title, view mode buttons (FEATURES.md 5.3 & 5.4), and search bar
     assert!(html.contains("Thread #100000000"));
     assert!(html.contains("All Posts"));
     assert!(html.contains("Images Only"));
     assert!(html.contains("Gallery"));
-    assert!(html.contains("Merge Thread"));
-
-    // Verify merged thread banner with primary and secondary IDs
-    assert!(html.contains("Merged Threads:"));
-    assert!(html.contains("#100000000 (Primary)"));
-    assert!(html.contains("#99999990"));
-
-    // Verify search bar and refresh button
     assert!(html.contains("thread-search-input"));
     assert!(html.contains("Refresh"));
+
+    // Verify merge thread is REMOVED from single thread view
+    assert!(!html.contains("Merge Thread"));
+    assert!(!html.contains("Merged Threads:"));
+}
+
+#[component]
+fn ContainerAutoMergeWrapper() -> Element {
+    use rschan::components::container_merged_view::ContainerMergedView;
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::{TabKind, TabTree};
+
+    let tree = use_signal(|| {
+        let mut t = TabTree::new();
+        let c_root = t.add_container(None, "Vibe Coding Group".to_string());
+        let _t1 = t.add_tab(Some(c_root), "Thread 1".to_string(), TabKind::thread("g", 100000000, "T1", "4chan.org"));
+
+        let c_sub = t.add_container(Some(c_root), "Sub General".to_string());
+        let _t2 = t.add_tab(Some(c_sub), "Thread 2".to_string(), TabKind::thread("g", 99999990, "T2", "4chan.org"));
+
+        t.select_tab(c_root);
+        t
+    });
+    let settings = use_signal(AppSettings::default);
+
+    let active_id = tree.read().get_active_tab().unwrap().id;
+    let child_threads = tree.read().collect_child_threads(active_id);
+
+    rsx! {
+        ContainerMergedView {
+            container_id: active_id,
+            container_title: "Vibe Coding Group".to_string(),
+            child_threads: child_threads,
+            tree: tree,
+            settings: settings,
+            on_new_tab: move |_| {},
+            on_new_container: move |_| {},
+        }
+    }
+}
+
+#[test]
+fn test_container_auto_merges_child_threads_recursively() {
+    let mut dom = VirtualDom::new(ContainerAutoMergeWrapper);
+    dom.rebuild_in_place();
+    let html = dioxus_ssr::render(&dom);
+
+    // Verify container header and auto-merge count
+    assert!(html.contains("Vibe Coding Group"));
+    assert!(html.contains("Auto-merged 2 threads"));
+
+    // Verify recursive child thread pills
+    assert!(html.contains("/g/ #100000000 ↗"));
+    assert!(html.contains("/g/ #99999990 ↗"));
+
+    // Verify view modes and dashboard switcher
+    assert!(html.contains("All Posts"));
+    assert!(html.contains("Images Only"));
+    assert!(html.contains("Gallery"));
+    assert!(html.contains("Dashboard"));
 }
 
 #[tokio::test]
@@ -303,7 +354,6 @@ async fn test_thread_110111460_utf8_rendering() {
             ThreadView {
                 board_code: "g".to_string(),
                 thread_no: 110111460,
-                merged_thread_nos: Vec::new(),
                 site: "4chan.org".to_string(),
                 tree: tree,
                 tab_id: 1,
@@ -320,6 +370,108 @@ async fn test_thread_110111460_utf8_rendering() {
 
     // Verify successful render of thread 110111460 without panic
     assert!(html.contains("110111460"));
+}
+
+static TEST_ACTIVE_TAB_NO: GlobalSignal<u64> = Signal::global(|| 1);
+
+#[tokio::test]
+async fn test_switching_between_two_different_thread_views_displays_correct_thread() {
+    use rschan::components::content::ContentArea;
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::{TabKind, TabTree};
+
+    #[component]
+    fn SwitcherApp() -> Element {
+        let mut tree = use_signal(|| {
+            let mut t = TabTree::new();
+            let t1 = t.add_tab(None, "T1".to_string(), TabKind::thread("g", 100000000, "Thread 1", "4chan.org"));
+            let _t2 = t.add_tab(None, "T2".to_string(), TabKind::thread("g", 110111460, "Thread 2", "4chan.org"));
+            t.select_tab(t1);
+            t
+        });
+        let settings = use_signal(AppSettings::default);
+
+        let active_id = *TEST_ACTIVE_TAB_NO.read();
+        if tree.read().active_tab_id != Some(active_id) {
+            tree.write().select_tab(active_id);
+        }
+
+        rsx! {
+            ContentArea {
+                tree: tree,
+                settings: settings,
+                on_new_container: move |_| {},
+                on_new_tab: move |_| {},
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new(SwitcherApp);
+    dom.rebuild_in_place();
+    dom.wait_for_work().await;
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+
+    let html1 = dioxus_ssr::render(&dom);
+    assert!(html1.contains("Thread #100000000"));
+    assert!(!html1.contains("Thread #110111460"));
+
+    // Switch active tab to Tab 2 (Thread #110111460)
+    dom.in_runtime(|| {
+        *TEST_ACTIVE_TAB_NO.write() = 2;
+    });
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+    dom.wait_for_work().await;
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+
+    let html2 = dioxus_ssr::render(&dom);
+    assert!(!html2.contains("Thread #100000000"));
+    assert!(html2.contains("Thread #110111460"));
+}
+
+#[test]
+fn test_replies_wrap_around_inside_post_view() {
+    use rschan::app::App;
+    let mut dom = VirtualDom::new(App);
+    dom.rebuild_in_place();
+    let html = dioxus_ssr::render(&dom);
+
+    // Verify APP_STYLE contains flex-wrap: wrap for post-backlinks-bar so replies wrap
+    assert!(html.contains(".post-backlinks-bar {"));
+    assert!(html.contains("flex-wrap: wrap;"));
+}
+
+#[test]
+fn test_ctrl_tab_and_ctrl_shift_tab_navigate_tabs() {
+    use rschan::model::tab::{TabKind, TabTree};
+
+    let mut tree = TabTree::new();
+    let t1 = tree.add_tab(None, "Tab 1".to_string(), TabKind::Blank);
+    let t2 = tree.add_tab(None, "Tab 2".to_string(), TabKind::board("g", "4chan.org"));
+    let t3 = tree.add_tab(None, "Tab 3".to_string(), TabKind::thread("g", 110111460, "T3", "4chan.org"));
+
+    tree.select_tab(t1);
+    assert_eq!(tree.active_tab_id, Some(t1));
+
+    // Ctrl+Tab navigates forward to next tab
+    tree.select_next();
+    assert_eq!(tree.active_tab_id, Some(t2));
+
+    tree.select_next();
+    assert_eq!(tree.active_tab_id, Some(t3));
+
+    // Ctrl+Tab wraps around to first tab
+    tree.select_next();
+    assert_eq!(tree.active_tab_id, Some(t1));
+
+    // Ctrl+Shift+Tab navigates backward to previous tab (wraps to end)
+    tree.select_prev();
+    assert_eq!(tree.active_tab_id, Some(t3));
+
+    tree.select_prev();
+    assert_eq!(tree.active_tab_id, Some(t2));
+
+    tree.select_prev();
+    assert_eq!(tree.active_tab_id, Some(t1));
 }
 
 

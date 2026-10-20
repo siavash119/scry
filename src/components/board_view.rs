@@ -48,6 +48,24 @@ pub fn BoardView(
 
     let handle_keydown = move |evt: KeyboardEvent| {
         let key = evt.key();
+        let code = evt.code();
+        let ctrl = evt.modifiers().ctrl();
+        let shift = evt.modifiers().shift();
+
+        let is_tab_key = code == Code::Tab
+            || key == Key::Tab
+            || matches!(key, Key::Character(ref s) if s.eq_ignore_ascii_case("tab") || s.eq_ignore_ascii_case("backtab") || s == "ISO_Left_Tab");
+
+        // Ctrl+Tab / Ctrl+Shift+Tab: Switch tabs from anywhere in board view
+        if ctrl && is_tab_key {
+            evt.prevent_default();
+            if shift {
+                tree_clone.write().select_prev();
+            } else {
+                tree_clone.write().select_next();
+            }
+            return;
+        }
         match key {
             // R: Refresh index
             Key::Character(ref c) if c.eq_ignore_ascii_case("r") => {
@@ -104,6 +122,7 @@ pub fn BoardView(
         div {
             class: "board-view-container",
             tabindex: "0",
+            autofocus: true,
             onkeydown: handle_keydown,
 
             // Board Header Toolbar

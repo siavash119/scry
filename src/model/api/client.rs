@@ -6,6 +6,7 @@ use std::path::Path;
 
 const FIXTURE_INDEX_PAGE: &str = include_str!("../../../tests/fixtures/index_page.json");
 const FIXTURE_THREAD: &str = include_str!("../../../tests/fixtures/thread.json");
+const FIXTURE_THREAD_110111460: &str = include_str!("../../../tests/fixtures/thread_110111460.json");
 const FIXTURE_CATALOG: &str = include_str!("../../../tests/fixtures/catalog.json");
 const FIXTURE_BOARDS: &str = include_str!("../../../tests/fixtures/boards.json");
 const FIXTURE_ARCHIVE: &str = include_str!("../../../tests/fixtures/archive.json");
@@ -111,11 +112,42 @@ impl ChanClient {
             return Ok(thread);
         }
 
-        let thread = parse_thread(FIXTURE_THREAD)?;
-        if let Some(dir) = storage_dir {
-            save_cached_file(dir, &clean_board, &format!("thread_{}.json", thread_no), FIXTURE_THREAD);
+        // 3. Fall back to bundled reference fixtures matching the requested thread_no
+        if thread_no == 110111460
+            && let Ok(thread) = parse_thread(FIXTURE_THREAD_110111460)
+        {
+            if let Some(dir) = storage_dir {
+                save_cached_file(dir, &clean_board, &format!("thread_{}.json", thread_no), FIXTURE_THREAD_110111460);
+            }
+            return Ok(thread);
         }
-        Ok(thread)
+
+        if thread_no == 100000000
+            && let Ok(thread) = parse_thread(FIXTURE_THREAD)
+        {
+            if let Some(dir) = storage_dir {
+                save_cached_file(dir, &clean_board, &format!("thread_{}.json", thread_no), FIXTURE_THREAD);
+            }
+            return Ok(thread);
+        }
+
+        // 4. For other threads offline, synthesize a distinct thread payload for thread_no so threads never collide
+        let mut fallback_thread = parse_thread(FIXTURE_THREAD)?;
+        if let Some(op) = fallback_thread.posts.first_mut() {
+            op.no = thread_no;
+            op.sub = Some(format!("/{clean_board}/ - Thread #{thread_no}"));
+            op.com = Some(format!("Discussion thread #{thread_no} on /{clean_board}/."));
+        }
+        for post in fallback_thread.posts.iter_mut().skip(1) {
+            post.resto = thread_no;
+            post.no = thread_no + (post.no % 100);
+        }
+        if let Some(dir) = storage_dir
+            && let Ok(serialized) = serde_json::to_string(&fallback_thread)
+        {
+            save_cached_file(dir, &clean_board, &format!("thread_{}.json", thread_no), &serialized);
+        }
+        Ok(fallback_thread)
     }
 
     /// Fetches catalog for a board.

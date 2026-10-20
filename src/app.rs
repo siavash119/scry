@@ -577,12 +577,13 @@ body, html {
 
 /* BOARD INDEX & THREAD VIEW STYLES (Milestone 3) */
 .board-view-container {
-    max-width: 1040px;
-    margin: 0 auto;
+    width: 100%;
+    margin: 0;
     display: flex;
     flex-direction: column;
     gap: 16px;
     outline: none;
+    box-sizing: border-box;
 }
 
 .board-toolbar {
@@ -708,6 +709,7 @@ body, html {
     display: flex;
     flex-direction: column;
     gap: 16px;
+    width: 100%;
 }
 
 .thread-card {
@@ -719,6 +721,8 @@ body, html {
     flex-direction: column;
     gap: 12px;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    width: 100%;
+    box-sizing: border-box;
 }
 
 .thread-card:hover {
@@ -734,6 +738,7 @@ body, html {
     display: flex;
     gap: 18px;
     align-items: flex-start;
+    width: 100%;
 }
 
 .post-file-box {
@@ -939,6 +944,8 @@ body, html {
     margin-left: 18px;
     border-left: 2px solid var(--border-color);
     padding-left: 12px;
+    width: calc(100% - 18px);
+    box-sizing: border-box;
 }
 
 .teaser-reply-card {
@@ -949,6 +956,8 @@ body, html {
     display: flex;
     flex-direction: column;
     gap: 6px;
+    width: 100%;
+    box-sizing: border-box;
 }
 
 .reply-header {
@@ -1066,12 +1075,23 @@ body, html {
 
 /* THREAD VIEW (Milestone 4 & FEATURES.md 5) */
 .thread-view-container {
-    max-width: 1040px;
-    margin: 0 auto;
+    width: 100%;
+    margin: 0;
     display: flex;
     flex-direction: column;
     gap: 16px;
     outline: none;
+    box-sizing: border-box;
+}
+
+.container-merged-view {
+    width: 100%;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    outline: none;
+    box-sizing: border-box;
 }
 
 .thread-toolbar {
@@ -1212,6 +1232,7 @@ body, html {
     display: flex;
     flex-direction: column;
     gap: 12px;
+    width: 100%;
 }
 
 .post-card {
@@ -1222,7 +1243,11 @@ body, html {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    transition: all 0.15s ease;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 160px;
+    width: 100%;
+    box-sizing: border-box;
 }
 
 .post-card.is-op {
@@ -1255,27 +1280,35 @@ body, html {
     display: flex;
     gap: 16px;
     align-items: flex-start;
+    width: 100%;
 }
 
 .post-backlinks-bar {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
     font-size: 11px;
     color: var(--text-muted);
     border-top: 1px solid var(--border-subtle);
     padding-top: 6px;
     margin-top: 4px;
+    max-width: 100%;
+    overflow-wrap: break-word;
+    line-height: 1.6;
 }
 
 .backlinks-label {
     font-weight: 600;
+    white-space: nowrap;
 }
 
 .backlink-tag {
     color: var(--accent);
     font-family: var(--font-mono);
     cursor: pointer;
+    white-space: nowrap;
+    display: inline-block;
 }
 
 .backlink-tag:hover {
@@ -1986,25 +2019,100 @@ pub fn App() -> Element {
     let renaming_tab = use_signal(|| None::<(TabId, String)>);
     let mut sidebar_collapsed = use_signal(|| false);
 
+    // Global navigation scripts for Ctrl+Tab, j/k post navigation, etc.
+    use_effect(move || {
+        let script = r#"
+            if (!window.__rschan_nav_installed) {
+                window.__rschan_nav_installed = true;
+
+                window.__rschan_navigate_next = function() {
+                    let cards = Array.from(document.querySelectorAll('.post-card, .thread-card'));
+                    if (!cards.length) return;
+                    let currIdx = cards.findIndex(c => c.classList.contains('is-focused'));
+                    let nextIdx = (currIdx === -1) ? 0 : Math.min(cards.length - 1, currIdx + 1);
+                    if (currIdx >= 0 && currIdx !== nextIdx) cards[currIdx].classList.remove('is-focused');
+                    cards[nextIdx].classList.add('is-focused');
+                    cards[nextIdx].scrollIntoView({ behavior: 'auto', block: 'nearest' });
+                };
+
+                window.__rschan_navigate_prev = function() {
+                    let cards = Array.from(document.querySelectorAll('.post-card, .thread-card'));
+                    if (!cards.length) return;
+                    let currIdx = cards.findIndex(c => c.classList.contains('is-focused'));
+                    let prevIdx = (currIdx <= 0) ? 0 : currIdx - 1;
+                    if (currIdx >= 0 && currIdx !== prevIdx) cards[currIdx].classList.remove('is-focused');
+                    cards[prevIdx].classList.add('is-focused');
+                    cards[prevIdx].scrollIntoView({ behavior: 'auto', block: 'nearest' });
+                };
+
+                window.__rschan_navigate_top = function() {
+                    let cards = Array.from(document.querySelectorAll('.post-card, .thread-card'));
+                    if (!cards.length) return;
+                    let currIdx = cards.findIndex(c => c.classList.contains('is-focused'));
+                    if (currIdx >= 0) cards[currIdx].classList.remove('is-focused');
+                    cards[0].classList.add('is-focused');
+                    cards[0].scrollIntoView({ behavior: 'auto', block: 'nearest' });
+                };
+
+                window.__rschan_navigate_bottom = function() {
+                    let cards = Array.from(document.querySelectorAll('.post-card, .thread-card'));
+                    if (!cards.length) return;
+                    let currIdx = cards.findIndex(c => c.classList.contains('is-focused'));
+                    if (currIdx >= 0) cards[currIdx].classList.remove('is-focused');
+                    let lastIdx = cards.length - 1;
+                    cards[lastIdx].classList.add('is-focused');
+                    cards[lastIdx].scrollIntoView({ behavior: 'auto', block: 'nearest' });
+                };
+
+                window.addEventListener('keydown', (e) => {
+                    if (e.ctrlKey && (e.key === 'Tab' || e.key === 'Backtab' || e.code === 'Tab')) {
+                        e.preventDefault();
+                        return;
+                    }
+
+                    // Ignore single key navigation when typing inside input or textarea
+                    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) {
+                        return;
+                    }
+
+                    if (e.ctrlKey || e.altKey || e.metaKey) return;
+
+                    if (e.key === 'j') {
+                        window.__rschan_navigate_next();
+                    } else if (e.key === 'k') {
+                        window.__rschan_navigate_prev();
+                    } else if (e.key === 'g') {
+                        window.__rschan_navigate_top();
+                    } else if (e.key === 'G') {
+                        window.__rschan_navigate_bottom();
+                    }
+                }, { capture: true });
+            }
+        "#;
+        let _ = document::eval(script);
+    });
+
     // Keyboard navigation and shortcut event handler (Rule 4)
     let mut tree_clone = tree;
 
     let handle_keydown = move |evt: KeyboardEvent| {
         let key = evt.key();
+        let code = evt.code();
         let ctrl = evt.modifiers().ctrl();
         let shift = evt.modifiers().shift();
         let alt = evt.modifiers().alt();
 
-        // Indentation keybinds: Tab (increase) / Shift+Tab (decrease)
-        if key == Key::Tab {
+        let is_tab_key = code == Code::Tab
+            || key == Key::Tab
+            || matches!(key, Key::Character(ref s) if s.eq_ignore_ascii_case("tab") || s.eq_ignore_ascii_case("backtab") || s == "ISO_Left_Tab");
+
+        // Global Ctrl+Tab (next) and Ctrl+Shift+Tab (previous)
+        if ctrl && is_tab_key {
             evt.prevent_default();
-            let active_id = tree_clone.read().active_tab_id;
-            if let Some(id) = active_id {
-                if shift {
-                    tree_clone.write().decrease_indent(id);
-                } else {
-                    tree_clone.write().increase_indent(id);
-                }
+            if shift {
+                tree_clone.write().select_prev();
+            } else {
+                tree_clone.write().select_next();
             }
             return;
         }
@@ -2135,6 +2243,22 @@ pub fn App() -> Element {
             }
         } else {
             match key {
+                // j: Next post / thread in visible view without requiring focus
+                Key::Character(ref c) if c == "j" => {
+                    let _ = document::eval("if (window.__rschan_navigate_next) window.__rschan_navigate_next();");
+                }
+                // k: Previous post / thread in visible view without requiring focus
+                Key::Character(ref c) if c == "k" => {
+                    let _ = document::eval("if (window.__rschan_navigate_prev) window.__rschan_navigate_prev();");
+                }
+                // g: Jump to top post / thread
+                Key::Character(ref c) if c == "g" => {
+                    let _ = document::eval("if (window.__rschan_navigate_top) window.__rschan_navigate_top();");
+                }
+                // G: Jump to bottom post / thread
+                Key::Character(ref c) if c == "G" => {
+                    let _ = document::eval("if (window.__rschan_navigate_bottom) window.__rschan_navigate_bottom();");
+                }
                 // Arrow keys for navigating visible tabs in tree style tab list
                 Key::ArrowUp => {
                     tree_clone.write().select_prev();

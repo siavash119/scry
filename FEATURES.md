@@ -33,10 +33,10 @@
     1. Able to merge multiple threads into a new thread view
     2. posts are sorted by timestamp
 
-6. Archive view
+7. Archive view
     1. Can view and open previously opened threads saved in original JSON format with original and thumbnail images
 
-7. posting
+8. posting
     1. can post to the website using a floating post form entry
     2. able to solve the captcha
         1. manually

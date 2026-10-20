@@ -15,8 +15,6 @@ pub enum TabKind {
     Thread {
         board_code: String,
         thread_no: u64,
-        #[serde(default)]
-        merged_thread_nos: Vec<u64>,
         title: String,
         site: String,
     },
@@ -28,6 +26,15 @@ pub enum TabKind {
         url: String,
         title: String,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChildThreadInfo {
+    pub tab_id: TabId,
+    pub board_code: String,
+    pub thread_no: u64,
+    pub title: String,
+    pub site: String,
 }
 
 impl TabKind {
@@ -43,7 +50,6 @@ impl TabKind {
         Self::Thread {
             board_code: board_code.into(),
             thread_no,
-            merged_thread_nos: Vec::new(),
             title: title.into(),
             site: site.into(),
         }
@@ -586,13 +592,34 @@ impl TabTree {
         target_node
     }
 
-    fn collect_descendants(&self, id: TabId, result: &mut Vec<TabId>) {
+    pub fn collect_descendants(&self, id: TabId, result: &mut Vec<TabId>) {
         if let Some(node) = self.nodes.get(&id) {
             for &child_id in &node.children {
                 result.push(child_id);
                 self.collect_descendants(child_id, result);
             }
         }
+    }
+
+    /// Recursively collects all descendant thread tabs under `container_id`.
+    pub fn collect_child_threads(&self, container_id: TabId) -> Vec<ChildThreadInfo> {
+        let mut desc_ids = Vec::new();
+        self.collect_descendants(container_id, &mut desc_ids);
+        let mut threads = Vec::new();
+        for id in desc_ids {
+            if let Some(node) = self.nodes.get(&id)
+                && let TabKind::Thread { board_code, thread_no, title, site } = &node.kind
+            {
+                threads.push(ChildThreadInfo {
+                    tab_id: id,
+                    board_code: board_code.clone(),
+                    thread_no: *thread_no,
+                    title: title.clone(),
+                    site: site.clone(),
+                });
+            }
+        }
+        threads
     }
 
     /// Returns breadcrumb trail from root to the specified tab.
@@ -1143,5 +1170,32 @@ mod tests {
         assert_eq!(visible2[3].depth, 1); // C2 still inside P
         assert_eq!(visible2[4].id, gc1);
         assert_eq!(visible2[4].depth, 2); // GC1 still inside C2
+    }
+
+    #[test]
+    fn test_collect_child_threads_recursively() {
+        let mut tree = TabTree::new();
+        let root_container = tree.add_container(None, "Main Group".to_string());
+        let board_tab = tree.add_tab(Some(root_container), "/g/".to_string(), TabKind::board("g", "4chan.org"));
+        let thread1 = tree.add_tab(Some(root_container), "Thread 1".to_string(), TabKind::thread("g", 110001, "T1", "4chan.org"));
+
+        let sub_container = tree.add_container(Some(root_container), "Sub Group".to_string());
+        let thread2 = tree.add_tab(Some(sub_container), "Thread 2".to_string(), TabKind::thread("g", 110002, "T2", "4chan.org"));
+
+        let child_threads = tree.collect_child_threads(root_container);
+        assert_eq!(child_threads.len(), 2);
+        assert_eq!(child_threads[0].thread_no, 110001);
+        assert_eq!(child_threads[0].tab_id, thread1);
+        assert_eq!(child_threads[1].thread_no, 110002);
+        assert_eq!(child_threads[1].tab_id, thread2);
+
+        // Sub container has only thread 2
+        let sub_threads = tree.collect_child_threads(sub_container);
+        assert_eq!(sub_threads.len(), 1);
+        assert_eq!(sub_threads[0].thread_no, 110002);
+
+        // Board tab has no child threads
+        let board_child_threads = tree.collect_child_threads(board_tab);
+        assert!(board_child_threads.is_empty());
     }
 }

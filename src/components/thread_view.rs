@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::ChanSite;
-use crate::model::api::post::{Post, Thread};
+use crate::model::api::post::Post;
 use crate::model::settings::AppSettings;
 use crate::model::tab::{TabId, TabKind, TabTree};
 use std::collections::HashMap;
@@ -17,51 +17,42 @@ pub enum ThreadViewMode {
 pub fn ThreadView(
     board_code: String,
     thread_no: u64,
-    merged_thread_nos: Vec<u64>,
     site: String,
     mut tree: Signal<TabTree>,
     tab_id: TabId,
     settings: Signal<AppSettings>,
 ) -> Element {
+    let mut current_thread_no = use_signal(|| thread_no);
+    let mut current_board = use_signal(|| board_code.clone());
+
+    if *current_thread_no.read() != thread_no {
+        current_thread_no.set(thread_no);
+    }
+    if *current_board.read() != board_code {
+        current_board.set(board_code.clone());
+    }
+
     let mut view_mode = use_signal(|| ThreadViewMode::All);
     let mut search_filter = use_signal(String::new);
     let mut expanded_image_idx = use_signal(|| None::<usize>); // index in gallery/images list
     let mut focused_post_idx = use_signal(|| 0usize);
-    let mut show_merge_input = use_signal(|| false);
-    let mut merge_input_val = use_signal(String::new);
     let mut refresh_counter = use_signal(|| 0u32);
 
     let site_config = ChanSite::four_chan();
     let client = ChanClient::new(site_config.clone());
 
-    // Asynchronous resource to load primary thread and any merged threads
-    let board_clone = board_code.clone();
+    // Asynchronous resource to load thread
     let storage_dir = settings.read().storage_directory.clone();
-    let merged_list = merged_thread_nos.clone();
     let _refresh = *refresh_counter.read();
 
     let thread_resource = use_resource(move || {
         let client = client.clone();
-        let b = board_clone.clone();
+        let b = current_board.read().clone();
+        let t_no = *current_thread_no.read();
         let dir = storage_dir.clone();
-        let merged = merged_list.clone();
 
         async move {
-            // 1. Fetch primary thread
-            let mut main_thread = client.fetch_thread(&b, thread_no, Some(&dir)).await?;
-
-            // 2. Fetch and merge additional threads (FEATURES.md 5.2)
-            for &extra_no in &merged {
-                if let Ok(extra_thread) = client.fetch_thread(&b, extra_no, Some(&dir)).await {
-                    main_thread.posts.extend(extra_thread.posts);
-                }
-            }
-
-            // Deduplicate and sort chronologically
-            main_thread.posts.sort_by_key(|p| p.time);
-            main_thread.posts.dedup_by_key(|p| p.no);
-
-            Ok::<Thread, crate::model::api::ApiError>(main_thread)
+            client.fetch_thread(&b, t_no, Some(&dir)).await
         }
     });
 
@@ -73,13 +64,17 @@ pub fn ThreadView(
         _ => Vec::new(),
     };
 
-    // Pre-calculate reply backlinks: post_no -> list of replying post numbers
-    let mut backlinks: HashMap<u64, Vec<u64>> = HashMap::new();
-    for post in &all_posts {
-        for quoted_no in post.extract_reply_quotes() {
-            backlinks.entry(quoted_no).or_default().push(post.no);
+    // Pre-calculate reply backlinks with use_memo so it only computes on thread load
+    let post_list_for_backlinks = all_posts.clone();
+    let backlinks = use_memo(move || {
+        let mut map: HashMap<u64, Vec<u64>> = HashMap::new();
+        for post in &post_list_for_backlinks {
+            for quoted_no in post.extract_reply_quotes() {
+                map.entry(quoted_no).or_default().push(post.no);
+            }
         }
-    }
+        map
+    });
 
     // Filter posts according to active view mode & search query
     let query = search_filter.read().trim().to_lowercase();
@@ -105,122 +100,80 @@ pub fn ThreadView(
     // Collect all images for Gallery Mode (FEATURES.md 5.4)
     let gallery_images: Vec<Post> = all_posts.iter().filter(|p| p.has_file()).cloned().collect();
 
-    // Handlers
-    let handle_add_merge_thread = {
-        let b_code = board_code.clone();
-        let s_str = site.clone();
-        let mut merged_list = merged_thread_nos.clone();
-        move |extra_no: u64| {
-            if extra_no != thread_no && !merged_list.contains(&extra_no) {
-                merged_list.push(extra_no);
-                let title = format!("/{}/ - #{} (+{} merged)", b_code, thread_no, merged_list.len());
-                let mut t = tree.write();
-                t.rename_tab(tab_id, title.clone());
-                if let Some(node) = t.get_node_mut(tab_id) {
-                    node.kind = TabKind::Thread {
-                        board_code: b_code.clone(),
-                        thread_no,
-                        merged_thread_nos: merged_list.clone(),
-                        title,
-                        site: s_str.clone(),
-                    };
-                }
-            }
-            show_merge_input.set(false);
-            merge_input_val.set(String::new());
-        }
-    };
-
-    let handle_remove_merge_thread = {
-        let b_code = board_code.clone();
-        let s_str = site.clone();
-        let mut merged_list = merged_thread_nos.clone();
-        move |remove_no: u64| {
-            merged_list.retain(|&no| no != remove_no);
-            let title = if merged_list.is_empty() {
-                format!("/{}/ - #{}", b_code, thread_no)
-            } else {
-                format!("/{}/ - #{} (+{} merged)", b_code, thread_no, merged_list.len())
-            };
-            let mut t = tree.write();
-            t.rename_tab(tab_id, title.clone());
-            if let Some(node) = t.get_node_mut(tab_id) {
-                node.kind = TabKind::Thread {
-                    board_code: b_code.clone(),
-                    thread_no,
-                    merged_thread_nos: merged_list.clone(),
-                    title,
-                    site: s_str.clone(),
-                };
-            }
-        }
-    };
-
     // Vim-style keyboard shortcuts (RULES.md 4.1)
     let total_filtered = filtered_posts.len();
     let total_gallery = gallery_images.len();
     let keydown_filtered = filtered_posts.clone();
     let keydown_gallery = gallery_images.clone();
 
-    // Automatically scroll focused post into view when navigating
-    let scroll_posts = filtered_posts.clone();
-    use_effect(move || {
-        let idx = *focused_post_idx.read();
-        if idx < scroll_posts.len() {
-            scroll_post_into_view(scroll_posts[idx].no);
-        }
-    });
-
     let handle_keydown = move |evt: KeyboardEvent| {
         let key = evt.key();
+        let code = evt.code();
+        let ctrl = evt.modifiers().ctrl();
+        let shift = evt.modifiers().shift();
+
+        let is_tab_key = code == Code::Tab
+            || key == Key::Tab
+            || matches!(key, Key::Character(ref s) if s.eq_ignore_ascii_case("tab") || s.eq_ignore_ascii_case("backtab") || s == "ISO_Left_Tab");
+
+        // Ctrl+Tab / Ctrl+Shift+Tab: Switch tabs from anywhere in thread view
+        if ctrl && is_tab_key {
+            evt.prevent_default();
+            if shift {
+                tree.write().select_prev();
+            } else {
+                tree.write().select_next();
+            }
+            return;
+        }
         match key {
-            // j / ArrowDown: Next post (scrolled into view)
-            Key::Character(ref c) if c == "j" => {
-                let curr = *focused_post_idx.read();
+            // j / ArrowDown: Next post (direct DOM scroll & focus without VDOM diffing)
+            Key::Character(ref c) if c == "j" || c == "J" => {
+                let curr = *focused_post_idx.peek();
                 if curr + 1 < total_filtered {
                     let next = curr + 1;
-                    focused_post_idx.set(next);
-                    scroll_post_into_view(keydown_filtered[next].no);
+                    *focused_post_idx.write() = next;
+                    focus_and_scroll_post(keydown_filtered[next].no);
                 }
             }
             Key::ArrowDown => {
-                let curr = *focused_post_idx.read();
+                let curr = *focused_post_idx.peek();
                 if curr + 1 < total_filtered {
                     let next = curr + 1;
-                    focused_post_idx.set(next);
-                    scroll_post_into_view(keydown_filtered[next].no);
+                    *focused_post_idx.write() = next;
+                    focus_and_scroll_post(keydown_filtered[next].no);
                 }
             }
-            // k / ArrowUp: Previous post (scrolled into view)
-            Key::Character(ref c) if c == "k" => {
-                let curr = *focused_post_idx.read();
+            // k / ArrowUp: Previous post (direct DOM scroll & focus without VDOM diffing)
+            Key::Character(ref c) if c == "k" || c == "K" => {
+                let curr = *focused_post_idx.peek();
                 if curr > 0 {
                     let prev = curr - 1;
-                    focused_post_idx.set(prev);
-                    scroll_post_into_view(keydown_filtered[prev].no);
+                    *focused_post_idx.write() = prev;
+                    focus_and_scroll_post(keydown_filtered[prev].no);
                 }
             }
             Key::ArrowUp => {
-                let curr = *focused_post_idx.read();
+                let curr = *focused_post_idx.peek();
                 if curr > 0 {
                     let prev = curr - 1;
-                    focused_post_idx.set(prev);
-                    scroll_post_into_view(keydown_filtered[prev].no);
+                    *focused_post_idx.write() = prev;
+                    focus_and_scroll_post(keydown_filtered[prev].no);
                 }
             }
             // g: Jump to top (OP post)
             Key::Character(ref c) if c == "g" => {
                 if !keydown_filtered.is_empty() {
-                    focused_post_idx.set(0);
-                    scroll_post_into_view(keydown_filtered[0].no);
+                    *focused_post_idx.write() = 0;
+                    focus_and_scroll_post(keydown_filtered[0].no);
                 }
             }
             // G: Jump to bottom (latest reply)
             Key::Character(ref c) if c == "G" => {
                 if total_filtered > 0 {
                     let last = total_filtered - 1;
-                    focused_post_idx.set(last);
-                    scroll_post_into_view(keydown_filtered[last].no);
+                    *focused_post_idx.write() = last;
+                    focus_and_scroll_post(keydown_filtered[last].no);
                 }
             }
             // i: Toggle Images Only mode
@@ -239,11 +192,6 @@ pub fn ThreadView(
                 };
                 view_mode.set(next);
             }
-            // m: Toggle merge input bar
-            Key::Character(ref c) if c.eq_ignore_ascii_case("m") => {
-                let cur = *show_merge_input.read();
-                show_merge_input.set(!cur);
-            }
             // r: Refresh thread
             Key::Character(ref c) if c.eq_ignore_ascii_case("r") => {
                 let r = *refresh_counter.read();
@@ -251,7 +199,7 @@ pub fn ThreadView(
             }
             // x / e: Open expanded lightbox on focused post
             Key::Character(ref c) if c.eq_ignore_ascii_case("x") || c.eq_ignore_ascii_case("e") => {
-                let curr = *focused_post_idx.read();
+                let curr = *focused_post_idx.peek();
                 if curr < keydown_filtered.len() && keydown_filtered[curr].has_file() {
                     let post_no = keydown_filtered[curr].no;
                     if let Some(pos) = keydown_gallery.iter().position(|p| p.no == post_no) {
@@ -259,12 +207,10 @@ pub fn ThreadView(
                     }
                 }
             }
-            // Escape: Close lightbox, cancel merge input, or return to normal mode
+            // Escape: Close lightbox or return to normal mode
             Key::Escape => {
                 if expanded_image_idx.read().is_some() {
                     expanded_image_idx.set(None);
-                } else if *show_merge_input.read() {
-                    show_merge_input.set(false);
                 } else if *view_mode.read() != ThreadViewMode::All {
                     view_mode.set(ThreadViewMode::All);
                 }
@@ -279,6 +225,7 @@ pub fn ThreadView(
         div {
             class: "thread-view-container",
             tabindex: "0",
+            autofocus: true,
             onkeydown: handle_keydown,
 
             // Thread Toolbar
@@ -333,18 +280,9 @@ pub fn ThreadView(
                     }
                 }
 
-                // Actions: Merge Threads (FEATURES.md 5.2) & Refresh
+                // Actions: Refresh
                 div {
                     class: "toolbar-right",
-                    button {
-                        class: format!("btn btn-sm {}", if *show_merge_input.read() { "btn-primary" } else { "btn-secondary" }),
-                        title: "Merge another thread into this view (m)",
-                        onclick: move |_| {
-                            let cur = *show_merge_input.read();
-                            show_merge_input.set(!cur);
-                        },
-                        "🔗 Merge Thread (m)"
-                    }
                     button {
                         class: "btn btn-secondary btn-sm",
                         title: "Refresh thread (r)",
@@ -353,67 +291,6 @@ pub fn ThreadView(
                             refresh_counter.set(r + 1);
                         },
                         "🔄 Refresh"
-                    }
-                }
-            }
-
-            // Merged Threads Banner & Controller (FEATURES.md 5.2)
-            if !merged_thread_nos.is_empty() || *show_merge_input.read() {
-                div {
-                    class: "merged-threads-bar",
-                    span { class: "merged-label", "Merged Threads:" }
-                    span { class: "merged-pill base-thread", "#{thread_no} (Primary)" }
-                    for &m_no in &merged_thread_nos {
-                        span {
-                            class: "merged-pill",
-                            "#{m_no}"
-                            button {
-                                class: "merged-remove-btn",
-                                title: "Unmerge thread #{m_no}",
-                                onclick: {
-                                    let mut handler = handle_remove_merge_thread.clone();
-                                    move |_| handler(m_no)
-                                },
-                                "×"
-                            }
-                        }
-                    }
-
-                    if *show_merge_input.read() {
-                        div {
-                            class: "merge-input-group",
-                            input {
-                                class: "form-control merge-input",
-                                placeholder: "Enter thread # to merge...",
-                                value: "{merge_input_val}",
-                                autofocus: true,
-                                oninput: move |e| merge_input_val.set(e.value()),
-                                onkeydown: {
-                                    let mut handler = handle_add_merge_thread.clone();
-                                    move |e: KeyboardEvent| {
-                                        if e.key() == Key::Enter {
-                                            if let Ok(num) = merge_input_val.read().trim().parse::<u64>() {
-                                                handler(num);
-                                            }
-                                        } else if e.key() == Key::Escape {
-                                            show_merge_input.set(false);
-                                        }
-                                    }
-                                },
-                            }
-                            button {
-                                class: "btn btn-primary btn-sm",
-                                onclick: {
-                                    let mut handler = handle_add_merge_thread.clone();
-                                    move |_| {
-                                        if let Ok(num) = merge_input_val.read().trim().parse::<u64>() {
-                                            handler(num);
-                                        }
-                                    }
-                                },
-                                "Add"
-                            }
-                        }
                     }
                 }
             }
@@ -458,9 +335,9 @@ pub fn ThreadView(
                                         post: post.clone(),
                                         board_code: board_code.clone(),
                                         site: site_config.clone(),
-                                        is_focused: *focused_post_idx.read() == idx,
-                                        backlinks: backlinks.get(&post.no).cloned().unwrap_or_default(),
-                                        on_focus: move |_| focused_post_idx.set(idx),
+                                        is_initial_active: idx == 0,
+                                        backlinks: backlinks.read().get(&post.no).cloned().unwrap_or_default(),
+                                        on_focus: move |_| { *focused_post_idx.write() = idx; },
                                         on_expand_image: {
                                             let post_no = post.no;
                                             let gal = gallery_images.clone();
@@ -573,7 +450,7 @@ fn SinglePostCard(
     post: Post,
     board_code: String,
     site: ChanSite,
-    is_focused: bool,
+    is_initial_active: bool,
     backlinks: Vec<u64>,
     on_focus: EventHandler<()>,
     on_expand_image: EventHandler<()>,
@@ -581,16 +458,19 @@ fn SinglePostCard(
     let card_class = format!(
         "post-card {} {}",
         if post.is_op() { "is-op" } else { "is-reply" },
-        if is_focused { "is-focused" } else { "" }
+        if is_initial_active { "is-focused" } else { "" }
     );
 
     rsx! {
         article {
             class: "{card_class}",
             id: "post-{post.no}",
-            onclick: move |_| {
-                on_focus.call(());
-                scroll_post_into_view(post.no);
+            onclick: {
+                let post_no = post.no;
+                move |_| {
+                    on_focus.call(());
+                    focus_and_scroll_post(post_no);
+                }
             },
 
             // Post Header
@@ -805,12 +685,22 @@ fn FormattedComment(comment: String) -> Element {
     }
 }
 
-fn scroll_post_into_view(post_no: u64) {
+fn focus_and_scroll_post(post_no: u64) {
     let script = format!(
-        "let el = document.getElementById('post-{}'); if (el) el.scrollIntoView({{ behavior: 'smooth', block: 'nearest' }});",
+        "let prev = document.querySelector('.post-card.is-focused'); \
+         if (prev) prev.classList.remove('is-focused'); \
+         let next = document.getElementById('post-{}'); \
+         if (next) {{ \
+             next.classList.add('is-focused'); \
+             next.scrollIntoView({{ behavior: 'auto', block: 'nearest' }}); \
+         }}",
         post_no
     );
     let _ = document::eval(&script);
+}
+
+fn scroll_post_into_view(post_no: u64) {
+    focus_and_scroll_post(post_no);
 }
 
 fn highlight_post(post_no: u64) {

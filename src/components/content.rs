@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 use crate::components::board_view::BoardView;
+use crate::components::container_merged_view::ContainerMergedView;
 use crate::components::thread_view::ThreadView;
 use crate::model::settings::AppSettings;
 use crate::model::tab::{TabId, TabKind, TabNode, TabTree};
@@ -19,17 +20,35 @@ pub fn ContentArea(
             match active_node {
                 Some(node) => {
                     if node.is_container() {
-                        rsx! {
-                            ContainerDashboard {
-                                node: node,
-                                tree: tree,
-                                on_new_tab: on_new_tab,
-                                on_new_container: on_new_container,
+                        let child_threads = tree.read().collect_child_threads(node.id);
+                        if child_threads.is_empty() {
+                            rsx! {
+                                ContainerDashboard {
+                                    key: "{node.id}",
+                                    node: node,
+                                    tree: tree,
+                                    on_new_tab: on_new_tab,
+                                    on_new_container: on_new_container,
+                                }
+                            }
+                        } else {
+                            rsx! {
+                                ContainerMergedView {
+                                    key: "{node.id}",
+                                    container_id: node.id,
+                                    container_title: node.title.clone(),
+                                    child_threads: child_threads,
+                                    tree: tree,
+                                    settings: settings,
+                                    on_new_tab: on_new_tab,
+                                    on_new_container: on_new_container,
+                                }
                             }
                         }
                     } else if let TabKind::Board { board_code, page, site } = &node.kind {
                         rsx! {
                             BoardView {
+                                key: "{node.id}",
                                 board_code: board_code.clone(),
                                 page: *page,
                                 site: site.clone(),
@@ -38,12 +57,12 @@ pub fn ContentArea(
                                 settings: settings,
                             }
                         }
-                    } else if let TabKind::Thread { board_code, thread_no, merged_thread_nos, site, .. } = &node.kind {
+                    } else if let TabKind::Thread { board_code, thread_no, site, .. } = &node.kind {
                         rsx! {
                             ThreadView {
+                                key: "{node.id}",
                                 board_code: board_code.clone(),
                                 thread_no: *thread_no,
-                                merged_thread_nos: merged_thread_nos.clone(),
                                 site: site.clone(),
                                 tree: tree,
                                 tab_id: node.id,
@@ -53,6 +72,7 @@ pub fn ContentArea(
                     } else {
                         rsx! {
                             TabContentView {
+                                key: "{node.id}",
                                 node: node,
                                 tree: tree,
                             }
@@ -73,7 +93,7 @@ pub fn ContentArea(
 }
 
 #[component]
-fn ContainerDashboard(
+pub fn ContainerDashboard(
     node: TabNode,
     mut tree: Signal<TabTree>,
     on_new_tab: EventHandler<Option<TabId>>,
@@ -294,12 +314,8 @@ fn TabContentView(node: TabNode, mut tree: Signal<TabTree>) -> Element {
         TabKind::Board { board_code, page, site } => {
             format!("Viewing board /{}/ (Page {}) on {}", board_code, page, site)
         }
-        TabKind::Thread { board_code, thread_no, merged_thread_nos, site, .. } => {
-            if merged_thread_nos.is_empty() {
-                format!("Viewing thread #{} on /{}/ ({})", thread_no, board_code, site)
-            } else {
-                format!("Viewing thread #{} (+{} merged) on /{}/ ({})", thread_no, merged_thread_nos.len(), board_code, site)
-            }
+        TabKind::Thread { board_code, thread_no, site, .. } => {
+            format!("Viewing thread #{} on /{}/ ({})", thread_no, board_code, site)
         }
         TabKind::Catalog { board_code, site } => {
             format!("Viewing catalog for /{}/ on {}", board_code, site)

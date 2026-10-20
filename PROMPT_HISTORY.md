@@ -48,3 +48,39 @@ Encountered panic when opening thread on /g/ board thread post #110111460
 ```
 When navigating posts using the keybinds in thread view, the post should be scrolled into view
 ```
+
+```
+container tabs should auto-merge all children thread tabs recursively. remove merge thread as an option for a single thread view
+```
+
+```
+if I open two different thread views, the first thread view shows the same as the second thread view even though they should be different threads
+```
+
+```
+post replies should wrap around to stay inside of post view. example of replies breaking out is OP post #110102416 on thread /g/ #110102416
+```
+
+```
+the performance is very bad when using keybinds to scroll through large threads (using j/k); it is especially slow when scrolling through merged thread container tabs
+```
+
+```
+make posts in thread and index view fit width
+```
+
+```
+ctrl+tab and ctrl+shift+tab from anywhere in the application should go to next and previous tabs
+```
+
+```
+remove ctrl+tab and ctrl+shift+tab indent and dedent keybinds
+```
+
+```
+ctrl+tab works for tab navigation but ctrl+shift+tab does not
+```
+
+```
+j/k when a board or thread view is visible should always select next/prev posts. I shouldn't have to focus the view first.
+```
