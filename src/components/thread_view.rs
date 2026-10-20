@@ -5,13 +5,52 @@ use crate::model::api::post::Post;
 use crate::model::command::{AppCommand, CommandEvent};
 use crate::model::settings::AppSettings;
 use crate::model::tab::{TabId, TabKind, TabTree};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThreadViewMode {
     All,
     ImagesOnly,
     Gallery,
+}
+
+fn trigger_incremental_refresh(
+    mut is_refreshing: Signal<bool>,
+    current_board: Signal<String>,
+    current_thread_no: Signal<u64>,
+    settings: Signal<AppSettings>,
+    mut incremental_posts: Signal<Vec<Post>>,
+    mut known_post_ids: Signal<HashSet<u64>>,
+    mut new_posts_badge: Signal<usize>,
+) {
+    if *is_refreshing.read() {
+        return;
+    }
+    *is_refreshing.write() = true;
+    let b = current_board.read().clone();
+    let t_no = *current_thread_no.read();
+    let dir = settings.read().storage_directory.clone();
+
+    spawn(async move {
+        let client = ChanClient::new(ChanSite::four_chan());
+        if let Ok(updated_thread) = client.fetch_thread(&b, t_no, Some(&dir)).await {
+            let mut current_inc = incremental_posts.read().clone();
+            let mut added_count = 0;
+            for p in updated_thread.posts {
+                if !known_post_ids.read().contains(&p.no) {
+                    known_post_ids.write().insert(p.no);
+                    current_inc.push(p);
+                    added_count += 1;
+                }
+            }
+
+            if added_count > 0 {
+                *new_posts_badge.write() = added_count;
+                *incremental_posts.write() = current_inc;
+            }
+        }
+        *is_refreshing.write() = false;
+    });
 }
 
 #[component]
@@ -37,20 +76,28 @@ pub fn ThreadView(
     let mut search_filter = use_signal(String::new);
     let mut expanded_image_idx = use_signal(|| None::<usize>); // index in gallery/images list
     let mut focused_post_idx = use_signal(|| 0usize);
-    let mut refresh_counter = use_signal(|| 0u32);
+    let is_refreshing = use_signal(|| false);
+    let mut incremental_posts = use_signal(Vec::<Post>::new);
+    let mut known_post_ids = use_signal(HashSet::<u64>::new);
+    let mut new_posts_badge = use_signal(|| 0usize);
+    let mut last_thread_key = use_signal(|| (board_code.clone(), thread_no));
+
+    let cur_key = (board_code.clone(), thread_no);
+    if *last_thread_key.read() != cur_key {
+        last_thread_key.set(cur_key);
+        incremental_posts.write().clear();
+        known_post_ids.write().clear();
+        *new_posts_badge.write() = 0;
+    }
 
     let site_config = ChanSite::four_chan();
-    let client = ChanClient::new(site_config.clone());
 
-    // Asynchronous resource to load thread
-    let storage_dir = settings.read().storage_directory.clone();
-    let _refresh = *refresh_counter.read();
-
+    // Asynchronous resource to load base thread
     let thread_resource = use_resource(move || {
-        let client = client.clone();
+        let client = ChanClient::new(ChanSite::four_chan());
         let b = current_board.read().clone();
         let t_no = *current_thread_no.read();
-        let dir = storage_dir.clone();
+        let dir = settings.read().storage_directory.clone();
 
         async move {
             client.fetch_thread(&b, t_no, Some(&dir)).await
@@ -59,13 +106,26 @@ pub fn ThreadView(
 
     let thread_data = thread_resource.read();
 
-    // Collect all posts and compute quote backlinks map
+    if let Some(Ok(base_thread)) = &*thread_data
+        && known_post_ids.read().is_empty()
+    {
+        let mut ids = known_post_ids.write();
+        for p in &base_thread.posts {
+            ids.insert(p.no);
+        }
+    }
+
+    // Base posts + incrementally appended posts (preserves DOM and scroll position)
     let all_posts: Vec<Post> = match &*thread_data {
-        Some(Ok(thread)) => thread.posts.clone(),
+        Some(Ok(thread)) => {
+            let mut posts = thread.posts.clone();
+            posts.extend(incremental_posts.read().clone());
+            posts
+        }
         _ => Vec::new(),
     };
 
-    // Pre-calculate reply backlinks with use_memo so it only computes on thread load
+    // Pre-calculate reply backlinks with use_memo so it recalculates on append
     let post_list_for_backlinks = all_posts.clone();
     let backlinks = use_memo(move || {
         let mut map: HashMap<u64, Vec<u64>> = HashMap::new();
@@ -141,8 +201,27 @@ pub fn ThreadView(
                     view_mode.set(next);
                 }
                 AppCommand::RefreshView => {
-                    let r = *refresh_counter.read();
-                    refresh_counter.set(r + 1);
+                    trigger_incremental_refresh(
+                        is_refreshing,
+                        current_board,
+                        current_thread_no,
+                        settings,
+                        incremental_posts,
+                        known_post_ids,
+                        new_posts_badge,
+                    );
+                }
+                AppCommand::OpenSelected | AppCommand::ToggleInlineExpand => {
+                    let _ = document::eval("if (window.__rschan_toggle_inline_expand) window.__rschan_toggle_inline_expand();");
+                }
+                AppCommand::ToggleAllInlineExpand => {
+                    let _ = document::eval("if (window.__rschan_toggle_all_inline_expand) window.__rschan_toggle_all_inline_expand();");
+                }
+                AppCommand::ToggleVideoPlayback => {
+                    let _ = document::eval("if (window.__rschan_toggle_video_playback) window.__rschan_toggle_video_playback();");
+                }
+                AppCommand::ToggleVideoMute => {
+                    let _ = document::eval("if (window.__rschan_toggle_video_mute) window.__rschan_toggle_video_mute();");
                 }
                 AppCommand::ExpandImage => {
                     let _ = document::eval(
@@ -150,6 +229,7 @@ pub fn ThreadView(
                     );
                 }
                 AppCommand::CloseOverlay => {
+                    let _ = document::eval("if (window.__rschan_close_inline_expand) window.__rschan_close_inline_expand();");
                     if expanded_image_idx.read().is_some() {
                         expanded_image_idx.set(None);
                     } else if *view_mode.read() != ThreadViewMode::All {
@@ -223,13 +303,30 @@ pub fn ThreadView(
                 div {
                     class: "toolbar-right",
                     button {
-                        class: "btn btn-secondary btn-sm",
-                        title: "Refresh thread (r)",
+                        class: format!("btn btn-secondary btn-sm {}", if *is_refreshing.read() { "is-loading" } else { "" }),
+                        title: "Fetch new replies (r)",
                         onclick: move |_| {
-                            let r = *refresh_counter.read();
-                            refresh_counter.set(r + 1);
+                            trigger_incremental_refresh(
+                                is_refreshing,
+                                current_board,
+                                current_thread_no,
+                                settings,
+                                incremental_posts,
+                                known_post_ids,
+                                new_posts_badge,
+                            );
                         },
-                        "🔄 Refresh"
+                        if *is_refreshing.read() {
+                            "🔄 Fetching..."
+                        } else {
+                            "🔄 Refresh (r)"
+                        }
+                    }
+                    if *new_posts_badge.read() > 0 {
+                        span {
+                            class: "badge badge-success",
+                            "+{*new_posts_badge.read()} new"
+                        }
                     }
                 }
             }
@@ -254,64 +351,73 @@ pub fn ThreadView(
             }
 
             // Main Content Area based on ViewMode
-            match &*thread_data {
-                Some(Ok(_)) => {
-                    match *view_mode.read() {
-                        ThreadViewMode::Gallery => rsx! {
-                            GalleryView {
-                                images: gallery_images.clone(),
-                                board_code: board_code.clone(),
-                                site: site_config.clone(),
-                                on_select: move |idx| expanded_image_idx.set(Some(idx)),
-                            }
-                        },
-                        _ => rsx! {
-                            div {
-                                class: "thread-posts-stream",
-                                for (idx, post) in filtered_posts.iter().enumerate() {
-                                    SinglePostCard {
-                                        key: "{post.no}",
-                                        post: post.clone(),
-                                        board_code: board_code.clone(),
-                                        site: site_config.clone(),
-                                        is_initial_active: idx == 0,
-                                        backlinks: backlinks.read().get(&post.no).cloned().unwrap_or_default(),
-                                        on_focus: move |_| { *focused_post_idx.write() = idx; },
-                                        on_expand_image: {
-                                            let post_no = post.no;
-                                            let gal = gallery_images.clone();
-                                            move |_| {
-                                                if let Some(pos) = gal.iter().position(|p| p.no == post_no) {
-                                                    expanded_image_idx.set(Some(pos));
-                                                }
+            if !all_posts.is_empty() {
+                match *view_mode.read() {
+                    ThreadViewMode::Gallery => rsx! {
+                        GalleryView {
+                            images: gallery_images.clone(),
+                            board_code: board_code.clone(),
+                            site: site_config.clone(),
+                            on_select: move |idx| expanded_image_idx.set(Some(idx)),
+                        }
+                    },
+                    _ => rsx! {
+                        div {
+                            class: "thread-posts-stream",
+                            for (idx, post) in filtered_posts.iter().enumerate() {
+                                SinglePostCard {
+                                    key: "{post.no}",
+                                    tab_id: tab_id,
+                                    post: post.clone(),
+                                    board_code: board_code.clone(),
+                                    site: site_config.clone(),
+                                    is_initial_active: idx == 0,
+                                    backlinks: backlinks.read().get(&post.no).cloned().unwrap_or_default(),
+                                    on_focus: move |_| { *focused_post_idx.write() = idx; },
+                                    on_expand_image: {
+                                        let post_no = post.no;
+                                        let gal = gallery_images.clone();
+                                        move |_| {
+                                            if let Some(pos) = gal.iter().position(|p| p.no == post_no) {
+                                                expanded_image_idx.set(Some(pos));
                                             }
-                                        },
-                                    }
+                                        }
+                                    },
                                 }
                             }
                         }
                     }
                 }
-                Some(Err(err)) => rsx! {
-                    div {
-                        class: "board-error-card",
-                        h3 { "Unable to load thread #{thread_no}" }
-                        p { "{err}" }
-                        button {
-                            class: "btn btn-primary btn-sm",
-                            onclick: move |_| {
-                                let r = *refresh_counter.read();
-                                refresh_counter.set(r + 1);
-                            },
-                            "Retry"
+            } else {
+                match &*thread_data {
+                    Some(Err(err)) => rsx! {
+                        div {
+                            class: "board-error-card",
+                            h3 { "Unable to load thread #{thread_no}" }
+                            p { "{err}" }
+                            button {
+                                class: "btn btn-primary btn-sm",
+                                onclick: move |_| {
+                                    trigger_incremental_refresh(
+                                        is_refreshing,
+                                        current_board,
+                                        current_thread_no,
+                                        settings,
+                                        incremental_posts,
+                                        known_post_ids,
+                                        new_posts_badge,
+                                    );
+                                },
+                                "Retry"
+                            }
                         }
-                    }
-                },
-                None => rsx! {
-                    div {
-                        class: "board-loading-state",
-                        div { class: "loading-spinner" }
-                        p { "Loading thread #{thread_no} on /{board_code}/..." }
+                    },
+                    _ => rsx! {
+                        div {
+                            class: "board-loading-state",
+                            div { class: "loading-spinner" }
+                            p { "Loading thread #{thread_no} on /{board_code}/..." }
+                        }
                     }
                 }
             }
@@ -368,10 +474,21 @@ pub fn ThreadView(
                                     }
                                     div {
                                         class: "lightbox-body",
-                                        img {
-                                            src: "{full_url}",
-                                            class: "lightbox-img",
-                                            alt: "{fullname}",
+                                        if active_img.is_video() {
+                                            video {
+                                                src: "{full_url}",
+                                                class: "lightbox-video",
+                                                controls: true,
+                                                autoplay: true,
+                                                loop: true,
+                                                playsinline: true,
+                                            }
+                                        } else {
+                                            img {
+                                                src: "{full_url}",
+                                                class: "lightbox-img",
+                                                alt: "{fullname}",
+                                            }
                                         }
                                     }
                                 }
@@ -386,6 +503,7 @@ pub fn ThreadView(
 
 #[component]
 fn SinglePostCard(
+    tab_id: TabId,
     post: Post,
     board_code: String,
     site: ChanSite,
@@ -394,21 +512,28 @@ fn SinglePostCard(
     on_focus: EventHandler<()>,
     on_expand_image: EventHandler<()>,
 ) -> Element {
+    let post_no = post.no;
     let card_class = format!(
         "post-card {} {}",
         if post.is_op() { "is-op" } else { "is-reply" },
         if is_initial_active { "is-focused" } else { "" }
     );
+    let card_id = format!("post-{}", post_no);
+    let thumb_id = format!("thumb-{}", post_no);
 
     rsx! {
         article {
             class: "{card_class}",
-            id: "post-{post.no}",
+            id: "{card_id}",
             onclick: {
-                let post_no = post.no;
+                let p_no = post_no;
                 move |_| {
                     on_focus.call(());
-                    focus_and_scroll_post(post_no);
+                    let script = format!(
+                        "let card = document.querySelector('.tab-pane-container.is-active #post-{}') || document.getElementById('post-{}'); if (card && window.__rschan_focus_card) window.__rschan_focus_card(card);",
+                        p_no, p_no
+                    );
+                    let _ = document::eval(&script);
                 }
             },
 
@@ -459,6 +584,7 @@ fn SinglePostCard(
                 if post.has_file() {
                     {
                         let thumb_url = post.thumbnail_url(&site, &board_code);
+                        let full_url = post.image_url(&site, &board_code);
                         let fname = post.filename.clone().unwrap_or_else(|| "file".to_string());
                         let ext = post.ext.clone().unwrap_or_default();
                         let fullname = format!("{}{}", fname, ext);
@@ -475,17 +601,31 @@ fn SinglePostCard(
                                 }
                                 div {
                                     class: "file-thumb-container",
-                                    onclick: move |e| {
-                                        e.stop_propagation();
-                                        on_expand_image.call(());
+                                    id: "{thumb_id}",
+                                    onclick: {
+                                        let p_no = post_no;
+                                        move |e| {
+                                            e.stop_propagation();
+                                            let script = format!(
+                                                "let target = document.querySelector('.tab-pane-container.is-active #thumb-{} .file-thumbnail') || document.querySelector('#thumb-{} .file-thumbnail'); if (target && window.__rschan_toggle_inline_expand_img) window.__rschan_toggle_inline_expand_img(target);",
+                                                p_no, p_no
+                                            );
+                                            let _ = document::eval(&script);
+                                        }
                                     },
                                     if let Some(src) = thumb_url {
                                         img {
                                             class: "file-thumbnail",
                                             src: "{src}",
+                                            "data-thumb-src": "{src}",
+                                            "data-full-src": "{full_url.clone().unwrap_or_default()}",
+                                            "data-is-video": if post.is_video() { "true" } else { "false" },
                                             alt: "{fullname}",
                                             loading: "lazy",
                                         }
+                                    }
+                                    if post.is_video() {
+                                        span { class: "video-tag-overlay", "▶ WEBM" }
                                     }
                                     if post.is_spoiler() {
                                         span { class: "spoiler-tag-overlay", "SPOILER" }
@@ -626,14 +766,13 @@ fn FormattedComment(comment: String) -> Element {
 
 fn focus_and_scroll_post(post_no: u64) {
     let script = format!(
-        "let prev = document.querySelector('.post-card.is-focused'); \
-         if (prev) prev.classList.remove('is-focused'); \
-         let next = document.getElementById('post-{}'); \
-         if (next) {{ \
-             next.classList.add('is-focused'); \
-             next.scrollIntoView({{ behavior: 'auto', block: 'nearest' }}); \
+        "let card = document.querySelector('.tab-pane-container.is-active #post-{}') || document.getElementById('post-{}'); \
+         if (card) {{ \
+             if (window.__rschan_focus_card) window.__rschan_focus_card(card); \
+             if (window.__rschan_scroll_card_into_view) window.__rschan_scroll_card_into_view(card, 'auto'); \
+             else card.scrollIntoView({{ behavior: 'auto', block: 'nearest' }}); \
          }}",
-        post_no
+        post_no, post_no
     );
     let _ = document::eval(&script);
 }
@@ -644,8 +783,12 @@ fn scroll_post_into_view(post_no: u64) {
 
 fn highlight_post(post_no: u64) {
     let script = format!(
-        "let el = document.getElementById('post-{}'); if (el) {{ el.classList.add('is-highlighted'); setTimeout(() => el.classList.remove('is-highlighted'), 1800); }}",
-        post_no
+        "let el = document.querySelector('.tab-pane-container.is-active #post-{}') || document.getElementById('post-{}'); \
+         if (el) {{ \
+             el.classList.add('is-highlighted'); \
+             setTimeout(() => el.classList.remove('is-highlighted'), 1800); \
+         }}",
+        post_no, post_no
     );
     let _ = document::eval(&script);
 }

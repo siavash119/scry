@@ -26,6 +26,7 @@
 
 5. Thread view
     1. All posts and images
+    2. WebM video playback and keyboard controls (autoplay, loop, native controls, mute, pause/play)
     3. Able to view just posts with images
     4. Able to view all images like a gallery
 

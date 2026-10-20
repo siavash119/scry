@@ -721,7 +721,7 @@ body, html {
     display: flex;
     flex-direction: column;
     gap: 12px;
-    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    transition: border-color 0.1s ease;
     width: 100%;
     box-sizing: border-box;
 }
@@ -742,12 +742,26 @@ body, html {
     width: 100%;
 }
 
+.post-content-layout:has(.is-expanded-inline),
+.post-content-layout.is-expanded-layout,
+.thread-op-wrapper:has(.is-expanded-inline),
+.thread-op-wrapper.is-expanded-layout {
+    flex-direction: column;
+    gap: 12px;
+}
+
 .post-file-box {
     display: flex;
     flex-direction: column;
     gap: 4px;
     max-width: 260px;
     flex-shrink: 0;
+}
+
+.post-file-box:has(.is-expanded-inline),
+.post-file-box.is-expanded-file-box {
+    max-width: 100% !important;
+    width: 100%;
 }
 
 .file-meta-line {
@@ -784,11 +798,19 @@ body, html {
     background: var(--bg-base);
     border: 1px solid var(--border-color);
     display: inline-block;
+    max-width: 100%;
 }
 
-.file-thumb-container:hover .file-thumbnail {
-    opacity: 0.9;
-    transform: scale(1.02);
+.file-thumb-container:has(.is-expanded-inline),
+.file-thumb-container.is-expanded-container {
+    max-width: 100%;
+    width: auto;
+    border-color: transparent;
+    background: transparent;
+}
+
+.file-thumb-container:hover .file-thumbnail:not(.is-expanded-inline) {
+    opacity: 0.88;
 }
 
 .file-thumbnail {
@@ -796,7 +818,19 @@ body, html {
     max-width: 250px;
     max-height: 200px;
     object-fit: cover;
-    transition: transform 0.15s ease, opacity 0.15s ease;
+}
+
+.file-thumbnail.is-expanded-inline {
+    display: block;
+    max-width: min(100%, calc(100vw - 320px));
+    max-height: calc(100vh - 180px);
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    border-radius: 6px;
+    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.6);
+    cursor: zoom-out;
+    transform: none !important;
 }
 
 .spoiler-tag-overlay {
@@ -810,6 +844,43 @@ body, html {
     padding: 1px 4px;
     border-radius: 3px;
     letter-spacing: 0.5px;
+}
+
+.video-tag-overlay {
+    position: absolute;
+    bottom: 4px;
+    right: 4px;
+    background: rgba(45, 115, 235, 0.9);
+    color: #fff;
+    font-size: 9px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 3px;
+    letter-spacing: 0.5px;
+    pointer-events: none;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+
+.file-video.is-expanded-inline {
+    display: block;
+    max-width: min(100%, calc(100vw - 320px));
+    max-height: calc(100vh - 180px);
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    border-radius: 6px;
+    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.6);
+    background: #000;
+}
+
+.lightbox-video {
+    max-width: 94vw;
+    max-height: calc(96vh - 54px);
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    border-radius: 4px;
+    background: #000;
 }
 
 .post-main-content {
@@ -1052,8 +1123,8 @@ body, html {
     background: var(--bg-surface);
     border: 1px solid var(--border-color);
     border-radius: 8px;
-    max-width: 90vw;
-    max-height: 90vh;
+    max-width: 96vw;
+    max-height: 96vh;
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -1244,9 +1315,7 @@ body, html {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    transition: border-color 0.15s ease, box-shadow 0.15s ease;
-    content-visibility: auto;
-    contain-intrinsic-size: auto 160px;
+    transition: border-color 0.1s ease;
     width: 100%;
     box-sizing: border-box;
 }
@@ -1406,8 +1475,10 @@ body, html {
 }
 
 .lightbox-img {
-    max-width: 85vw;
-    max-height: 80vh;
+    max-width: 94vw;
+    max-height: calc(96vh - 54px);
+    width: auto;
+    height: auto;
     object-fit: contain;
     border-radius: 4px;
 }
@@ -1485,8 +1556,12 @@ body, html {
     width: 100%;
     height: 100%;
     overflow-y: auto;
+    overflow-x: hidden;
     padding: 20px 28px;
     box-sizing: border-box;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+    transform: translateZ(0);
 }
 
 .tab-pane-container.is-active {
@@ -2042,7 +2117,7 @@ body, html {
 
 #[component]
 pub fn App() -> Element {
-    let mut tree = use_signal(TabTree::new_with_defaults);
+    let mut tree = use_signal(TabTree::load_or_default);
     let settings = use_signal(AppSettings::default);
     let mut active_modal = use_signal(|| None::<ModalType>);
     let renaming_tab = use_signal(|| None::<(TabId, String)>);
@@ -2052,11 +2127,56 @@ pub fn App() -> Element {
     let mut next_cmd_id = use_signal(|| 1u64);
     provide_context(command_bus);
 
+    // Automatically persist tab tree state to disk whenever tree changes
+    let tree_persist = tree;
+    use_effect(move || {
+        let snapshot = tree_persist.read().clone();
+        let _ = snapshot.save_session();
+    });
+
     // Capture Ctrl+Tab & Ctrl+Shift+Tab in webview to prevent browser stealing focus
     use_effect(move || {
         let script = r#"
             if (!window.__rschan_tab_capture_installed) {
                 window.__rschan_tab_capture_installed = true;
+
+                window.__rschan_scroll_card_into_view = function(card, direction) {
+                    if (!card) return;
+                    let pane = card.closest('.tab-pane-container') || document.querySelector('.tab-pane-container.is-active') || document.querySelector('.content-area') || window;
+                    let paneRect = (pane === window || !pane.getBoundingClientRect)
+                        ? { top: 0, bottom: window.innerHeight, height: window.innerHeight }
+                        : pane.getBoundingClientRect();
+
+                    let expandedMedia = card.querySelector('.file-thumbnail.is-expanded-inline, .file-video.is-expanded-inline');
+                    if (expandedMedia) {
+                        let cardRect = card.getBoundingClientRect();
+                        let mediaRect = expandedMedia.getBoundingClientRect();
+
+                        // How much to scroll so that the top of the card is neatly in view with top margin
+                        let diffTop = (cardRect.top - paneRect.top) - 10;
+                        let projectedMediaBottom = mediaRect.bottom - diffTop;
+
+                        // If aligning card top would push bottom of image off-screen, but the image fits within the pane:
+                        if (projectedMediaBottom > paneRect.bottom - 12 && mediaRect.height <= paneRect.height - 24) {
+                            // Align bottom of image so it is fully visible above bottom of pane
+                            let diffBottom = (mediaRect.bottom - paneRect.bottom) + 12;
+                            if (pane === window || pane.scrollTop === undefined) {
+                                window.scrollBy(0, diffBottom);
+                            } else {
+                                pane.scrollTop += diffBottom;
+                            }
+                        } else {
+                            // Align top of card/image with comfortable top margin
+                            if (pane === window || pane.scrollTop === undefined) {
+                                window.scrollBy(0, diffTop);
+                            } else {
+                                pane.scrollTop += diffTop;
+                            }
+                        }
+                    } else {
+                        card.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+                    }
+                };
 
                 window.__rschan_navigate_next = function() {
                     let activePane = document.querySelector('.tab-pane-container.is-active') || document.querySelector('.content-area') || document;
@@ -2066,7 +2186,7 @@ pub fn App() -> Element {
                     let nextIdx = (currIdx === -1) ? 0 : Math.min(cards.length - 1, currIdx + 1);
                     if (currIdx >= 0 && currIdx !== nextIdx) cards[currIdx].classList.remove('is-focused');
                     cards[nextIdx].classList.add('is-focused');
-                    cards[nextIdx].scrollIntoView({ behavior: 'auto', block: 'nearest' });
+                    window.__rschan_scroll_card_into_view(cards[nextIdx], 'down');
                 };
 
                 window.__rschan_navigate_prev = function() {
@@ -2077,7 +2197,7 @@ pub fn App() -> Element {
                     let prevIdx = (currIdx <= 0) ? 0 : currIdx - 1;
                     if (currIdx >= 0 && currIdx !== prevIdx) cards[currIdx].classList.remove('is-focused');
                     cards[prevIdx].classList.add('is-focused');
-                    cards[prevIdx].scrollIntoView({ behavior: 'auto', block: 'nearest' });
+                    window.__rschan_scroll_card_into_view(cards[prevIdx], 'up');
                 };
 
                 window.__rschan_navigate_top = function() {
@@ -2087,7 +2207,7 @@ pub fn App() -> Element {
                     let currIdx = cards.findIndex(c => c.classList.contains('is-focused'));
                     if (currIdx >= 0) cards[currIdx].classList.remove('is-focused');
                     cards[0].classList.add('is-focused');
-                    cards[0].scrollIntoView({ behavior: 'auto', block: 'nearest' });
+                    window.__rschan_scroll_card_into_view(cards[0], 'start');
                 };
 
                 window.__rschan_navigate_bottom = function() {
@@ -2098,7 +2218,222 @@ pub fn App() -> Element {
                     if (currIdx >= 0) cards[currIdx].classList.remove('is-focused');
                     let lastIdx = cards.length - 1;
                     cards[lastIdx].classList.add('is-focused');
-                    cards[lastIdx].scrollIntoView({ behavior: 'auto', block: 'nearest' });
+                    window.__rschan_scroll_card_into_view(cards[lastIdx], 'end');
+                };
+
+                window.__rschan_focus_card = function(card) {
+                    if (!card) return;
+                    let pane = card.closest('.tab-pane-container') || document.querySelector('.tab-pane-container.is-active') || document;
+                    let prev = pane.querySelector('.post-card.is-focused, .thread-card.is-focused');
+                    if (prev && prev !== card) prev.classList.remove('is-focused');
+                    card.classList.add('is-focused');
+                };
+
+                window.__rschan_scroll_to_fit = function(el) {
+                    if (!el) return;
+                    let card = el.closest('.post-card, .thread-card') || el;
+                    window.__rschan_scroll_card_into_view(card, 'auto');
+                };
+
+                window.__rschan_toggle_inline_expand_img = function(img) {
+                    if (!img) return;
+                    let fullSrc = img.getAttribute('data-full-src');
+                    let thumbSrc = img.getAttribute('data-thumb-src');
+                    let isVideo = img.getAttribute('data-is-video') === 'true' || (fullSrc && (fullSrc.endsWith('.webm') || fullSrc.endsWith('.mp4')));
+                    if (!fullSrc) return;
+
+                    let container = img.closest('.file-thumb-container') || img.parentElement;
+                    let box = img.closest('.post-file-box');
+                    let layout = img.closest('.post-content-layout, .thread-op-wrapper');
+
+                    if (isVideo) {
+                        let existingVideo = container ? container.querySelector('.file-video') : null;
+                        if (existingVideo) {
+                            existingVideo.pause();
+                            existingVideo.remove();
+                            img.style.display = '';
+                            img.classList.remove('is-expanded-inline');
+                            if (box) box.classList.remove('is-expanded-file-box');
+                            if (layout) layout.classList.remove('is-expanded-layout');
+                        } else {
+                            img.style.display = 'none';
+                            img.classList.add('is-expanded-inline');
+                            let video = document.createElement('video');
+                            video.className = 'file-video is-expanded-inline';
+                            video.src = fullSrc;
+                            video.controls = true;
+                            video.autoplay = true;
+                            video.loop = true;
+                            video.playsInline = true;
+                            if (container) container.appendChild(video);
+                            if (box) box.classList.add('is-expanded-file-box');
+                            if (layout) layout.classList.add('is-expanded-layout');
+                            video.onloadedmetadata = function() {
+                                window.__rschan_scroll_to_fit(video);
+                            };
+                            setTimeout(() => window.__rschan_scroll_to_fit(video), 80);
+                        }
+                    } else {
+                        if (img.classList.contains('is-expanded-inline')) {
+                            img.classList.remove('is-expanded-inline');
+                            if (thumbSrc) img.src = thumbSrc;
+                            if (box) box.classList.remove('is-expanded-file-box');
+                            if (layout) layout.classList.remove('is-expanded-layout');
+                        } else {
+                            img.classList.add('is-expanded-inline');
+                            img.src = fullSrc;
+                            if (box) box.classList.add('is-expanded-file-box');
+                            if (layout) layout.classList.add('is-expanded-layout');
+                            if (img.complete && img.naturalHeight > 0) {
+                                window.__rschan_scroll_to_fit(img);
+                            } else {
+                                img.onload = function() {
+                                    window.__rschan_scroll_to_fit(img);
+                                };
+                            }
+                            setTimeout(() => window.__rschan_scroll_to_fit(img), 80);
+                        }
+                    }
+                };
+
+                window.__rschan_toggle_inline_expand = function() {
+                    let activePane = document.querySelector('.tab-pane-container.is-active') || document.querySelector('.content-area') || document;
+                    let focusedCard = activePane.querySelector('.post-card.is-focused, .thread-card.is-focused') || activePane.querySelector('.post-card, .thread-card');
+                    if (!focusedCard) return;
+                    let img = focusedCard.querySelector('.file-thumbnail');
+                    if (img) window.__rschan_toggle_inline_expand_img(img);
+                };
+
+                window.__rschan_toggle_all_inline_expand = function() {
+                    let activePane = document.querySelector('.tab-pane-container.is-active') || document.querySelector('.content-area') || document;
+                    let images = Array.from(activePane.querySelectorAll('.file-thumbnail'));
+                    if (!images.length) return;
+
+                    // 1. Identify currently selected post (or topmost visible post) to anchor
+                    let selectedPost = activePane.querySelector('.post-card.is-focused, .thread-card.is-focused');
+                    if (!selectedPost) {
+                        let paneRect = activePane.getBoundingClientRect ? activePane.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+                        let allCards = Array.from(activePane.querySelectorAll('.post-card, .thread-card'));
+                        selectedPost = allCards.find(card => {
+                            let r = card.getBoundingClientRect();
+                            return r.bottom > paneRect.top && r.top < paneRect.bottom;
+                        }) || allCards[0];
+                    }
+
+                    // Record initial viewport offset
+                    let initialTop = selectedPost ? selectedPost.getBoundingClientRect().top : null;
+
+                    // Determine scroll container
+                    let scrollContainer = (activePane.scrollHeight > activePane.clientHeight)
+                        ? activePane
+                        : (document.querySelector('.content-area') || document.documentElement || window);
+
+                    let allExpanded = images.every(img => img.classList.contains('is-expanded-inline'));
+
+                    images.forEach(img => {
+                        let fullSrc = img.getAttribute('data-full-src');
+                        let thumbSrc = img.getAttribute('data-thumb-src');
+                        let isVideo = img.getAttribute('data-is-video') === 'true' || (fullSrc && (fullSrc.endsWith('.webm') || fullSrc.endsWith('.mp4')));
+                        if (!fullSrc) return;
+
+                        let container = img.closest('.file-thumb-container') || img.parentElement;
+                        let box = img.closest('.post-file-box');
+                        let layout = img.closest('.post-content-layout, .thread-op-wrapper');
+
+                        if (allExpanded) {
+                            if (isVideo) {
+                                let video = container ? container.querySelector('.file-video') : null;
+                                if (video) { video.pause(); video.remove(); }
+                                img.style.display = '';
+                            } else {
+                                if (thumbSrc) img.src = thumbSrc;
+                            }
+                            img.classList.remove('is-expanded-inline');
+                            if (box) box.classList.remove('is-expanded-file-box');
+                            if (layout) layout.classList.remove('is-expanded-layout');
+                        } else {
+                            if (isVideo) {
+                                let video = container ? container.querySelector('.file-video') : null;
+                                if (!video) {
+                                    img.style.display = 'none';
+                                    let v = document.createElement('video');
+                                    v.className = 'file-video is-expanded-inline';
+                                    v.src = fullSrc;
+                                    v.controls = true;
+                                    v.autoplay = true;
+                                    v.loop = true;
+                                    v.playsInline = true;
+                                    if (container) container.appendChild(v);
+                                }
+                            } else {
+                                img.src = fullSrc;
+                            }
+                            img.classList.add('is-expanded-inline');
+                            if (box) box.classList.add('is-expanded-file-box');
+                            if (layout) layout.classList.add('is-expanded-layout');
+                        }
+                    });
+
+                    // 2. Keep the currently selected post strictly in view
+                    if (selectedPost && initialTop !== null) {
+                        function anchorSelected() {
+                            if (!selectedPost) return;
+                            let currentTop = selectedPost.getBoundingClientRect().top;
+                            let diff = currentTop - initialTop;
+                            if (Math.abs(diff) > 2) {
+                                if (scrollContainer === window) {
+                                    window.scrollBy(0, diff);
+                                } else if (scrollContainer && scrollContainer.scrollTop !== undefined) {
+                                    scrollContainer.scrollTop += diff;
+                                }
+                            }
+                        }
+
+                        anchorSelected();
+                        requestAnimationFrame(anchorSelected);
+                        setTimeout(anchorSelected, 50);
+                        setTimeout(anchorSelected, 150);
+                        setTimeout(anchorSelected, 300);
+                        setTimeout(anchorSelected, 600);
+                    }
+                };
+
+                window.__rschan_close_inline_expand = function() {
+                    let activePane = document.querySelector('.tab-pane-container.is-active') || document.querySelector('.content-area') || document;
+                    let videos = activePane.querySelectorAll('.file-video');
+                    videos.forEach(v => {
+                        v.pause();
+                        v.remove();
+                    });
+                    let expanded = activePane.querySelectorAll('.file-thumbnail.is-expanded-inline');
+                    expanded.forEach(img => {
+                        img.style.display = '';
+                        img.classList.remove('is-expanded-inline');
+                        let thumb = img.getAttribute('data-thumb-src');
+                        if (thumb) img.src = thumb;
+                        let box = img.closest('.post-file-box');
+                        if (box) box.classList.remove('is-expanded-file-box');
+                        let layout = img.closest('.post-content-layout, .thread-op-wrapper');
+                        if (layout) layout.classList.remove('is-expanded-layout');
+                    });
+                };
+
+                window.__rschan_toggle_video_playback = function() {
+                    let activePane = document.querySelector('.tab-pane-container.is-active') || document.querySelector('.content-area') || document;
+                    let video = activePane.querySelector('.lightbox-video, .file-video.is-expanded-inline, video');
+                    if (!video) return;
+                    if (video.paused) {
+                        video.play();
+                    } else {
+                        video.pause();
+                    }
+                };
+
+                window.__rschan_toggle_video_mute = function() {
+                    let activePane = document.querySelector('.tab-pane-container.is-active') || document.querySelector('.content-area') || document;
+                    let video = activePane.querySelector('.lightbox-video, .file-video.is-expanded-inline, video');
+                    if (!video) return;
+                    video.muted = !video.muted;
                 };
 
                 window.addEventListener('keydown', (e) => {

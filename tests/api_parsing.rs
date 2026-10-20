@@ -207,3 +207,22 @@ fn test_resilience_to_malformed_and_incomplete_json() {
     assert!(!op.is_sticky());
     assert!(!op.is_closed());
 }
+
+#[test]
+fn test_post_video_and_webm_detection() {
+    let mut post: Post = serde_json::from_str(
+        r#"{"no": 12345, "resto": 0, "time": 1729324800, "name": "Anonymous", "tim": 1729324800123, "ext": ".webm"}"#
+    ).expect("Post JSON should parse");
+
+    assert!(post.has_file());
+    assert!(post.is_video());
+    assert!(post.is_webm());
+
+    post.ext = Some(".mp4".to_string());
+    assert!(post.is_video());
+    assert!(!post.is_webm());
+
+    post.ext = Some(".png".to_string());
+    assert!(!post.is_video());
+    assert!(!post.is_webm());
+}

@@ -24,10 +24,15 @@ pub enum AppCommand {
     NavigatePrev,
     NavigateTop,
     NavigateBottom,
+    OpenSelected,
     ToggleImagesOnly,
     ToggleGallery,
     RefreshView,
+    ToggleInlineExpand,
+    ToggleAllInlineExpand,
     ExpandImage,
+    ToggleVideoPlayback,
+    ToggleVideoMute,
     NextPage,
     PrevPage,
     CloseOverlay,
@@ -122,12 +127,16 @@ pub fn parse_key_command(
             Key::Character(c) if c == "k" || c == "K" => Some(AppCommand::NavigatePrev),
             Key::Character(c) if c == "g" => Some(AppCommand::NavigateTop),
             Key::Character(c) if c == "G" => Some(AppCommand::NavigateBottom),
+            Key::Character(c) if c.eq_ignore_ascii_case("o") => Some(AppCommand::OpenSelected),
+            Key::Enter => Some(AppCommand::OpenSelected),
             Key::Character(c) if c.eq_ignore_ascii_case("i") => Some(AppCommand::ToggleImagesOnly),
             Key::Character(c) if c.eq_ignore_ascii_case("v") => Some(AppCommand::ToggleGallery),
             Key::Character(c) if c.eq_ignore_ascii_case("r") => Some(AppCommand::RefreshView),
-            Key::Character(c) if c.eq_ignore_ascii_case("x") || c.eq_ignore_ascii_case("e") => {
-                Some(AppCommand::ExpandImage)
-            }
+            Key::Character(c) if c == "e" => Some(AppCommand::ToggleInlineExpand),
+            Key::Character(c) if c == "E" => Some(AppCommand::ToggleAllInlineExpand),
+            Key::Character(c) if c.eq_ignore_ascii_case("x") => Some(AppCommand::ExpandImage),
+            Key::Character(c) if c == " " || *code == Code::Space => Some(AppCommand::ToggleVideoPlayback),
+            Key::Character(c) if c.eq_ignore_ascii_case("m") => Some(AppCommand::ToggleVideoMute),
             Key::Character(c) if c.eq_ignore_ascii_case("n") => Some(AppCommand::NextPage),
             Key::Character(c) if c.eq_ignore_ascii_case("p") => Some(AppCommand::PrevPage),
 
@@ -197,6 +206,87 @@ mod tests {
         assert_eq!(
             parse_key_command(&esc, &code, &empty_mod, true),
             Some(AppCommand::CloseOverlay)
+        );
+    }
+
+    #[test]
+    fn test_parse_open_selected_key_o_and_enter() {
+        let empty_mod = Modifiers::empty();
+        let o_key = Key::Character("o".to_string());
+        let code_o = Code::KeyO;
+
+        assert_eq!(
+            parse_key_command(&o_key, &code_o, &empty_mod, false),
+            Some(AppCommand::OpenSelected)
+        );
+
+        let enter_key = Key::Enter;
+        let code_enter = Code::Enter;
+        assert_eq!(
+            parse_key_command(&enter_key, &code_enter, &empty_mod, false),
+            Some(AppCommand::OpenSelected)
+        );
+
+        // Inside text input: 'o' is ignored for typing
+        assert_eq!(
+            parse_key_command(&o_key, &code_o, &empty_mod, true),
+            None
+        );
+    }
+
+    #[test]
+    fn test_parse_toggle_inline_expand_key_e() {
+        let empty_mod = Modifiers::empty();
+        let e_key = Key::Character("e".to_string());
+        let code_e = Code::KeyE;
+
+        assert_eq!(
+            parse_key_command(&e_key, &code_e, &empty_mod, false),
+            Some(AppCommand::ToggleInlineExpand)
+        );
+
+        let cap_e_key = Key::Character("E".to_string());
+        assert_eq!(
+            parse_key_command(&cap_e_key, &code_e, &empty_mod, false),
+            Some(AppCommand::ToggleAllInlineExpand)
+        );
+
+        let x_key = Key::Character("x".to_string());
+        let code_x = Code::KeyX;
+
+        assert_eq!(
+            parse_key_command(&x_key, &code_x, &empty_mod, false),
+            Some(AppCommand::ExpandImage)
+        );
+    }
+
+    #[test]
+    fn test_parse_video_controls() {
+        let empty_mod = Modifiers::empty();
+        let space_key = Key::Character(" ".to_string());
+        let code_space = Code::Space;
+
+        assert_eq!(
+            parse_key_command(&space_key, &code_space, &empty_mod, false),
+            Some(AppCommand::ToggleVideoPlayback)
+        );
+
+        let m_key = Key::Character("m".to_string());
+        let code_m = Code::KeyM;
+
+        assert_eq!(
+            parse_key_command(&m_key, &code_m, &empty_mod, false),
+            Some(AppCommand::ToggleVideoMute)
+        );
+
+        // Inside text inputs, space and 'm' must not trigger commands
+        assert_eq!(
+            parse_key_command(&space_key, &code_space, &empty_mod, true),
+            None
+        );
+        assert_eq!(
+            parse_key_command(&m_key, &code_m, &empty_mod, true),
+            None
         );
     }
 }

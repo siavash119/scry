@@ -100,6 +100,22 @@ impl Post {
         self.tim.is_some() && self.ext.is_some() && self.filedeleted.unwrap_or(0) == 0
     }
 
+    /// True if the post file is a video format (e.g. .webm or .mp4).
+    pub fn is_video(&self) -> bool {
+        self.ext
+            .as_deref()
+            .map(|e| e.eq_ignore_ascii_case(".webm") || e.eq_ignore_ascii_case(".mp4"))
+            .unwrap_or(false)
+    }
+
+    /// True if the post file is specifically a WebM.
+    pub fn is_webm(&self) -> bool {
+        self.ext
+            .as_deref()
+            .map(|e| e.eq_ignore_ascii_case(".webm"))
+            .unwrap_or(false)
+    }
+
     /// True if post file is flagged as a spoiler.
     pub fn is_spoiler(&self) -> bool {
         self.spoiler.unwrap_or(0) == 1

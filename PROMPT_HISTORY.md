@@ -104,3 +104,71 @@ keybinds need to send to current active tab, but sometimes the app commands are 
 ```
 scroll posts keybinds not working on merged thread container tabs
 ```
+
+```
+when in board view, keybind 'o' opens currently selected thread.
+```
+
+```
+keybind 'o' is just opening the top thread of another board view. it's not opening the currently selected thread (selection changes when scrolling with j/k) on the currently viewed board tab
+```
+
+```
+merged thread container tab not actually merging the posts from all threads
+```
+
+## images and images
+
+```
+keybind 'e' expands images inline (with original image); fit to width/height of the window
+```
+
+```
+expanded images should fit width/height of screen
+```
+
+```
+support webm playback and control
+```
+
+```
+keybind 'r' should refresh board views. for thread views, keybind 'r' should fetch thread and append new posts, recalculating replies, etc. but does not need to fully reload
+```
+
+```
+keybind 'o' in board view should open thread (as it already does); keybind 'o' or 'e' in thread view should expand image
+```
+
+```
+when expanding an image, scroll to fit in view if necessary
+```
+
+```
+when expanding all images (like with the 'E' keybind) keep the currently selected post in view
+```
+
+```
+do not animate the scrolling into view when expanding an image inline; just jump to the new scroll position
+```
+
+```
+clicking no longer works to select posts or expand images
+```
+
+## save and load state
+
+```
+tree tab state is saved on changes and reloaded on program open
+```
+
+```
+j/k scrolling should scroll the image in view, but when first scrolling to an already expanded image, it doesn't scroll all the way into view
+```
+
+```
+after expanding all images inline from the top, when scrolling using keybinds, some already expanded images still don't fully scroll into view. example thread is /g/ Thread #110116199
+```
+
+```
+mouse wheel scrolling has very bad performance
+```

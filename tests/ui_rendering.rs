@@ -1,8 +1,12 @@
 use dioxus::prelude::*;
 use rschan::app::App;
-
 #[test]
 fn test_app_vdom_mounts_and_rebuilds_cleanly() {
+    let temp_session = std::env::temp_dir().join(format!("rschan_clean_test_{}.json", std::process::id()));
+    unsafe {
+        std::env::set_var("RSCHAN_SESSION_PATH", &temp_session);
+    }
+
     let mut dom = VirtualDom::new(App);
     dom.rebuild_in_place();
     let html = dioxus_ssr::render(&dom);
@@ -32,6 +36,11 @@ fn test_app_vdom_mounts_and_rebuilds_cleanly() {
 
     // Verify Drag and Drop handles are present
     assert!(html.contains("drag-handle"));
+
+    let _ = std::fs::remove_file(&temp_session);
+    unsafe {
+        std::env::remove_var("RSCHAN_SESSION_PATH");
+    }
 }
 
 #[test]
@@ -304,6 +313,21 @@ fn test_container_auto_merges_child_threads_recursively() {
 }
 
 #[tokio::test]
+async fn test_container_merged_view_actually_merges_posts_from_all_threads() {
+    let mut dom = VirtualDom::new(ContainerAutoMergeWrapper);
+    dom.rebuild_in_place();
+    dom.wait_for_work().await;
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+    let html = dioxus_ssr::render(&dom);
+
+    // Verify posts from both thread 100000000 and thread 99999990 are present in the merged stream!
+    assert!(html.contains("/g/ #100000000"));
+    assert!(html.contains("/g/ #99999990"));
+    assert!(html.contains("post-100000000"));
+    assert!(html.contains("post-99999990"));
+}
+
+#[tokio::test]
 async fn test_thread_view_saves_to_user_defined_directory() {
     use rschan::model::api::client::ChanClient;
     use rschan::model::api::endpoint::ChanSite;
@@ -485,6 +509,157 @@ fn test_ctrl_tab_and_ctrl_shift_tab_navigate_tabs() {
 
     tree.select_prev();
     assert_eq!(tree.active_tab_id, Some(t1));
+}
+
+#[tokio::test]
+async fn test_board_view_open_thread_via_keybind_o_and_button() {
+    use rschan::model::command::{parse_key_command, AppCommand};
+    use dioxus::prelude::{Code, Key, Modifiers};
+
+    // Verify keybind 'o' and Enter produce OpenSelected command
+    let empty_mod = Modifiers::empty();
+    let o_key = Key::Character("o".to_string());
+    assert_eq!(
+        parse_key_command(&o_key, &Code::KeyO, &empty_mod, false),
+        Some(AppCommand::OpenSelected)
+    );
+
+    let enter_key = Key::Enter;
+    assert_eq!(
+        parse_key_command(&enter_key, &Code::Enter, &empty_mod, false),
+        Some(AppCommand::OpenSelected)
+    );
+
+    // Verify BoardView renders .btn-open-thread button for DOM click trigger
+    let mut dom = VirtualDom::new(BoardTestWrapper);
+    dom.rebuild_in_place();
+    dom.wait_for_work().await;
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("btn-open-thread"));
+    assert!(html.contains("Open Thread →"));
+}
+
+#[tokio::test]
+async fn test_keybind_e_inline_expand_attributes_and_command() {
+    use rschan::model::command::{parse_key_command, AppCommand};
+    use dioxus::prelude::{Code, Key, Modifiers};
+
+    // Verify keybind 'e' parses to ToggleInlineExpand
+    let empty_mod = Modifiers::empty();
+    let e_key = Key::Character("e".to_string());
+    assert_eq!(
+        parse_key_command(&e_key, &Code::KeyE, &empty_mod, false),
+        Some(AppCommand::ToggleInlineExpand)
+    );
+
+    // Verify keybind 'o' parses to OpenSelected (handled as image expand in ThreadView)
+    let o_key = Key::Character("o".to_string());
+    assert_eq!(
+        parse_key_command(&o_key, &Code::KeyO, &empty_mod, false),
+        Some(AppCommand::OpenSelected)
+    );
+
+    // Verify keybind Shift+'e' ('E') parses to ToggleAllInlineExpand
+    let cap_e_key = Key::Character("E".to_string());
+    assert_eq!(
+        parse_key_command(&cap_e_key, &Code::KeyE, &empty_mod, false),
+        Some(AppCommand::ToggleAllInlineExpand)
+    );
+
+    // Verify ThreadView renders images with data-thumb-src and data-full-src for inline expansion
+    let mut dom = VirtualDom::new(ThreadTestWrapper);
+    dom.rebuild_in_place();
+    dom.wait_for_work().await;
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("data-thumb-src"));
+    assert!(html.contains("data-full-src"));
+    assert!(html.contains("file-thumbnail"));
+}
+
+#[tokio::test]
+async fn test_video_playback_controls_and_rendering() {
+    use rschan::model::command::{parse_key_command, AppCommand};
+    use dioxus::prelude::{Code, Key, Modifiers};
+
+    let empty_mod = Modifiers::empty();
+    let space_key = Key::Character(" ".to_string());
+    assert_eq!(
+        parse_key_command(&space_key, &Code::Space, &empty_mod, false),
+        Some(AppCommand::ToggleVideoPlayback)
+    );
+
+    let m_key = Key::Character("m".to_string());
+    assert_eq!(
+        parse_key_command(&m_key, &Code::KeyM, &empty_mod, false),
+        Some(AppCommand::ToggleVideoMute)
+    );
+
+    // Verify ThreadView renders data-is-video attribute on media
+    let mut dom = VirtualDom::new(ThreadTestWrapper);
+    dom.rebuild_in_place();
+    dom.wait_for_work().await;
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("data-is-video"));
+}
+
+#[tokio::test]
+async fn test_refresh_keybind_and_thread_incremental_refresh() {
+    use rschan::model::command::{parse_key_command, AppCommand};
+    use dioxus::prelude::{Code, Key, Modifiers};
+
+    // 1. Verify keybind 'r' parses to RefreshView
+    let empty_mod = Modifiers::empty();
+    let r_key = Key::Character("r".to_string());
+    assert_eq!(
+        parse_key_command(&r_key, &Code::KeyR, &empty_mod, false),
+        Some(AppCommand::RefreshView)
+    );
+
+    // 2. Verify ThreadView renders initial posts and refresh action
+    let mut dom = VirtualDom::new(ThreadTestWrapper);
+    dom.rebuild_in_place();
+    dom.wait_for_work().await;
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("Refresh (r)"));
+    assert!(html.contains("post-100000000"));
+}
+
+#[test]
+fn test_tab_tree_state_saved_on_changes_and_reloaded() {
+    use rschan::model::tab::{TabKind, TabTree};
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_session_test_{}", std::process::id()));
+    let session_file = temp_dir.join("tab_tree_session.json");
+
+    // 1. Create a tree with a custom hierarchy
+    let mut tree = TabTree::new();
+    let container = tree.add_container(None, "My Saved Container".to_string());
+    let thread_tab = tree.add_tab(
+        Some(container),
+        "/g/ - Saved Thread".to_string(),
+        TabKind::thread("g", 110111460, "Saved Thread", "4chan.org"),
+    );
+    tree.select_tab(thread_tab);
+
+    // Save session
+    assert!(tree.save_session_to(&session_file).is_ok());
+    assert!(session_file.exists());
+
+    // 2. Simulate program open: reload session from file
+    let reloaded = TabTree::load_session_from(&session_file).expect("Must reload session from file");
+
+    assert_eq!(reloaded.active_tab_id, Some(thread_tab));
+    assert_eq!(reloaded.root_tabs, vec![container]);
+    assert_eq!(reloaded.get_node(container).unwrap().title, "My Saved Container");
+    assert_eq!(reloaded.get_node(container).unwrap().children, vec![thread_tab]);
+    assert_eq!(reloaded.get_node(thread_tab).unwrap().title, "/g/ - Saved Thread");
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 

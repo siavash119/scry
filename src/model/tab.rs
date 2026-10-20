@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 pub type TabId = u64;
 
@@ -197,6 +198,52 @@ impl TabTree {
         let _ = v_tab;
 
         tree
+    }
+
+    /// Default file path used to persist the tab tree state across app restarts.
+    pub fn session_file_path() -> PathBuf {
+        if let Ok(custom) = std::env::var("RSCHAN_SESSION_PATH") {
+            return PathBuf::from(custom);
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            PathBuf::from(home)
+                .join(".rschan")
+                .join("tab_tree_session.json")
+        } else {
+            PathBuf::from(".rschan_tab_tree_session.json")
+        }
+    }
+
+    /// Serializes and saves tab tree state to the specified file path.
+    pub fn save_session_to(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        std::fs::write(path, json)
+    }
+
+    /// Serializes and saves tab tree state to the default session file path.
+    pub fn save_session(&self) -> std::io::Result<()> {
+        let path = Self::session_file_path();
+        self.save_session_to(&path)
+    }
+
+    /// Deserializes and loads tab tree state from the specified file path.
+    pub fn load_session_from(path: &Path) -> Option<Self> {
+        let content = std::fs::read_to_string(path).ok()?;
+        let tree: Self = serde_json::from_str(&content).ok()?;
+        if tree.nodes.is_empty() || tree.root_tabs.is_empty() {
+            return None;
+        }
+        Some(tree)
+    }
+
+    /// Loads tab tree state from the default session file path, falling back to defaults if not found.
+    pub fn load_or_default() -> Self {
+        let path = Self::session_file_path();
+        Self::load_session_from(&path).unwrap_or_else(Self::new_with_defaults)
     }
 
     fn next_id(&mut self) -> TabId {
@@ -1197,5 +1244,33 @@ mod tests {
         // Board tab has no child threads
         let board_child_threads = tree.collect_child_threads(board_tab);
         assert!(board_child_threads.is_empty());
+    }
+
+    #[test]
+    fn test_tab_tree_session_save_and_reload() {
+        let mut tree = TabTree::new();
+        let c1 = tree.add_container(None, "Group A".to_string());
+        let t1 = tree.add_tab(Some(c1), "Tab 1".to_string(), TabKind::board("g", "4chan.org"));
+        let t2 = tree.add_tab(Some(c1), "Tab 2".to_string(), TabKind::thread("g", 110111460, "VCG", "4chan.org"));
+        let c2 = tree.add_container(None, "Empty Group".to_string());
+        tree.select_tab(t2);
+
+        // Save to temporary session file
+        let temp_dir = std::env::temp_dir().join(format!("rschan_test_session_{}", std::process::id()));
+        let temp_file = temp_dir.join("session.json");
+
+        assert!(tree.save_session_to(&temp_file).is_ok());
+        assert!(temp_file.exists());
+
+        // Reload from session file
+        let restored = TabTree::load_session_from(&temp_file).expect("Should load valid session");
+        assert_eq!(restored.active_tab_id, Some(t2));
+        assert_eq!(restored.root_tabs, vec![c1, c2]);
+        assert_eq!(restored.nodes.len(), 4);
+        assert_eq!(restored.get_node(c1).unwrap().children, vec![t1, t2]);
+        assert_eq!(restored.get_node(t2).unwrap().title, "Tab 2");
+
+        // Clean up
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

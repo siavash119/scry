@@ -43,14 +43,16 @@ pub fn ContainerMergedView(
     let client = ChanClient::new(site_config.clone());
 
     let storage_dir = settings.read().storage_directory.clone();
-    let thread_list = child_threads.clone();
-    let _refresh = *refresh_counter.read();
 
     // Asynchronously loads and merges all child threads recursively
     let merged_resource = use_resource(move || {
         let client = client.clone();
-        let threads = thread_list.clone();
         let dir = storage_dir.clone();
+        let _ = *refresh_counter.read();
+
+        // Subscribe to tree signal so adding/moving child threads immediately re-fetches and re-merges!
+        let current_tree = tree.read();
+        let threads = current_tree.collect_child_threads(container_id);
 
         async move {
             let mut combined_items: Vec<MergedPostItem> = Vec::new();
@@ -67,13 +69,15 @@ pub fn ContainerMergedView(
                 }
             }
 
-            // Sort chronologically and deduplicate
+            // Sort chronologically and deduplicate strictly by (board, thread_no, post_no)
             combined_items.sort_by_key(|item| item.post.time);
-            combined_items.dedup_by_key(|item| item.post.no);
+            combined_items.dedup_by_key(|item| (item.board_code.clone(), item.thread_no, item.post.no));
 
             combined_items
         }
     });
+
+    let current_child_threads = tree.read().collect_child_threads(container_id);
 
     let merged_data = merged_resource.read();
 
@@ -160,12 +164,25 @@ pub fn ContainerMergedView(
                     let r = *refresh_counter.read();
                     refresh_counter.set(r + 1);
                 }
+                AppCommand::OpenSelected | AppCommand::ToggleInlineExpand => {
+                    let _ = document::eval("if (window.__rschan_toggle_inline_expand) window.__rschan_toggle_inline_expand();");
+                }
+                AppCommand::ToggleAllInlineExpand => {
+                    let _ = document::eval("if (window.__rschan_toggle_all_inline_expand) window.__rschan_toggle_all_inline_expand();");
+                }
+                AppCommand::ToggleVideoPlayback => {
+                    let _ = document::eval("if (window.__rschan_toggle_video_playback) window.__rschan_toggle_video_playback();");
+                }
+                AppCommand::ToggleVideoMute => {
+                    let _ = document::eval("if (window.__rschan_toggle_video_mute) window.__rschan_toggle_video_mute();");
+                }
                 AppCommand::ExpandImage => {
                     let _ = document::eval(
                         "let thumb = document.querySelector('.tab-pane-container.is-active .post-card.is-focused .file-thumb-container, .tab-pane-container.is-active .gallery-item-card.is-focused'); if (thumb) thumb.click();"
                     );
                 }
                 AppCommand::CloseOverlay => {
+                    let _ = document::eval("if (window.__rschan_close_inline_expand) window.__rschan_close_inline_expand();");
                     if expanded_image_idx.read().is_some() {
                         expanded_image_idx.set(None);
                     } else if *view_mode.read() != ContainerViewMode::All {
@@ -213,7 +230,7 @@ pub fn ContainerMergedView(
                     class: "toolbar-left",
                     span { class: "hero-icon", "📁" }
                     h1 { class: "thread-view-title", "{container_title}" }
-                    span { class: "badge badge-primary", "Auto-merged {child_threads.len()} threads" }
+                    span { class: "badge badge-primary", "Auto-merged {current_child_threads.len()} threads" }
                     span { class: "badge badge-info", "{all_items.len()} posts" }
                 }
 
@@ -266,7 +283,7 @@ pub fn ContainerMergedView(
             div {
                 class: "merged-threads-bar",
                 span { class: "merged-label", "Merged Threads:" }
-                for t in child_threads.iter() {
+                for t in current_child_threads.iter() {
                     {
                         let tab_id = t.tab_id;
                         let b_code = t.board_code.clone();
@@ -307,7 +324,7 @@ pub fn ContainerMergedView(
                 div {
                     class: "board-loading-state",
                     div { class: "loading-spinner" }
-                    p { "Auto-merging {child_threads.len()} child threads..." }
+                    p { "Auto-merging {current_child_threads.len()} child threads..." }
                 }
             } else if *view_mode.read() == ContainerViewMode::Gallery {
                 ContainerGalleryView {
@@ -320,7 +337,8 @@ pub fn ContainerMergedView(
                     class: "thread-posts-stream",
                     for (idx, item) in filtered_items.iter().enumerate() {
                         MergedSinglePostCard {
-                            key: "{item.post.no}",
+                            key: "{item.board_code}-{item.thread_no}-{item.post.no}",
+                            container_id: container_id,
                             item: item.clone(),
                             site: site_config.clone(),
                             is_initial_active: idx == 0,
@@ -389,10 +407,21 @@ pub fn ContainerMergedView(
                                     }
                                     div {
                                         class: "lightbox-body",
-                                        img {
-                                            src: "{full_url}",
-                                            class: "lightbox-img",
-                                            alt: "{fullname}",
+                                        if active_item.post.is_video() {
+                                            video {
+                                                src: "{full_url}",
+                                                class: "lightbox-video",
+                                                controls: true,
+                                                autoplay: true,
+                                                loop: true,
+                                                playsinline: true,
+                                            }
+                                        } else {
+                                            img {
+                                                src: "{full_url}",
+                                                class: "lightbox-img",
+                                                alt: "{fullname}",
+                                            }
                                         }
                                     }
                                 }
@@ -407,6 +436,7 @@ pub fn ContainerMergedView(
 
 #[component]
 fn MergedSinglePostCard(
+    container_id: TabId,
     item: MergedPostItem,
     site: ChanSite,
     is_initial_active: bool,
@@ -420,16 +450,22 @@ fn MergedSinglePostCard(
         if item.post.is_op() { "is-op" } else { "is-reply" },
         if is_initial_active { "is-focused" } else { "" }
     );
+    let card_id = format!("post-{}", post_no);
+    let thumb_id = format!("thumb-{}", post_no);
 
     rsx! {
         article {
             class: "{card_class}",
-            id: "post-{post_no}",
+            id: "{card_id}",
             onclick: {
                 let p_no = post_no;
                 move |_| {
                     on_focus.call(());
-                    focus_and_scroll_post(p_no);
+                    let script = format!(
+                        "let card = document.querySelector('.tab-pane-container.is-active #post-{}') || document.getElementById('post-{}'); if (card && window.__rschan_focus_card) window.__rschan_focus_card(card);",
+                        p_no, p_no
+                    );
+                    let _ = document::eval(&script);
                 }
             },
 
@@ -475,6 +511,7 @@ fn MergedSinglePostCard(
                 if item.post.has_file() {
                     {
                         let thumb_url = item.post.thumbnail_url(&site, &item.board_code);
+                        let full_url = item.post.image_url(&site, &item.board_code);
                         let fname = item.post.filename.clone().unwrap_or_else(|| "file".to_string());
                         let ext = item.post.ext.clone().unwrap_or_default();
                         let fullname = format!("{}{}", fname, ext);
@@ -491,17 +528,31 @@ fn MergedSinglePostCard(
                                 }
                                 div {
                                     class: "file-thumb-container",
-                                    onclick: move |e| {
-                                        e.stop_propagation();
-                                        on_expand_image.call(());
+                                    id: "{thumb_id}",
+                                    onclick: {
+                                        let p_no = post_no;
+                                        move |e| {
+                                            e.stop_propagation();
+                                            let script = format!(
+                                                "let target = document.querySelector('.tab-pane-container.is-active #thumb-{} .file-thumbnail') || document.querySelector('#thumb-{} .file-thumbnail'); if (target && window.__rschan_toggle_inline_expand_img) window.__rschan_toggle_inline_expand_img(target);",
+                                                p_no, p_no
+                                            );
+                                            let _ = document::eval(&script);
+                                        }
                                     },
                                     if let Some(src) = thumb_url {
                                         img {
                                             class: "file-thumbnail",
                                             src: "{src}",
+                                            "data-thumb-src": "{src}",
+                                            "data-full-src": "{full_url.clone().unwrap_or_default()}",
+                                            "data-is-video": if item.post.is_video() { "true" } else { "false" },
                                             alt: "{fullname}",
                                             loading: "lazy",
                                         }
+                                    }
+                                    if item.post.is_video() {
+                                        span { class: "video-tag-overlay", "▶ WEBM" }
                                     }
                                     if item.post.is_spoiler() {
                                         span { class: "spoiler-tag-overlay", "SPOILER" }
@@ -638,14 +689,13 @@ fn FormattedComment(comment: String) -> Element {
 
 fn focus_and_scroll_post(post_no: u64) {
     let script = format!(
-        "let prev = document.querySelector('.post-card.is-focused'); \
-         if (prev) prev.classList.remove('is-focused'); \
-         let next = document.getElementById('post-{}'); \
-         if (next) {{ \
-             next.classList.add('is-focused'); \
-             next.scrollIntoView({{ behavior: 'auto', block: 'nearest' }}); \
+        "let card = document.querySelector('.tab-pane-container.is-active #post-{}') || document.getElementById('post-{}'); \
+         if (card) {{ \
+             if (window.__rschan_focus_card) window.__rschan_focus_card(card); \
+             if (window.__rschan_scroll_card_into_view) window.__rschan_scroll_card_into_view(card, 'auto'); \
+             else card.scrollIntoView({{ behavior: 'auto', block: 'nearest' }}); \
          }}",
-        post_no
+        post_no, post_no
     );
     let _ = document::eval(&script);
 }
@@ -656,8 +706,12 @@ fn scroll_post_into_view(post_no: u64) {
 
 fn highlight_post(post_no: u64) {
     let script = format!(
-        "let el = document.getElementById('post-{}'); if (el) {{ el.classList.add('is-highlighted'); setTimeout(() => el.classList.remove('is-highlighted'), 1800); }}",
-        post_no
+        "let el = document.querySelector('.tab-pane-container.is-active #post-{}') || document.getElementById('post-{}'); \
+         if (el) {{ \
+             el.classList.add('is-highlighted'); \
+             setTimeout(() => el.classList.remove('is-highlighted'), 1800); \
+         }}",
+        post_no, post_no
     );
     let _ = document::eval(&script);
 }
