@@ -1,4 +1,4 @@
-### Session 1
+# Session 1
 
 ```
 I am building a desktop application to view and interact with the 4chan.org imageboard.
@@ -53,6 +53,7 @@ When navigating posts using the keybinds in thread view, the post should be scro
 container tabs should auto-merge all children thread tabs recursively. remove merge thread as an option for a single thread view
 ```
 
+## bugs
 ```
 if I open two different thread views, the first thread view shows the same as the second thread view even though they should be different threads
 ```
@@ -69,6 +70,7 @@ the performance is very bad when using keybinds to scroll through large threads 
 make posts in thread and index view fit width
 ```
 
+## keybinds
 ```
 ctrl+tab and ctrl+shift+tab from anywhere in the application should go to next and previous tabs
 ```
@@ -83,4 +85,22 @@ ctrl+tab works for tab navigation but ctrl+shift+tab does not
 
 ```
 j/k when a board or thread view is visible should always select next/prev posts. I shouldn't have to focus the view first.
+```
+
+```
+refactor keybind handling by having the entire application capture keybinds and send commands/events to views accordingly
+```
+
+
+## bugs
+```
+reread RULES.md. when switching away from and back to a thread view, the state/position should be saved. The UI shouldn't totally reload like it is now
+```
+
+```
+keybinds need to send to current active tab, but sometimes the app commands are sent to another tab instead
+```
+
+```
+scroll posts keybinds not working on merged thread container tabs
 ```

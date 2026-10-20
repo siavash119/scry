@@ -12,78 +12,97 @@ pub fn ContentArea(
     on_new_container: EventHandler<Option<TabId>>,
     on_new_tab: EventHandler<Option<TabId>>,
 ) -> Element {
-    let active_node = tree.read().get_active_tab().cloned();
+    let mut visited_tabs = use_signal(Vec::<TabId>::new);
+    let active_id = tree.read().active_tab_id;
+
+    // Track active tab in visited list so only opened tabs are mounted
+    if let Some(id) = active_id
+        && !visited_tabs.read().contains(&id)
+    {
+        visited_tabs.write().push(id);
+    }
+
+    // Clean up closed tabs from visited list
+    let existing_ids: Vec<TabId> = tree.read().nodes.keys().copied().collect();
+    if visited_tabs.read().iter().any(|id| !existing_ids.contains(id)) {
+        visited_tabs.write().retain(|id| existing_ids.contains(id));
+    }
 
     rsx! {
         main {
             class: "content-area",
-            match active_node {
-                Some(node) => {
-                    if node.is_container() {
-                        let child_threads = tree.read().collect_child_threads(node.id);
-                        if child_threads.is_empty() {
-                            rsx! {
-                                ContainerDashboard {
-                                    key: "{node.id}",
-                                    node: node,
-                                    tree: tree,
-                                    on_new_tab: on_new_tab,
-                                    on_new_container: on_new_container,
-                                }
-                            }
-                        } else {
-                            rsx! {
-                                ContainerMergedView {
-                                    key: "{node.id}",
-                                    container_id: node.id,
-                                    container_title: node.title.clone(),
-                                    child_threads: child_threads,
-                                    tree: tree,
-                                    settings: settings,
-                                    on_new_tab: on_new_tab,
-                                    on_new_container: on_new_container,
-                                }
-                            }
-                        }
-                    } else if let TabKind::Board { board_code, page, site } = &node.kind {
-                        rsx! {
-                            BoardView {
-                                key: "{node.id}",
-                                board_code: board_code.clone(),
-                                page: *page,
-                                site: site.clone(),
-                                tree: tree,
-                                tab_id: node.id,
-                                settings: settings,
-                            }
-                        }
-                    } else if let TabKind::Thread { board_code, thread_no, site, .. } = &node.kind {
-                        rsx! {
-                            ThreadView {
-                                key: "{node.id}",
-                                board_code: board_code.clone(),
-                                thread_no: *thread_no,
-                                site: site.clone(),
-                                tree: tree,
-                                tab_id: node.id,
-                                settings: settings,
-                            }
-                        }
-                    } else {
-                        rsx! {
-                            TabContentView {
-                                key: "{node.id}",
-                                node: node,
-                                tree: tree,
-                            }
-                        }
-                    }
+            if visited_tabs.read().is_empty() {
+                EmptyAppState {
+                    on_new_container: on_new_container,
+                    on_new_tab: on_new_tab,
                 }
-                None => {
-                    rsx! {
-                        EmptyAppState {
-                            on_new_container: on_new_container,
-                            on_new_tab: on_new_tab,
+            } else {
+                for &tab_id in visited_tabs.read().iter() {
+                    if let Some(node) = tree.read().get_node(tab_id).cloned() {
+                        {
+                            let is_active = Some(tab_id) == active_id;
+                            let pane_class = if is_active {
+                                "tab-pane-container is-active"
+                            } else {
+                                "tab-pane-container is-inactive"
+                            };
+
+                            rsx! {
+                                div {
+                                    key: "{node.id}",
+                                    class: "{pane_class}",
+                                    if node.is_container() {
+                                        {
+                                            let child_threads = tree.read().collect_child_threads(node.id);
+                                            if child_threads.is_empty() {
+                                                rsx! {
+                                                    ContainerDashboard {
+                                                        node: node.clone(),
+                                                        tree: tree,
+                                                        on_new_tab: on_new_tab,
+                                                        on_new_container: on_new_container,
+                                                    }
+                                                }
+                                            } else {
+                                                rsx! {
+                                                    ContainerMergedView {
+                                                        container_id: node.id,
+                                                        container_title: node.title.clone(),
+                                                        child_threads: child_threads,
+                                                        tree: tree,
+                                                        settings: settings,
+                                                        on_new_tab: on_new_tab,
+                                                        on_new_container: on_new_container,
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else if let TabKind::Board { board_code, page, site } = &node.kind {
+                                        BoardView {
+                                            board_code: board_code.clone(),
+                                            page: *page,
+                                            site: site.clone(),
+                                            tree: tree,
+                                            tab_id: node.id,
+                                            settings: settings,
+                                        }
+                                    } else if let TabKind::Thread { board_code, thread_no, site, .. } = &node.kind {
+                                        ThreadView {
+                                            board_code: board_code.clone(),
+                                            thread_no: *thread_no,
+                                            site: site.clone(),
+                                            tree: tree,
+                                            tab_id: node.id,
+                                            settings: settings,
+                                        }
+                                    } else {
+                                        TabContentView {
+                                            node: node.clone(),
+                                            tree: tree,
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

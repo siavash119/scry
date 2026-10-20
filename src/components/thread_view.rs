@@ -2,6 +2,7 @@ use dioxus::prelude::*;
 use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::ChanSite;
 use crate::model::api::post::Post;
+use crate::model::command::{AppCommand, CommandEvent};
 use crate::model::settings::AppSettings;
 use crate::model::tab::{TabId, TabKind, TabTree};
 use std::collections::HashMap;
@@ -99,134 +100,72 @@ pub fn ThreadView(
 
     // Collect all images for Gallery Mode (FEATURES.md 5.4)
     let gallery_images: Vec<Post> = all_posts.iter().filter(|p| p.has_file()).cloned().collect();
-
-    // Vim-style keyboard shortcuts (RULES.md 4.1)
-    let total_filtered = filtered_posts.len();
     let total_gallery = gallery_images.len();
-    let keydown_filtered = filtered_posts.clone();
-    let keydown_gallery = gallery_images.clone();
 
-    let handle_keydown = move |evt: KeyboardEvent| {
-        let key = evt.key();
-        let code = evt.code();
-        let ctrl = evt.modifiers().ctrl();
-        let shift = evt.modifiers().shift();
+    let command_bus = try_use_context::<Signal<Option<CommandEvent>>>();
+    let mut last_cmd_id = use_signal(|| 0u64);
 
-        let is_tab_key = code == Code::Tab
-            || key == Key::Tab
-            || matches!(key, Key::Character(ref s) if s.eq_ignore_ascii_case("tab") || s.eq_ignore_ascii_case("backtab") || s == "ISO_Left_Tab");
-
-        // Ctrl+Tab / Ctrl+Shift+Tab: Switch tabs from anywhere in thread view
-        if ctrl && is_tab_key {
-            evt.prevent_default();
-            if shift {
-                tree.write().select_prev();
-            } else {
-                tree.write().select_next();
-            }
-            return;
-        }
-        match key {
-            // j / ArrowDown: Next post (direct DOM scroll & focus without VDOM diffing)
-            Key::Character(ref c) if c == "j" || c == "J" => {
-                let curr = *focused_post_idx.peek();
-                if curr + 1 < total_filtered {
-                    let next = curr + 1;
-                    *focused_post_idx.write() = next;
-                    focus_and_scroll_post(keydown_filtered[next].no);
+    // React to commands dispatched from the application root specifically for this active tab
+    use_effect(move || {
+        if let Some(bus) = command_bus
+            && let Some(event) = *bus.read()
+            && event.id != *last_cmd_id.peek()
+            && (event.target_tab_id == Some(tab_id) || event.target_tab_id.is_none())
+        {
+            *last_cmd_id.write() = event.id;
+            match event.command {
+                AppCommand::NavigateNext => {
+                    let _ = document::eval("if (window.__rschan_navigate_next) window.__rschan_navigate_next();");
                 }
-            }
-            Key::ArrowDown => {
-                let curr = *focused_post_idx.peek();
-                if curr + 1 < total_filtered {
-                    let next = curr + 1;
-                    *focused_post_idx.write() = next;
-                    focus_and_scroll_post(keydown_filtered[next].no);
+                AppCommand::NavigatePrev => {
+                    let _ = document::eval("if (window.__rschan_navigate_prev) window.__rschan_navigate_prev();");
                 }
-            }
-            // k / ArrowUp: Previous post (direct DOM scroll & focus without VDOM diffing)
-            Key::Character(ref c) if c == "k" || c == "K" => {
-                let curr = *focused_post_idx.peek();
-                if curr > 0 {
-                    let prev = curr - 1;
-                    *focused_post_idx.write() = prev;
-                    focus_and_scroll_post(keydown_filtered[prev].no);
+                AppCommand::NavigateTop => {
+                    let _ = document::eval("if (window.__rschan_navigate_top) window.__rschan_navigate_top();");
                 }
-            }
-            Key::ArrowUp => {
-                let curr = *focused_post_idx.peek();
-                if curr > 0 {
-                    let prev = curr - 1;
-                    *focused_post_idx.write() = prev;
-                    focus_and_scroll_post(keydown_filtered[prev].no);
+                AppCommand::NavigateBottom => {
+                    let _ = document::eval("if (window.__rschan_navigate_bottom) window.__rschan_navigate_bottom();");
                 }
-            }
-            // g: Jump to top (OP post)
-            Key::Character(ref c) if c == "g" => {
-                if !keydown_filtered.is_empty() {
-                    *focused_post_idx.write() = 0;
-                    focus_and_scroll_post(keydown_filtered[0].no);
+                AppCommand::ToggleImagesOnly => {
+                    let next = match *view_mode.read() {
+                        ThreadViewMode::ImagesOnly => ThreadViewMode::All,
+                        _ => ThreadViewMode::ImagesOnly,
+                    };
+                    view_mode.set(next);
                 }
-            }
-            // G: Jump to bottom (latest reply)
-            Key::Character(ref c) if c == "G" => {
-                if total_filtered > 0 {
-                    let last = total_filtered - 1;
-                    *focused_post_idx.write() = last;
-                    focus_and_scroll_post(keydown_filtered[last].no);
+                AppCommand::ToggleGallery => {
+                    let next = match *view_mode.read() {
+                        ThreadViewMode::Gallery => ThreadViewMode::All,
+                        _ => ThreadViewMode::Gallery,
+                    };
+                    view_mode.set(next);
                 }
-            }
-            // i: Toggle Images Only mode
-            Key::Character(ref c) if c.eq_ignore_ascii_case("i") => {
-                let next = match *view_mode.read() {
-                    ThreadViewMode::ImagesOnly => ThreadViewMode::All,
-                    _ => ThreadViewMode::ImagesOnly,
-                };
-                view_mode.set(next);
-            }
-            // v: Toggle Gallery mode
-            Key::Character(ref c) if c.eq_ignore_ascii_case("v") => {
-                let next = match *view_mode.read() {
-                    ThreadViewMode::Gallery => ThreadViewMode::All,
-                    _ => ThreadViewMode::Gallery,
-                };
-                view_mode.set(next);
-            }
-            // r: Refresh thread
-            Key::Character(ref c) if c.eq_ignore_ascii_case("r") => {
-                let r = *refresh_counter.read();
-                refresh_counter.set(r + 1);
-            }
-            // x / e: Open expanded lightbox on focused post
-            Key::Character(ref c) if c.eq_ignore_ascii_case("x") || c.eq_ignore_ascii_case("e") => {
-                let curr = *focused_post_idx.peek();
-                if curr < keydown_filtered.len() && keydown_filtered[curr].has_file() {
-                    let post_no = keydown_filtered[curr].no;
-                    if let Some(pos) = keydown_gallery.iter().position(|p| p.no == post_no) {
-                        expanded_image_idx.set(Some(pos));
+                AppCommand::RefreshView => {
+                    let r = *refresh_counter.read();
+                    refresh_counter.set(r + 1);
+                }
+                AppCommand::ExpandImage => {
+                    let _ = document::eval(
+                        "let thumb = document.querySelector('.tab-pane-container.is-active .post-card.is-focused .file-thumb-container, .tab-pane-container.is-active .gallery-item-card.is-focused'); if (thumb) thumb.click();"
+                    );
+                }
+                AppCommand::CloseOverlay => {
+                    if expanded_image_idx.read().is_some() {
+                        expanded_image_idx.set(None);
+                    } else if *view_mode.read() != ThreadViewMode::All {
+                        view_mode.set(ThreadViewMode::All);
                     }
                 }
+                _ => {}
             }
-            // Escape: Close lightbox or return to normal mode
-            Key::Escape => {
-                if expanded_image_idx.read().is_some() {
-                    expanded_image_idx.set(None);
-                } else if *view_mode.read() != ThreadViewMode::All {
-                    view_mode.set(ThreadViewMode::All);
-                }
-            }
-            _ => {}
         }
-    };
+    });
 
     let title_board = board_code.clone();
 
     rsx! {
         div {
             class: "thread-view-container",
-            tabindex: "0",
-            autofocus: true,
-            onkeydown: handle_keydown,
 
             // Thread Toolbar
             div {

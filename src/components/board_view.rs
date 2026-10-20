@@ -3,6 +3,7 @@ use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::ChanSite;
 use crate::model::api::index::PageThread;
 use crate::model::api::post::Post;
+use crate::model::command::{AppCommand, CommandEvent};
 use crate::model::settings::AppSettings;
 use crate::model::tab::{TabId, TabKind, TabTree};
 
@@ -46,84 +47,81 @@ pub fn BoardView(
     let b_code_key = board_code.clone();
     let site_key = site.clone();
 
-    let handle_keydown = move |evt: KeyboardEvent| {
-        let key = evt.key();
-        let code = evt.code();
-        let ctrl = evt.modifiers().ctrl();
-        let shift = evt.modifiers().shift();
+    let command_bus = try_use_context::<Signal<Option<CommandEvent>>>();
+    let mut last_cmd_id = use_signal(|| 0u64);
 
-        let is_tab_key = code == Code::Tab
-            || key == Key::Tab
-            || matches!(key, Key::Character(ref s) if s.eq_ignore_ascii_case("tab") || s.eq_ignore_ascii_case("backtab") || s == "ISO_Left_Tab");
-
-        // Ctrl+Tab / Ctrl+Shift+Tab: Switch tabs from anywhere in board view
-        if ctrl && is_tab_key {
-            evt.prevent_default();
-            if shift {
-                tree_clone.write().select_prev();
-            } else {
-                tree_clone.write().select_next();
-            }
-            return;
-        }
-        match key {
-            // R: Refresh index
-            Key::Character(ref c) if c.eq_ignore_ascii_case("r") => {
-                let current = *refresh_counter.read();
-                refresh_counter.set(current + 1);
-            }
-            // N: Next page
-            Key::Character(ref c) if c.eq_ignore_ascii_case("n") => {
-                let p = *current_page.read();
-                if p < 10 {
-                    let next_p = p + 1;
-                    current_page.set(next_p);
-                    let title = format!("/{}/ - Page {}", b_code_key, next_p);
-                    let mut t = tree_clone.write();
-                    t.rename_tab(tab_id, title);
-                    if let Some(node) = t.get_node_mut(tab_id) {
-                        node.kind = TabKind::Board {
-                            board_code: b_code_key.clone(),
-                            page: next_p,
-                            site: site_key.clone(),
-                        };
+    // React to commands dispatched from the application root specifically for this active tab
+    use_effect(move || {
+        if let Some(bus) = command_bus
+            && let Some(event) = *bus.read()
+            && event.id != *last_cmd_id.peek()
+            && (event.target_tab_id == Some(tab_id) || event.target_tab_id.is_none())
+        {
+            *last_cmd_id.write() = event.id;
+            match event.command {
+                AppCommand::NavigateNext => {
+                    let _ = document::eval("if (window.__rschan_navigate_next) window.__rschan_navigate_next();");
+                }
+                AppCommand::NavigatePrev => {
+                    let _ = document::eval("if (window.__rschan_navigate_prev) window.__rschan_navigate_prev();");
+                }
+                AppCommand::NavigateTop => {
+                    let _ = document::eval("if (window.__rschan_navigate_top) window.__rschan_navigate_top();");
+                }
+                AppCommand::NavigateBottom => {
+                    let _ = document::eval("if (window.__rschan_navigate_bottom) window.__rschan_navigate_bottom();");
+                }
+                AppCommand::RefreshView => {
+                    let current = *refresh_counter.read();
+                    refresh_counter.set(current + 1);
+                }
+                AppCommand::NextPage => {
+                    let p = *current_page.read();
+                    if p < 10 {
+                        let next_p = p + 1;
+                        current_page.set(next_p);
+                        let title = format!("/{}/ - Page {}", b_code_key, next_p);
+                        let mut t = tree_clone.write();
+                        t.rename_tab(tab_id, title);
+                        if let Some(node) = t.get_node_mut(tab_id) {
+                            node.kind = TabKind::Board {
+                                board_code: b_code_key.clone(),
+                                page: next_p,
+                                site: site_key.clone(),
+                            };
+                        }
                     }
                 }
-            }
-            // P: Previous page
-            Key::Character(ref c) if c.eq_ignore_ascii_case("p") => {
-                let p = *current_page.read();
-                if p > 1 {
-                    let prev_p = p - 1;
-                    current_page.set(prev_p);
-                    let title = format!("/{}/ - Page {}", b_code_key, prev_p);
-                    let mut t = tree_clone.write();
-                    t.rename_tab(tab_id, title);
-                    if let Some(node) = t.get_node_mut(tab_id) {
-                        node.kind = TabKind::Board {
-                            board_code: b_code_key.clone(),
-                            page: prev_p,
-                            site: site_key.clone(),
-                        };
+                AppCommand::PrevPage => {
+                    let p = *current_page.read();
+                    if p > 1 {
+                        let prev_p = p - 1;
+                        current_page.set(prev_p);
+                        let title = format!("/{}/ - Page {}", b_code_key, prev_p);
+                        let mut t = tree_clone.write();
+                        t.rename_tab(tab_id, title);
+                        if let Some(node) = t.get_node_mut(tab_id) {
+                            node.kind = TabKind::Board {
+                                board_code: b_code_key.clone(),
+                                page: prev_p,
+                                site: site_key.clone(),
+                            };
+                        }
                     }
                 }
+                AppCommand::CloseOverlay => {
+                    expanded_image.set(None);
+                }
+                _ => {}
             }
-            // Escape: Close expanded image
-            Key::Escape => {
-                expanded_image.set(None);
-            }
-            _ => {}
         }
-    };
+    });
 
     let title_board_display = board_code.clone();
 
     rsx! {
         div {
             class: "board-view-container",
-            tabindex: "0",
-            autofocus: true,
-            onkeydown: handle_keydown,
 
             // Board Header Toolbar
             div {

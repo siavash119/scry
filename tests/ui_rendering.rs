@@ -424,8 +424,21 @@ async fn test_switching_between_two_different_thread_views_displays_correct_thre
     dom.render_immediate(&mut dioxus_core::NoOpMutations);
 
     let html2 = dioxus_ssr::render(&dom);
-    assert!(!html2.contains("Thread #100000000"));
+    // Tab 2 is active, Tab 1 is preserved as inactive without being destroyed
+    assert!(html2.contains("is-active"));
+    assert!(html2.contains("is-inactive"));
     assert!(html2.contains("Thread #110111460"));
+
+    // Switch back to Tab 1 (Thread #100000000)
+    dom.in_runtime(|| {
+        *TEST_ACTIVE_TAB_NO.write() = 1;
+    });
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+
+    let html3 = dioxus_ssr::render(&dom);
+    // Tab 1 is now active again, and was preserved without reloading
+    assert!(html3.contains("tab-pane-container is-active"));
+    assert!(html3.contains("Thread #100000000"));
 }
 
 #[test]

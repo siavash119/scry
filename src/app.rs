@@ -3,6 +3,7 @@ use crate::components::content::ContentArea;
 use crate::components::modal::{ModalManager, ModalType};
 use crate::components::navbar::Navbar;
 use crate::components::sidebar::Sidebar;
+use crate::model::command::{parse_key_command, AppCommand, CommandEvent};
 use crate::model::settings::AppSettings;
 use crate::model::tab::{TabId, TabKind, TabTree};
 
@@ -1473,9 +1474,37 @@ body, html {
 .content-area {
     flex: 1;
     height: 100%;
-    overflow-y: auto;
+    overflow: hidden;
     background: var(--bg-base);
-    padding: 24px 32px;
+    padding: 0;
+    position: relative;
+}
+
+/* TAB PANES (Rule 6: State & Position Preservation) */
+.tab-pane-container {
+    width: 100%;
+    height: 100%;
+    overflow-y: auto;
+    padding: 20px 28px;
+    box-sizing: border-box;
+}
+
+.tab-pane-container.is-active {
+    position: relative;
+    visibility: visible;
+    pointer-events: auto;
+}
+
+.tab-pane-container.is-inactive {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+    pointer-events: none;
+    z-index: -1;
 }
 
 /* CONTAINER DASHBOARD */
@@ -2019,14 +2048,19 @@ pub fn App() -> Element {
     let renaming_tab = use_signal(|| None::<(TabId, String)>);
     let mut sidebar_collapsed = use_signal(|| false);
 
-    // Global navigation scripts for Ctrl+Tab, j/k post navigation, etc.
+    let mut command_bus = use_signal(|| None::<CommandEvent>);
+    let mut next_cmd_id = use_signal(|| 1u64);
+    provide_context(command_bus);
+
+    // Capture Ctrl+Tab & Ctrl+Shift+Tab in webview to prevent browser stealing focus
     use_effect(move || {
         let script = r#"
-            if (!window.__rschan_nav_installed) {
-                window.__rschan_nav_installed = true;
+            if (!window.__rschan_tab_capture_installed) {
+                window.__rschan_tab_capture_installed = true;
 
                 window.__rschan_navigate_next = function() {
-                    let cards = Array.from(document.querySelectorAll('.post-card, .thread-card'));
+                    let activePane = document.querySelector('.tab-pane-container.is-active') || document.querySelector('.content-area') || document;
+                    let cards = Array.from(activePane.querySelectorAll('.post-card, .thread-card, .gallery-item-card'));
                     if (!cards.length) return;
                     let currIdx = cards.findIndex(c => c.classList.contains('is-focused'));
                     let nextIdx = (currIdx === -1) ? 0 : Math.min(cards.length - 1, currIdx + 1);
@@ -2036,7 +2070,8 @@ pub fn App() -> Element {
                 };
 
                 window.__rschan_navigate_prev = function() {
-                    let cards = Array.from(document.querySelectorAll('.post-card, .thread-card'));
+                    let activePane = document.querySelector('.tab-pane-container.is-active') || document.querySelector('.content-area') || document;
+                    let cards = Array.from(activePane.querySelectorAll('.post-card, .thread-card, .gallery-item-card'));
                     if (!cards.length) return;
                     let currIdx = cards.findIndex(c => c.classList.contains('is-focused'));
                     let prevIdx = (currIdx <= 0) ? 0 : currIdx - 1;
@@ -2046,7 +2081,8 @@ pub fn App() -> Element {
                 };
 
                 window.__rschan_navigate_top = function() {
-                    let cards = Array.from(document.querySelectorAll('.post-card, .thread-card'));
+                    let activePane = document.querySelector('.tab-pane-container.is-active') || document.querySelector('.content-area') || document;
+                    let cards = Array.from(activePane.querySelectorAll('.post-card, .thread-card, .gallery-item-card'));
                     if (!cards.length) return;
                     let currIdx = cards.findIndex(c => c.classList.contains('is-focused'));
                     if (currIdx >= 0) cards[currIdx].classList.remove('is-focused');
@@ -2055,7 +2091,8 @@ pub fn App() -> Element {
                 };
 
                 window.__rschan_navigate_bottom = function() {
-                    let cards = Array.from(document.querySelectorAll('.post-card, .thread-card'));
+                    let activePane = document.querySelector('.tab-pane-container.is-active') || document.querySelector('.content-area') || document;
+                    let cards = Array.from(activePane.querySelectorAll('.post-card, .thread-card, .gallery-item-card'));
                     if (!cards.length) return;
                     let currIdx = cards.findIndex(c => c.classList.contains('is-focused'));
                     if (currIdx >= 0) cards[currIdx].classList.remove('is-focused');
@@ -2067,24 +2104,6 @@ pub fn App() -> Element {
                 window.addEventListener('keydown', (e) => {
                     if (e.ctrlKey && (e.key === 'Tab' || e.key === 'Backtab' || e.code === 'Tab')) {
                         e.preventDefault();
-                        return;
-                    }
-
-                    // Ignore single key navigation when typing inside input or textarea
-                    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) {
-                        return;
-                    }
-
-                    if (e.ctrlKey || e.altKey || e.metaKey) return;
-
-                    if (e.key === 'j') {
-                        window.__rschan_navigate_next();
-                    } else if (e.key === 'k') {
-                        window.__rschan_navigate_prev();
-                    } else if (e.key === 'g') {
-                        window.__rschan_navigate_top();
-                    } else if (e.key === 'G') {
-                        window.__rschan_navigate_bottom();
                     }
                 }, { capture: true });
             }
@@ -2092,97 +2111,38 @@ pub fn App() -> Element {
         let _ = document::eval(script);
     });
 
-    // Keyboard navigation and shortcut event handler (Rule 4)
+    // Central application-wide keyboard command dispatcher
     let mut tree_clone = tree;
 
     let handle_keydown = move |evt: KeyboardEvent| {
         let key = evt.key();
         let code = evt.code();
-        let ctrl = evt.modifiers().ctrl();
-        let shift = evt.modifiers().shift();
-        let alt = evt.modifiers().alt();
+        let modifiers = evt.modifiers();
 
-        let is_tab_key = code == Code::Tab
-            || key == Key::Tab
-            || matches!(key, Key::Character(ref s) if s.eq_ignore_ascii_case("tab") || s.eq_ignore_ascii_case("backtab") || s == "ISO_Left_Tab");
-
-        // Global Ctrl+Tab (next) and Ctrl+Shift+Tab (previous)
-        if ctrl && is_tab_key {
-            evt.prevent_default();
-            if shift {
-                tree_clone.write().select_prev();
-            } else {
-                tree_clone.write().select_next();
-            }
-            return;
-        }
-
-        if ctrl {
-            match key {
-                // Ctrl+] : Increase indent
-                Key::Character(ref c) if c == "]" => {
-                    let active_id = tree_clone.read().active_tab_id;
-                    if let Some(id) = active_id {
-                        tree_clone.write().increase_indent(id);
-                    }
+        if let Some(cmd) = parse_key_command(&key, &code, &modifiers, false) {
+            match cmd {
+                AppCommand::SelectNextTab => {
+                    evt.prevent_default();
+                    tree_clone.write().select_next();
                 }
-                // Ctrl+[ : Decrease indent
-                Key::Character(ref c) if c == "[" => {
-                    let active_id = tree_clone.read().active_tab_id;
-                    if let Some(id) = active_id {
-                        tree_clone.write().decrease_indent(id);
-                    }
+                AppCommand::SelectPrevTab => {
+                    evt.prevent_default();
+                    tree_clone.write().select_prev();
                 }
-                // Ctrl+ArrowRight : Increase indent
-                Key::ArrowRight => {
-                    let active_id = tree_clone.read().active_tab_id;
-                    if let Some(id) = active_id {
-                        tree_clone.write().increase_indent(id);
-                    }
-                }
-                // Ctrl+ArrowLeft : Decrease indent
-                Key::ArrowLeft => {
-                    let active_id = tree_clone.read().active_tab_id;
-                    if let Some(id) = active_id {
-                        tree_clone.write().decrease_indent(id);
-                    }
-                }
-                // Ctrl+Shift+Up : Move tab up
-                Key::ArrowUp if shift => {
-                    let active_id = tree_clone.read().active_tab_id;
-                    if let Some(id) = active_id {
-                        tree_clone.write().move_up(id);
-                    }
-                }
-                // Ctrl+Shift+Down : Move tab down
-                Key::ArrowDown if shift => {
-                    let active_id = tree_clone.read().active_tab_id;
-                    if let Some(id) = active_id {
-                        tree_clone.write().move_down(id);
-                    }
-                }
-                // Ctrl+T: New tab
-                Key::Character(ref c) if c.eq_ignore_ascii_case("t") => {
-                    if shift {
-                        // Ctrl+Shift+T: New container
-                        tree_clone.write().add_container(None, "New container".to_string());
+                AppCommand::NewTab => {
+                    let active_is_container = tree_clone
+                        .read()
+                        .get_active_tab()
+                        .map(|n| n.is_container())
+                        .unwrap_or(false);
+                    let parent = if active_is_container {
+                        tree_clone.read().active_tab_id
                     } else {
-                        // Active container parent if selected
-                        let active_is_container = tree_clone
-                            .read()
-                            .get_active_tab()
-                            .map(|n| n.is_container())
-                            .unwrap_or(false);
-                        let parent = if active_is_container {
-                            tree_clone.read().active_tab_id
-                        } else {
-                            None
-                        };
-                        tree_clone.write().add_tab(parent, "New tab".to_string(), TabKind::Blank);
-                    }
+                        None
+                    };
+                    tree_clone.write().add_tab(parent, "New tab".to_string(), TabKind::Blank);
                 }
-                // Ctrl+N: New container
-                Key::Character(ref c) if c.eq_ignore_ascii_case("n") => {
+                AppCommand::NewContainer => {
                     let active_is_container = tree_clone
                         .read()
                         .get_active_tab()
@@ -2195,90 +2155,59 @@ pub fn App() -> Element {
                     };
                     tree_clone.write().add_container(parent, "New container".to_string());
                 }
-                // Ctrl+W: Close active tab
-                Key::Character(ref c) if c.eq_ignore_ascii_case("w") => {
+                AppCommand::CloseActiveTab => {
                     let active_id = tree_clone.read().active_tab_id;
                     if let Some(id) = active_id {
                         tree_clone.write().remove_tab(id);
                     }
                 }
-                // Ctrl+B: Toggle sidebar
-                Key::Character(ref c) if c.eq_ignore_ascii_case("b") => {
+                AppCommand::ToggleSidebar => {
                     let current = *sidebar_collapsed.read();
                     sidebar_collapsed.set(!current);
                 }
-                _ => {}
-            }
-        } else if alt {
-            match key {
-                // Alt+ArrowUp : Move tab up
-                Key::ArrowUp => {
+                AppCommand::MoveTabUp => {
                     let active_id = tree_clone.read().active_tab_id;
                     if let Some(id) = active_id {
                         tree_clone.write().move_up(id);
                     }
                 }
-                // Alt+ArrowDown : Move tab down
-                Key::ArrowDown => {
+                AppCommand::MoveTabDown => {
                     let active_id = tree_clone.read().active_tab_id;
                     if let Some(id) = active_id {
                         tree_clone.write().move_down(id);
                     }
                 }
-                // Alt+ArrowRight : Increase indent
-                Key::ArrowRight => {
+                AppCommand::IncreaseIndent => {
                     let active_id = tree_clone.read().active_tab_id;
                     if let Some(id) = active_id {
                         tree_clone.write().increase_indent(id);
                     }
                 }
-                // Alt+ArrowLeft : Decrease indent
-                Key::ArrowLeft => {
+                AppCommand::DecreaseIndent => {
                     let active_id = tree_clone.read().active_tab_id;
                     if let Some(id) = active_id {
                         tree_clone.write().decrease_indent(id);
                     }
                 }
-                _ => {}
-            }
-        } else {
-            match key {
-                // j: Next post / thread in visible view without requiring focus
-                Key::Character(ref c) if c == "j" => {
-                    let _ = document::eval("if (window.__rschan_navigate_next) window.__rschan_navigate_next();");
-                }
-                // k: Previous post / thread in visible view without requiring focus
-                Key::Character(ref c) if c == "k" => {
-                    let _ = document::eval("if (window.__rschan_navigate_prev) window.__rschan_navigate_prev();");
-                }
-                // g: Jump to top post / thread
-                Key::Character(ref c) if c == "g" => {
-                    let _ = document::eval("if (window.__rschan_navigate_top) window.__rschan_navigate_top();");
-                }
-                // G: Jump to bottom post / thread
-                Key::Character(ref c) if c == "G" => {
-                    let _ = document::eval("if (window.__rschan_navigate_bottom) window.__rschan_navigate_bottom();");
-                }
-                // Arrow keys for navigating visible tabs in tree style tab list
-                Key::ArrowUp => {
-                    tree_clone.write().select_prev();
-                }
-                Key::ArrowDown => {
-                    tree_clone.write().select_next();
-                }
-                Key::ArrowLeft => {
+                AppCommand::CollapseActiveTab => {
                     let active_id = tree_clone.read().active_tab_id;
                     if let Some(id) = active_id {
                         tree_clone.write().set_collapsed(id, true);
                     }
                 }
-                Key::ArrowRight => {
+                AppCommand::ExpandActiveTab => {
                     let active_id = tree_clone.read().active_tab_id;
                     if let Some(id) = active_id {
                         tree_clone.write().set_collapsed(id, false);
                     }
                 }
-                _ => {}
+                // Forward view commands to the command bus for active view consumption
+                view_command => {
+                    let active_id = tree_clone.read().active_tab_id;
+                    let id = *next_cmd_id.peek();
+                    *next_cmd_id.write() = id + 1;
+                    command_bus.set(Some(CommandEvent::new(id, active_id, view_command)));
+                }
             }
         }
     };
