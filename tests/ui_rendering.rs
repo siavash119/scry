@@ -207,4 +207,119 @@ fn test_board_view_component_renders_threads_and_posts() {
     assert!(html.contains("Refresh"));
 }
 
+#[component]
+fn ThreadTestWrapper() -> Element {
+    use rschan::components::thread_view::ThreadView;
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::TabTree;
+
+    let tree = use_signal(TabTree::new_with_defaults);
+    let settings = use_signal(AppSettings::default);
+
+    rsx! {
+        ThreadView {
+            board_code: "g".to_string(),
+            thread_no: 100000000,
+            merged_thread_nos: vec![99999990],
+            site: "4chan.org".to_string(),
+            tree: tree,
+            tab_id: 1,
+            settings: settings,
+        }
+    }
+}
+
+#[test]
+fn test_thread_view_component_renders_all_posts_and_images() {
+    let mut dom = VirtualDom::new(ThreadTestWrapper);
+    dom.rebuild_in_place();
+    let html = dioxus_ssr::render(&dom);
+
+    // Verify thread title, view mode buttons (FEATURES.md 5.3 & 5.4), and merge button (FEATURES.md 5.2)
+    assert!(html.contains("Thread #100000000"));
+    assert!(html.contains("All Posts"));
+    assert!(html.contains("Images Only"));
+    assert!(html.contains("Gallery"));
+    assert!(html.contains("Merge Thread"));
+
+    // Verify merged thread banner with primary and secondary IDs
+    assert!(html.contains("Merged Threads:"));
+    assert!(html.contains("#100000000 (Primary)"));
+    assert!(html.contains("#99999990"));
+
+    // Verify search bar and refresh button
+    assert!(html.contains("thread-search-input"));
+    assert!(html.contains("Refresh"));
+}
+
+#[tokio::test]
+async fn test_thread_view_saves_to_user_defined_directory() {
+    use rschan::model::api::client::ChanClient;
+    use rschan::model::api::endpoint::ChanSite;
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "rschan_test_thread_storage_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let client = ChanClient::new(ChanSite::four_chan());
+
+    // Fetch thread with user-defined storage directory (Rule 3)
+    let thread = client
+        .fetch_thread("g", 100000000, Some(&temp_dir))
+        .await
+        .expect("Should fetch or load thread");
+    assert!(!thread.posts.is_empty());
+
+    // Verify the thread JSON was saved to the system in the user-defined directory
+    let saved_file = temp_dir.join("g").join("thread_100000000.json");
+    assert!(
+        saved_file.exists(),
+        "Viewed thread should be saved in original JSON format on the system in user-defined directory (Rule 3 & FEATURES.md 6.1)"
+    );
+
+    let content = std::fs::read_to_string(&saved_file).unwrap();
+    assert!(content.contains("posts"));
+    assert!(content.contains("100000000"));
+
+    // Clean up test directory
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_thread_110111460_utf8_rendering() {
+    use rschan::components::thread_view::ThreadView;
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::TabTree;
+
+    #[component]
+    fn LiveThreadWrapper() -> Element {
+        let tree = use_signal(TabTree::new_with_defaults);
+        let settings = use_signal(AppSettings::default);
+
+        rsx! {
+            ThreadView {
+                board_code: "g".to_string(),
+                thread_no: 110111460,
+                merged_thread_nos: Vec::new(),
+                site: "4chan.org".to_string(),
+                tree: tree,
+                tab_id: 1,
+                settings: settings,
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new(LiveThreadWrapper);
+    dom.rebuild_in_place();
+    dom.wait_for_work().await;
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+    let html = dioxus_ssr::render(&dom);
+
+    // Verify successful render of thread 110111460 without panic
+    assert!(html.contains("110111460"));
+}
+
 

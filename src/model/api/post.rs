@@ -127,49 +127,36 @@ impl Post {
         self.country.as_deref().map(|code| site.country_flag_url(code))
     }
 
-    /// Extracts referenced reply post IDs from HTML comment (e.g. `>>100000000`).
+    /// Extracts referenced reply post IDs from HTML comment (e.g. `>>100000000` or `&gt;&gt;100000000`).
     pub fn extract_reply_quotes(&self) -> Vec<u64> {
         let Some(comment) = &self.com else { return Vec::new(); };
         let mut quotes = Vec::new();
 
-        // 4chan format is &gt;&gt;12345678 or >>12345678
-        let mut chars = comment.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c == '>' {
-                if chars.peek() == Some(&'>') {
-                    chars.next();
-                    let mut num_str = String::new();
-                    while let Some(&d) = chars.peek() {
-                        if d.is_ascii_digit() {
-                            num_str.push(d);
-                            chars.next();
-                        } else {
-                            break;
-                        }
-                    }
-                    if let Ok(num) = num_str.parse::<u64>() {
-                        quotes.push(num);
-                    }
-                }
-            } else if c == '&' && comment[chars.clone().count()..].starts_with("gt;&gt;") {
-                // Handled by text scan
-            }
-        }
-
-        // Secondary regex-free scan for `&gt;&gt;`
-        let mut idx = 0;
-        while let Some(pos) = comment[idx..].find("&gt;&gt;") {
-            let start = idx + pos + 8; // skip "&gt;&gt;"
-            let digits: String = comment[start..]
-                .chars()
-                .take_while(|ch| ch.is_ascii_digit())
-                .collect();
+        // 1. Scan for &gt;&gt;12345678
+        let mut remainder = comment.as_str();
+        while let Some(pos) = remainder.find("&gt;&gt;") {
+            let after = &remainder[pos + 8..];
+            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
             if let Ok(num) = digits.parse::<u64>()
                 && !quotes.contains(&num)
             {
                 quotes.push(num);
             }
-            idx = start;
+            remainder = after;
+        }
+
+        // 2. Scan for >>12345678
+        let mut remainder = comment.as_str();
+        while let Some(pos) = remainder.find(">>") {
+            let after = &remainder[pos + 2..];
+            let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty()
+                && let Ok(num) = digits.parse::<u64>()
+                && !quotes.contains(&num)
+            {
+                quotes.push(num);
+            }
+            remainder = after;
         }
 
         quotes

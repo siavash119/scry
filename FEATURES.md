@@ -26,9 +26,12 @@
 
 5. Thread view
     1. All posts and images
-    2. Can merge multiple threads into one view
     3. Able to view just posts with images
     4. Able to view all images like a gallery
+
+6. Merged container view
+    1. Able to merge multiple threads into a new thread view
+    2. posts are sorted by timestamp
 
 6. Archive view
     1. Can view and open previously opened threads saved in original JSON format with original and thumbnail images

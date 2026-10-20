@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 use crate::components::board_view::BoardView;
+use crate::components::thread_view::ThreadView;
 use crate::model::settings::AppSettings;
 use crate::model::tab::{TabId, TabKind, TabNode, TabTree};
 
@@ -31,6 +32,18 @@ pub fn ContentArea(
                             BoardView {
                                 board_code: board_code.clone(),
                                 page: *page,
+                                site: site.clone(),
+                                tree: tree,
+                                tab_id: node.id,
+                                settings: settings,
+                            }
+                        }
+                    } else if let TabKind::Thread { board_code, thread_no, merged_thread_nos, site, .. } = &node.kind {
+                        rsx! {
+                            ThreadView {
+                                board_code: board_code.clone(),
+                                thread_no: *thread_no,
+                                merged_thread_nos: merged_thread_nos.clone(),
                                 site: site.clone(),
                                 tree: tree,
                                 tab_id: node.id,
@@ -281,8 +294,12 @@ fn TabContentView(node: TabNode, mut tree: Signal<TabTree>) -> Element {
         TabKind::Board { board_code, page, site } => {
             format!("Viewing board /{}/ (Page {}) on {}", board_code, page, site)
         }
-        TabKind::Thread { board_code, thread_no, site, .. } => {
-            format!("Viewing thread #{} on /{}/ ({})", thread_no, board_code, site)
+        TabKind::Thread { board_code, thread_no, merged_thread_nos, site, .. } => {
+            if merged_thread_nos.is_empty() {
+                format!("Viewing thread #{} on /{}/ ({})", thread_no, board_code, site)
+            } else {
+                format!("Viewing thread #{} (+{} merged) on /{}/ ({})", thread_no, merged_thread_nos.len(), board_code, site)
+            }
         }
         TabKind::Catalog { board_code, site } => {
             format!("Viewing catalog for /{}/ on {}", board_code, site)

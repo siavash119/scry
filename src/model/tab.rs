@@ -15,6 +15,8 @@ pub enum TabKind {
     Thread {
         board_code: String,
         thread_no: u64,
+        #[serde(default)]
+        merged_thread_nos: Vec<u64>,
         title: String,
         site: String,
     },
@@ -33,6 +35,16 @@ impl TabKind {
         Self::Board {
             board_code: board_code.into(),
             page: 1,
+            site: site.into(),
+        }
+    }
+
+    pub fn thread(board_code: impl Into<String>, thread_no: u64, title: impl Into<String>, site: impl Into<String>) -> Self {
+        Self::Thread {
+            board_code: board_code.into(),
+            thread_no,
+            merged_thread_nos: Vec::new(),
+            title: title.into(),
             site: site.into(),
         }
     }

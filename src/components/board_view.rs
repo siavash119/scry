@@ -277,12 +277,7 @@ pub fn BoardView(
                                                 tree.write().add_tab(
                                                     Some(tab_id),
                                                     title.clone(),
-                                                    TabKind::Thread {
-                                                        board_code: b_code.clone(),
-                                                        thread_no,
-                                                        title,
-                                                        site: s_str.clone(),
-                                                    },
+                                                    TabKind::thread(b_code.clone(), thread_no, title, s_str.clone()),
                                                 );
                                             }
                                         },

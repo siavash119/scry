@@ -36,3 +36,15 @@ proceed to milestone 2: Basic API parsing/modeling of board, catalog, index, thr
 ```
 move to milestone 3: Index page viewing with threads and posts
 ```
+
+```
+reread FEATURES.md, RULES.md and proceed to milestone 4: Thread page viewing
+```
+
+```
+Encountered panic when opening thread on /g/ board thread post #110111460
+```
+
+```
+When navigating posts using the keybinds in thread view, the post should be scrolled into view
+```
