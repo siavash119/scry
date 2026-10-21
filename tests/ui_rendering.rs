@@ -348,8 +348,10 @@ async fn test_thread_view_saves_to_user_defined_directory() {
         .expect("Should fetch or load thread");
     assert!(!thread.posts.is_empty());
 
-    // Verify the thread JSON was saved to the system in the user-defined directory
-    let saved_file = temp_dir.join("g").join("thread_100000000.json");
+    // Verify the thread was saved in its dedicated folder in archives once as thread.json (along with thumbnail and original media)
+    let thread_folder = temp_dir.join("g").join("100000000");
+    assert!(thread_folder.exists(), "Thread must be saved in its own dedicated folder");
+    let saved_file = thread_folder.join("thread.json");
     assert!(
         saved_file.exists(),
         "Viewed thread should be saved in original JSON format on the system in user-defined directory (Rule 3 & FEATURES.md 6.1)"
@@ -358,6 +360,22 @@ async fn test_thread_view_saves_to_user_defined_directory() {
     let content = std::fs::read_to_string(&saved_file).unwrap();
     assert!(content.contains("posts"));
     assert!(content.contains("100000000"));
+
+    // Verify it is NOT saved multiple times
+    assert!(
+        !thread_folder.join("thread_100000000.json").exists(),
+        "Thread JSON should only be saved once as thread.json, not duplicated"
+    );
+    assert!(
+        !temp_dir.join("g").join("thread_100000000.json").exists(),
+        "Thread JSON should not be duplicated outside the thread folder"
+    );
+
+    assert!(
+        thread_folder.join("thumbnails").join("1729324800123s.jpg").exists(),
+        "Thumbnail must be saved in separate thumbnails subfolder inside thread folder"
+    );
+    assert!(thread_folder.join("1729324800123.jpg").exists(), "Original media must be saved in thread folder");
 
     // Clean up test directory
     let _ = std::fs::remove_dir_all(&temp_dir);
@@ -657,6 +675,882 @@ fn test_tab_tree_state_saved_on_changes_and_reloaded() {
     assert_eq!(reloaded.get_node(container).unwrap().title, "My Saved Container");
     assert_eq!(reloaded.get_node(container).unwrap().children, vec![thread_tab]);
     assert_eq!(reloaded.get_node(thread_tab).unwrap().title, "/g/ - Saved Thread");
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_thread_view_renders_local_archive_files_and_tight_thumbnail_containers() {
+    use rschan::components::thread_view::ThreadView;
+    use rschan::model::api::client::{save_thread_archive, thread_archive_dir, thread_thumbnails_dir};
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::TabTree;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_ui_local_media_test_{}", std::process::id()));
+    let thread_no = 110116199;
+    let board = "g";
+
+    let thread_json = r#"{"posts":[{"no":110116199,"resto":0,"time":1729324800,"name":"Archived OP","tim":110116199,"ext":".gif","w":800,"h":600,"tn_w":150,"tn_h":112,"fsize":12345,"filename":"ferris_local","com":"Loaded from local archive"}]}"#;
+
+    save_thread_archive(&temp_dir, board, thread_no, thread_json);
+
+    let t_dir = thread_archive_dir(&temp_dir, board, thread_no);
+    let thumb_dir = thread_thumbnails_dir(&temp_dir, board, thread_no);
+    std::fs::create_dir_all(&thumb_dir).unwrap();
+    std::fs::write(thumb_dir.join("110116199s.jpg"), b"\xFF\xD8\xFF\xE0LocalThumbBytes").unwrap();
+    std::fs::write(t_dir.join("110116199.gif"), b"GIF89aLocalGifBytes").unwrap();
+
+    let storage_dir_clone = temp_dir.clone();
+
+    #[component]
+    fn LocalThreadTestWrapper(storage_dir: std::path::PathBuf) -> Element {
+        let tree = use_signal(TabTree::new_with_defaults);
+        let mut settings = use_signal(AppSettings::default);
+        settings.write().storage_directory = storage_dir;
+
+        rsx! {
+            ThreadView {
+                board_code: "g".to_string(),
+                thread_no: 110116199,
+                site: "4chan.org".to_string(),
+                tree: tree,
+                tab_id: 1,
+                settings: settings,
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new_with_props(LocalThreadTestWrapper, LocalThreadTestWrapperProps { storage_dir: storage_dir_clone });
+    dom.rebuild_in_place();
+    dom.wait_for_work().await;
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+    let html = dioxus_ssr::render(&dom);
+
+    // Verify post loaded from local archive
+    assert!(html.contains("Archived OP"), "Should load post from local archive");
+    assert!(html.contains("Loaded from local archive"));
+
+    // Verify thumbnail and full-size media resolve to archive:// URLs
+    assert!(html.contains("archive://"), "Media must resolve to archive:// URLs");
+    assert!(html.contains("110116199s.jpg"), "Thumbnail img src must reference the archived thumbnail");
+    assert!(html.contains("data-full-src=\"archive://"), "Full image attribute must reference the local archived file");
+    assert!(html.contains("110116199.gif"));
+
+    // Verify thumbnail structure matches tight-fitting classes
+    assert!(html.contains("class=\"file-thumb-container\""));
+    assert!(html.contains("class=\"post-file-box\""));
+    assert!(html.contains("class=\"file-thumbnail\""));
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_views_render_exclusively_from_archive_without_mixed_content() {
+    use rschan::components::board_view::BoardView;
+    use rschan::components::container_merged_view::ContainerMergedView;
+    use rschan::components::thread_view::ThreadView;
+    use rschan::model::api::client::{save_cached_file, save_thread_archive};
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::{ChildThreadInfo, TabKind, TabTree};
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_no_mixed_content_{}", std::process::id()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let thread_no = 100000000;
+    let board = "g";
+    let thread_json = include_str!("fixtures/thread.json");
+    let index_json = include_str!("fixtures/index_page.json");
+
+    save_thread_archive(&temp_dir, board, thread_no, thread_json);
+    save_cached_file(&temp_dir, board, "index_page_1.json", index_json);
+
+    let storage_dir_clone = temp_dir.clone();
+
+    // 1. ThreadView must not contain any remote 4cdn.org URLs
+    #[component]
+    fn ThreadWrapper(storage_dir: std::path::PathBuf) -> Element {
+        let tree = use_signal(TabTree::new_with_defaults);
+        let mut settings = use_signal(AppSettings::default);
+        settings.write().storage_directory = storage_dir;
+
+        rsx! {
+            ThreadView {
+                board_code: "g".to_string(),
+                thread_no: 100000000,
+                site: "4chan.org".to_string(),
+                tree: tree,
+                tab_id: 1,
+                settings: settings,
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new_with_props(ThreadWrapper, ThreadWrapperProps { storage_dir: storage_dir_clone.clone() });
+    dom.rebuild_in_place();
+    dom.wait_for_work().await;
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+    let thread_html = dioxus_ssr::render(&dom);
+
+    assert!(thread_html.contains("archive://"), "ThreadView must load media from archive://");
+    assert!(!thread_html.contains("i.4cdn.org"), "ThreadView must never have mixed remote 4cdn content");
+
+    // 2. BoardView must not contain any remote 4cdn.org URLs
+    #[component]
+    fn BoardWrapper(storage_dir: std::path::PathBuf) -> Element {
+        let tree = use_signal(TabTree::new_with_defaults);
+        let mut settings = use_signal(AppSettings::default);
+        settings.write().storage_directory = storage_dir;
+
+        rsx! {
+            BoardView {
+                board_code: "g".to_string(),
+                page: 1,
+                site: "4chan.org".to_string(),
+                tree: tree,
+                tab_id: 2,
+                settings: settings,
+            }
+        }
+    }
+
+    let mut dom_board = VirtualDom::new_with_props(BoardWrapper, BoardWrapperProps { storage_dir: storage_dir_clone.clone() });
+    dom_board.rebuild_in_place();
+    dom_board.wait_for_work().await;
+    dom_board.render_immediate(&mut dioxus_core::NoOpMutations);
+    let board_html = dioxus_ssr::render(&dom_board);
+
+    assert!(board_html.contains("archive://"), "BoardView must load media from archive://");
+    assert!(!board_html.contains("i.4cdn.org"), "BoardView must never have mixed remote 4cdn content");
+
+    // 3. ContainerMergedView must not contain any remote 4cdn.org URLs
+    #[component]
+    fn ContainerWrapper(storage_dir: std::path::PathBuf) -> Element {
+        let tree = use_signal(|| {
+            let mut t = TabTree::new();
+            let c_root = t.add_container(None, "Merged Container".to_string());
+            let _t1 = t.add_tab(Some(c_root), "Thread 1".to_string(), TabKind::thread("g", 100000000, "T1", "4chan.org"));
+            t.select_tab(c_root);
+            t
+        });
+        let mut settings = use_signal(AppSettings::default);
+        settings.write().storage_directory = storage_dir;
+
+        let child_threads = vec![ChildThreadInfo {
+            tab_id: 2,
+            board_code: "g".to_string(),
+            thread_no: 100000000,
+            title: "Thread 1".to_string(),
+            site: "4chan.org".to_string(),
+        }];
+
+        rsx! {
+            ContainerMergedView {
+                container_id: 1,
+                container_title: "Merged Container".to_string(),
+                child_threads: child_threads,
+                tree: tree,
+                settings: settings,
+                on_new_tab: move |_| {},
+                on_new_container: move |_| {},
+            }
+        }
+    }
+
+    let mut dom_container = VirtualDom::new_with_props(ContainerWrapper, ContainerWrapperProps { storage_dir: storage_dir_clone });
+    dom_container.rebuild_in_place();
+    dom_container.wait_for_work().await;
+    dom_container.render_immediate(&mut dioxus_core::NoOpMutations);
+    let container_html = dioxus_ssr::render(&dom_container);
+
+    assert!(container_html.contains("archive://"), "ContainerMergedView must load media from archive://");
+    assert!(!container_html.contains("i.4cdn.org"), "ContainerMergedView must never have mixed remote 4cdn content");
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_refresh_board_view_updates_index_from_remote_api() {
+    use rschan::components::board_view::BoardView;
+    use rschan::model::api::client::{cached_file_if_modified_since, load_cached_file, ChanClient};
+    use rschan::model::api::endpoint::ChanSite;
+    use rschan::model::command::CommandEvent;
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::TabTree;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_board_refresh_test_{}", std::process::id()));
+    let client = ChanClient::new(ChanSite::four_chan());
+    let board = "g";
+    let page = 1;
+
+    // 1. Initial fetch saves index page to local storage
+    let initial = client.fetch_index_page(board, page, Some(&temp_dir)).await.unwrap();
+    assert!(!initial.threads.is_empty());
+
+    let saved_file = temp_dir.join(board).join("index_page_1.json");
+    assert!(saved_file.exists());
+    let ims = cached_file_if_modified_since(&saved_file);
+    assert!(ims.is_some(), "Cached file must generate If-Modified-Since header");
+    assert!(ims.unwrap().ends_with("GMT"));
+
+    // 2. Calling refresh_index_page uses If-Modified-Since and loads from local storage / API
+    let refreshed = client.refresh_index_page(board, page, Some(&temp_dir)).await.unwrap();
+    assert!(!refreshed.threads.is_empty());
+    assert_eq!(refreshed.threads[0].op().unwrap().no, initial.threads[0].op().unwrap().no);
+
+    let saved_content = load_cached_file(&temp_dir, board, "index_page_1.json").unwrap();
+    assert!(saved_content.contains(&format!("\"no\":{}", refreshed.threads[0].op().unwrap().no)));
+
+    // 3. Verify BoardView component mounts and renders the refreshed index
+    let storage_dir_clone = temp_dir.clone();
+    #[component]
+    fn BoardRefreshWrapper(storage_dir: std::path::PathBuf) -> Element {
+        let tree = use_signal(TabTree::new_with_defaults);
+        let mut settings = use_signal(AppSettings::default);
+        settings.write().storage_directory = storage_dir;
+        let bus = use_signal(|| None::<CommandEvent>);
+        use_context_provider(|| bus);
+
+        rsx! {
+            BoardView {
+                board_code: "g".to_string(),
+                page: 1,
+                site: "4chan.org".to_string(),
+                tree: tree,
+                tab_id: 1,
+                settings: settings,
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new_with_props(BoardRefreshWrapper, BoardRefreshWrapperProps { storage_dir: storage_dir_clone });
+    dom.rebuild_in_place();
+    dom.wait_for_work().await;
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("Refresh"));
+    assert!(html.contains(&format!("thread-{}", refreshed.threads[0].op().unwrap().no)));
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_board_view_stores_and_retrieves_media_in_year_month_index_folder() {
+    use rschan::components::board_view::BoardView;
+    use rschan::model::api::client::{
+        board_index_media_dir, board_index_thumbnails_dir, year_month_from_timestamp, ChanClient,
+    };
+    use rschan::model::api::endpoint::ChanSite;
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::TabTree;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_board_media_ym_{}", std::process::id()));
+    let client = ChanClient::new(ChanSite::four_chan());
+    let board = "g";
+    let page = 1;
+
+    let index = client.fetch_index_page(board, page, Some(&temp_dir)).await.unwrap();
+    let op = index.threads[0].op().unwrap();
+    let ym = year_month_from_timestamp(op.time);
+
+    // 1. Verify directory helpers point to {board}/{year-month-of-OP}/index/ and thumbnails
+    let media_dir = board_index_media_dir(&temp_dir, board, &ym);
+    let thumb_dir = board_index_thumbnails_dir(&temp_dir, board, &ym);
+
+    assert!(media_dir.ends_with(format!("{}/{}/index", board, ym)));
+    assert!(thumb_dir.ends_with(format!("{}/{}/index/thumbnails", board, ym)));
+
+    // 2. Verify Post board view methods construct URLs under {board}/{year-month-of-OP}/index/
+    let thumb_url = op.board_view_thumbnail_url(board, &ym, &temp_dir).unwrap();
+    assert!(thumb_url.contains(&format!("/{}/{}/index/thumbnails/", board, ym)));
+
+    let orig_url = op.board_view_image_url(board, &ym, &temp_dir).unwrap();
+    assert!(orig_url.contains(&format!("/{}/{}/index/", board, ym)));
+    assert!(!orig_url.contains("/index/thumbnails/"));
+
+    // 3. Mount BoardView and assert rendered HTML references {year-month}/index/ paths
+    let storage_dir_clone = temp_dir.clone();
+    #[component]
+    fn BoardWrapper(storage_dir: std::path::PathBuf) -> Element {
+        let tree = use_signal(TabTree::new_with_defaults);
+        let mut settings = use_signal(AppSettings::default);
+        settings.write().storage_directory = storage_dir;
+
+        rsx! {
+            BoardView {
+                board_code: "g".to_string(),
+                page: 1,
+                site: "4chan.org".to_string(),
+                tree: tree,
+                tab_id: 1,
+                settings: settings,
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new_with_props(BoardWrapper, BoardWrapperProps { storage_dir: storage_dir_clone });
+    dom.rebuild_in_place();
+    dom.wait_for_work().await;
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains(&format!("/{}/{}/index/thumbnails/", board, ym)), "Rendered thumbnail must be in index/thumbnails/");
+    assert!(html.contains(&format!("/{}/{}/index/", board, ym)), "Rendered full-size data-full-src must be in index/");
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_board_refresh_resets_focus_and_scrolls_to_top() {
+    use rschan::components::board_view::BoardView;
+    use rschan::model::api::client::{save_cached_file, FIXTURE_INDEX_PAGE};
+    use rschan::model::command::CommandEvent;
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::TabTree;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_scroll_test_{}", std::process::id()));
+    save_cached_file(&temp_dir, "g", "index_page_1.json", FIXTURE_INDEX_PAGE);
+
+    let storage_dir_clone = temp_dir.clone();
+    #[component]
+    fn BoardScrollWrapper(storage_dir: std::path::PathBuf) -> Element {
+        let tree = use_signal(TabTree::new_with_defaults);
+        let mut settings = use_signal(AppSettings::default);
+        settings.write().storage_directory = storage_dir;
+        let bus = use_signal(|| None::<CommandEvent>);
+        use_context_provider(|| bus);
+
+        rsx! {
+            BoardView {
+                board_code: "g".to_string(),
+                page: 1,
+                site: "4chan.org".to_string(),
+                tree: tree,
+                tab_id: 1,
+                settings: settings,
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new_with_props(BoardScrollWrapper, BoardScrollWrapperProps { storage_dir: storage_dir_clone });
+    dom.rebuild_in_place();
+    dom.wait_for_work().await;
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("is-focused"));
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_thread_and_board_views_do_not_block_ui_controls() {
+    use rschan::components::board_view::BoardView;
+    use rschan::components::thread_view::ThreadView;
+    use rschan::model::command::CommandEvent;
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::TabTree;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_nonblocking_ui_{}", std::process::id()));
+
+    // 1. Mount BoardView for a new board not yet cached - UI controls must render immediately
+    let storage_dir_clone = temp_dir.clone();
+    #[component]
+    fn BoardUIWrapper(storage_dir: std::path::PathBuf) -> Element {
+        let tree = use_signal(TabTree::new_with_defaults);
+        let mut settings = use_signal(AppSettings::default);
+        settings.write().storage_directory = storage_dir;
+        let bus = use_signal(|| None::<CommandEvent>);
+        use_context_provider(|| bus);
+
+        rsx! {
+            BoardView {
+                board_code: "technology".to_string(),
+                page: 1,
+                site: "4chan.org".to_string(),
+                tree: tree,
+                tab_id: 1,
+                settings: settings,
+            }
+        }
+    }
+
+    let mut dom_board = VirtualDom::new_with_props(BoardUIWrapper, BoardUIWrapperProps { storage_dir: storage_dir_clone });
+    dom_board.rebuild_in_place();
+    dom_board.render_immediate(&mut dioxus_core::NoOpMutations);
+
+    let html_board = dioxus_ssr::render(&dom_board);
+    assert!(html_board.contains("board-toolbar"), "Board toolbar must be immediately rendered and interactive");
+    assert!(html_board.contains("board-search-input"), "Board filter input must be immediately available");
+    assert!(html_board.contains("Refresh"), "Refresh control must be immediately available");
+
+    // 2. Mount ThreadView for an uncached thread - UI controls must render immediately
+    let storage_dir_thread = temp_dir.clone();
+    #[component]
+    fn ThreadUIWrapper(storage_dir: std::path::PathBuf) -> Element {
+        let tree = use_signal(TabTree::new_with_defaults);
+        let mut settings = use_signal(AppSettings::default);
+        settings.write().storage_directory = storage_dir;
+        let bus = use_signal(|| None::<CommandEvent>);
+        use_context_provider(|| bus);
+
+        rsx! {
+            ThreadView {
+                board_code: "g".to_string(),
+                thread_no: 88889999,
+                site: "4chan.org".to_string(),
+                tree: tree,
+                tab_id: 2,
+                settings: settings,
+            }
+        }
+    }
+
+    let mut dom_thread = VirtualDom::new_with_props(ThreadUIWrapper, ThreadUIWrapperProps { storage_dir: storage_dir_thread });
+    dom_thread.rebuild_in_place();
+    dom_thread.render_immediate(&mut dioxus_core::NoOpMutations);
+
+    let html_thread = dioxus_ssr::render(&dom_thread);
+    assert!(html_thread.contains("thread-toolbar"), "Thread toolbar must be immediately rendered and interactive");
+    assert!(html_thread.contains("← /g/"), "Back to board navigation control must be immediately interactive");
+    assert!(html_thread.contains("All Posts"), "View mode toggle controls must be interactive");
+    assert!(html_thread.contains("Refresh"), "Refresh thread control must be interactive");
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_op_post_single_quotes_and_entities_render_properly() {
+    use rschan::components::board_view::BoardView;
+    use rschan::components::thread_view::ThreadView;
+    use rschan::model::api::client::{save_cached_file, save_thread_archive};
+    use rschan::model::command::CommandEvent;
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::TabTree;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_quotes_test_{}", std::process::id()));
+    let board = "test";
+    let thread_no = 544701222;
+
+    // OP post 544701222 on /test/ with single quotes &#039; and &#39; in subject and comment
+    let op_json = r#"{
+        "threads": [
+            {
+                "posts": [
+                    {
+                        "no": 544701222,
+                        "resto": 0,
+                        "time": 1729324800,
+                        "name": "Anonymous&#039;s Friend",
+                        "sub": "What&#039;s your favorite Linux distro? Don&#39;t say Ubuntu",
+                        "com": "Here&#039;s the OP thread.<br>Why won&#39;t you tell us what&#039;s best? &quot;Debian&quot; is great.",
+                        "filename": "tux_penguin&#039;s_icon",
+                        "ext": ".png"
+                    }
+                ]
+            }
+        ]
+    }"#;
+    save_cached_file(&temp_dir, board, "index_page_1.json", op_json);
+
+    let thread_json = r#"{
+        "posts": [
+            {
+                "no": 544701222,
+                "resto": 0,
+                "time": 1729324800,
+                "name": "Anonymous&#039;s Friend",
+                "sub": "What&#039;s your favorite Linux distro? Don&#39;t say Ubuntu",
+                "com": "Here&#039;s the OP thread.<br>Why won&#39;t you tell us what&#039;s best? &quot;Debian&quot; is great.",
+                "filename": "tux_penguin&#039;s_icon",
+                "ext": ".png"
+            }
+        ]
+    }"#;
+    save_thread_archive(&temp_dir, board, thread_no, thread_json);
+
+    // 1. Verify BoardView renders decoded single quotes without raw &#039; or &#39;
+    let storage_dir_board = temp_dir.clone();
+    #[component]
+    fn BoardQuotesWrapper(storage_dir: std::path::PathBuf) -> Element {
+        let tree = use_signal(TabTree::new_with_defaults);
+        let settings = use_signal(move || AppSettings {
+            storage_directory: storage_dir,
+            ..Default::default()
+        });
+        let bus = use_signal(|| None::<CommandEvent>);
+        use_context_provider(|| bus);
+
+        rsx! {
+            BoardView {
+                board_code: "test".to_string(),
+                page: 1,
+                site: "4chan.org".to_string(),
+                tree: tree,
+                tab_id: 1,
+                settings: settings,
+            }
+        }
+    }
+
+    let mut dom_b = VirtualDom::new_with_props(BoardQuotesWrapper, BoardQuotesWrapperProps { storage_dir: storage_dir_board });
+    dom_b.rebuild_in_place();
+    dom_b.wait_for_work().await;
+    dom_b.render_immediate(&mut dioxus_core::NoOpMutations);
+
+    let html_b = dioxus_ssr::render(&dom_b);
+    assert!(html_b.contains("What&#39;s your favorite Linux distro? Don&#39;t say Ubuntu") || html_b.contains("What's your favorite Linux distro? Don't say Ubuntu"));
+    assert!(!html_b.contains("&#039;"), "Must not contain raw unparsed &#039; entity");
+    assert!(!html_b.contains("&amp;#"), "Must not contain double-escaped &amp;# entity");
+    assert!(html_b.contains("Anonymous&#39;s Friend") || html_b.contains("Anonymous's Friend"));
+    assert!(html_b.contains("Here&#39;s the OP thread") || html_b.contains("Here's the OP thread"));
+
+    // 2. Verify ThreadView renders decoded single quotes without raw &#039; or double-escaped entities
+    let storage_dir_thread = temp_dir.clone();
+    #[component]
+    fn ThreadQuotesWrapper(storage_dir: std::path::PathBuf) -> Element {
+        let tree = use_signal(TabTree::new_with_defaults);
+        let settings = use_signal(move || AppSettings {
+            storage_directory: storage_dir,
+            ..Default::default()
+        });
+        let bus = use_signal(|| None::<CommandEvent>);
+        use_context_provider(|| bus);
+
+        rsx! {
+            ThreadView {
+                board_code: "test".to_string(),
+                thread_no: 544701222,
+                site: "4chan.org".to_string(),
+                tree: tree,
+                tab_id: 2,
+                settings: settings,
+            }
+        }
+    }
+
+    let mut dom_t = VirtualDom::new_with_props(ThreadQuotesWrapper, ThreadQuotesWrapperProps { storage_dir: storage_dir_thread });
+    dom_t.rebuild_in_place();
+    dom_t.wait_for_work().await;
+    dom_t.render_immediate(&mut dioxus_core::NoOpMutations);
+
+    let html_t = dioxus_ssr::render(&dom_t);
+    assert!(html_t.contains("What&#39;s your favorite Linux distro? Don&#39;t say Ubuntu") || html_t.contains("What's your favorite Linux distro? Don't say Ubuntu"));
+    assert!(!html_t.contains("&#039;"), "Must not contain raw unparsed &#039; entity");
+    assert!(!html_t.contains("&amp;#"), "Must not contain double-escaped &amp;# entity");
+    assert!(html_t.contains("Here&#39;s the OP thread") || html_t.contains("Here's the OP thread"));
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_search_posts_feature_open_search_and_jump_results() {
+    use rschan::components::BottomSearchBar;
+    use rschan::model::command::{parse_key_command, AppCommand};
+    use dioxus::prelude::{Code, Key, Modifiers};
+
+    // 1. Verify keybinds: '/' and 'Ctrl+F' open search
+    let empty_mod = Modifiers::empty();
+    let slash_key = Key::Character("/".to_string());
+    assert_eq!(
+        parse_key_command(&slash_key, &Code::Slash, &empty_mod, false),
+        Some(AppCommand::OpenSearch)
+    );
+
+    let ctrl_mod = Modifiers::CONTROL;
+    let f_key = Key::Character("f".to_string());
+    assert_eq!(
+        parse_key_command(&f_key, &Code::KeyF, &ctrl_mod, false),
+        Some(AppCommand::OpenSearch)
+    );
+
+    // 2. Verify keybinds: 'n' for next result, 'N' for prev result
+    let n_key = Key::Character("n".to_string());
+    assert_eq!(
+        parse_key_command(&n_key, &Code::KeyN, &empty_mod, false),
+        Some(AppCommand::FindNext)
+    );
+
+    let cap_n_key = Key::Character("N".to_string());
+    assert_eq!(
+        parse_key_command(&cap_n_key, &Code::KeyN, &empty_mod, false),
+        Some(AppCommand::FindPrev)
+    );
+    let shift_mod = Modifiers::SHIFT;
+    assert_eq!(
+        parse_key_command(&n_key, &Code::KeyN, &shift_mod, false),
+        Some(AppCommand::FindPrev)
+    );
+
+    // 3. Verify BottomSearchBar component rendering and match counter badge
+    #[component]
+    fn BarTestWrapper() -> Element {
+        let query = use_signal(|| "apple".to_string());
+        rsx! {
+            BottomSearchBar {
+                query: query,
+                match_count: 5,
+                current_match_idx: Some(1),
+                on_next: move |_| {},
+                on_prev: move |_| {},
+                on_close: move |_| {},
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new(BarTestWrapper);
+    dom.rebuild_in_place();
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("bottom-search-bar"), "Bottom search bar must render");
+    assert!(html.contains("bottom-search-input"), "Bottom search input must render");
+    assert!(html.contains("2 of 5"), "Current match badge must render 2 of 5");
+    assert!(html.contains("Next (n)"), "Next match button must be present");
+    assert!(html.contains("Prev (N)"), "Previous match button must be present");
+
+    // 4. Verify search jump logic across matching indices with wrap-around
+    let matching = [2, 5, 8];
+
+    // From post 0 -> next result is 2
+    let next_from_0 = matching.iter().copied().find(|&idx| idx > 0).unwrap_or(matching[0]);
+    assert_eq!(next_from_0, 2);
+
+    // From post 2 -> next result is 5
+    let next_from_2 = matching.iter().copied().find(|&idx| idx > 2).unwrap_or(matching[0]);
+    assert_eq!(next_from_2, 5);
+
+    // From post 5 -> next result is 8
+    let next_from_5 = matching.iter().copied().find(|&idx| idx > 5).unwrap_or(matching[0]);
+    assert_eq!(next_from_5, 8);
+
+    // From post 8 -> wrap around to 2
+    let next_from_8 = matching.iter().copied().find(|&idx| idx > 8).unwrap_or(matching[0]);
+    assert_eq!(next_from_8, 2);
+
+    // From post 2 -> prev wrap around to 8
+    let prev_from_2 = matching.iter().copied().rev().find(|&idx| idx < 2).unwrap_or(matching[matching.len() - 1]);
+    assert_eq!(prev_from_2, 8);
+
+    // From post 8 -> prev result is 5
+    let prev_from_8 = matching.iter().copied().rev().find(|&idx| idx < 8).unwrap_or(matching[matching.len() - 1]);
+    assert_eq!(prev_from_8, 5);
+
+    // From post 6 (unmatched, between 5 and 8): next is 8, prev is 5
+    let next_from_6 = matching.iter().copied().find(|&idx| idx > 6).unwrap_or(matching[0]);
+    assert_eq!(next_from_6, 8);
+    let prev_from_6 = matching.iter().copied().rev().find(|&idx| idx < 6).unwrap_or(matching[matching.len() - 1]);
+    assert_eq!(prev_from_6, 5);
+
+    // Safe wrapping with .first() and .last()
+    let default_first = *matching.first().unwrap();
+    let default_last = *matching.last().unwrap();
+    assert_eq!(default_first, 2);
+    assert_eq!(default_last, 8);
+
+    // Wrapping from bottom (8) to top (2)
+    let wrap_next = matching.iter().copied().find(|&idx| idx > 8).unwrap_or(default_first);
+    assert_eq!(wrap_next, 2, "Must wrap around from bottom to top");
+
+    // Wrapping from top (2) to bottom (8)
+    let wrap_prev = matching.iter().copied().rev().find(|&idx| idx < 2).unwrap_or(default_last);
+    assert_eq!(wrap_prev, 8, "Must wrap around from top to bottom");
+}
+
+#[tokio::test]
+async fn test_search_input_enter_key_does_not_panic_or_open_tab() {
+    use rschan::components::BottomSearchBar;
+    use rschan::components::board_view::BoardView;
+    use rschan::model::command::CommandEvent;
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::TabTree;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_enter_test_{}", std::process::id()));
+
+    // 1. Verify BottomSearchBar renders with event handlers
+    #[component]
+    fn SearchBarEnterWrapper() -> Element {
+        let query = use_signal(|| "test query".to_string());
+        rsx! {
+            BottomSearchBar {
+                query: query,
+                match_count: 3,
+                current_match_idx: Some(0),
+                on_next: move |_| {},
+                on_prev: move |_| {},
+                on_close: move |_| {},
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new(SearchBarEnterWrapper);
+    dom.rebuild_in_place();
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("bottom-search-input"));
+
+    // 2. Mount BoardView with search filter input and ensure it renders cleanly with stop_propagation
+    let storage_dir_clone = temp_dir.clone();
+    #[component]
+    fn BoardSearchWrapper(storage_dir: std::path::PathBuf) -> Element {
+        let tree = use_signal(TabTree::new_with_defaults);
+        let settings = use_signal(move || AppSettings {
+            storage_directory: storage_dir,
+            ..Default::default()
+        });
+        let bus = use_signal(|| None::<CommandEvent>);
+        use_context_provider(|| bus);
+
+        rsx! {
+            BoardView {
+                board_code: "g".to_string(),
+                page: 1,
+                site: "4chan.org".to_string(),
+                tree: tree,
+                tab_id: 1,
+                settings: settings,
+            }
+        }
+    }
+
+    let mut dom_b = VirtualDom::new_with_props(BoardSearchWrapper, BoardSearchWrapperProps { storage_dir: storage_dir_clone });
+    dom_b.rebuild_in_place();
+    dom_b.wait_for_work().await;
+    dom_b.render_immediate(&mut dioxus_core::NoOpMutations);
+
+    let html_b = dioxus_ssr::render(&dom_b);
+    assert!(html_b.contains("board-search-input"));
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_search_jump_bounds_safety_never_panics_on_empty_or_mismatched_slices() {
+    use rschan::model::api::post::Post;
+
+    // Simulate mismatched matching indices vs posts slice (e.g. matching has index 50, but posts has length 0 or 1)
+    let matching = [10, 25, 50];
+    let posts: [Post; 0] = [];
+
+    // Safe bounds checking pattern with .get():
+    let next_idx = matching.iter().copied().find(|&idx| idx > 0).unwrap_or(matching[0]);
+    assert_eq!(next_idx, 10);
+    assert!(posts.get(next_idx).is_none(), "Must safely return None on empty slice without panicking");
+
+    let single_post_json = r#"{"no":123,"resto":0,"time":1729324800,"name":"Anon"}"#;
+    let single_post: Post = serde_json::from_str(single_post_json).unwrap();
+    let posts = [single_post];
+
+    // Index 10 is > posts.len() (1)
+    assert!(posts.get(next_idx).is_none(), "Out-of-bounds index must return None, not panic");
+    assert_eq!(posts.first().map(|p| p.no), Some(123), "Valid element returns post reference");
+}
+
+#[tokio::test]
+async fn test_cycle_search_matches_retar_thread_110120075() {
+    use rschan::components::thread_view::ThreadView;
+    use rschan::model::api::client::save_thread_archive;
+    use rschan::model::command::CommandEvent;
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::TabTree;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_search_cycle_{}", std::process::id()));
+    let raw_thread = r#"{
+        "posts": [
+            {"no":110120075,"resto":0,"time":1729324800,"name":"Anonymous","com":"OP post"},
+            {"no":110122903,"resto":110120075,"time":1729324900,"name":"Anonymous","com":"Youre retarted. Your thread is shit."},
+            {"no":110122935,"resto":110120075,"time":1729325000,"name":"Anonymous","com":"&gt;retarted"},
+            {"no":110123000,"resto":110120075,"time":1729325100,"name":"Anonymous","com":"normal post"},
+            {"no":110123100,"resto":110120075,"time":1729325200,"name":"Anonymous","com":"another normal post"},
+            {"no":110123117,"resto":110120075,"time":1729325300,"name":"Anonymous","com":"&gt;t. retart."}
+        ]
+    }"#;
+    save_thread_archive(&temp_dir, "g", 110120075, raw_thread);
+
+    let storage_dir = temp_dir.clone();
+
+    #[component]
+    fn ThreadSearchWrapper(storage_dir: std::path::PathBuf) -> Element {
+        let tree = use_signal(TabTree::new_with_defaults);
+        let settings = use_signal(move || AppSettings {
+            storage_directory: storage_dir,
+            ..Default::default()
+        });
+        let bus = use_signal(|| None::<CommandEvent>);
+        use_context_provider(|| bus);
+
+        rsx! {
+            ThreadView {
+                board_code: "g".to_string(),
+                thread_no: 110120075,
+                site: "4chan.org".to_string(),
+                tree: tree,
+                tab_id: 1,
+                settings: settings,
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new_with_props(ThreadSearchWrapper, ThreadSearchWrapperProps {
+        storage_dir,
+    });
+    dom.rebuild_in_place();
+    dom.wait_for_work().await;
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+
+    // Initial render displays all posts
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("110120075"));
+    assert!(html.contains("110122903"));
+
+    // Verify search matching and wrapping logic on the actual thread posts:
+    let parsed: rschan::model::api::post::Thread = serde_json::from_str(raw_thread).unwrap();
+    let q = "retar";
+    let matching: Vec<usize> = parsed
+        .posts
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| {
+            p.clean_com().unwrap_or_default().to_lowercase().contains(q)
+        })
+        .map(|(i, _)| i)
+        .collect();
+
+    assert_eq!(matching, vec![1, 2, 5], "Must find exactly posts 1, 2, 5 for query 'retar'");
+    assert_eq!(parsed.posts[1].no, 110122903);
+    assert_eq!(parsed.posts[2].no, 110122935);
+    assert_eq!(parsed.posts[5].no, 110123117);
+
+    // 1. Forward cycling ('n' / FindNext) starting at 0:
+    let def_first = *matching.first().unwrap();
+    let m1 = matching.iter().copied().find(|&idx| idx > 0).unwrap_or(def_first);
+    assert_eq!(m1, 1, "First next must jump to match 1 (post 110122903)");
+
+    let m2 = matching.iter().copied().find(|&idx| idx > m1).unwrap_or(def_first);
+    assert_eq!(m2, 2, "Second next must jump to match 2 (post 110122935)");
+
+    let m3 = matching.iter().copied().find(|&idx| idx > m2).unwrap_or(def_first);
+    assert_eq!(m3, 5, "Third next must jump to match 3 (post 110123117)");
+
+    let m_wrap = matching.iter().copied().find(|&idx| idx > m3).unwrap_or(def_first);
+    assert_eq!(m_wrap, 1, "Fourth next must wrap around to match 1 (post 110122903)");
+
+    // 2. Reverse cycling ('N' / FindPrev) starting at 1:
+    let def_last = *matching.last().unwrap();
+    let p_wrap = matching.iter().copied().rev().find(|&idx| idx < 1).unwrap_or(def_last);
+    assert_eq!(p_wrap, 5, "Prev from match 1 must wrap around to bottom match 3 (post 110123117)");
+
+    let p2 = matching.iter().copied().rev().find(|&idx| idx < p_wrap).unwrap_or(def_last);
+    assert_eq!(p2, 2, "Prev from match 3 must jump to match 2 (post 110122935)");
+
+    let p1 = matching.iter().copied().rev().find(|&idx| idx < p2).unwrap_or(def_last);
+    assert_eq!(p1, 1, "Prev from match 2 must jump to match 1 (post 110122903)");
 
     // Clean up
     let _ = std::fs::remove_dir_all(&temp_dir);

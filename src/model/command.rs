@@ -35,6 +35,9 @@ pub enum AppCommand {
     ToggleVideoMute,
     NextPage,
     PrevPage,
+    OpenSearch,
+    FindNext,
+    FindPrev,
     CloseOverlay,
 }
 
@@ -88,6 +91,7 @@ pub fn parse_key_command(
             Key::Character(c) if c.eq_ignore_ascii_case("n") => Some(AppCommand::NewContainer),
             Key::Character(c) if c.eq_ignore_ascii_case("w") => Some(AppCommand::CloseActiveTab),
             Key::Character(c) if c.eq_ignore_ascii_case("b") => Some(AppCommand::ToggleSidebar),
+            Key::Character(c) if c.eq_ignore_ascii_case("f") => Some(AppCommand::OpenSearch),
             Key::Character(c) if c == "]" => Some(AppCommand::IncreaseIndent),
             Key::Character(c) if c == "[" => Some(AppCommand::DecreaseIndent),
             Key::ArrowRight => Some(AppCommand::IncreaseIndent),
@@ -137,7 +141,18 @@ pub fn parse_key_command(
             Key::Character(c) if c.eq_ignore_ascii_case("x") => Some(AppCommand::ExpandImage),
             Key::Character(c) if c == " " || *code == Code::Space => Some(AppCommand::ToggleVideoPlayback),
             Key::Character(c) if c.eq_ignore_ascii_case("m") => Some(AppCommand::ToggleVideoMute),
-            Key::Character(c) if c.eq_ignore_ascii_case("n") => Some(AppCommand::NextPage),
+            Key::Character(c) if c == "/" || (!shift && *code == Code::Slash) => Some(AppCommand::OpenSearch),
+            Key::Character(c)
+                if (c == "N" || (shift && c.eq_ignore_ascii_case("n")))
+                    || (shift && *code == Code::KeyN) =>
+            {
+                Some(AppCommand::FindPrev)
+            }
+            Key::Character(c) if !shift && !ctrl && !alt && (c == "n" || *code == Code::KeyN) => {
+                Some(AppCommand::FindNext)
+            }
+            _ if shift && !ctrl && !alt && *code == Code::KeyN => Some(AppCommand::FindPrev),
+            _ if !shift && !ctrl && !alt && *code == Code::KeyN => Some(AppCommand::FindNext),
             Key::Character(c) if c.eq_ignore_ascii_case("p") => Some(AppCommand::PrevPage),
 
             _ => None,
@@ -287,6 +302,58 @@ mod tests {
         assert_eq!(
             parse_key_command(&m_key, &code_m, &empty_mod, true),
             None
+        );
+    }
+
+    #[test]
+    fn test_parse_search_keybinds_slash_ctrl_f_n_and_capital_n() {
+        let empty_mod = Modifiers::empty();
+        let ctrl_mod = Modifiers::CONTROL;
+        let shift_mod = Modifiers::SHIFT;
+
+        // 1. Slash '/' opens search
+        let slash_key = Key::Character("/".to_string());
+        let code_slash = Code::Slash;
+        assert_eq!(
+            parse_key_command(&slash_key, &code_slash, &empty_mod, false),
+            Some(AppCommand::OpenSearch)
+        );
+
+        // Slash ignored inside text input so user can type '/'
+        assert_eq!(
+            parse_key_command(&slash_key, &code_slash, &empty_mod, true),
+            None
+        );
+
+        // 2. Ctrl+f opens search even if an input was focused
+        let f_key = Key::Character("f".to_string());
+        let code_f = Code::KeyF;
+        assert_eq!(
+            parse_key_command(&f_key, &code_f, &ctrl_mod, false),
+            Some(AppCommand::OpenSearch)
+        );
+        assert_eq!(
+            parse_key_command(&f_key, &code_f, &ctrl_mod, true),
+            Some(AppCommand::OpenSearch)
+        );
+
+        // 3. 'n' goes to next search result
+        let n_key = Key::Character("n".to_string());
+        let code_n = Code::KeyN;
+        assert_eq!(
+            parse_key_command(&n_key, &code_n, &empty_mod, false),
+            Some(AppCommand::FindNext)
+        );
+
+        // 4. 'N' (or Shift+n) goes to prev search result
+        let cap_n_key = Key::Character("N".to_string());
+        assert_eq!(
+            parse_key_command(&cap_n_key, &code_n, &empty_mod, false),
+            Some(AppCommand::FindPrev)
+        );
+        assert_eq!(
+            parse_key_command(&n_key, &code_n, &shift_mod, false),
+            Some(AppCommand::FindPrev)
         );
     }
 }

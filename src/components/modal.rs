@@ -62,6 +62,7 @@ fn SettingsModal(
                             class: "form-control",
                             value: "{storage_dir}",
                             oninput: move |e| storage_dir.set(e.value()),
+                            onkeydown: move |e| e.stop_propagation(),
                         }
                         span { class: "form-help", "User-defined directory where viewed boards, threads, and media will be saved." }
                     }
@@ -73,6 +74,7 @@ fn SettingsModal(
                             class: "form-control",
                             value: "{api_url}",
                             oninput: move |e| api_url.set(e.value()),
+                            onkeydown: move |e| e.stop_propagation(),
                         }
                         span { class: "form-help", "Reference endpoint is https://a.4cdn.org. Other imageboard endpoints can be configured." }
                     }

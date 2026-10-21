@@ -173,13 +173,16 @@ pub fn ContainerDashboard(
                                 value: "{rename_title}",
                                 oninput: move |e| rename_title.set(e.value()),
                                 onkeydown: move |e| {
+                                    e.stop_propagation();
                                     if e.key() == Key::Enter {
+                                        e.prevent_default();
                                         let title = rename_title.read().trim().to_string();
                                         if !title.is_empty() {
                                             tree.write().rename_tab(node_id, title);
                                         }
                                         is_renaming.set(false);
                                     } else if e.key() == Key::Escape {
+                                        e.prevent_default();
                                         is_renaming.set(false);
                                     }
                                 }

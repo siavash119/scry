@@ -19,6 +19,13 @@ impl PageThread {
             &self.posts[1..]
         }
     }
+
+    /// Derives the "YYYY-MM" year-month string from the OP post's timestamp.
+    pub fn year_month(&self) -> String {
+        self.op()
+            .map(|op| crate::model::api::client::year_month_from_timestamp(op.time))
+            .unwrap_or_else(|| "1970-01".to_string())
+    }
 }
 
 /// Represents the response from `/{board}/{page}.json` (e.g. `1.json`).

@@ -415,7 +415,9 @@ fn TabRow(
                             renaming_tab.set(Some((tab_id, e.value())));
                         },
                         onkeydown: move |e| {
+                            e.stop_propagation();
                             if e.key() == Key::Enter {
+                                e.prevent_default();
                                 if let Some((_, new_title)) = renaming_tab.read().clone()
                                     && !new_title.trim().is_empty()
                                 {
@@ -423,6 +425,7 @@ fn TabRow(
                                 }
                                 renaming_tab.set(None);
                             } else if e.key() == Key::Escape {
+                                e.prevent_default();
                                 renaming_tab.set(None);
                             }
                         },

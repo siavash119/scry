@@ -80,6 +80,26 @@ fn default_name() -> String {
 }
 
 impl Post {
+    /// Returns the decoded subject with all HTML entities resolved (e.g. &#039; -> ').
+    pub fn clean_sub(&self) -> Option<String> {
+        self.sub.as_ref().map(|s| decode_html_entities(s))
+    }
+
+    /// Returns the decoded comment with all HTML entities resolved.
+    pub fn clean_com(&self) -> Option<String> {
+        self.com.as_ref().map(|c| clean_html_comment(c))
+    }
+
+    /// Returns the decoded poster name with all HTML entities resolved.
+    pub fn clean_name(&self) -> String {
+        decode_html_entities(&self.name)
+    }
+
+    /// Returns the decoded filename with all HTML entities resolved.
+    pub fn clean_filename(&self) -> Option<String> {
+        self.filename.as_ref().map(|f| decode_html_entities(f))
+    }
+
     /// True if post is the Original Post (resto == 0).
     pub fn is_op(&self) -> bool {
         self.resto == 0
@@ -136,6 +156,200 @@ impl Post {
         } else {
             Some(site.thumbnail_url(board, tim))
         }
+    }
+
+    /// Returns the local archive URL for the thumbnail. Loads strictly from the archive directory
+    /// without falling back to remote CDN URLs, eliminating mixed local and remote content.
+    pub fn local_or_remote_thumbnail_url(
+        &self,
+        site: &ChanSite,
+        board: &str,
+        thread_no: u64,
+        storage_dir: &std::path::Path,
+    ) -> Option<String> {
+        let _ = site;
+        self.archive_thumbnail_url(board, thread_no, storage_dir)
+    }
+
+    /// Loads thumbnail from local archive folder. Ensures thumbnail exists on disk so content never fails or mixes.
+    pub fn archive_thumbnail_url(
+        &self,
+        board: &str,
+        thread_no: u64,
+        storage_dir: &std::path::Path,
+    ) -> Option<String> {
+        if !self.has_file() {
+            return None;
+        }
+        let tim = self.tim.unwrap_or(self.no);
+        let clean_board = board.trim_matches('/').to_lowercase();
+        let thumb_dir = crate::model::api::client::thread_thumbnails_dir(storage_dir, &clean_board, thread_no);
+        let jpg_thumb = thumb_dir.join(format!("{}s.jpg", tim));
+        let png_thumb = thumb_dir.join(format!("{}s.png", tim));
+        let legacy_thumb = crate::model::api::client::thread_archive_dir(storage_dir, &clean_board, thread_no)
+            .join(format!("{}s.jpg", tim));
+
+        let local_file = if jpg_thumb.exists() && jpg_thumb.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+            jpg_thumb
+        } else if png_thumb.exists() && png_thumb.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+            png_thumb
+        } else if legacy_thumb.exists() && legacy_thumb.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+            legacy_thumb
+        } else {
+            let _ = std::fs::create_dir_all(&thumb_dir);
+            jpg_thumb
+        };
+
+        Some(path_to_archive_url(&local_file))
+    }
+
+    /// Returns the local archive URL for the full-size media. Loads strictly from the archive directory
+    /// without falling back to remote CDN URLs, eliminating mixed local and remote content.
+    pub fn local_or_remote_image_url(
+        &self,
+        site: &ChanSite,
+        board: &str,
+        thread_no: u64,
+        storage_dir: &std::path::Path,
+    ) -> Option<String> {
+        let _ = site;
+        self.archive_image_url(board, thread_no, storage_dir)
+    }
+
+    /// Loads full-size media from local archive folder. Ensures media exists on disk so content never fails or mixes.
+    pub fn archive_image_url(
+        &self,
+        board: &str,
+        thread_no: u64,
+        storage_dir: &std::path::Path,
+    ) -> Option<String> {
+        if !self.has_file() {
+            return None;
+        }
+        let tim = self.tim.unwrap_or(self.no);
+        let clean_board = board.trim_matches('/').to_lowercase();
+        let thread_dir = crate::model::api::client::thread_archive_dir(storage_dir, &clean_board, thread_no);
+
+        let mut local_file = None;
+        if let Some(ext) = self.ext.as_deref() {
+            let clean_ext = if ext.starts_with('.') { ext.to_string() } else { format!(".{}", ext) };
+            let candidate = thread_dir.join(format!("{}{}", tim, clean_ext));
+            if candidate.exists() && candidate.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+                local_file = Some(candidate);
+            }
+        }
+
+        if local_file.is_none() && thread_dir.exists() {
+            let prefix = format!("{}.", tim);
+            if let Ok(entries) = std::fs::read_dir(&thread_dir) {
+                for entry in entries.flatten() {
+                    let fname = entry.file_name().to_string_lossy().to_string();
+                    if fname.starts_with(&prefix) && entry.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+                        local_file = Some(entry.path());
+                        break;
+                    }
+                }
+            }
+        }
+
+        let file_path = match local_file {
+            Some(path) => path,
+            None => {
+                let ext = self.ext.as_deref().unwrap_or(".jpg");
+                let clean_ext = if ext.starts_with('.') { ext.to_string() } else { format!(".{}", ext) };
+                let _ = std::fs::create_dir_all(&thread_dir);
+                thread_dir.join(format!("{}{}", tim, clean_ext))
+            }
+        };
+
+        Some(path_to_archive_url(&file_path))
+    }
+
+    /// Returns the local archive URL for thumbnails in board view, stored under:
+    /// `{storage_dir}/{board}/{year_month_of_op}/index/thumbnails/{tim}s.jpg`.
+    pub fn board_view_thumbnail_url(
+        &self,
+        board: &str,
+        year_month_of_op: &str,
+        storage_dir: &std::path::Path,
+    ) -> Option<String> {
+        if !self.has_file() {
+            return None;
+        }
+        let tim = self.tim.unwrap_or(self.no);
+        let clean_board = board.trim_matches('/').to_lowercase();
+        let thumb_dir = crate::model::api::client::board_index_thumbnails_dir(storage_dir, &clean_board, year_month_of_op);
+        let jpg_thumb = thumb_dir.join(format!("{}s.jpg", tim));
+        let png_thumb = thumb_dir.join(format!("{}s.png", tim));
+
+        let local_file = if jpg_thumb.exists() && jpg_thumb.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+            jpg_thumb
+        } else if png_thumb.exists() && png_thumb.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+            png_thumb
+        } else {
+            let alt_thumb = crate::model::api::client::board_index_media_dir(storage_dir, &clean_board, year_month_of_op)
+                .parent()
+                .map(|p| p.join("thumbnails").join(format!("{}s.jpg", tim)))
+                .filter(|p| p.exists());
+            if let Some(p) = alt_thumb {
+                p
+            } else {
+                let _ = std::fs::create_dir_all(&thumb_dir);
+                jpg_thumb
+            }
+        };
+
+        Some(path_to_archive_url(&local_file))
+    }
+
+    /// Returns the local archive URL for original media in board view, stored under:
+    /// `{storage_dir}/{board}/{year_month_of_op}/index/{tim}{clean_ext}`.
+    pub fn board_view_image_url(
+        &self,
+        board: &str,
+        year_month_of_op: &str,
+        storage_dir: &std::path::Path,
+    ) -> Option<String> {
+        if !self.has_file() {
+            return None;
+        }
+        let tim = self.tim.unwrap_or(self.no);
+        let clean_board = board.trim_matches('/').to_lowercase();
+        let media_dir = crate::model::api::client::board_index_media_dir(storage_dir, &clean_board, year_month_of_op);
+
+        let mut local_file = None;
+        if let Some(ext) = self.ext.as_deref() {
+            let clean_ext = if ext.starts_with('.') { ext.to_string() } else { format!(".{}", ext) };
+            let candidate = media_dir.join(format!("{}{}", tim, clean_ext));
+            if candidate.exists() && candidate.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+                local_file = Some(candidate);
+            }
+        }
+
+        if local_file.is_none() && media_dir.exists() {
+            let prefix = format!("{}.", tim);
+            if let Ok(entries) = std::fs::read_dir(&media_dir) {
+                for entry in entries.flatten() {
+                    let fname = entry.file_name().to_string_lossy().to_string();
+                    if fname.starts_with(&prefix) && entry.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+                        local_file = Some(entry.path());
+                        break;
+                    }
+                }
+            }
+        }
+
+        let file_path = match local_file {
+            Some(path) => path,
+            None => {
+                let ext = self.ext.as_deref().unwrap_or(".jpg");
+                let clean_ext = if ext.starts_with('.') { ext.to_string() } else { format!(".{}", ext) };
+                let _ = std::fs::create_dir_all(&media_dir);
+                media_dir.join(format!("{}{}", tim, clean_ext))
+            }
+        };
+
+        Some(path_to_archive_url(&file_path))
     }
 
     /// Country flag icon URL if present.
@@ -239,4 +453,175 @@ impl Thread {
     pub fn find_post(&self, no: u64) -> Option<&Post> {
         self.posts.iter().find(|p| p.no == no)
     }
+}
+
+/// Converts a local filesystem path to an archive:// URL format for secure, unrestricted webview media playback.
+pub fn path_to_archive_url(path: &std::path::Path) -> String {
+    crate::model::api::client::path_to_archive_url(path)
+}
+
+/// Backward-compatible alias for path_to_archive_url.
+pub fn path_to_file_url(path: &std::path::Path) -> String {
+    path_to_archive_url(path)
+}
+
+/// Cleans raw 4chan HTML comment into formatted text with newlines and all HTML entities decoded.
+pub fn clean_html_comment(raw: &str) -> String {
+    let formatted = raw
+        .replace("<br>", "\n")
+        .replace("<br/>", "\n")
+        .replace("<br />", "\n")
+        .replace("<p>", "")
+        .replace("</p>", "\n");
+
+    let mut out = String::with_capacity(formatted.len());
+    let mut in_tag = false;
+
+    for ch in formatted.chars() {
+        if ch == '<' {
+            in_tag = true;
+        } else if ch == '>' {
+            in_tag = false;
+        } else if !in_tag {
+            out.push(ch);
+        }
+    }
+
+    decode_html_entities(&out)
+}
+
+/// Decodes all HTML entities (named, decimal &#...;, and hex &#x...;) into proper Unicode characters.
+pub fn decode_html_entities(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_string();
+    }
+
+    let mut result = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if ch == '&' {
+            let mut entity = String::with_capacity(12);
+            let mut matched = false;
+            let mut entity_chars = Vec::with_capacity(12);
+
+            for _ in 0..12 {
+                if let Some(&next_ch) = chars.peek() {
+                    chars.next();
+                    if next_ch == ';' {
+                        matched = true;
+                        break;
+                    } else if next_ch.is_alphanumeric() || next_ch == '#' {
+                        entity.push(next_ch);
+                        entity_chars.push(next_ch);
+                    } else {
+                        entity_chars.push(next_ch);
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+
+            if matched {
+                if let Some(decoded) = decode_single_entity(&entity) {
+                    result.push_str(&decoded);
+                } else {
+                    result.push('&');
+                    result.push_str(&entity);
+                    result.push(';');
+                }
+            } else {
+                result.push('&');
+                for c in entity_chars {
+                    result.push(c);
+                }
+            }
+        } else {
+            result.push(ch);
+        }
+    }
+
+    result
+}
+
+fn decode_single_entity(entity: &str) -> Option<String> {
+    if let Some(dec) = entity.strip_prefix('#') {
+        if let Some(hex) = dec.strip_prefix('x').or_else(|| dec.strip_prefix('X')) {
+            if let Ok(code) = u32::from_str_radix(hex, 16)
+                && let Some(ch) = char::from_u32(code)
+            {
+                return Some(ch.to_string());
+            }
+        } else if let Ok(code) = dec.parse::<u32>()
+            && let Some(ch) = char::from_u32(code)
+        {
+            return Some(ch.to_string());
+        }
+    } else {
+        match entity {
+            "quot" => return Some("\"".to_string()),
+            "apos" => return Some("'".to_string()),
+            "amp" => return Some("&".to_string()),
+            "lt" => return Some("<".to_string()),
+            "gt" => return Some(">".to_string()),
+            "nbsp" => return Some(" ".to_string()),
+            "iexcl" => return Some("¡".to_string()),
+            "cent" => return Some("¢".to_string()),
+            "pound" => return Some("£".to_string()),
+            "curren" => return Some("¤".to_string()),
+            "yen" => return Some("¥".to_string()),
+            "brvbar" => return Some("¦".to_string()),
+            "sect" => return Some("§".to_string()),
+            "uml" => return Some("¨".to_string()),
+            "copy" => return Some("©".to_string()),
+            "ordf" => return Some("ª".to_string()),
+            "laquo" => return Some("«".to_string()),
+            "not" => return Some("¬".to_string()),
+            "shy" => return Some("\u{ad}".to_string()),
+            "reg" => return Some("®".to_string()),
+            "macr" => return Some("¯".to_string()),
+            "deg" => return Some("°".to_string()),
+            "plusmn" => return Some("±".to_string()),
+            "sup2" => return Some("²".to_string()),
+            "sup3" => return Some("³".to_string()),
+            "acute" => return Some("´".to_string()),
+            "micro" => return Some("µ".to_string()),
+            "para" => return Some("¶".to_string()),
+            "middot" => return Some("·".to_string()),
+            "cedil" => return Some("¸".to_string()),
+            "sup1" => return Some("¹".to_string()),
+            "ordm" => return Some("º".to_string()),
+            "raquo" => return Some("»".to_string()),
+            "frac14" => return Some("¼".to_string()),
+            "frac12" => return Some("½".to_string()),
+            "frac34" => return Some("¾".to_string()),
+            "iquest" => return Some("¿".to_string()),
+            "times" => return Some("×".to_string()),
+            "divide" => return Some("÷".to_string()),
+            "ndash" => return Some("–".to_string()),
+            "mdash" => return Some("—".to_string()),
+            "lsquo" => return Some("‘".to_string()),
+            "rsquo" => return Some("’".to_string()),
+            "sbquo" => return Some("‚".to_string()),
+            "ldquo" => return Some("“".to_string()),
+            "rdquo" => return Some("”".to_string()),
+            "bdquo" => return Some("„".to_string()),
+            "dagger" => return Some("†".to_string()),
+            "Dagger" => return Some("‡".to_string()),
+            "bull" => return Some("•".to_string()),
+            "hellip" => return Some("…".to_string()),
+            "permil" => return Some("‰".to_string()),
+            "prime" => return Some("′".to_string()),
+            "Prime" => return Some("″".to_string()),
+            "lsaquo" => return Some("‹".to_string()),
+            "rsaquo" => return Some("›".to_string()),
+            "oline" => return Some("‾".to_string()),
+            "frasl" => return Some("⁄".to_string()),
+            "euro" => return Some("€".to_string()),
+            "trade" => return Some("™".to_string()),
+            _ => {}
+        }
+    }
+    None
 }

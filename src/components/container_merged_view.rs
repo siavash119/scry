@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 use crate::components::content::ContainerDashboard;
+use crate::components::search_bar::BottomSearchBar;
 use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::ChanSite;
 use crate::model::api::post::Post;
@@ -35,6 +36,9 @@ pub fn ContainerMergedView(
     let mut view_mode = use_signal(|| ContainerViewMode::All);
     let mut show_dashboard = use_signal(|| false);
     let mut search_filter = use_signal(String::new);
+    let mut is_search_open = use_signal(|| false);
+    let search_query = use_signal(String::new);
+    let active_match_idx = use_signal(|| None::<usize>);
     let mut expanded_image_idx = use_signal(|| None::<usize>);
     let mut focused_post_idx = use_signal(|| 0usize);
     let mut refresh_counter = use_signal(|| 0u32);
@@ -109,9 +113,9 @@ pub fn ContainerMergedView(
             if query.is_empty() {
                 return true;
             }
-            let sub_match = item.post.sub.as_deref().unwrap_or("").to_lowercase().contains(&query);
-            let com_match = item.post.com.as_deref().unwrap_or("").to_lowercase().contains(&query);
-            let name_match = item.post.name.to_lowercase().contains(&query);
+            let sub_match = item.post.clean_sub().unwrap_or_default().to_lowercase().contains(&query);
+            let com_match = item.post.clean_com().unwrap_or_default().to_lowercase().contains(&query);
+            let name_match = item.post.clean_name().to_lowercase().contains(&query);
             let no_match = item.post.no.to_string().contains(&query);
             let board_match = item.board_code.to_lowercase().contains(&query);
             sub_match || com_match || name_match || no_match || board_match
@@ -121,6 +125,43 @@ pub fn ContainerMergedView(
 
     let gallery_items: Vec<MergedPostItem> = all_items.iter().filter(|i| i.post.has_file()).cloned().collect();
     let total_gallery = gallery_items.len();
+
+    // Matching item indices for bottom search bar
+    let matching_item_indices: Vec<usize> = {
+        let q = search_query.read().trim().to_lowercase();
+        if q.is_empty() {
+            Vec::new()
+        } else {
+            filtered_items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| {
+                    let no_match = item.post.no.to_string().contains(&q);
+                    let sub_match = item.post.clean_sub().unwrap_or_default().to_lowercase().contains(&q);
+                    let com_match = item.post.clean_com().unwrap_or_default().to_lowercase().contains(&q);
+                    let name_match = item.post.clean_name().to_lowercase().contains(&q);
+                    let file_match = item.post.clean_filename().unwrap_or_default().to_lowercase().contains(&q);
+                    let board_match = item.board_code.to_lowercase().contains(&q);
+                    no_match || sub_match || com_match || name_match || file_match || board_match
+                })
+                .map(|(i, _)| i)
+                .collect()
+        }
+    };
+    let current_match_idx = if matching_item_indices.is_empty() {
+        None
+    } else if let Some(m_idx) = *active_match_idx.read() {
+        if m_idx < matching_item_indices.len() {
+            Some(m_idx)
+        } else {
+            Some(0)
+        }
+    } else {
+        Some(0)
+    };
+
+    let mut filtered_items_sig = use_signal(Vec::<MergedPostItem>::new);
+    filtered_items_sig.set(filtered_items.clone());
 
     let command_bus = try_use_context::<Signal<Option<CommandEvent>>>();
     let mut last_cmd_id = use_signal(|| 0u64);
@@ -133,7 +174,42 @@ pub fn ContainerMergedView(
             && (event.target_tab_id == Some(container_id) || event.target_tab_id.is_none())
         {
             *last_cmd_id.write() = event.id;
+            let items = filtered_items_sig.peek().clone();
+            let raw_q = search_query.peek().trim().to_string();
+            let q = if !raw_q.is_empty() {
+                raw_q.to_lowercase()
+            } else {
+                search_filter.peek().trim().to_lowercase()
+            };
+            let current_matching: Vec<usize> = if q.is_empty() {
+                Vec::new()
+            } else {
+                items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, item)| {
+                        let no_match = item.post.no.to_string().contains(&q);
+                        let sub_match = item.post.clean_sub().unwrap_or_default().to_lowercase().contains(&q);
+                        let com_match = item.post.clean_com().unwrap_or_default().to_lowercase().contains(&q);
+                        let name_match = item.post.clean_name().to_lowercase().contains(&q);
+                        let file_match = item.post.clean_filename().unwrap_or_default().to_lowercase().contains(&q);
+                        no_match || sub_match || com_match || name_match || file_match
+                    })
+                    .map(|(i, _)| i)
+                    .collect()
+            };
+
             match event.command {
+                AppCommand::OpenSearch => {
+                    is_search_open.set(true);
+                    let _ = document::eval("setTimeout(() => { let el = document.getElementById('bottom-search-input'); if (el) { el.focus(); el.select(); } }, 25);");
+                }
+                AppCommand::FindNext => {
+                    jump_to_next_item_match(&current_matching, active_match_idx, focused_post_idx, &items);
+                }
+                AppCommand::FindPrev => {
+                    jump_to_prev_item_match(&current_matching, active_match_idx, focused_post_idx, &items);
+                }
                 AppCommand::NavigateNext => {
                     let _ = document::eval("if (window.__rschan_navigate_next) window.__rschan_navigate_next();");
                 }
@@ -183,7 +259,9 @@ pub fn ContainerMergedView(
                 }
                 AppCommand::CloseOverlay => {
                     let _ = document::eval("if (window.__rschan_close_inline_expand) window.__rschan_close_inline_expand();");
-                    if expanded_image_idx.read().is_some() {
+                    if *is_search_open.peek() {
+                        is_search_open.set(false);
+                    } else if expanded_image_idx.read().is_some() {
                         expanded_image_idx.set(None);
                     } else if *view_mode.read() != ContainerViewMode::All {
                         view_mode.set(ContainerViewMode::All);
@@ -330,29 +408,36 @@ pub fn ContainerMergedView(
                 ContainerGalleryView {
                     items: gallery_items.clone(),
                     site: site_config.clone(),
+                    storage_dir: settings.read().storage_directory.clone(),
                     on_select: move |idx| expanded_image_idx.set(Some(idx)),
                 }
             } else {
-                div {
-                    class: "thread-posts-stream",
-                    for (idx, item) in filtered_items.iter().enumerate() {
-                        MergedSinglePostCard {
-                            key: "{item.board_code}-{item.thread_no}-{item.post.no}",
-                            container_id: container_id,
-                            item: item.clone(),
-                            site: site_config.clone(),
-                            is_initial_active: idx == 0,
-                            backlinks: backlinks.read().get(&item.post.no).cloned().unwrap_or_default(),
-                            on_focus: move |_| { *focused_post_idx.write() = idx; },
-                            on_expand_image: {
-                                let post_no = item.post.no;
-                                let gal = gallery_items.clone();
-                                move |_| {
-                                    if let Some(pos) = gal.iter().position(|i| i.post.no == post_no) {
-                                        expanded_image_idx.set(Some(pos));
-                                    }
+                {
+                    let curr_focused_idx = *focused_post_idx.read();
+                    rsx! {
+                        div {
+                            class: "thread-posts-stream",
+                            for (idx, item) in filtered_items.iter().enumerate() {
+                                MergedSinglePostCard {
+                                    key: "{item.post.no}",
+                                    container_id: container_id,
+                                    item: item.clone(),
+                                    site: site_config.clone(),
+                                    storage_dir: settings.read().storage_directory.clone(),
+                                    is_focused: idx == curr_focused_idx,
+                                    backlinks: backlinks.read().get(&item.post.no).cloned().unwrap_or_default(),
+                                    on_focus: move |_| { *focused_post_idx.write() = idx; },
+                                    on_expand_image: {
+                                        let post_no = item.post.no;
+                                        let gal = gallery_items.clone();
+                                        move |_| {
+                                            if let Some(pos) = gal.iter().position(|i| i.post.no == post_no) {
+                                                expanded_image_idx.set(Some(pos));
+                                            }
+                                        }
+                                    },
                                 }
-                            },
+                            }
                         }
                     }
                 }
@@ -363,7 +448,10 @@ pub fn ContainerMergedView(
                 if idx < gallery_items.len() {
                     {
                         let active_item = &gallery_items[idx];
-                        let full_url = active_item.post.image_url(&site_config, &active_item.board_code).unwrap_or_default();
+                        let full_url = active_item
+                            .post
+                            .local_or_remote_image_url(&site_config, &active_item.board_code, active_item.thread_no, &settings.read().storage_directory)
+                            .unwrap_or_default();
                         let fname = active_item.post.filename.clone().unwrap_or_else(|| "image".to_string());
                         let ext = active_item.post.ext.clone().unwrap_or_default();
                         let fullname = format!("{}{}", fname, ext);
@@ -413,8 +501,13 @@ pub fn ContainerMergedView(
                                                 class: "lightbox-video",
                                                 controls: true,
                                                 autoplay: true,
-                                                loop: true,
                                                 playsinline: true,
+                                                onmounted: move |_| {
+                                                    let _ = document::eval("let v = document.querySelector('.lightbox-video'); if (v && window.__rschan_resolve_video) window.__rschan_resolve_video(v);");
+                                                },
+                                                onended: move |_| {
+                                                    let _ = document::eval("let v = document.querySelector('.lightbox-video'); if (v) { v.currentTime = 0; v.play().catch(() => {}); }");
+                                                },
                                             }
                                         } else {
                                             img {
@@ -430,6 +523,26 @@ pub fn ContainerMergedView(
                     }
                 }
             }
+
+            // Bottom Search Bar
+            if *is_search_open.read() {
+                {
+                    let matching_for_bar = matching_item_indices.clone();
+                    let items_for_bar = filtered_items.clone();
+                    let matching_for_bar_prev = matching_item_indices.clone();
+                    let items_for_bar_prev = filtered_items.clone();
+                    rsx! {
+                        BottomSearchBar {
+                            query: search_query,
+                            match_count: matching_item_indices.len(),
+                            current_match_idx: current_match_idx,
+                            on_next: move |_| jump_to_next_item_match(&matching_for_bar, active_match_idx, focused_post_idx, &items_for_bar),
+                            on_prev: move |_| jump_to_prev_item_match(&matching_for_bar_prev, active_match_idx, focused_post_idx, &items_for_bar_prev),
+                            on_close: move |_| is_search_open.set(false),
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -439,7 +552,8 @@ fn MergedSinglePostCard(
     container_id: TabId,
     item: MergedPostItem,
     site: ChanSite,
-    is_initial_active: bool,
+    storage_dir: std::path::PathBuf,
+    is_focused: bool,
     backlinks: Vec<u64>,
     on_focus: EventHandler<()>,
     on_expand_image: EventHandler<()>,
@@ -448,7 +562,7 @@ fn MergedSinglePostCard(
     let card_class = format!(
         "post-card {} {}",
         if item.post.is_op() { "is-op" } else { "is-reply" },
-        if is_initial_active { "is-focused" } else { "" }
+        if is_focused { "is-focused" } else { "" }
     );
     let card_id = format!("post-{}", post_no);
     let thumb_id = format!("thumb-{}", post_no);
@@ -488,7 +602,7 @@ fn MergedSinglePostCard(
                         alt: "flag",
                     }
                 }
-                span { class: "post-author", "{item.post.name}" }
+                span { class: "post-author", "{item.post.clean_name()}" }
                 if let Some(trip) = &item.post.trip {
                     span { class: "post-tripcode", "{trip}" }
                 }
@@ -501,7 +615,7 @@ fn MergedSinglePostCard(
             }
 
             // Subject Line
-            if let Some(sub) = &item.post.sub {
+            if let Some(sub) = item.post.clean_sub() {
                 h3 { class: "post-subject-line", "{sub}" }
             }
 
@@ -510,9 +624,9 @@ fn MergedSinglePostCard(
                 class: "post-content-layout",
                 if item.post.has_file() {
                     {
-                        let thumb_url = item.post.thumbnail_url(&site, &item.board_code);
-                        let full_url = item.post.image_url(&site, &item.board_code);
-                        let fname = item.post.filename.clone().unwrap_or_else(|| "file".to_string());
+                        let thumb_url = item.post.local_or_remote_thumbnail_url(&site, &item.board_code, item.thread_no, &storage_dir);
+                        let full_url = item.post.local_or_remote_image_url(&site, &item.board_code, item.thread_no, &storage_dir);
+                        let fname = item.post.clean_filename().unwrap_or_else(|| "file".to_string());
                         let ext = item.post.ext.clone().unwrap_or_default();
                         let fullname = format!("{}{}", fname, ext);
                         let dim = format!("{}x{}", item.post.w.unwrap_or(0), item.post.h.unwrap_or(0));
@@ -531,8 +645,28 @@ fn MergedSinglePostCard(
                                     id: "{thumb_id}",
                                     onclick: {
                                         let p_no = post_no;
+                                        let b = item.board_code.clone();
+                                        let t = item.thread_no;
+                                        let dir = storage_dir.clone();
+                                        let s = site.clone();
+                                        let post_c = item.post.clone();
                                         move |e| {
                                             e.stop_propagation();
+                                            if post_c.has_file() {
+                                                let b = b.clone();
+                                                let dir = dir.clone();
+                                                let s = s.clone();
+                                                let post = post_c.clone();
+                                                tokio::spawn(async move {
+                                                    let client = ChanClient::new(s.clone());
+                                                    if let Some(orig_url) = post.image_url(&s, &b) {
+                                                        let ext = post.ext.clone().unwrap_or_else(|| ".jpg".to_string());
+                                                        let clean_ext = if ext.starts_with('.') { ext } else { format!(".{}", ext) };
+                                                        let orig_fname = format!("{}{}", post.tim.unwrap_or(post.no), clean_ext);
+                                                        let _ = client.download_and_save_original(&b, t, &orig_url, &orig_fname, &dir).await;
+                                                    }
+                                                });
+                                            }
                                             let script = format!(
                                                 "let target = document.querySelector('.tab-pane-container.is-active #thumb-{} .file-thumbnail') || document.querySelector('#thumb-{} .file-thumbnail'); if (target && window.__rschan_toggle_inline_expand_img) window.__rschan_toggle_inline_expand_img(target);",
                                                 p_no, p_no
@@ -548,7 +682,7 @@ fn MergedSinglePostCard(
                                             "data-full-src": "{full_url.clone().unwrap_or_default()}",
                                             "data-is-video": if item.post.is_video() { "true" } else { "false" },
                                             alt: "{fullname}",
-                                            loading: "lazy",
+                                            loading: "eager",
                                         }
                                     }
                                     if item.post.is_video() {
@@ -596,6 +730,7 @@ fn MergedSinglePostCard(
 fn ContainerGalleryView(
     items: Vec<MergedPostItem>,
     site: ChanSite,
+    storage_dir: std::path::PathBuf,
     on_select: EventHandler<usize>,
 ) -> Element {
     if items.is_empty() {
@@ -612,7 +747,7 @@ fn ContainerGalleryView(
             class: "gallery-grid",
             for (idx, item) in items.iter().enumerate() {
                 {
-                    let thumb_url = item.post.thumbnail_url(&site, &item.board_code);
+                    let thumb_url = item.post.local_or_remote_thumbnail_url(&site, &item.board_code, item.thread_no, &storage_dir);
                     let fname = item.post.filename.clone().unwrap_or_else(|| "image".to_string());
                     let ext = item.post.ext.clone().unwrap_or_default();
                     let fullname = format!("{}{}", fname, ext);
@@ -630,7 +765,7 @@ fn ContainerGalleryView(
                                         class: "gallery-thumb-img",
                                         src: "{src}",
                                         alt: "{fullname}",
-                                        loading: "lazy",
+                                        loading: "eager",
                                     }
                                 }
                                 if item.post.is_spoiler() {
@@ -704,6 +839,64 @@ fn scroll_post_into_view(post_no: u64) {
     focus_and_scroll_post(post_no);
 }
 
+fn jump_to_item_match_idx(
+    matching: &[usize],
+    target_m_idx: usize,
+    mut active_match_idx: Signal<Option<usize>>,
+    mut focused_idx: Signal<usize>,
+    items: &[MergedPostItem],
+) {
+    if matching.is_empty() || items.is_empty() || target_m_idx >= matching.len() {
+        return;
+    }
+    active_match_idx.set(Some(target_m_idx));
+    let target_item_idx = matching[target_m_idx];
+    if let Ok(mut w) = focused_idx.try_write() {
+        *w = target_item_idx;
+    }
+    if let Some(item) = items.get(target_item_idx) {
+        scroll_post_into_view(item.post.no);
+    }
+}
+
+fn jump_to_next_item_match(
+    matching: &[usize],
+    active_match_idx: Signal<Option<usize>>,
+    focused_idx: Signal<usize>,
+    items: &[MergedPostItem],
+) {
+    if matching.is_empty() || items.is_empty() {
+        return;
+    }
+    let next_m_idx = match *active_match_idx.peek() {
+        Some(curr_m) => (curr_m + 1) % matching.len(),
+        None => 0,
+    };
+    jump_to_item_match_idx(matching, next_m_idx, active_match_idx, focused_idx, items);
+}
+
+fn jump_to_prev_item_match(
+    matching: &[usize],
+    active_match_idx: Signal<Option<usize>>,
+    focused_idx: Signal<usize>,
+    items: &[MergedPostItem],
+) {
+    if matching.is_empty() || items.is_empty() {
+        return;
+    }
+    let prev_m_idx = match *active_match_idx.peek() {
+        Some(curr_m) => {
+            if curr_m == 0 {
+                matching.len() - 1
+            } else {
+                curr_m - 1
+            }
+        }
+        None => matching.len().saturating_sub(1),
+    };
+    jump_to_item_match_idx(matching, prev_m_idx, active_match_idx, focused_idx, items);
+}
+
 fn highlight_post(post_no: u64) {
     let script = format!(
         "let el = document.querySelector('.tab-pane-container.is-active #post-{}') || document.getElementById('post-{}'); \
@@ -717,30 +910,7 @@ fn highlight_post(post_no: u64) {
 }
 
 fn clean_html_comment(raw: &str) -> String {
-    let formatted = raw.replace("<br>", "\n")
-        .replace("<br/>", "\n")
-        .replace("<br />", "\n")
-        .replace("<p>", "")
-        .replace("</p>", "\n");
-
-    let mut out = String::with_capacity(formatted.len());
-    let mut in_tag = false;
-
-    for ch in formatted.chars() {
-        if ch == '<' {
-            in_tag = true;
-        } else if ch == '>' {
-            in_tag = false;
-        } else if !in_tag {
-            out.push(ch);
-        }
-    }
-
-    out.replace("&gt;", ">")
-        .replace("&lt;", "<")
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#039;", "'")
+    crate::model::api::clean_html_comment(raw)
 }
 
 fn format_filesize(bytes: u64) -> String {

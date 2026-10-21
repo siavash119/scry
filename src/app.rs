@@ -662,6 +662,118 @@ body, html {
     cursor: pointer;
 }
 
+/* BOTTOM SEARCH BAR (FEATURES / Post Search) */
+.bottom-search-bar {
+    position: sticky;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 16px;
+    background: var(--bg-secondary);
+    border-top: 1px solid var(--accent);
+    box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.45);
+    box-sizing: border-box;
+    animation: slideUpSearch 0.15s ease-out;
+}
+
+@keyframes slideUpSearch {
+    from {
+        transform: translateY(100%);
+        opacity: 0;
+    }
+    to {
+        transform: translateY(0);
+        opacity: 1;
+    }
+}
+
+.bottom-search-input-wrapper {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    background: var(--bg-input);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    padding: 4px 10px;
+    gap: 8px;
+}
+
+.bottom-search-input-wrapper:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px rgba(76, 114, 214, 0.25);
+}
+
+.bottom-search-input {
+    flex: 1;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text-primary);
+    font-size: 13px;
+    padding: 2px 0;
+}
+
+.search-matches-badge {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    background: var(--bg-primary);
+    padding: 2px 8px;
+    border-radius: 10px;
+    white-space: nowrap;
+}
+
+.search-matches-badge.has-matches {
+    color: var(--accent);
+    background: rgba(76, 114, 214, 0.15);
+}
+
+.search-nav-btn {
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-color);
+    color: var(--text-primary);
+    border-radius: 4px;
+    padding: 5px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+    transition: background 0.1s ease, color 0.1s ease;
+}
+
+.search-nav-btn:hover:not(:disabled) {
+    background: var(--accent);
+    color: #fff;
+}
+
+.search-nav-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.search-close-btn {
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    font-size: 18px;
+    line-height: 1;
+    padding: 4px 6px;
+    cursor: pointer;
+    border-radius: 4px;
+}
+
+.search-close-btn:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: var(--text-primary);
+}
+
 .toolbar-right {
     display: flex;
     align-items: center;
@@ -755,13 +867,16 @@ body, html {
     flex-direction: column;
     gap: 4px;
     max-width: 260px;
+    width: fit-content;
     flex-shrink: 0;
+    align-items: flex-start;
 }
 
 .post-file-box:has(.is-expanded-inline),
 .post-file-box.is-expanded-file-box {
     max-width: 100% !important;
     width: 100%;
+    align-items: flex-start;
 }
 
 .file-meta-line {
@@ -769,6 +884,7 @@ body, html {
     flex-direction: column;
     font-size: 11px;
     line-height: 1.2;
+    max-width: 260px;
 }
 
 .file-name-label {
@@ -778,6 +894,7 @@ body, html {
     white-space: nowrap;
     font-weight: 600;
     cursor: pointer;
+    max-width: 260px;
 }
 
 .file-name-label:hover {
@@ -798,7 +915,10 @@ body, html {
     background: var(--bg-base);
     border: 1px solid var(--border-color);
     display: inline-block;
+    width: fit-content;
     max-width: 100%;
+    align-self: flex-start;
+    line-height: 0;
 }
 
 .file-thumb-container:has(.is-expanded-inline),
@@ -807,6 +927,7 @@ body, html {
     width: auto;
     border-color: transparent;
     background: transparent;
+    align-self: flex-start;
 }
 
 .file-thumb-container:hover .file-thumbnail:not(.is-expanded-inline) {
@@ -817,7 +938,9 @@ body, html {
     display: block;
     max-width: 250px;
     max-height: 200px;
-    object-fit: cover;
+    width: auto;
+    height: auto;
+    object-fit: contain;
 }
 
 .file-thumbnail.is-expanded-inline {
@@ -844,6 +967,7 @@ body, html {
     padding: 1px 4px;
     border-radius: 3px;
     letter-spacing: 0.5px;
+    line-height: 1.2;
 }
 
 .video-tag-overlay {
@@ -858,6 +982,7 @@ body, html {
     border-radius: 3px;
     letter-spacing: 0.5px;
     pointer-events: none;
+    line-height: 1.2;
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
 }
 
@@ -1420,6 +1545,8 @@ body, html {
 }
 
 .gallery-thumb-img {
+    width: 100%;
+    height: 100%;
     max-width: 100%;
     max-height: 100%;
     object-fit: cover;
@@ -2134,6 +2261,13 @@ pub fn App() -> Element {
         let _ = snapshot.save_session();
     });
 
+    // Automatically migrate any legacy flat thread files into dedicated thread archive folders
+    let storage_dir_migrate = settings.read().storage_directory.clone();
+    use_effect(move || {
+        let dir = storage_dir_migrate.clone();
+        crate::model::api::client::migrate_legacy_archives(&dir);
+    });
+
     // Capture Ctrl+Tab & Ctrl+Shift+Tab in webview to prevent browser stealing focus
     use_effect(move || {
         let script = r#"
@@ -2235,11 +2369,93 @@ pub fn App() -> Element {
                     window.__rschan_scroll_card_into_view(card, 'auto');
                 };
 
+                window.__rschan_scroll_board_to_top = function() {
+                    let pane = document.querySelector('.tab-pane-container.is-active') || document.querySelector('.board-view-container')?.closest('.tab-pane-container') || document.querySelector('.tab-pane-container');
+                    if (pane) {
+                        pane.scrollTop = 0;
+                        if (pane.scrollTo) pane.scrollTo({ top: 0, behavior: 'auto' });
+                    }
+                    if (window.scrollTo) window.scrollTo({ top: 0, behavior: 'auto' });
+                };
+
+                window.__rschan_resolve_video = function(video) {
+                    if (!video) return;
+                    let rawSrc = video.getAttribute('data-archive-src') || video.src || video.getAttribute('src');
+                    if (rawSrc && rawSrc.startsWith('archive://')) {
+                        video.setAttribute('data-archive-src', rawSrc);
+                        let tryFetch = function(retries) {
+                            fetch(rawSrc)
+                                .then(r => {
+                                    if (!r.ok) throw new Error("HTTP " + r.status);
+                                    return r.blob();
+                                })
+                                .then(blob => {
+                                    if (blob.size <= 64 && retries < 5) {
+                                        setTimeout(() => tryFetch(retries + 1), 800);
+                                        return;
+                                    }
+                                    if (video.src && video.src.startsWith('blob:')) {
+                                        URL.revokeObjectURL(video.src);
+                                    }
+                                    let blobUrl = URL.createObjectURL(blob);
+                                    video.src = blobUrl;
+                                    video.play().catch(() => {});
+                                })
+                                .catch(err => {
+                                    if (retries < 5) {
+                                        setTimeout(() => tryFetch(retries + 1), 800);
+                                    } else {
+                                        video.src = rawSrc;
+                                    }
+                                });
+                        };
+                        tryFetch(0);
+                    }
+                };
+
+                window.__rschan_attach_img_retry = function(img) {
+                    if (!img || img.__has_retry) return;
+                    img.__has_retry = true;
+                    let retries = 0;
+                    img.addEventListener('error', function() {
+                        if (retries < 6) {
+                            retries++;
+                            setTimeout(() => {
+                                let base = img.src.split('?')[0];
+                                img.src = base + '?retry=' + Date.now();
+                            }, 500 * retries);
+                        }
+                    });
+                };
+
+                let videoObserver = new MutationObserver(mutations => {
+                    for (let m of mutations) {
+                        for (let node of m.addedNodes) {
+                            if (node.nodeType === 1) {
+                                if (node.tagName === 'VIDEO') {
+                                    window.__rschan_resolve_video(node);
+                                } else if (node.querySelectorAll) {
+                                    node.querySelectorAll('video').forEach(v => window.__rschan_resolve_video(v));
+                                }
+                                if (node.tagName === 'IMG' && (node.classList.contains('file-thumbnail') || node.classList.contains('reply-img') || node.classList.contains('gallery-thumb-img'))) {
+                                    window.__rschan_attach_img_retry(node);
+                                } else if (node.querySelectorAll) {
+                                    node.querySelectorAll('img.file-thumbnail, img.reply-img, img.gallery-thumb-img').forEach(window.__rschan_attach_img_retry);
+                                }
+                            }
+                        }
+                    }
+                });
+                if (document.body) {
+                    videoObserver.observe(document.body, { childList: true, subtree: true });
+                    document.querySelectorAll('img.file-thumbnail, img.reply-img, img.gallery-thumb-img').forEach(window.__rschan_attach_img_retry);
+                }
+
                 window.__rschan_toggle_inline_expand_img = function(img) {
                     if (!img) return;
                     let fullSrc = img.getAttribute('data-full-src');
                     let thumbSrc = img.getAttribute('data-thumb-src');
-                    let isVideo = img.getAttribute('data-is-video') === 'true' || (fullSrc && (fullSrc.endsWith('.webm') || fullSrc.endsWith('.mp4')));
+                    let isVideo = img.getAttribute('data-is-video') === 'true' || (fullSrc && (fullSrc.toLowerCase().includes('.webm') || fullSrc.toLowerCase().includes('.mp4')));
                     if (!fullSrc) return;
 
                     let container = img.closest('.file-thumb-container') || img.parentElement;
@@ -2250,9 +2466,13 @@ pub fn App() -> Element {
                         let existingVideo = container ? container.querySelector('.file-video') : null;
                         if (existingVideo) {
                             existingVideo.pause();
+                            if (existingVideo.src && existingVideo.src.startsWith('blob:')) {
+                                URL.revokeObjectURL(existingVideo.src);
+                            }
                             existingVideo.remove();
                             img.style.display = '';
                             img.classList.remove('is-expanded-inline');
+                            if (container) container.classList.remove('is-expanded-container');
                             if (box) box.classList.remove('is-expanded-file-box');
                             if (layout) layout.classList.remove('is-expanded-layout');
                         } else {
@@ -2260,36 +2480,83 @@ pub fn App() -> Element {
                             img.classList.add('is-expanded-inline');
                             let video = document.createElement('video');
                             video.className = 'file-video is-expanded-inline';
-                            video.src = fullSrc;
                             video.controls = true;
                             video.autoplay = true;
-                            video.loop = true;
                             video.playsInline = true;
-                            if (container) container.appendChild(video);
+                            video.preload = 'auto';
+                            // True end-of-stream looping: avoids premature looping while buffering
+                            video.onended = function() {
+                                video.currentTime = 0;
+                                video.play().catch(() => {});
+                            };
+                            if (container) {
+                                container.classList.add('is-expanded-container');
+                                container.appendChild(video);
+                            }
                             if (box) box.classList.add('is-expanded-file-box');
                             if (layout) layout.classList.add('is-expanded-layout');
                             video.onloadedmetadata = function() {
                                 window.__rschan_scroll_to_fit(video);
                             };
                             setTimeout(() => window.__rschan_scroll_to_fit(video), 80);
+
+                            if (fullSrc.startsWith('archive://')) {
+                                video.setAttribute('data-archive-src', fullSrc);
+                                window.__rschan_resolve_video(video);
+                            } else {
+                                video.src = fullSrc;
+                            }
                         }
                     } else {
                         if (img.classList.contains('is-expanded-inline')) {
                             img.classList.remove('is-expanded-inline');
+                            if (container) container.classList.remove('is-expanded-container');
                             if (thumbSrc) img.src = thumbSrc;
                             if (box) box.classList.remove('is-expanded-file-box');
                             if (layout) layout.classList.remove('is-expanded-layout');
                         } else {
                             img.classList.add('is-expanded-inline');
-                            img.src = fullSrc;
+                            if (container) container.classList.add('is-expanded-container');
                             if (box) box.classList.add('is-expanded-file-box');
                             if (layout) layout.classList.add('is-expanded-layout');
-                            if (img.complete && img.naturalHeight > 0) {
-                                window.__rschan_scroll_to_fit(img);
+
+                            img.onerror = function() {
+                                if (img.classList.contains('is-expanded-inline')) {
+                                    setTimeout(() => {
+                                        if (img.classList.contains('is-expanded-inline')) {
+                                            img.src = fullSrc.split('?')[0] + '?retry=' + Date.now();
+                                        }
+                                    }, 800);
+                                }
+                            };
+
+                            let isGif = fullSrc.toLowerCase().includes('.gif');
+                            if (isGif) {
+                                let preloader = new Image();
+                                preloader.src = fullSrc;
+                                if (preloader.decode) {
+                                    preloader.decode().then(() => {
+                                        img.src = fullSrc;
+                                        window.__rschan_scroll_to_fit(img);
+                                    }).catch(() => {
+                                        img.src = fullSrc;
+                                        window.__rschan_scroll_to_fit(img);
+                                    });
+                                } else {
+                                    preloader.onload = function() {
+                                        img.src = fullSrc;
+                                        window.__rschan_scroll_to_fit(img);
+                                    };
+                                }
                             } else {
-                                img.onload = function() {
+                                img.src = fullSrc;
+                                if (img.complete && img.naturalHeight > 0) {
                                     window.__rschan_scroll_to_fit(img);
-                                };
+                                } else {
+                                    img.onload = function() {
+                                        window.__rschan_scroll_to_fit(img);
+                                    };
+                                }
                             }
                             setTimeout(() => window.__rschan_scroll_to_fit(img), 80);
                         }
@@ -2361,12 +2628,27 @@ pub fn App() -> Element {
                                     v.src = fullSrc;
                                     v.controls = true;
                                     v.autoplay = true;
-                                    v.loop = true;
                                     v.playsInline = true;
+                                    v.preload = 'auto';
+                                    v.onended = function() {
+                                        v.currentTime = 0;
+                                        v.play().catch(() => {});
+                                    };
                                     if (container) container.appendChild(v);
                                 }
                             } else {
-                                img.src = fullSrc;
+                                let isGif = fullSrc.toLowerCase().includes('.gif');
+                                if (isGif && !img.src.includes(fullSrc)) {
+                                    let preloader = new Image();
+                                    preloader.src = fullSrc;
+                                    if (preloader.decode) {
+                                        preloader.decode().then(() => { img.src = fullSrc; }).catch(() => { img.src = fullSrc; });
+                                    } else {
+                                        preloader.onload = () => { img.src = fullSrc; };
+                                    }
+                                } else {
+                                    img.src = fullSrc;
+                                }
                             }
                             img.classList.add('is-expanded-inline');
                             if (box) box.classList.add('is-expanded-file-box');
@@ -2403,8 +2685,13 @@ pub fn App() -> Element {
                     let videos = activePane.querySelectorAll('.file-video');
                     videos.forEach(v => {
                         v.pause();
+                        if (v.src && v.src.startsWith('blob:')) {
+                            URL.revokeObjectURL(v.src);
+                        }
                         v.remove();
                     });
+                    let containers = activePane.querySelectorAll('.file-thumb-container.is-expanded-container');
+                    containers.forEach(c => c.classList.remove('is-expanded-container'));
                     let expanded = activePane.querySelectorAll('.file-thumbnail.is-expanded-inline');
                     expanded.forEach(img => {
                         img.style.display = '';

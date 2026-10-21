@@ -12,7 +12,7 @@ pub use catalog::{CatalogExt, CatalogPage, CatalogResponse, CatalogThread};
 pub use client::ChanClient;
 pub use endpoint::ChanSite;
 pub use index::{IndexPage, PageThread, PageThreadStub, ThreadsIndexResponse, ThreadsPage};
-pub use post::{Post, Thread};
+pub use post::{clean_html_comment, decode_html_entities, Post, Thread};
 
 use std::fmt;
 

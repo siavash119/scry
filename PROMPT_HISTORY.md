@@ -172,3 +172,122 @@ after expanding all images inline from the top, when scrolling using keybinds, s
 ```
 mouse wheel scrolling has very bad performance
 ```
+
+## archive
+
+```
+in the archives folder, each thread should be saved in a folder along with its thumbnail and original (that have been downloaded) images and videos
+```
+
+```
+images are not being saved. also, save the thumbnails in a separate folder in the thread folder
+```
+
+```
+only save the thread json once in the thread folder; right now it's being saved multiple times
+```
+
+```
+webm and maybe mp4 originals are not being downloaded
+```
+
+```
+Use If-Modified-Since when doing your requests to the API. If-Modified-Since reference: https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/If-Modified-Since
+```
+
+```
+gif files originals are not being saved in the archive
+```
+
+```
+media should load from archive if available
+```
+
+```
+first playback of gif is sped up; first playback of webm and mp4 sometimes loop before getting to end of video (maybe not fully downloaded yet)
+```
+
+```
+archive loading of videos not working
+```
+
+```
+do not create a media server; just use a raw file path like file://
+```
+
+# Session 2
+
+```
+Please read PLAN.md, RULES.md, REFERENCES.md, FEATURES.md feature 7, MILESTONES.md milestone 5. I am fixing a bug where loading local files from archive when viewing threads does not work. also the thumbnail preview for many media have extra black padding on the right that shouldn't be there.
+```
+
+# Session 3
+
+```
+read PLAN.md, RULES.md, REFERENCES.md, FEATURES.md, MILESTONES.md. I am fixing some content loading issues. make all posts/media etc content load from load archive. do not have mixed local and remote content
+```
+
+```
+content still needs to be downloaded from the API endpoints, but it should then be stored locally and viewed from local. data flow is remote API endpoint -> local storage -> local viewing
+```
+
+```
+refreshing a board view is not updating the index from remote API
+```
+
+```
+many images and media are not loading especially original versions
+```
+
+```
+store/retrieve original media from in board view in {board}/{year-month-of-OP}/index/ and thumbnails in another thumbnails folder
+```
+
+```
+refresh_thread and refresh_index_page should always use If-Modified-Since
+```
+
+```
+on first run, still many unloaded thumbnails
+```
+
+```
+refreshing on board page should scroll back to top
+```
+
+```
+do not block UI control when loading a thread or board view
+```
+
+```
+some special characters like single quotes not displaying properly example is OP post /g/ #544701222
+```
+
+## searching
+```
+implement search posts feature; keybind '/' or ctrl+f should open search bar on bottom of content view. user can type search query; after they hit enter, go to next result from current selected post.  pressing 'n' or 'N' goes to next and prev search result.
+```
+
+```
+thread caused non-unwinding panic. aborting. after hitting 'enter' key when searching
+```
+
+```
+rschan caught panic: PanicHookInfo { payload: Any { .. }, location: Location { file: "src/components/thread_view.rs", line: 1113, column: 17 }, can_unwind: true, force_no_backtrace: false } cannot index into a value of type `&[Post]`
+```
+
+```
+it's still panicing on line 1115 of thread_view.rs
+```
+
+```
+keybinds 'n' and 'N' should cycle through search results and wrap around from top/bottom
+```
+
+```
+'n' and 'N' still do not cycle through all search matches; example is searching 'retar' in /g/ thread #110120075
+```
+
+```
+the matches are still not cycled through correctly, and the match metrics (1 of 3, 2 of 3, 3 of 3) are still not updated
+```

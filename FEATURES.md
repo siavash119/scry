@@ -42,3 +42,17 @@
     2. able to solve the captcha
         1. manually
         2. with captcha solver integration
+
+9. filtering
+    1. persistent post filter settings based on regex on different fields
+        1. thread number
+        2. name
+        3. tripcode
+        4. subject
+        5. image hash
+        6. image size
+        7. image title
+        8. post content
+        9. flag
+        10. only OP option per filter
+    2. show how many posts are hidden

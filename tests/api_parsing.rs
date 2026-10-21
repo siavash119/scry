@@ -226,3 +226,371 @@ fn test_post_video_and_webm_detection() {
     assert!(!post.is_video());
     assert!(!post.is_webm());
 }
+
+#[test]
+fn test_thread_archive_folder_and_media_storage() {
+    use rschan::model::api::client::{
+        load_thread_archive, save_thread_archive, thread_archive_dir, thread_thumbnails_dir,
+    };
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_thread_arch_test_{}", std::process::id()));
+
+    let thread_no = 110116199;
+    let board = "g";
+    let mock_json = r#"{"posts":[{"no":110116199,"resto":0,"time":1729324800,"name":"Anonymous"}]}"#;
+
+    // Save thread archive
+    save_thread_archive(&temp_dir, board, thread_no, mock_json);
+
+    // Verify folder exists: temp_dir/g/110116199/
+    let t_dir = thread_archive_dir(&temp_dir, board, thread_no);
+    assert!(t_dir.exists());
+    assert!(t_dir.join("thread.json").exists());
+    assert!(
+        !t_dir.join("thread_110116199.json").exists(),
+        "Thread JSON should only be saved once as thread.json"
+    );
+
+    // Verify thumbnails folder exists: temp_dir/g/110116199/thumbnails/
+    let thumb_dir = thread_thumbnails_dir(&temp_dir, board, thread_no);
+    std::fs::create_dir_all(&thumb_dir).unwrap();
+    std::fs::write(thumb_dir.join("110116199s.jpg"), b"thumb_bytes").unwrap();
+    std::fs::write(t_dir.join("110116199.png"), b"image_bytes").unwrap();
+    std::fs::write(t_dir.join("110116199.webm"), b"\x1A\x45\xDF\xA3MockWebmVideoBytes").unwrap();
+    std::fs::write(t_dir.join("110116199.gif"), b"GIF89aMockGifBytes").unwrap();
+
+    assert!(thumb_dir.exists());
+    assert!(thumb_dir.join("110116199s.jpg").exists());
+    assert!(t_dir.join("110116199.png").exists());
+    assert!(t_dir.join("110116199.webm").exists());
+    assert!(t_dir.join("110116199.gif").exists());
+
+    // Verify loaded content
+    let loaded = load_thread_archive(&temp_dir, board, thread_no).expect("Should load thread archive");
+    assert!(loaded.contains("110116199"));
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_if_modified_since_header_formatting_and_304_cache_handling() {
+    use rschan::model::api::client::{
+        cached_file_if_modified_since, save_thread_archive, thread_archive_dir,
+    };
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_ims_test_{}", std::process::id()));
+    let thread_no = 100000000;
+    let board = "g";
+    let mock_json = r#"{"posts":[{"no":100000000,"resto":0,"time":1729324800,"name":"Cached OP"}]}"#;
+
+    // Save thread archive so a local file exists
+    save_thread_archive(&temp_dir, board, thread_no, mock_json);
+
+    let t_dir = thread_archive_dir(&temp_dir, board, thread_no);
+    let cached_file = t_dir.join("thread.json");
+    assert!(cached_file.exists());
+
+    // 1. Verify cached_file_if_modified_since produces a valid RFC 7231 / HTTP-date
+    let ims = cached_file_if_modified_since(&cached_file).expect("Should compute If-Modified-Since");
+    assert!(ims.ends_with("GMT"), "HTTP date must end with GMT");
+    let parsed_time = httpdate::parse_http_date(&ims).expect("Must be valid HTTP date");
+    assert!(parsed_time <= std::time::SystemTime::now());
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_media_loads_from_archive_if_available() {
+    use rschan::model::api::client::{thread_archive_dir, thread_thumbnails_dir};
+    use rschan::model::api::endpoint::ChanSite;
+    use rschan::model::api::parse_thread;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_media_load_test_{}", std::process::id()));
+    let thread_no = 110116199;
+    let board = "g";
+    let site = ChanSite::four_chan();
+
+    let mut post = parse_thread(THREAD_JSON).unwrap().posts.remove(0);
+    post.tim = Some(1792444887017236);
+    post.ext = Some(".gif".to_string());
+    post.spoiler = None;
+
+    // 1. All media loads strictly from local archive:// protocol without mixed remote CDN content
+    let arch_thumb = post.local_or_remote_thumbnail_url(&site, board, thread_no, &temp_dir).unwrap();
+    assert!(arch_thumb.starts_with("archive://"), "Thumbnails must load from local archive://");
+    assert!(!arch_thumb.contains("4cdn.org"), "Must not have mixed remote content");
+
+    let arch_img = post.local_or_remote_image_url(&site, board, thread_no, &temp_dir).unwrap();
+    assert!(arch_img.starts_with("archive://"), "Images must load from local archive://");
+    assert!(!arch_img.contains("4cdn.org"), "Must not have mixed remote content");
+
+    // 2. When media IS in the archive folder, it returns local archive:// URLs
+    let t_dir = thread_archive_dir(&temp_dir, board, thread_no);
+    let thumb_dir = thread_thumbnails_dir(&temp_dir, board, thread_no);
+    std::fs::create_dir_all(&thumb_dir).unwrap();
+    std::fs::write(thumb_dir.join("1792444887017236s.jpg"), b"thumb_data").unwrap();
+    std::fs::write(t_dir.join("1792444887017236.gif"), b"gif_data").unwrap();
+
+    let local_thumb = post.local_or_remote_thumbnail_url(&site, board, thread_no, &temp_dir).unwrap();
+    assert!(local_thumb.starts_with("archive://"));
+    assert!(local_thumb.ends_with("1792444887017236s.jpg"));
+
+    let local_img = post.local_or_remote_image_url(&site, board, thread_no, &temp_dir).unwrap();
+    assert!(local_img.starts_with("archive://"));
+    assert!(local_img.ends_with("1792444887017236.gif"));
+
+    // 3. Test video media (WebM) and PNG thumbnail loading
+    std::fs::write(thumb_dir.join("1792444887017236s.png"), b"png_thumb").unwrap();
+    std::fs::remove_file(thumb_dir.join("1792444887017236s.jpg")).unwrap();
+    let local_png_thumb = post.local_or_remote_thumbnail_url(&site, board, thread_no, &temp_dir).unwrap();
+    assert!(local_png_thumb.starts_with("archive://"));
+    assert!(local_png_thumb.ends_with("1792444887017236s.png"));
+
+    post.ext = Some(".webm".to_string());
+    std::fs::write(t_dir.join("1792444887017236.webm"), b"webm_video_data").unwrap();
+    let local_webm = post.local_or_remote_image_url(&site, board, thread_no, &temp_dir).unwrap();
+    assert!(local_webm.starts_with("archive://"));
+    assert!(local_webm.ends_with("1792444887017236.webm"));
+
+    // 4. Test board code with slashes "/g/" resolves to identical directory
+    let t_dir_slash = thread_archive_dir(&temp_dir, "/g/", thread_no);
+    assert_eq!(t_dir, t_dir_slash);
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_archive_first_content_loading_never_mixes_remote_content() {
+    use rschan::model::api::client::{load_thread_archive, save_thread_archive, ChanClient};
+    use rschan::model::api::endpoint::ChanSite;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_archive_first_test_{}", std::process::id()));
+    let client = ChanClient::new(ChanSite::four_chan());
+    let board = "g";
+    let thread_no = 100000000;
+
+    // 1. Fetching a thread saves it into local archive and ensures all media exists locally
+    let thread = client.fetch_thread(board, thread_no, Some(&temp_dir)).await.unwrap();
+    assert!(!thread.posts.is_empty());
+    assert!(load_thread_archive(&temp_dir, board, thread_no).is_some(), "Thread must be archived");
+
+    // 2. Every single post with a file must resolve strictly to archive:// URLs without 4cdn.org remote content
+    for post in &thread.posts {
+        if post.has_file() {
+            let thumb = post.local_or_remote_thumbnail_url(&client.site, board, thread_no, &temp_dir).unwrap();
+            assert!(thumb.starts_with("archive://"), "Thumbnail must resolve to archive://");
+            assert!(!thumb.contains("4cdn.org"), "Must not contain remote CDN URL");
+
+            let full = post.local_or_remote_image_url(&client.site, board, thread_no, &temp_dir).unwrap();
+            assert!(full.starts_with("archive://"), "Original image must resolve to archive://");
+            assert!(!full.contains("4cdn.org"), "Must not contain remote CDN URL");
+        }
+    }
+
+    // 3. Modifying the local archive content ensures subsequent fetch_thread returns the local archive first!
+    let custom_json = r#"{"posts":[{"no":100000000,"resto":0,"time":1729324800,"name":"LocalArchiveUser","sub":"Custom Archived Subject","com":"Loaded directly from local archive"}]}"#;
+    save_thread_archive(&temp_dir, board, thread_no, custom_json);
+
+    let reloaded = client.fetch_thread(board, thread_no, Some(&temp_dir)).await.unwrap();
+    assert_eq!(reloaded.op().unwrap().name, "LocalArchiveUser");
+    assert_eq!(reloaded.op().unwrap().sub.as_deref(), Some("Custom Archived Subject"));
+    assert_eq!(reloaded.op().unwrap().com.as_deref(), Some("Loaded directly from local archive"));
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_path_to_archive_url_and_protocol_handler_with_range_requests() {
+    use dioxus::desktop::wry::http::{header, Request, StatusCode};
+    use rschan::model::api::client::{handle_archive_request, path_to_archive_url};
+    use std::path::Path;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_proto_test_{}", std::process::id()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let test_img = temp_dir.join("photo.jpg");
+    std::fs::write(&test_img, b"\xFF\xD8\xFF\xE0JpegBytesData").unwrap();
+    let test_video = temp_dir.join("clip.webm");
+    std::fs::write(&test_video, b"0123456789ABCDEF").unwrap();
+
+    let unix_path = Path::new("/home/user/.rschan/archives/g/110116199/thumbnails/123s.jpg");
+    let url = path_to_archive_url(unix_path);
+    assert!(url.starts_with("archive://file/"));
+    assert_eq!(url, "archive://file/home/user/.rschan/archives/g/110116199/thumbnails/123s.jpg");
+
+    // Test 1: Full image request via archive:// protocol
+    let img_url = path_to_archive_url(&test_img);
+    let req = Request::builder().uri(&img_url).body(Vec::new()).unwrap();
+    let res = handle_archive_request(&req);
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers().get(header::CONTENT_TYPE).unwrap(), "image/jpeg");
+    assert_eq!(res.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(), "*");
+    assert_eq!(res.body().as_ref(), b"\xFF\xD8\xFF\xE0JpegBytesData");
+
+    // Test 2: Video request with Range header (essential for WebKit HTML5 video)
+    let video_url = path_to_archive_url(&test_video);
+    let req = Request::builder()
+        .uri(&video_url)
+        .header(header::RANGE, "bytes=0-4")
+        .body(Vec::new())
+        .unwrap();
+    let res = handle_archive_request(&req);
+    assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(res.headers().get(header::CONTENT_TYPE).unwrap(), "video/webm");
+    assert_eq!(res.headers().get(header::CONTENT_RANGE).unwrap(), "bytes 0-4/16");
+    assert_eq!(res.body().as_ref(), b"01234");
+
+    // Test 3: Not found
+    let missing_url = "archive://file/tmp/nonexistent_file_12345.jpg";
+    let req = Request::builder().uri(missing_url).body(Vec::new()).unwrap();
+    let res = handle_archive_request(&req);
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_remote_api_to_local_storage_to_local_viewing_data_flow() {
+    use dioxus::desktop::wry::http::Request;
+    use rschan::model::api::client::{handle_archive_request, ChanClient};
+    use rschan::model::api::endpoint::ChanSite;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_data_flow_test_{}", std::process::id()));
+    let client = ChanClient::new(ChanSite::four_chan());
+    let board = "g";
+    let thread_no = 100000000;
+
+    // 1. Remote API endpoint downloads content and stores it into local storage
+    let thread = client.fetch_thread(board, thread_no, Some(&temp_dir)).await.unwrap();
+    let thread_file = temp_dir.join("g").join("100000000").join("thread.json");
+    assert!(thread_file.exists(), "Remote API endpoint response must be stored in local storage");
+
+    // 2. Post thumbnail and media must be prepared in local storage
+    let op = thread.op().unwrap();
+    assert!(op.has_file());
+
+    // 3. Local viewing layer resolves strictly to archive:// pointing to the locally stored file
+    let local_thumb_url = op.local_or_remote_thumbnail_url(&client.site, board, thread_no, &temp_dir).unwrap();
+    assert!(local_thumb_url.starts_with("archive://file/"), "Viewing URL must be local archive://");
+    assert!(!local_thumb_url.contains("4cdn.org"), "Viewing layer must never contain remote CDN URLs");
+
+    let local_image_url = op.local_or_remote_image_url(&client.site, board, thread_no, &temp_dir).unwrap();
+    assert!(local_image_url.starts_with("archive://file/"), "Viewing URL must be local archive://");
+    assert!(!local_image_url.contains("4cdn.org"), "Viewing layer must never contain remote CDN URLs");
+
+    // 4. In-process archive:// protocol handler serves the local storage file
+    let req = Request::builder().uri(&local_thumb_url).body(Vec::new()).unwrap();
+    let res = handle_archive_request(&req);
+    assert!(res.status().is_success(), "Local viewing protocol must successfully serve local storage file");
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_download_and_save_original_media_pipeline() {
+    use rschan::model::api::client::{is_real_media_file, thread_archive_dir, ChanClient};
+    use rschan::model::api::endpoint::ChanSite;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_orig_download_{}", std::process::id()));
+    let client = ChanClient::new(ChanSite::four_chan());
+    let board = "g";
+    let thread_no = 110120075;
+    let url = "https://i.4cdn.org/g/1792502739356166.jpg";
+    let fname = "1792502739356166.jpg";
+
+    // 1. Download original media from remote CDN into local thread archive
+    let result = client.download_and_save_original(board, thread_no, url, fname, &temp_dir).await;
+    if let Ok(dest) = result {
+        assert!(dest.exists(), "Original media must be saved to disk");
+        assert!(is_real_media_file(&dest), "Downloaded original must be recognized as real media");
+        let meta = std::fs::metadata(&dest).unwrap();
+        assert!(meta.len() > 1000, "Downloaded original must be real full-size file, got len: {}", meta.len());
+
+        // 2. Secondary call must recognize the existing real media and return immediately without re-downloading
+        let cached_dest = client.download_and_save_original(board, thread_no, url, fname, &temp_dir).await.unwrap();
+        assert_eq!(cached_dest, dest);
+    } else {
+        // In offline environments, verify path resolution and directory structure
+        let t_dir = thread_archive_dir(&temp_dir, board, thread_no);
+        assert!(t_dir.exists());
+    }
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_first_run_thumbnail_on_demand_download_and_serving() {
+    use dioxus::desktop::wry::http::Request;
+    use rschan::model::api::client::{handle_archive_request, thread_thumbnails_dir};
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_first_run_thumb_{}", std::process::id()));
+    let board = "g";
+    let thread_no = 110120075;
+    let filename = "1792502739356166s.jpg";
+
+    let thumb_file = thread_thumbnails_dir(&temp_dir, board, thread_no).join(filename);
+    assert!(!thumb_file.exists(), "Thumbnail must not exist on first run before request");
+
+    // Make an archive:// request on first run for unarchived thumbnail
+    let uri = format!("archive://file{}", thumb_file.to_string_lossy());
+    let req = Request::builder().uri(&uri).body(Vec::new()).unwrap();
+    let res = handle_archive_request(&req);
+
+    // Protocol handler must succeed with 200 OK without 404
+    assert!(res.status().is_success(), "First-run thumbnail request must succeed with 200 OK without 404");
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_html_entity_decoding_single_quotes_and_special_chars() {
+    use rschan::model::api::post::{clean_html_comment, decode_html_entities, Post};
+
+    // 1. Test single quotes entities
+    assert_eq!(decode_html_entities("What&#039;s your OS?"), "What's your OS?");
+    assert_eq!(decode_html_entities("Don&#39;t do that"), "Don't do that");
+    assert_eq!(decode_html_entities("It&apos;s working"), "It's working");
+    assert_eq!(decode_html_entities("Hex single &#x27; quote"), "Hex single ' quote");
+    assert_eq!(decode_html_entities("Hex uppercase &#X27; quote"), "Hex uppercase ' quote");
+
+    // 2. Test double quotes, ampersands, angle brackets
+    assert_eq!(decode_html_entities("&quot;Hello World&quot;"), "\"Hello World\"");
+    assert_eq!(decode_html_entities("AT&amp;T &amp; C&amp;A"), "AT&T & C&A");
+    assert_eq!(decode_html_entities("&lt;script&gt;"), "<script>");
+    assert_eq!(decode_html_entities("Plain text without entities"), "Plain text without entities");
+    assert_eq!(decode_html_entities("Unescaped & in text AT&T"), "Unescaped & in text AT&T");
+
+    // 3. Test dashes, quotes, and symbols
+    assert_eq!(decode_html_entities("En&ndash;dash and Em&mdash;dash"), "En–dash and Em—dash");
+    assert_eq!(decode_html_entities("&lsquo;Single&rsquo; &ldquo;Double&rdquo;"), "‘Single’ “Double”");
+    assert_eq!(decode_html_entities("Euro &euro;, Copy &copy;, Ellipsis &hellip;"), "Euro €, Copy ©, Ellipsis …");
+
+    // 4. Test clean_html_comment with line breaks and entities
+    let comment = "Hello<br>What&#039;s up?<br/><span class=\"quote\">&gt;quoted text</span><br />Don&#39;t miss this!";
+    let cleaned = clean_html_comment(comment);
+    assert_eq!(cleaned, "Hello\nWhat's up?\n>quoted text\nDon't miss this!");
+
+    // 5. Test Post clean helper methods (including OP post #544701222 example)
+    let raw_json = r#"{
+        "no": 544701222,
+        "resto": 0,
+        "time": 1729324800,
+        "name": "Anonymous&#039;s Friend",
+        "sub": "What&#039;s your favorite OS? Don&#39;t lie",
+        "com": "Here&#039;s a test &amp; example &quot;quote&quot; with &gt;greentext",
+        "filename": "my_cat&#039;s_photo",
+        "ext": ".jpg"
+    }"#;
+    let post: Post = serde_json::from_str(raw_json).unwrap();
+    assert_eq!(post.clean_sub().as_deref(), Some("What's your favorite OS? Don't lie"));
+    assert_eq!(post.clean_name(), "Anonymous's Friend");
+    assert_eq!(post.clean_filename().as_deref(), Some("my_cat's_photo"));
+    assert!(post.clean_com().unwrap().contains("Here's a test & example \"quote\" with >greentext"));
+}

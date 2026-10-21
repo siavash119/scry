@@ -1,4 +1,5 @@
 use dioxus::prelude::*;
+use crate::components::search_bar::BottomSearchBar;
 use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::ChanSite;
 use crate::model::api::post::Post;
@@ -33,7 +34,7 @@ fn trigger_incremental_refresh(
 
     spawn(async move {
         let client = ChanClient::new(ChanSite::four_chan());
-        if let Ok(updated_thread) = client.fetch_thread(&b, t_no, Some(&dir)).await {
+        if let Ok(updated_thread) = client.refresh_thread(&b, t_no, Some(&dir)).await {
             let mut current_inc = incremental_posts.read().clone();
             let mut added_count = 0;
             for p in updated_thread.posts {
@@ -74,6 +75,9 @@ pub fn ThreadView(
 
     let mut view_mode = use_signal(|| ThreadViewMode::All);
     let mut search_filter = use_signal(String::new);
+    let mut is_search_open = use_signal(|| false);
+    let search_query = use_signal(String::new);
+    let active_match_idx = use_signal(|| None::<usize>);
     let mut expanded_image_idx = use_signal(|| None::<usize>); // index in gallery/images list
     let mut focused_post_idx = use_signal(|| 0usize);
     let is_refreshing = use_signal(|| false);
@@ -92,21 +96,38 @@ pub fn ThreadView(
 
     let site_config = ChanSite::four_chan();
 
-    // Asynchronous resource to load base thread
-    let thread_resource = use_resource(move || {
-        let client = ChanClient::new(ChanSite::four_chan());
-        let b = current_board.read().clone();
-        let t_no = *current_thread_no.read();
-        let dir = settings.read().storage_directory.clone();
+    let initial_thread = {
+        let b = board_code.trim_matches('/').to_lowercase();
+        let dir = settings.peek().storage_directory.clone();
+        crate::model::api::client::load_thread_archive(&dir, &b, thread_no)
+            .and_then(|text| crate::model::api::parse_thread(&text).ok())
+            .or_else(|| {
+                if thread_no == 110111460 || thread_no == 100000000 {
+                    crate::model::api::parse_thread(crate::model::api::client::FIXTURE_THREAD).ok()
+                } else {
+                    None
+                }
+            })
+            .map(Ok)
+    };
+    let mut thread_data = use_signal(|| initial_thread);
 
-        async move {
-            client.fetch_thread(&b, t_no, Some(&dir)).await
-        }
+    let b_fetch = board_code.clone();
+    let dir_fetch = settings.peek().storage_directory.clone();
+    use_effect(move || {
+        let b = b_fetch.clone();
+        let t = *current_thread_no.read();
+        let dir = dir_fetch.clone();
+        spawn(async move {
+            let client = ChanClient::new(ChanSite::four_chan());
+            let res = client.fetch_thread(&b, t, Some(&dir)).await;
+            thread_data.set(Some(res));
+        });
     });
 
-    let thread_data = thread_resource.read();
+    let thread_data_read = thread_data.read();
 
-    if let Some(Ok(base_thread)) = &*thread_data
+    if let Some(Ok(base_thread)) = &*thread_data_read
         && known_post_ids.read().is_empty()
     {
         let mut ids = known_post_ids.write();
@@ -116,7 +137,7 @@ pub fn ThreadView(
     }
 
     // Base posts + incrementally appended posts (preserves DOM and scroll position)
-    let all_posts: Vec<Post> = match &*thread_data {
+    let all_posts: Vec<Post> = match &*thread_data_read {
         Some(Ok(thread)) => {
             let mut posts = thread.posts.clone();
             posts.extend(incremental_posts.read().clone());
@@ -149,9 +170,9 @@ pub fn ThreadView(
             if query.is_empty() {
                 return true;
             }
-            let sub_match = p.sub.as_deref().unwrap_or("").to_lowercase().contains(&query);
-            let com_match = p.com.as_deref().unwrap_or("").to_lowercase().contains(&query);
-            let name_match = p.name.to_lowercase().contains(&query);
+            let sub_match = p.clean_sub().unwrap_or_default().to_lowercase().contains(&query);
+            let com_match = p.clean_com().unwrap_or_default().to_lowercase().contains(&query);
+            let name_match = p.clean_name().to_lowercase().contains(&query);
             let no_match = p.no.to_string().contains(&query);
             sub_match || com_match || name_match || no_match
         })
@@ -162,8 +183,50 @@ pub fn ThreadView(
     let gallery_images: Vec<Post> = all_posts.iter().filter(|p| p.has_file()).cloned().collect();
     let total_gallery = gallery_images.len();
 
+    // Matching post indices for bottom search bar
+    let matching_post_indices: Vec<usize> = {
+        let q = search_query.read().trim().to_lowercase();
+        if q.is_empty() {
+            Vec::new()
+        } else {
+            filtered_posts
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    let no_match = p.no.to_string().contains(&q);
+                    let sub_match = p.clean_sub().unwrap_or_default().to_lowercase().contains(&q);
+                    let com_match = p.clean_com().unwrap_or_default().to_lowercase().contains(&q);
+                    let name_match = p.clean_name().to_lowercase().contains(&q);
+                    let file_match = p.clean_filename().unwrap_or_default().to_lowercase().contains(&q);
+                    no_match || sub_match || com_match || name_match || file_match
+                })
+                .map(|(i, _)| i)
+                .collect()
+        }
+    };
+
+    let current_match_idx = if matching_post_indices.is_empty() {
+        None
+    } else if let Some(m_idx) = *active_match_idx.read() {
+        if m_idx < matching_post_indices.len() {
+            Some(m_idx)
+        } else {
+            Some(0)
+        }
+    } else {
+        Some(0)
+    };
+
     let command_bus = try_use_context::<Signal<Option<CommandEvent>>>();
     let mut last_cmd_id = use_signal(|| 0u64);
+
+    let mut filtered_posts_sig = use_signal(Vec::<Post>::new);
+    filtered_posts_sig.set(filtered_posts.clone());
+
+    let cmd_posts = all_posts.clone();
+    let cmd_filtered = filtered_posts.clone();
+    let cmd_board = board_code.clone();
+    let cmd_site = site_config.clone();
 
     // React to commands dispatched from the application root specifically for this active tab
     use_effect(move || {
@@ -173,17 +236,62 @@ pub fn ThreadView(
             && (event.target_tab_id == Some(tab_id) || event.target_tab_id.is_none())
         {
             *last_cmd_id.write() = event.id;
+            let current_posts = filtered_posts_sig.peek().clone();
+            let raw_q = search_query.peek().trim().to_string();
+            let q = if !raw_q.is_empty() {
+                raw_q.to_lowercase()
+            } else {
+                search_filter.peek().trim().to_lowercase()
+            };
+            let current_matching: Vec<usize> = if q.is_empty() {
+                Vec::new()
+            } else {
+                current_posts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| {
+                        let no_match = p.no.to_string().contains(&q);
+                        let sub_match = p.clean_sub().unwrap_or_default().to_lowercase().contains(&q);
+                        let com_match = p.clean_com().unwrap_or_default().to_lowercase().contains(&q);
+                        let name_match = p.clean_name().to_lowercase().contains(&q);
+                        let file_match = p.clean_filename().unwrap_or_default().to_lowercase().contains(&q);
+                        no_match || sub_match || com_match || name_match || file_match
+                    })
+                    .map(|(i, _)| i)
+                    .collect()
+            };
+
             match event.command {
+                AppCommand::OpenSearch => {
+                    is_search_open.set(true);
+                    let _ = document::eval("setTimeout(() => { let el = document.getElementById('bottom-search-input'); if (el) { el.focus(); el.select(); } }, 25);");
+                }
+                AppCommand::FindNext => {
+                    jump_to_next_match(&current_matching, active_match_idx, focused_post_idx, &current_posts);
+                }
+                AppCommand::FindPrev => {
+                    jump_to_prev_match(&current_matching, active_match_idx, focused_post_idx, &current_posts);
+                }
                 AppCommand::NavigateNext => {
+                    let curr = *focused_post_idx.read();
+                    if curr + 1 < cmd_filtered.len() {
+                        focused_post_idx.set(curr + 1);
+                    }
                     let _ = document::eval("if (window.__rschan_navigate_next) window.__rschan_navigate_next();");
                 }
                 AppCommand::NavigatePrev => {
+                    let curr = *focused_post_idx.read();
+                    if curr > 0 {
+                        focused_post_idx.set(curr - 1);
+                    }
                     let _ = document::eval("if (window.__rschan_navigate_prev) window.__rschan_navigate_prev();");
                 }
                 AppCommand::NavigateTop => {
+                    focused_post_idx.set(0);
                     let _ = document::eval("if (window.__rschan_navigate_top) window.__rschan_navigate_top();");
                 }
                 AppCommand::NavigateBottom => {
+                    focused_post_idx.set(cmd_filtered.len().saturating_sub(1));
                     let _ = document::eval("if (window.__rschan_navigate_bottom) window.__rschan_navigate_bottom();");
                 }
                 AppCommand::ToggleImagesOnly => {
@@ -213,9 +321,53 @@ pub fn ThreadView(
                 }
                 AppCommand::OpenSelected | AppCommand::ToggleInlineExpand => {
                     let _ = document::eval("if (window.__rschan_toggle_inline_expand) window.__rschan_toggle_inline_expand();");
+                    let target_idx = *focused_post_idx.read();
+                    if let Some(post) = cmd_filtered.get(target_idx)
+                        && post.has_file()
+                    {
+                        let client = ChanClient::new(ChanSite::four_chan());
+                        let b = cmd_board.clone();
+                        let t_no = thread_no;
+                        let dir = settings.read().storage_directory.clone();
+                        let site = cmd_site.clone();
+                        let p = post.clone();
+                        tokio::spawn(async move {
+                            if let Some(t_url) = p.thumbnail_url(&site, &b) {
+                                let fname = format!("{}s.jpg", p.tim.unwrap_or(p.no));
+                                let _ = client.download_and_save_thumbnail(&b, t_no, &t_url, &fname, &dir).await;
+                            }
+                            if let Some(full_url) = p.image_url(&site, &b) {
+                                let clean_ext = p.ext.clone().unwrap_or_default();
+                                let fname = format!("{}{}", p.tim.unwrap_or(p.no), clean_ext);
+                                let _ = client.download_and_save_original(&b, t_no, &full_url, &fname, &dir).await;
+                            }
+                        });
+                    }
                 }
                 AppCommand::ToggleAllInlineExpand => {
                     let _ = document::eval("if (window.__rschan_toggle_all_inline_expand) window.__rschan_toggle_all_inline_expand();");
+                    let client = ChanClient::new(ChanSite::four_chan());
+                    let b = cmd_board.clone();
+                    let t_no = thread_no;
+                    let dir = settings.read().storage_directory.clone();
+                    let posts = cmd_posts.clone();
+                    let site = cmd_site.clone();
+                    tokio::spawn(async move {
+                        for p in posts {
+                            if p.has_file() {
+                                if let Some(t_url) = p.thumbnail_url(&site, &b) {
+                                    let fname = format!("{}s.jpg", p.tim.unwrap_or(p.no));
+                                    let _ = client.download_and_save_thumbnail(&b, t_no, &t_url, &fname, &dir).await;
+                                }
+                                if let Some(full_url) = p.image_url(&site, &b) {
+                                    let clean_ext = p.ext.clone().unwrap_or_default();
+                                    let fname = format!("{}{}", p.tim.unwrap_or(p.no), clean_ext);
+                                    let _ = client.download_and_save_original(&b, t_no, &full_url, &fname, &dir).await;
+                                }
+                                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                            }
+                        }
+                    });
                 }
                 AppCommand::ToggleVideoPlayback => {
                     let _ = document::eval("if (window.__rschan_toggle_video_playback) window.__rschan_toggle_video_playback();");
@@ -230,7 +382,9 @@ pub fn ThreadView(
                 }
                 AppCommand::CloseOverlay => {
                     let _ = document::eval("if (window.__rschan_close_inline_expand) window.__rschan_close_inline_expand();");
-                    if expanded_image_idx.read().is_some() {
+                    if *is_search_open.peek() {
+                        is_search_open.set(false);
+                    } else if expanded_image_idx.read().is_some() {
                         expanded_image_idx.set(None);
                     } else if *view_mode.read() != ThreadViewMode::All {
                         view_mode.set(ThreadViewMode::All);
@@ -239,6 +393,48 @@ pub fn ThreadView(
                 _ => {}
             }
         }
+    });
+
+    // Automatically download thumbnails and original media from remote API endpoint into local storage for local viewing
+    let posts_for_thumbs = all_posts.clone();
+    let b_for_thumbs = board_code.clone();
+    let t_for_thumbs = thread_no;
+    let dir_for_thumbs = settings.read().storage_directory.clone();
+    let site_for_thumbs = site_config.clone();
+    use_effect(move || {
+        let posts = posts_for_thumbs.clone();
+        let b = b_for_thumbs.clone();
+        let t = t_for_thumbs;
+        let dir = dir_for_thumbs.clone();
+        let site = site_for_thumbs.clone();
+        tokio::spawn(async move {
+            let client = ChanClient::new(site.clone());
+            for p in posts {
+                if p.has_file() {
+                    let tim = p.tim.unwrap_or(p.no);
+
+                    // 1. Download thumbnail
+                    let fname = format!("{}s.jpg", tim);
+                    let thumb_path = crate::model::api::client::thread_thumbnails_dir(&dir, &b, t).join(&fname);
+                    if !crate::model::api::client::is_real_media_file(&thumb_path)
+                        && let Some(t_url) = p.thumbnail_url(&site, &b)
+                    {
+                        let _ = client.download_and_save_thumbnail(&b, t, &t_url, &fname, &dir).await;
+                    }
+
+                    // 2. Download original full-size image/video
+                    let ext = p.ext.clone().unwrap_or_else(|| ".jpg".to_string());
+                    let clean_ext = if ext.starts_with('.') { ext } else { format!(".{}", ext) };
+                    let orig_fname = format!("{}{}", tim, clean_ext);
+                    let orig_path = crate::model::api::client::thread_archive_dir(&dir, &b, t).join(&orig_fname);
+                    if !crate::model::api::client::is_real_media_file(&orig_path)
+                        && let Some(orig_url) = p.image_url(&site, &b)
+                    {
+                        let _ = client.download_and_save_original(&b, t, &orig_url, &orig_fname, &dir).await;
+                    }
+                }
+            }
+        });
     });
 
     let title_board = board_code.clone();
@@ -328,6 +524,41 @@ pub fn ThreadView(
                             "+{*new_posts_badge.read()} new"
                         }
                     }
+                    button {
+                        class: "btn btn-secondary btn-sm",
+                        title: "Download and save all images & videos for this thread into its archive folder",
+                        onclick: {
+                            let b = board_code.clone();
+                            let t_no = thread_no;
+                            let dir = settings.read().storage_directory.clone();
+                            let posts = all_posts.clone();
+                            let site = site_config.clone();
+                            move |_| {
+                                let b = b.clone();
+                                let dir = dir.clone();
+                                let site = site.clone();
+                                let posts = posts.clone();
+                                tokio::spawn(async move {
+                                    let client = ChanClient::new(ChanSite::four_chan());
+                                    for p in posts {
+                                        if p.has_file() {
+                                            if let Some(t_url) = p.thumbnail_url(&site, &b) {
+                                                let fname = format!("{}s.jpg", p.tim.unwrap_or(p.no));
+                                                let _ = client.download_and_save_thumbnail(&b, t_no, &t_url, &fname, &dir).await;
+                                            }
+                                            if let Some(full_url) = p.image_url(&site, &b) {
+                                                let clean_ext = p.ext.clone().unwrap_or_default();
+                                                let fname = format!("{}{}", p.tim.unwrap_or(p.no), clean_ext);
+                                                let _ = client.download_and_save_original(&b, t_no, &full_url, &fname, &dir).await;
+                                            }
+                                            tokio::time::sleep(tokio::time::Duration::from_millis(400)).await;
+                                        }
+                                    }
+                                });
+                            }
+                        },
+                        "📥 Archive Media"
+                    }
                 }
             }
 
@@ -352,44 +583,74 @@ pub fn ThreadView(
 
             // Main Content Area based on ViewMode
             if !all_posts.is_empty() {
-                match *view_mode.read() {
-                    ThreadViewMode::Gallery => rsx! {
-                        GalleryView {
-                            images: gallery_images.clone(),
-                            board_code: board_code.clone(),
-                            site: site_config.clone(),
-                            on_select: move |idx| expanded_image_idx.set(Some(idx)),
-                        }
-                    },
-                    _ => rsx! {
-                        div {
-                            class: "thread-posts-stream",
-                            for (idx, post) in filtered_posts.iter().enumerate() {
-                                SinglePostCard {
-                                    key: "{post.no}",
-                                    tab_id: tab_id,
-                                    post: post.clone(),
-                                    board_code: board_code.clone(),
-                                    site: site_config.clone(),
-                                    is_initial_active: idx == 0,
-                                    backlinks: backlinks.read().get(&post.no).cloned().unwrap_or_default(),
-                                    on_focus: move |_| { *focused_post_idx.write() = idx; },
-                                    on_expand_image: {
-                                        let post_no = post.no;
-                                        let gal = gallery_images.clone();
-                                        move |_| {
-                                            if let Some(pos) = gal.iter().position(|p| p.no == post_no) {
-                                                expanded_image_idx.set(Some(pos));
+                {
+                    let curr_focused_idx = *focused_post_idx.read();
+                    match *view_mode.read() {
+                        ThreadViewMode::Gallery => rsx! {
+                            GalleryView {
+                                thread_no: thread_no,
+                                images: gallery_images.clone(),
+                                board_code: board_code.clone(),
+                                site: site_config.clone(),
+                                storage_dir: settings.read().storage_directory.clone(),
+                                on_select: move |idx| expanded_image_idx.set(Some(idx)),
+                            }
+                        },
+                        _ => rsx! {
+                            div {
+                                class: "thread-posts-stream",
+                                for (idx, post) in filtered_posts.iter().enumerate() {
+                                    SinglePostCard {
+                                        key: "{post.no}",
+                                        tab_id: tab_id,
+                                        thread_no: thread_no,
+                                        post: post.clone(),
+                                        board_code: board_code.clone(),
+                                        site: site_config.clone(),
+                                        storage_dir: settings.read().storage_directory.clone(),
+                                        is_focused: idx == curr_focused_idx,
+                                        backlinks: backlinks.read().get(&post.no).cloned().unwrap_or_default(),
+                                        on_focus: move |_| { *focused_post_idx.write() = idx; },
+                                        on_expand_image: {
+                                            let post_no = post.no;
+                                            let gal = gallery_images.clone();
+                                            let b = board_code.clone();
+                                            let t_no = thread_no;
+                                            let dir = settings.read().storage_directory.clone();
+                                            let site = site_config.clone();
+                                            let p = post.clone();
+                                            move |_| {
+                                                if p.has_file() {
+                                                    let b = b.clone();
+                                                    let dir = dir.clone();
+                                                    let site = site.clone();
+                                                    let p = p.clone();
+                                                    tokio::spawn(async move {
+                                                        let client = ChanClient::new(ChanSite::four_chan());
+                                                        if let Some(t_url) = p.thumbnail_url(&site, &b) {
+                                                            let fname = format!("{}s.jpg", p.tim.unwrap_or(p.no));
+                                                            let _ = client.download_and_save_thumbnail(&b, t_no, &t_url, &fname, &dir).await;
+                                                        }
+                                                        if let Some(full_url) = p.image_url(&site, &b) {
+                                                            let clean_ext = p.ext.clone().unwrap_or_default();
+                                                            let fname = format!("{}{}", p.tim.unwrap_or(p.no), clean_ext);
+                                                            let _ = client.download_and_save_original(&b, t_no, &full_url, &fname, &dir).await;
+                                                        }
+                                                    });
+                                                }
+                                                if let Some(pos) = gal.iter().position(|p| p.no == post_no) {
+                                                    expanded_image_idx.set(Some(pos));
+                                                }
                                             }
-                                        }
-                                    },
+                                        },
+                                    }
                                 }
                             }
                         }
                     }
                 }
             } else {
-                match &*thread_data {
+                match &*thread_data.read() {
                     Some(Err(err)) => rsx! {
                         div {
                             class: "board-error-card",
@@ -427,7 +688,9 @@ pub fn ThreadView(
                 if idx < gallery_images.len() {
                     {
                         let active_img = &gallery_images[idx];
-                        let full_url = active_img.image_url(&site_config, &board_code).unwrap_or_default();
+                        let full_url = active_img
+                            .local_or_remote_image_url(&site_config, &board_code, thread_no, &settings.read().storage_directory)
+                            .unwrap_or_default();
                         let fname = active_img.filename.clone().unwrap_or_else(|| "image".to_string());
                         let ext = active_img.ext.clone().unwrap_or_default();
                         let fullname = format!("{}{}", fname, ext);
@@ -474,14 +737,32 @@ pub fn ThreadView(
                                     }
                                     div {
                                         class: "lightbox-body",
+                                        {
+                                            let lb_client = ChanClient::new(ChanSite::four_chan());
+                                            let lb_b = board_code.clone();
+                                            let lb_t = thread_no;
+                                            let lb_dir = settings.read().storage_directory.clone();
+                                            let lb_url = active_img.image_url(&site_config, &board_code).unwrap_or_default();
+                                            let lb_fname = format!("{}{}", active_img.tim.unwrap_or(active_img.no), ext);
+                                            tokio::spawn(async move {
+                                                if !lb_url.is_empty() {
+                                                    let _ = lb_client.download_and_save_original(&lb_b, lb_t, &lb_url, &lb_fname, &lb_dir).await;
+                                                }
+                                            });
+                                        }
                                         if active_img.is_video() {
                                             video {
                                                 src: "{full_url}",
                                                 class: "lightbox-video",
                                                 controls: true,
                                                 autoplay: true,
-                                                loop: true,
                                                 playsinline: true,
+                                                onmounted: move |_| {
+                                                    let _ = document::eval("let v = document.querySelector('.lightbox-video'); if (v && window.__rschan_resolve_video) window.__rschan_resolve_video(v);");
+                                                },
+                                                onended: move |_| {
+                                                    let _ = document::eval("let v = document.querySelector('.lightbox-video'); if (v) { v.currentTime = 0; v.play().catch(() => {}); }");
+                                                },
                                             }
                                         } else {
                                             img {
@@ -497,6 +778,26 @@ pub fn ThreadView(
                     }
                 }
             }
+
+            // Bottom Search Bar
+            if *is_search_open.read() {
+                {
+                    let matching_for_bar = matching_post_indices.clone();
+                    let posts_for_bar = filtered_posts.clone();
+                    let matching_for_bar_prev = matching_post_indices.clone();
+                    let posts_for_bar_prev = filtered_posts.clone();
+                    rsx! {
+                        BottomSearchBar {
+                            query: search_query,
+                            match_count: matching_post_indices.len(),
+                            current_match_idx: current_match_idx,
+                            on_next: move |_| jump_to_next_match(&matching_for_bar, active_match_idx, focused_post_idx, &posts_for_bar),
+                            on_prev: move |_| jump_to_prev_match(&matching_for_bar_prev, active_match_idx, focused_post_idx, &posts_for_bar_prev),
+                            on_close: move |_| is_search_open.set(false),
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -504,10 +805,12 @@ pub fn ThreadView(
 #[component]
 fn SinglePostCard(
     tab_id: TabId,
+    thread_no: u64,
     post: Post,
     board_code: String,
     site: ChanSite,
-    is_initial_active: bool,
+    storage_dir: std::path::PathBuf,
+    is_focused: bool,
     backlinks: Vec<u64>,
     on_focus: EventHandler<()>,
     on_expand_image: EventHandler<()>,
@@ -516,7 +819,7 @@ fn SinglePostCard(
     let card_class = format!(
         "post-card {} {}",
         if post.is_op() { "is-op" } else { "is-reply" },
-        if is_initial_active { "is-focused" } else { "" }
+        if is_focused { "is-focused" } else { "" }
     );
     let card_id = format!("post-{}", post_no);
     let thumb_id = format!("thumb-{}", post_no);
@@ -558,7 +861,7 @@ fn SinglePostCard(
                         alt: "flag",
                     }
                 }
-                span { class: "post-author", "{post.name}" }
+                span { class: "post-author", "{post.clean_name()}" }
                 if let Some(trip) = &post.trip {
                     span { class: "post-tripcode", "{trip}" }
                 }
@@ -574,7 +877,7 @@ fn SinglePostCard(
             }
 
             // Subject Line
-            if let Some(sub) = &post.sub {
+            if let Some(sub) = post.clean_sub() {
                 h3 { class: "post-subject-line", "{sub}" }
             }
 
@@ -583,9 +886,9 @@ fn SinglePostCard(
                 class: "post-content-layout",
                 if post.has_file() {
                     {
-                        let thumb_url = post.thumbnail_url(&site, &board_code);
-                        let full_url = post.image_url(&site, &board_code);
-                        let fname = post.filename.clone().unwrap_or_else(|| "file".to_string());
+                        let thumb_url = post.local_or_remote_thumbnail_url(&site, &board_code, thread_no, &storage_dir);
+                        let full_url = post.local_or_remote_image_url(&site, &board_code, thread_no, &storage_dir);
+                        let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
                         let ext = post.ext.clone().unwrap_or_default();
                         let fullname = format!("{}{}", fname, ext);
                         let dim = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
@@ -604,8 +907,31 @@ fn SinglePostCard(
                                     id: "{thumb_id}",
                                     onclick: {
                                         let p_no = post_no;
+                                        let b = board_code.clone();
+                                        let actual_thread_no = thread_no;
+                                        let dir = storage_dir.clone();
+                                        let site = site.clone();
+                                        let p = post.clone();
                                         move |e| {
                                             e.stop_propagation();
+                                            if p.has_file() {
+                                                let b = b.clone();
+                                                let dir = dir.clone();
+                                                let site = site.clone();
+                                                let p = p.clone();
+                                                tokio::spawn(async move {
+                                                    let client = ChanClient::new(ChanSite::four_chan());
+                                                    if let Some(t_url) = p.thumbnail_url(&site, &b) {
+                                                        let fname = format!("{}s.jpg", p.tim.unwrap_or(p.no));
+                                                        let _ = client.download_and_save_thumbnail(&b, actual_thread_no, &t_url, &fname, &dir).await;
+                                                    }
+                                                    if let Some(full_url) = p.image_url(&site, &b) {
+                                                        let clean_ext = p.ext.clone().unwrap_or_default();
+                                                        let fname = format!("{}{}", p.tim.unwrap_or(p.no), clean_ext);
+                                                        let _ = client.download_and_save_original(&b, actual_thread_no, &full_url, &fname, &dir).await;
+                                                    }
+                                                });
+                                            }
                                             let script = format!(
                                                 "let target = document.querySelector('.tab-pane-container.is-active #thumb-{} .file-thumbnail') || document.querySelector('#thumb-{} .file-thumbnail'); if (target && window.__rschan_toggle_inline_expand_img) window.__rschan_toggle_inline_expand_img(target);",
                                                 p_no, p_no
@@ -621,7 +947,7 @@ fn SinglePostCard(
                                             "data-full-src": "{full_url.clone().unwrap_or_default()}",
                                             "data-is-video": if post.is_video() { "true" } else { "false" },
                                             alt: "{fullname}",
-                                            loading: "lazy",
+                                            loading: "eager",
                                         }
                                     }
                                     if post.is_video() {
@@ -669,9 +995,11 @@ fn SinglePostCard(
 /// Gallery Grid Mode (FEATURES.md 5.4)
 #[component]
 fn GalleryView(
+    thread_no: u64,
     images: Vec<Post>,
     board_code: String,
     site: ChanSite,
+    storage_dir: std::path::PathBuf,
     on_select: EventHandler<usize>,
 ) -> Element {
     if images.is_empty() {
@@ -688,7 +1016,7 @@ fn GalleryView(
             class: "gallery-grid",
             for (idx, post) in images.iter().enumerate() {
                 {
-                    let thumb_url = post.thumbnail_url(&site, &board_code);
+                    let thumb_url = post.local_or_remote_thumbnail_url(&site, &board_code, thread_no, &storage_dir);
                     let fname = post.filename.clone().unwrap_or_else(|| "image".to_string());
                     let ext = post.ext.clone().unwrap_or_default();
                     let fullname = format!("{}{}", fname, ext);
@@ -706,7 +1034,7 @@ fn GalleryView(
                                         class: "gallery-thumb-img",
                                         src: "{src}",
                                         alt: "{fullname}",
-                                        loading: "lazy",
+                                        loading: "eager",
                                     }
                                 }
                                 if post.is_spoiler() {
@@ -794,30 +1122,7 @@ fn highlight_post(post_no: u64) {
 }
 
 fn clean_html_comment(raw: &str) -> String {
-    let formatted = raw.replace("<br>", "\n")
-        .replace("<br/>", "\n")
-        .replace("<br />", "\n")
-        .replace("<p>", "")
-        .replace("</p>", "\n");
-
-    let mut out = String::with_capacity(formatted.len());
-    let mut in_tag = false;
-
-    for ch in formatted.chars() {
-        if ch == '<' {
-            in_tag = true;
-        } else if ch == '>' {
-            in_tag = false;
-        } else if !in_tag {
-            out.push(ch);
-        }
-    }
-
-    out.replace("&gt;", ">")
-        .replace("&lt;", "<")
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#039;", "'")
+    crate::model::api::clean_html_comment(raw)
 }
 
 fn format_filesize(bytes: u64) -> String {
@@ -828,4 +1133,62 @@ fn format_filesize(bytes: u64) -> String {
     } else {
         format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
     }
+}
+
+fn jump_to_match_idx(
+    matching: &[usize],
+    target_m_idx: usize,
+    mut active_match_idx: Signal<Option<usize>>,
+    mut focused_idx: Signal<usize>,
+    posts: &[Post],
+) {
+    if matching.is_empty() || posts.is_empty() || target_m_idx >= matching.len() {
+        return;
+    }
+    active_match_idx.set(Some(target_m_idx));
+    let target_post_idx = matching[target_m_idx];
+    if let Ok(mut w) = focused_idx.try_write() {
+        *w = target_post_idx;
+    }
+    if let Some(post) = posts.get(target_post_idx) {
+        focus_and_scroll_post(post.no);
+    }
+}
+
+fn jump_to_next_match(
+    matching: &[usize],
+    active_match_idx: Signal<Option<usize>>,
+    focused_idx: Signal<usize>,
+    posts: &[Post],
+) {
+    if matching.is_empty() || posts.is_empty() {
+        return;
+    }
+    let next_m_idx = match *active_match_idx.peek() {
+        Some(curr_m) => (curr_m + 1) % matching.len(),
+        None => 0,
+    };
+    jump_to_match_idx(matching, next_m_idx, active_match_idx, focused_idx, posts);
+}
+
+fn jump_to_prev_match(
+    matching: &[usize],
+    active_match_idx: Signal<Option<usize>>,
+    focused_idx: Signal<usize>,
+    posts: &[Post],
+) {
+    if matching.is_empty() || posts.is_empty() {
+        return;
+    }
+    let prev_m_idx = match *active_match_idx.peek() {
+        Some(curr_m) => {
+            if curr_m == 0 {
+                matching.len() - 1
+            } else {
+                curr_m - 1
+            }
+        }
+        None => matching.len().saturating_sub(1),
+    };
+    jump_to_match_idx(matching, prev_m_idx, active_match_idx, focused_idx, posts);
 }

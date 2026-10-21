@@ -117,7 +117,9 @@ pub fn Navbar(
                         value: "{address_input}",
                         oninput: move |e| address_input.set(e.value()),
                         onkeydown: move |e| {
+                            e.stop_propagation();
                             if e.key() == Key::Enter {
+                                e.prevent_default();
                                 let raw = address_input.read().trim().to_string();
                                 if !raw.is_empty() {
                                     let clean_board = raw.trim_matches('/').to_lowercase();

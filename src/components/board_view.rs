@@ -1,11 +1,48 @@
 use dioxus::prelude::*;
+use crate::components::search_bar::BottomSearchBar;
 use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::ChanSite;
-use crate::model::api::index::PageThread;
+use crate::model::api::index::{IndexPage, PageThread};
 use crate::model::api::post::Post;
+use crate::model::api::ApiError;
 use crate::model::command::{AppCommand, CommandEvent};
 use crate::model::settings::AppSettings;
 use crate::model::tab::{TabId, TabKind, TabTree};
+
+fn scroll_board_to_top() {
+    let script = "if (window.__rschan_scroll_board_to_top) { window.__rschan_scroll_board_to_top(); } else { \
+                  let pane = document.querySelector('.tab-pane-container.is-active') || document.querySelector('.board-view-container')?.closest('.tab-pane-container') || document.documentElement || window; \
+                  if (pane && pane.scrollTo) pane.scrollTo({ top: 0, behavior: 'auto' }); \
+                  else if (pane) pane.scrollTop = 0; \
+                  if (window.scrollTo) window.scrollTo({ top: 0, behavior: 'auto' }); \
+                  }";
+    let _ = document::eval(script);
+}
+
+fn trigger_board_refresh(
+    mut is_refreshing: Signal<bool>,
+    mut focused_thread_idx: Signal<usize>,
+    board_code: String,
+    current_page: u32,
+    storage_dir: std::path::PathBuf,
+    mut board_index: Signal<Option<Result<IndexPage, ApiError>>>,
+) {
+    if *is_refreshing.read() {
+        return;
+    }
+    is_refreshing.set(true);
+    focused_thread_idx.set(0);
+    scroll_board_to_top();
+
+    spawn(async move {
+        let site_config = ChanSite::four_chan();
+        let client = ChanClient::new(site_config);
+        let res = client.refresh_index_page(&board_code, current_page, Some(&storage_dir)).await;
+        board_index.set(Some(res));
+        is_refreshing.set(false);
+        scroll_board_to_top();
+    });
+}
 
 #[component]
 pub fn BoardView(
@@ -18,29 +55,48 @@ pub fn BoardView(
 ) -> Element {
     let mut current_page = use_signal(|| page);
     let mut search_filter = use_signal(String::new);
+    let mut is_search_open = use_signal(|| false);
+    let search_query = use_signal(String::new);
+    let active_match_idx = use_signal(|| None::<usize>);
     let mut expanded_image = use_signal(|| None::<(String, String, String)>);
-    let mut refresh_counter = use_signal(|| 0u32);
     let mut focused_thread_idx = use_signal(|| 0usize);
-
+    let is_refreshing = use_signal(|| false);
     let site_config = ChanSite::four_chan();
-    let client = ChanClient::new(site_config.clone());
 
-    // Asynchronous resource to fetch index page (with offline/fixture fallback)
-    let board_clone = board_code.clone();
     let storage_dir = settings.read().storage_directory.clone();
 
-    let index_resource = use_resource(move || {
-        let client = client.clone();
-        let b = board_clone.clone();
-        let dir = storage_dir.clone();
-        let _ = *refresh_counter.read();
-        let current_p = *current_page.read();
-        async move {
-            client.fetch_index_page(&b, current_p, Some(&dir)).await
-        }
+    let initial_index = {
+        let b = board_code.trim_matches('/').to_lowercase();
+        let p = page;
+        crate::model::api::client::load_cached_file(&storage_dir, &b, &format!("index_page_{}.json", p))
+            .and_then(|text| crate::model::api::parse_index_page(&text).ok())
+            .or_else(|| {
+                if b == "g" && p == 1 {
+                    crate::model::api::parse_index_page(crate::model::api::client::FIXTURE_INDEX_PAGE).ok()
+                } else {
+                    None
+                }
+            })
+            .map(Ok)
+    };
+    let mut board_index = use_signal(|| initial_index);
+
+    // Initial fetch and fetch on page change (remote -> local storage -> local viewing)
+    let b_load = board_code.clone();
+    let dir_load = storage_dir.clone();
+    use_effect(move || {
+        let b = b_load.clone();
+        let p = *current_page.read();
+        let dir = dir_load.clone();
+        spawn(async move {
+            let site_config = ChanSite::four_chan();
+            let client = ChanClient::new(site_config);
+            let res = client.fetch_index_page(&b, p, Some(&dir)).await;
+            board_index.set(Some(res));
+        });
     });
 
-    let index_data = index_resource.read();
+    let index_data = board_index.read();
 
     // Compute filtered threads
     let query = search_filter.read().trim().to_lowercase();
@@ -53,9 +109,9 @@ pub fn BoardView(
                     return true;
                 }
                 if let Some(op) = t.op() {
-                    let sub_match = op.sub.as_deref().unwrap_or("").to_lowercase().contains(&query);
-                    let com_match = op.com.as_deref().unwrap_or("").to_lowercase().contains(&query);
-                    let name_match = op.name.to_lowercase().contains(&query);
+                    let sub_match = op.clean_sub().unwrap_or_default().to_lowercase().contains(&query);
+                    let com_match = op.clean_com().unwrap_or_default().to_lowercase().contains(&query);
+                    let name_match = op.clean_name().to_lowercase().contains(&query);
                     sub_match || com_match || name_match
                 } else {
                     false
@@ -66,7 +122,45 @@ pub fn BoardView(
         _ => Vec::new(),
     };
 
-    let threads_for_commands = filtered_threads.clone();
+    let mut filtered_threads_sig = use_signal(Vec::<PageThread>::new);
+    filtered_threads_sig.set(filtered_threads.clone());
+
+    // Matching thread indices for bottom search bar
+    let matching_thread_indices: Vec<usize> = {
+        let q = search_query.read().trim().to_lowercase();
+        if q.is_empty() {
+            Vec::new()
+        } else {
+            filtered_threads
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| {
+                    if let Some(op) = t.op() {
+                        let no_match = op.no.to_string().contains(&q);
+                        let sub_match = op.clean_sub().unwrap_or_default().to_lowercase().contains(&q);
+                        let com_match = op.clean_com().unwrap_or_default().to_lowercase().contains(&q);
+                        let name_match = op.clean_name().to_lowercase().contains(&q);
+                        let file_match = op.clean_filename().unwrap_or_default().to_lowercase().contains(&q);
+                        no_match || sub_match || com_match || name_match || file_match
+                    } else {
+                        false
+                    }
+                })
+                .map(|(i, _)| i)
+                .collect()
+        }
+    };
+    let current_match_idx = if matching_thread_indices.is_empty() {
+        None
+    } else if let Some(m_idx) = *active_match_idx.read() {
+        if m_idx < matching_thread_indices.len() {
+            Some(m_idx)
+        } else {
+            Some(0)
+        }
+    } else {
+        Some(0)
+    };
 
     // Keyboard navigation within board view (Rule 4)
     let mut tree_clone = tree;
@@ -76,6 +170,7 @@ pub fn BoardView(
     let command_bus = try_use_context::<Signal<Option<CommandEvent>>>();
     let mut last_cmd_id = use_signal(|| 0u64);
 
+    let storage_dir_cmd = storage_dir.clone();
     // React to commands dispatched from the application root specifically for this active tab
     use_effect(move || {
         if let Some(bus) = command_bus
@@ -84,14 +179,15 @@ pub fn BoardView(
             && (event.target_tab_id == Some(tab_id) || event.target_tab_id.is_none())
         {
             *last_cmd_id.write() = event.id;
-            let total = threads_for_commands.len();
+            let threads = filtered_threads_sig.peek().clone();
+            let total = threads.len();
             match event.command {
                 AppCommand::NavigateNext => {
                     let curr = *focused_thread_idx.peek();
                     if curr + 1 < total {
                         let next = curr + 1;
                         *focused_thread_idx.write() = next;
-                        if let Some(op) = threads_for_commands[next].op() {
+                        if let Some(op) = threads[next].op() {
                             scroll_thread_into_view(tab_id, op.no);
                         }
                     }
@@ -101,7 +197,7 @@ pub fn BoardView(
                     if curr > 0 {
                         let prev = curr - 1;
                         *focused_thread_idx.write() = prev;
-                        if let Some(op) = threads_for_commands[prev].op() {
+                        if let Some(op) = threads[prev].op() {
                             scroll_thread_into_view(tab_id, op.no);
                         }
                     }
@@ -109,7 +205,7 @@ pub fn BoardView(
                 AppCommand::NavigateTop => {
                     if total > 0 {
                         *focused_thread_idx.write() = 0;
-                        if let Some(op) = threads_for_commands[0].op() {
+                        if let Some(op) = threads[0].op() {
                             scroll_thread_into_view(tab_id, op.no);
                         }
                     }
@@ -118,15 +214,15 @@ pub fn BoardView(
                     if total > 0 {
                         let last = total - 1;
                         *focused_thread_idx.write() = last;
-                        if let Some(op) = threads_for_commands[last].op() {
+                        if let Some(op) = threads[last].op() {
                             scroll_thread_into_view(tab_id, op.no);
                         }
                     }
                 }
                 AppCommand::OpenSelected => {
                     let curr = *focused_thread_idx.peek();
-                    if curr < threads_for_commands.len()
-                        && let Some(op) = threads_for_commands[curr].op()
+                    if curr < threads.len()
+                        && let Some(op) = threads[curr].op()
                     {
                         let thread_no = op.no;
                         let subject = op.sub.clone().unwrap_or_default();
@@ -143,8 +239,14 @@ pub fn BoardView(
                     }
                 }
                 AppCommand::RefreshView => {
-                    let current = *refresh_counter.read();
-                    refresh_counter.set(current + 1);
+                    trigger_board_refresh(
+                        is_refreshing,
+                        focused_thread_idx,
+                        b_code_key.clone(),
+                        *current_page.peek(),
+                        storage_dir_cmd.clone(),
+                        board_index,
+                    );
                 }
                 AppCommand::ToggleInlineExpand => {
                     let _ = document::eval("if (window.__rschan_toggle_inline_expand) window.__rschan_toggle_inline_expand();");
@@ -175,6 +277,70 @@ pub fn BoardView(
                         }
                     }
                 }
+                AppCommand::OpenSearch => {
+                    is_search_open.set(true);
+                    let _ = document::eval("setTimeout(() => { let el = document.getElementById('bottom-search-input'); if (el) { el.focus(); el.select(); } }, 25);");
+                }
+                AppCommand::FindNext => {
+                    let raw_q = search_query.peek().trim().to_string();
+                    let q = if !raw_q.is_empty() {
+                        raw_q.to_lowercase()
+                    } else {
+                        search_filter.peek().trim().to_lowercase()
+                    };
+                    let current_matching: Vec<usize> = if q.is_empty() {
+                        Vec::new()
+                    } else {
+                        threads
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, t)| {
+                                if let Some(op) = t.op() {
+                                    let no_match = op.no.to_string().contains(&q);
+                                    let sub_match = op.clean_sub().unwrap_or_default().to_lowercase().contains(&q);
+                                    let com_match = op.clean_com().unwrap_or_default().to_lowercase().contains(&q);
+                                    let name_match = op.clean_name().to_lowercase().contains(&q);
+                                    let file_match = op.clean_filename().unwrap_or_default().to_lowercase().contains(&q);
+                                    no_match || sub_match || com_match || name_match || file_match
+                                } else {
+                                    false
+                                }
+                            })
+                            .map(|(i, _)| i)
+                            .collect()
+                    };
+                    jump_to_next_thread_match(tab_id, &current_matching, active_match_idx, focused_thread_idx, &threads);
+                }
+                AppCommand::FindPrev => {
+                    let raw_q = search_query.peek().trim().to_string();
+                    let q = if !raw_q.is_empty() {
+                        raw_q.to_lowercase()
+                    } else {
+                        search_filter.peek().trim().to_lowercase()
+                    };
+                    let current_matching: Vec<usize> = if q.is_empty() {
+                        Vec::new()
+                    } else {
+                        threads
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, t)| {
+                                if let Some(op) = t.op() {
+                                    let no_match = op.no.to_string().contains(&q);
+                                    let sub_match = op.clean_sub().unwrap_or_default().to_lowercase().contains(&q);
+                                    let com_match = op.clean_com().unwrap_or_default().to_lowercase().contains(&q);
+                                    let name_match = op.clean_name().to_lowercase().contains(&q);
+                                    let file_match = op.clean_filename().unwrap_or_default().to_lowercase().contains(&q);
+                                    no_match || sub_match || com_match || name_match || file_match
+                                } else {
+                                    false
+                                }
+                            })
+                            .map(|(i, _)| i)
+                            .collect()
+                    };
+                    jump_to_prev_thread_match(tab_id, &current_matching, active_match_idx, focused_thread_idx, &threads);
+                }
                 AppCommand::PrevPage => {
                     let p = *current_page.read();
                     if p > 1 {
@@ -194,7 +360,11 @@ pub fn BoardView(
                 }
                 AppCommand::CloseOverlay => {
                     let _ = document::eval("if (window.__rschan_close_inline_expand) window.__rschan_close_inline_expand();");
-                    expanded_image.set(None);
+                    if *is_search_open.peek() {
+                        is_search_open.set(false);
+                    } else {
+                        expanded_image.set(None);
+                    }
                 }
                 _ => {}
             }
@@ -226,6 +396,13 @@ pub fn BoardView(
                             placeholder: "Filter threads on page...",
                             value: "{search_filter}",
                             oninput: move |e| search_filter.set(e.value()),
+                            onkeydown: move |e| {
+                                e.stop_propagation();
+                                if e.key() == Key::Enter || e.key() == Key::Escape {
+                                    e.prevent_default();
+                                    let _ = document::eval("if (document.activeElement && document.activeElement.blur) document.activeElement.blur();");
+                                }
+                            },
                         }
                         if !search_filter.read().is_empty() {
                             button {
@@ -242,11 +419,22 @@ pub fn BoardView(
                     button {
                         class: "btn btn-secondary btn-sm",
                         title: "Refresh page (R)",
-                        onclick: move |_| {
-                            let current = *refresh_counter.read();
-                            refresh_counter.set(current + 1);
+                        disabled: *is_refreshing.read(),
+                        onclick: {
+                            let b = board_code.clone();
+                            let dir = storage_dir.clone();
+                            move |_| {
+                                trigger_board_refresh(
+                                    is_refreshing,
+                                    focused_thread_idx,
+                                    b.clone(),
+                                    *current_page.peek(),
+                                    dir.clone(),
+                                    board_index,
+                                );
+                            }
                         },
-                        "🔄 Refresh"
+                        if *is_refreshing.read() { "🔄 Refreshing..." } else { "🔄 Refresh" }
                     }
                     button {
                         class: "btn btn-secondary btn-sm",
@@ -260,6 +448,8 @@ pub fn BoardView(
                                 if p > 1 {
                                     let prev_p = p - 1;
                                     current_page.set(prev_p);
+                                    focused_thread_idx.set(0);
+                                    scroll_board_to_top();
                                     let mut t = tree.write();
                                     t.rename_tab(tab_id, format!("/{}/ - Page {}", b_code, prev_p));
                                     if let Some(node) = t.get_node_mut(tab_id) {
@@ -286,6 +476,8 @@ pub fn BoardView(
                                 if p < 10 {
                                     let next_p = p + 1;
                                     current_page.set(next_p);
+                                    focused_thread_idx.set(0);
+                                    scroll_board_to_top();
                                     let mut t = tree.write();
                                     t.rename_tab(tab_id, format!("/{}/ - Page {}", b_code, next_p));
                                     if let Some(node) = t.get_node_mut(tab_id) {
@@ -311,6 +503,8 @@ pub fn BoardView(
                     let s_str = site.clone();
                     move |p| {
                         current_page.set(p);
+                        focused_thread_idx.set(0);
+                        scroll_board_to_top();
                         let mut t = tree.write();
                         t.rename_tab(tab_id, format!("/{}/ - Page {}", b_code, p));
                         if let Some(node) = t.get_node_mut(tab_id) {
@@ -350,6 +544,7 @@ pub fn BoardView(
                                         thread: thread.clone(),
                                         board_code: board_code.clone(),
                                         site: site_config.clone(),
+                                        storage_dir: settings.read().storage_directory.clone(),
                                         is_focused: *focused_thread_idx.read() == idx,
                                         on_focus: move |_| focused_thread_idx.set(idx),
                                         on_open: {
@@ -382,11 +577,22 @@ pub fn BoardView(
                         p { "{err}" }
                         button {
                             class: "btn btn-primary btn-sm",
-                            onclick: move |_| {
-                                let current = *refresh_counter.read();
-                                refresh_counter.set(current + 1);
+                            disabled: *is_refreshing.read(),
+                            onclick: {
+                                let b = board_code.clone();
+                                let dir = storage_dir.clone();
+                                move |_| {
+                                    trigger_board_refresh(
+                                        is_refreshing,
+                                        focused_thread_idx,
+                                        b.clone(),
+                                        *current_page.peek(),
+                                        dir.clone(),
+                                        board_index,
+                                    );
+                                }
                             },
-                            "Retry"
+                            if *is_refreshing.read() { "Retrying..." } else { "Retry" }
                         }
                     }
                 },
@@ -407,6 +613,8 @@ pub fn BoardView(
                     let s_str = site.clone();
                     move |p| {
                         current_page.set(p);
+                        focused_thread_idx.set(0);
+                        scroll_board_to_top();
                         let mut t = tree.write();
                         t.rename_tab(tab_id, format!("/{}/ - Page {}", b_code, p));
                         if let Some(node) = t.get_node_mut(tab_id) {
@@ -445,8 +653,13 @@ pub fn BoardView(
                                     class: "lightbox-video",
                                     controls: true,
                                     autoplay: true,
-                                    loop: true,
                                     playsinline: true,
+                                    onmounted: move |_| {
+                                        let _ = document::eval("let v = document.querySelector('.lightbox-video'); if (v && window.__rschan_resolve_video) window.__rschan_resolve_video(v);");
+                                    },
+                                    onended: move |_| {
+                                        let _ = document::eval("let v = document.querySelector('.lightbox-video'); if (v) { v.currentTime = 0; v.play().catch(() => {}); }");
+                                    },
                                 }
                             } else {
                                 img {
@@ -455,6 +668,26 @@ pub fn BoardView(
                                     alt: "{filename}",
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // Bottom Search Bar
+            if *is_search_open.read() {
+                {
+                    let matching_for_bar = matching_thread_indices.clone();
+                    let threads_for_bar = filtered_threads.clone();
+                    let matching_for_bar_prev = matching_thread_indices.clone();
+                    let threads_for_bar_prev = filtered_threads.clone();
+                    rsx! {
+                        BottomSearchBar {
+                            query: search_query,
+                            match_count: matching_thread_indices.len(),
+                            current_match_idx: current_match_idx,
+                            on_next: move |_| jump_to_next_thread_match(tab_id, &matching_for_bar, active_match_idx, focused_thread_idx, &threads_for_bar),
+                            on_prev: move |_| jump_to_prev_thread_match(tab_id, &matching_for_bar_prev, active_match_idx, focused_thread_idx, &threads_for_bar_prev),
+                            on_close: move |_| is_search_open.set(false),
                         }
                     }
                 }
@@ -469,6 +702,7 @@ fn ThreadCard(
     thread: PageThread,
     board_code: String,
     site: ChanSite,
+    storage_dir: std::path::PathBuf,
     is_focused: bool,
     on_focus: EventHandler<()>,
     on_open: EventHandler<(u64, String)>,
@@ -476,7 +710,7 @@ fn ThreadCard(
 ) -> Element {
     let Some(op) = thread.op() else { return rsx! {}; };
     let op_no = op.no;
-    let subject = op.sub.clone().unwrap_or_default();
+    let subject = op.clean_sub().unwrap_or_default();
     let teaser_replies = thread.replies();
 
     let omitted_posts = op.omitted_posts.unwrap_or(0);
@@ -515,9 +749,10 @@ fn ThreadCard(
                 // Left column: Image / Media thumbnail
                 if op.has_file() {
                     {
-                        let thumb_url = op.thumbnail_url(&site, &board_code);
-                        let full_url = op.image_url(&site, &board_code);
-                        let fname = op.filename.clone().unwrap_or_else(|| "image".to_string());
+                        let ym = thread.year_month();
+                        let thumb_url = op.board_view_thumbnail_url(&board_code, &ym, &storage_dir);
+                        let full_url = op.board_view_image_url(&board_code, &ym, &storage_dir);
+                        let fname = op.clean_filename().unwrap_or_else(|| "image".to_string());
                         let ext = op.ext.clone().unwrap_or_default();
                         let fullname = format!("{}{}", fname, ext);
                         let dim = format!("{}x{}", op.w.unwrap_or(0), op.h.unwrap_or(0));
@@ -537,8 +772,29 @@ fn ThreadCard(
                                     id: "{thumb_id}",
                                     onclick: {
                                         let p_no = op_no;
+                                        let b = board_code.clone();
+                                        let dir = storage_dir.clone();
+                                        let s = site.clone();
+                                        let op_c = op.clone();
+                                        let ym_c = ym.clone();
                                         move |e| {
                                             e.stop_propagation();
+                                            if op_c.has_file() {
+                                                let b = b.clone();
+                                                let dir = dir.clone();
+                                                let s = s.clone();
+                                                let op = op_c.clone();
+                                                let ym = ym_c.clone();
+                                                tokio::spawn(async move {
+                                                    let client = ChanClient::new(s.clone());
+                                                    if let Some(orig_url) = op.image_url(&s, &b) {
+                                                        let ext = op.ext.clone().unwrap_or_else(|| ".jpg".to_string());
+                                                        let clean_ext = if ext.starts_with('.') { ext } else { format!(".{}", ext) };
+                                                        let orig_fname = format!("{}{}", op.tim.unwrap_or(op.no), clean_ext);
+                                                        let _ = client.download_and_save_board_original(&b, &ym, &orig_url, &orig_fname, &dir).await;
+                                                    }
+                                                });
+                                            }
                                             let script = format!(
                                                 "let target = document.querySelector('.tab-pane-container.is-active #thumb-thread-{} .file-thumbnail') || document.querySelector('#thumb-thread-{} .file-thumbnail'); if (target && window.__rschan_toggle_inline_expand_img) window.__rschan_toggle_inline_expand_img(target);",
                                                 p_no, p_no
@@ -554,7 +810,7 @@ fn ThreadCard(
                                             "data-full-src": "{full_url.clone().unwrap_or_default()}",
                                             "data-is-video": if op.is_video() { "true" } else { "false" },
                                             alt: "{fullname}",
-                                            loading: "lazy",
+                                            loading: "eager",
                                         }
                                     }
                                     if op.is_video() {
@@ -590,7 +846,7 @@ fn ThreadCard(
                                 alt: "flag",
                             }
                         }
-                        span { class: "post-author", "{op.name}" }
+                        span { class: "post-author", "{op.clean_name()}" }
                         if let Some(trip) = &op.trip {
                             span { class: "post-tripcode", "{trip}" }
                         }
@@ -606,7 +862,7 @@ fn ThreadCard(
                     }
 
                     // Thread Subject Line
-                    if let Some(sub) = &op.sub {
+                    if let Some(sub) = op.clean_sub() {
                         h2 { class: "thread-subject", "{sub}" }
                     }
 
@@ -667,9 +923,12 @@ fn ThreadCard(
                     class: "thread-teaser-replies",
                     for reply in teaser_replies {
                         TeaserReplyCard {
+                            thread_no: op_no,
+                            year_month: thread.year_month(),
                             reply: reply.clone(),
                             board_code: board_code.clone(),
                             site: site.clone(),
+                            storage_dir: storage_dir.clone(),
                             expanded_image: expanded_image,
                         }
                     }
@@ -681,9 +940,12 @@ fn ThreadCard(
 
 #[component]
 fn TeaserReplyCard(
+    thread_no: u64,
+    year_month: String,
     reply: Post,
     board_code: String,
     site: ChanSite,
+    storage_dir: std::path::PathBuf,
     mut expanded_image: Signal<Option<(String, String, String)>>,
 ) -> Element {
     rsx! {
@@ -700,7 +962,7 @@ fn TeaserReplyCard(
                         alt: "flag",
                     }
                 }
-                span { class: "reply-author", "{reply.name}" }
+                span { class: "reply-author", "{reply.clean_name()}" }
                 if let Some(trip) = &reply.trip {
                     span { class: "post-tripcode", "{trip}" }
                 }
@@ -717,9 +979,9 @@ fn TeaserReplyCard(
                 class: "reply-body",
                 if reply.has_file() {
                     {
-                        let thumb_url = reply.thumbnail_url(&site, &board_code);
-                        let full_url = reply.image_url(&site, &board_code);
-                        let fname = reply.filename.clone().unwrap_or_else(|| "thumb".to_string());
+                        let thumb_url = reply.board_view_thumbnail_url(&board_code, &year_month, &storage_dir);
+                        let full_url = reply.board_view_image_url(&board_code, &year_month, &storage_dir);
+                        let fname = reply.clean_filename().unwrap_or_else(|| "thumb".to_string());
                         let ext = reply.ext.clone().unwrap_or_default();
                         let fullname = format!("{}{}", fname, ext);
                         let meta_desc = format!("{}x{}, {}", reply.w.unwrap_or(0), reply.h.unwrap_or(0), format_filesize(reply.fsize.unwrap_or(0)));
@@ -727,10 +989,36 @@ fn TeaserReplyCard(
                         rsx! {
                             div {
                                 class: "reply-file-thumb",
-                                onclick: move |e| {
-                                    e.stop_propagation();
-                                    if let Some(url) = full_url.clone() {
-                                        expanded_image.set(Some((url, fullname.clone(), meta_desc.clone())));
+                                onclick: {
+                                    let b = board_code.clone();
+                                    let dir = storage_dir.clone();
+                                    let s = site.clone();
+                                    let r_clone = reply.clone();
+                                    let ym_c = year_month.clone();
+                                    let f_url = full_url.clone();
+                                    let f_name = fullname.clone();
+                                    let m_desc = meta_desc.clone();
+                                    move |e| {
+                                        e.stop_propagation();
+                                        if r_clone.has_file() {
+                                            let b = b.clone();
+                                            let dir = dir.clone();
+                                            let s = s.clone();
+                                            let r = r_clone.clone();
+                                            let ym = ym_c.clone();
+                                            tokio::spawn(async move {
+                                                let client = ChanClient::new(s.clone());
+                                                if let Some(orig_url) = r.image_url(&s, &b) {
+                                                    let ext = r.ext.clone().unwrap_or_else(|| ".jpg".to_string());
+                                                    let clean_ext = if ext.starts_with('.') { ext } else { format!(".{}", ext) };
+                                                    let orig_fname = format!("{}{}", r.tim.unwrap_or(r.no), clean_ext);
+                                                    let _ = client.download_and_save_board_original(&b, &ym, &orig_url, &orig_fname, &dir).await;
+                                                }
+                                            });
+                                        }
+                                        if let Some(url) = f_url.clone() {
+                                            expanded_image.set(Some((url, f_name.clone(), m_desc.clone())));
+                                        }
                                     }
                                 },
                                 if let Some(src) = thumb_url {
@@ -738,7 +1026,7 @@ fn TeaserReplyCard(
                                         src: "{src}",
                                         class: "reply-img",
                                         alt: "{fullname}",
-                                        loading: "lazy",
+                                        loading: "eager",
                                     }
                                 }
                             }
@@ -796,30 +1084,7 @@ fn PaginationBar(current_page: u32, on_change_page: EventHandler<u32>) -> Elemen
 }
 
 fn clean_html_comment(raw: &str) -> String {
-    let formatted = raw.replace("<br>", "\n")
-        .replace("<br/>", "\n")
-        .replace("<br />", "\n")
-        .replace("<p>", "")
-        .replace("</p>", "\n");
-
-    let mut out = String::with_capacity(formatted.len());
-    let mut in_tag = false;
-
-    for ch in formatted.chars() {
-        if ch == '<' {
-            in_tag = true;
-        } else if ch == '>' {
-            in_tag = false;
-        } else if !in_tag {
-            out.push(ch);
-        }
-    }
-
-    out.replace("&gt;", ">")
-        .replace("&lt;", "<")
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#039;", "'")
+    crate::model::api::clean_html_comment(raw)
 }
 
 fn format_filesize(bytes: u64) -> String {
@@ -842,4 +1107,65 @@ fn scroll_thread_into_view(_tab_id: TabId, op_no: u64) {
         op_no, op_no
     );
     let _ = document::eval(&script);
+}
+
+fn jump_to_thread_match_idx(
+    tab_id: TabId,
+    matching: &[usize],
+    target_m_idx: usize,
+    mut active_match_idx: Signal<Option<usize>>,
+    mut focused_idx: Signal<usize>,
+    threads: &[PageThread],
+) {
+    if matching.is_empty() || threads.is_empty() || target_m_idx >= matching.len() {
+        return;
+    }
+    active_match_idx.set(Some(target_m_idx));
+    let target_thread_idx = matching[target_m_idx];
+    if let Ok(mut w) = focused_idx.try_write() {
+        *w = target_thread_idx;
+    }
+    if let Some(op) = threads.get(target_thread_idx).and_then(|t| t.op()) {
+        scroll_thread_into_view(tab_id, op.no);
+    }
+}
+
+fn jump_to_next_thread_match(
+    tab_id: TabId,
+    matching: &[usize],
+    active_match_idx: Signal<Option<usize>>,
+    focused_idx: Signal<usize>,
+    threads: &[PageThread],
+) {
+    if matching.is_empty() || threads.is_empty() {
+        return;
+    }
+    let next_m_idx = match *active_match_idx.peek() {
+        Some(curr_m) => (curr_m + 1) % matching.len(),
+        None => 0,
+    };
+    jump_to_thread_match_idx(tab_id, matching, next_m_idx, active_match_idx, focused_idx, threads);
+}
+
+fn jump_to_prev_thread_match(
+    tab_id: TabId,
+    matching: &[usize],
+    active_match_idx: Signal<Option<usize>>,
+    focused_idx: Signal<usize>,
+    threads: &[PageThread],
+) {
+    if matching.is_empty() || threads.is_empty() {
+        return;
+    }
+    let prev_m_idx = match *active_match_idx.peek() {
+        Some(curr_m) => {
+            if curr_m == 0 {
+                matching.len() - 1
+            } else {
+                curr_m - 1
+            }
+        }
+        None => matching.len().saturating_sub(1),
+    };
+    jump_to_thread_match_idx(tab_id, matching, prev_m_idx, active_match_idx, focused_idx, threads);
 }
