@@ -307,3 +307,7 @@ search keybind ('/') does not always open up and focus search toolbar from board
 ```
 after switching to another thread view tab, I need to press 'tab' again before '/' opens up the search toolbar. Even after it opens up the search toolbar, it still does not focus the search text field.
 ```
+
+```
+'/' still does not always go to search bottom bar text field when on a board or thread view.
+```

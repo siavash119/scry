@@ -49,11 +49,12 @@ pub fn BottomSearchBar(
                                 } else {
                                     on_next.call(());
                                 }
-                                let _ = document::eval("if (document.activeElement && document.activeElement.blur) document.activeElement.blur();");
+                                let _ = document::eval("setTimeout(() => { if (window.__rschan_focus_content) window.__rschan_focus_content(); else { let el = document.querySelector('.app-root'); if (el) el.focus(); } }, 15);");
                             }
                             Key::Escape => {
                                 e.prevent_default();
                                 on_close.call(());
+                                let _ = document::eval("setTimeout(() => { if (window.__rschan_focus_content) window.__rschan_focus_content(); else { let el = document.querySelector('.app-root'); if (el) el.focus(); } }, 15);");
                             }
                             Key::ArrowDown => {
                                 e.prevent_default();

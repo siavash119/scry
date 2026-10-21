@@ -264,7 +264,15 @@ pub fn ThreadView(
             match event.command {
                 AppCommand::OpenSearch => {
                     is_search_open.set(true);
-                    let _ = document::eval("setTimeout(() => { let el = document.getElementById('bottom-search-input'); if (el) { el.focus(); el.select(); } }, 25);");
+                    let _ = document::eval(
+                        "let focusSearch = function(attempts) { \
+                             let activePane = document.querySelector('.tab-pane-container.is-active'); \
+                             let el = activePane ? activePane.querySelector('.bottom-search-input') : document.querySelector('.bottom-search-input'); \
+                             if (el) { el.focus(); el.select(); } \
+                             else if (attempts < 25) { setTimeout(() => focusSearch(attempts + 1), 20); } \
+                         }; \
+                         focusSearch(0);"
+                    );
                 }
                 AppCommand::FindNext => {
                     jump_to_next_match(&current_matching, active_match_idx, focused_post_idx, &current_posts);
@@ -442,6 +450,23 @@ pub fn ThreadView(
     rsx! {
         div {
             class: "thread-view-container",
+
+            button {
+                class: "btn-trigger-open-search",
+                style: "display: none;",
+                onclick: move |_| {
+                    is_search_open.set(true);
+                    let _ = document::eval(
+                        "let focusSearch = function(attempts) { \
+                             let activePane = document.querySelector('.tab-pane-container.is-active'); \
+                             let el = activePane ? activePane.querySelector('.bottom-search-input') : document.querySelector('.bottom-search-input'); \
+                             if (el) { el.focus(); el.select(); } \
+                             else if (attempts < 25) { setTimeout(() => focusSearch(attempts + 1), 20); } \
+                         }; \
+                         focusSearch(0);"
+                    );
+                },
+            }
 
             // Thread Toolbar
             div {

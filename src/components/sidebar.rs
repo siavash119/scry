@@ -347,6 +347,7 @@ fn TabRow(
                     } else if !is_renaming {
                         // Clicked without dragging: select tab
                         tree.write().select_tab(tab_id);
+                        let _ = document::eval("setTimeout(() => { if (window.__rschan_focus_content) window.__rschan_focus_content(); }, 15);");
                     }
                 }
                 drag_state.set(None);

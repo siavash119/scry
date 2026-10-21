@@ -842,6 +842,12 @@ body, html {
     border-color: #3f455d;
 }
 
+.thread-card,
+.thread-card:focus,
+.thread-card:focus-visible {
+    outline: none !important;
+}
+
 .thread-card.is-focused {
     border-color: var(--accent);
     box-shadow: 0 0 0 1px var(--accent);
@@ -1452,6 +1458,12 @@ body, html {
 
 .post-card.is-reply {
     background: var(--bg-surface);
+}
+
+.post-card,
+.post-card:focus,
+.post-card:focus-visible {
+    outline: none !important;
 }
 
 .post-card.is-focused {
@@ -2358,8 +2370,9 @@ pub fn App() -> Element {
                 window.__rschan_focus_card = function(card) {
                     if (!card) return;
                     let pane = card.closest('.tab-pane-container') || document.querySelector('.tab-pane-container.is-active') || document;
-                    let prev = pane.querySelector('.post-card.is-focused, .thread-card.is-focused');
-                    if (prev && prev !== card) prev.classList.remove('is-focused');
+                    pane.querySelectorAll('.post-card.is-focused, .thread-card.is-focused').forEach(el => {
+                        if (el !== card) el.classList.remove('is-focused');
+                    });
                     card.classList.add('is-focused');
                 };
 
@@ -2376,6 +2389,18 @@ pub fn App() -> Element {
                         if (pane.scrollTo) pane.scrollTo({ top: 0, behavior: 'auto' });
                     }
                     if (window.scrollTo) window.scrollTo({ top: 0, behavior: 'auto' });
+                };
+
+                window.__rschan_focus_content = function() {
+                    let pane = document.querySelector('.tab-pane-container.is-active') || document.querySelector('.board-view-container')?.closest('.tab-pane-container');
+                    let appRoot = document.querySelector('.app-root');
+
+                    if (pane) {
+                        pane.setAttribute('tabindex', '-1');
+                        pane.focus({ preventScroll: true });
+                    } else if (appRoot) {
+                        appRoot.focus({ preventScroll: true });
+                    }
                 };
 
                 window.__rschan_resolve_video = function(video) {
@@ -2723,11 +2748,78 @@ pub fn App() -> Element {
                     video.muted = !video.muted;
                 };
 
+                window.__rschan_open_search = function() {
+                    let activePane = document.querySelector('.tab-pane-container.is-active');
+                    let btn = activePane ? activePane.querySelector('.btn-trigger-open-search') : document.querySelector('.btn-trigger-open-search');
+                    if (btn) {
+                        btn.click();
+                    } else {
+                        let focusSearch = function(attempts) {
+                            let pane = document.querySelector('.tab-pane-container.is-active');
+                            let el = pane ? pane.querySelector('.bottom-search-input') : document.querySelector('.bottom-search-input');
+                            if (el) {
+                                el.focus();
+                                el.select();
+                            } else if (attempts < 25) {
+                                setTimeout(() => focusSearch(attempts + 1), 20);
+                            }
+                        };
+                        focusSearch(0);
+                    }
+                };
+
                 window.addEventListener('keydown', (e) => {
+                    let active = document.activeElement;
+                    let tag = active ? active.tagName : '';
+                    let isInput = tag === 'INPUT' || tag === 'TEXTAREA' || (active && active.isContentEditable);
+
+                    if (!isInput && !e.ctrlKey && !e.altKey && !e.metaKey) {
+                        if (e.key === '/' || e.code === 'Slash') {
+                            e.preventDefault();
+                            let activePane = document.querySelector('.tab-pane-container.is-active');
+                            let btn = activePane ? activePane.querySelector('.btn-trigger-open-search') : document.querySelector('.btn-trigger-open-search');
+                            if (btn) {
+                                btn.click();
+                            } else if (window.__rschan_open_search) {
+                                window.__rschan_open_search();
+                            }
+                            return;
+                        }
+                    }
+
+                    if (!isInput && (e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'f' || e.key === 'F' || e.code === 'KeyF')) {
+                        e.preventDefault();
+                        let activePane = document.querySelector('.tab-pane-container.is-active');
+                        let btn = activePane ? activePane.querySelector('.btn-trigger-open-search') : document.querySelector('.btn-trigger-open-search');
+                        if (btn) {
+                            btn.click();
+                        } else if (window.__rschan_open_search) {
+                            window.__rschan_open_search();
+                        }
+                        return;
+                    }
+
+                    if (!isInput) {
+                        let appRoot = document.querySelector('.app-root');
+                        if (appRoot && (!document.activeElement || document.activeElement === document.body)) {
+                            appRoot.focus();
+                        }
+                    }
+
                     if (e.ctrlKey && (e.key === 'Tab' || e.key === 'Backtab' || e.code === 'Tab')) {
                         e.preventDefault();
                     }
                 }, { capture: true });
+
+                window.addEventListener('click', (e) => {
+                    let active = document.activeElement;
+                    let tag = active ? active.tagName : '';
+                    let isInput = tag === 'INPUT' || tag === 'TEXTAREA';
+                    if (!isInput && document.activeElement === document.body) {
+                        let appRoot = document.querySelector('.app-root');
+                        if (appRoot) appRoot.focus();
+                    }
+                });
             }
         "#;
         let _ = document::eval(script);
@@ -2746,10 +2838,12 @@ pub fn App() -> Element {
                 AppCommand::SelectNextTab => {
                     evt.prevent_default();
                     tree_clone.write().select_next();
+                    let _ = document::eval("setTimeout(() => { if (window.__rschan_focus_content) window.__rschan_focus_content(); }, 15);");
                 }
                 AppCommand::SelectPrevTab => {
                     evt.prevent_default();
                     tree_clone.write().select_prev();
+                    let _ = document::eval("setTimeout(() => { if (window.__rschan_focus_content) window.__rschan_focus_content(); }, 15);");
                 }
                 AppCommand::NewTab => {
                     let active_is_container = tree_clone

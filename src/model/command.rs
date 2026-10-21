@@ -141,7 +141,8 @@ pub fn parse_key_command(
             Key::Character(c) if c.eq_ignore_ascii_case("x") => Some(AppCommand::ExpandImage),
             Key::Character(c) if c == " " || *code == Code::Space => Some(AppCommand::ToggleVideoPlayback),
             Key::Character(c) if c.eq_ignore_ascii_case("m") => Some(AppCommand::ToggleVideoMute),
-            Key::Character(c) if c == "/" || (!shift && *code == Code::Slash) => Some(AppCommand::OpenSearch),
+            Key::Character(c) if (c == "/" || *code == Code::Slash) && !ctrl && !alt => Some(AppCommand::OpenSearch),
+            _ if !ctrl && !alt && *code == Code::Slash => Some(AppCommand::OpenSearch),
             Key::Character(c)
                 if (c == "N" || (shift && c.eq_ignore_ascii_case("n")))
                     || (shift && *code == Code::KeyN) =>

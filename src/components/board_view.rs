@@ -279,7 +279,15 @@ pub fn BoardView(
                 }
                 AppCommand::OpenSearch => {
                     is_search_open.set(true);
-                    let _ = document::eval("setTimeout(() => { let el = document.getElementById('bottom-search-input'); if (el) { el.focus(); el.select(); } }, 25);");
+                    let _ = document::eval(
+                        "let focusSearch = function(attempts) { \
+                             let activePane = document.querySelector('.tab-pane-container.is-active'); \
+                             let el = activePane ? activePane.querySelector('.bottom-search-input') : document.querySelector('.bottom-search-input'); \
+                             if (el) { el.focus(); el.select(); } \
+                             else if (attempts < 25) { setTimeout(() => focusSearch(attempts + 1), 20); } \
+                         }; \
+                         focusSearch(0);"
+                    );
                 }
                 AppCommand::FindNext => {
                     let raw_q = search_query.peek().trim().to_string();
@@ -377,6 +385,23 @@ pub fn BoardView(
         div {
             class: "board-view-container",
 
+            button {
+                class: "btn-trigger-open-search",
+                style: "display: none;",
+                onclick: move |_| {
+                    is_search_open.set(true);
+                    let _ = document::eval(
+                        "let focusSearch = function(attempts) { \
+                             let activePane = document.querySelector('.tab-pane-container.is-active'); \
+                             let el = activePane ? activePane.querySelector('.bottom-search-input') : document.querySelector('.bottom-search-input'); \
+                             if (el) { el.focus(); el.select(); } \
+                             else if (attempts < 25) { setTimeout(() => focusSearch(attempts + 1), 20); } \
+                         }; \
+                         focusSearch(0);"
+                    );
+                },
+            }
+
             // Board Header Toolbar
             div {
                 class: "board-toolbar",
@@ -400,7 +425,7 @@ pub fn BoardView(
                                 e.stop_propagation();
                                 if e.key() == Key::Enter || e.key() == Key::Escape {
                                     e.prevent_default();
-                                    let _ = document::eval("if (document.activeElement && document.activeElement.blur) document.activeElement.blur();");
+                                    let _ = document::eval("setTimeout(() => { if (window.__rschan_focus_content) window.__rschan_focus_content(); else { let el = document.querySelector('.app-root'); if (el) el.focus(); } }, 15);");
                                 }
                             },
                         }
