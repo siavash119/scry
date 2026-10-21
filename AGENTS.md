@@ -1,3 +1,32 @@
+# PLAN
+
+- I am building a desktop application to view and interact with the 4chan.org imageboard.
+- This application is written in rust using the dioxus framework.
+- Some notables features include tree style tab sidebar, auto-archiving viewed threads, reply notifications, quick post form, multiple thread merging, state saving/restoring.
+
+# MILESTONES
+
+1. Basic UI built with Dioxus. Tree style tab sidebar on left and navigation bar on top. Able to add empty container/parent tabs.
+2. Basic API parsing/modeling of board, catalog, index, thread, post, and archive.
+3. Index page viewing with threads and posts
+4. Thread page viewing
+5. Local thread archive
+6. thread/post filtering
+
+# RULES
+
+1. Program should never crash
+2. Reference API is https://github.com/4chan/4chan-API, but make loading endpoints from other sites possible
+3. All viewed boards and threads should be saved to and loaded from the local system in a user-defined directory
+4. Should have keybinds for all major app commands like viewing, expanding, posting, navigating, searching, filtering, etc.
+    1. use vim style keybinds as much as possible
+    2. Keybinds should be caught by the entire application and send events/commands accordingly to different views
+5. All endpoints and functions should have an associated test with reference data saved in the repo
+6. Only update UI or reload pages when necessary
+7. Write reports of all work completed in progress_reports folder
+
+# FEATURES
+
 1. API parsing, loading, saving, and viewing
     1. complete parsing of all endpoints from https://github.com/4chan/4chan-API
         1. Endpoints
@@ -56,3 +85,10 @@
         9. flag
         10. only OP option per filter
     2. show how many posts are hidden
+
+# REFERENCES
+
+- 4chan API: https://github.com/4chan/4chan-API
+- 4chan X user-script: https://github.com/ccd0/4chan-x
+- Dioxus learn: https://dioxuslabs.com/learn/0.7/
+- Dioxus doc: https://docs.rs/dioxus/latest/dioxus/

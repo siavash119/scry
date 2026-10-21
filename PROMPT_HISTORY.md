@@ -291,3 +291,19 @@ keybinds 'n' and 'N' should cycle through search results and wrap around from to
 ```
 the matches are still not cycled through correctly, and the match metrics (1 of 3, 2 of 3, 3 of 3) are still not updated
 ```
+
+```
+once a user presses enter in the search, focus should be put back onto the content. pressing 'n'/'N' should immediately start cycling through the results; currently I have to press Tab once after hitting enter for 'n' and 'N' to start functioning.
+```
+
+```
+after pressing enter then cycling through searching, first search result post stays glowing like it's selected even when selecting other posts
+```
+
+```
+search keybind ('/') does not always open up and focus search toolbar from board and thread views
+```
+
+```
+after switching to another thread view tab, I need to press 'tab' again before '/' opens up the search toolbar. Even after it opens up the search toolbar, it still does not focus the search text field.
+```
