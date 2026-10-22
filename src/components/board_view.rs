@@ -274,15 +274,7 @@ pub fn BoardView(
                 }
                 AppCommand::OpenSearch => {
                     is_search_open.set(true);
-                    let _ = document::eval(
-                        "let focusSearch = function(attempts) { \
-                             let activePane = document.querySelector('.tab-pane-container.is-active'); \
-                             let el = activePane ? activePane.querySelector('.bottom-search-input') : document.querySelector('.bottom-search-input'); \
-                             if (el) { el.focus(); el.select(); } \
-                             else if (attempts < 25) { setTimeout(() => focusSearch(attempts + 1), 20); } \
-                         }; \
-                         focusSearch(0);"
-                    );
+                    let _ = document::eval("let el = document.querySelector('.tab-pane-container.is-active .bottom-search-input'); if (el) { el.focus(); el.select(); }");
                 }
                 AppCommand::FindNext => {
                     let raw_q = search_query.peek().trim().to_string();
@@ -385,15 +377,7 @@ pub fn BoardView(
                 style: "display: none;",
                 onclick: move |_| {
                     is_search_open.set(true);
-                    let _ = document::eval(
-                        "let focusSearch = function(attempts) { \
-                             let activePane = document.querySelector('.tab-pane-container.is-active'); \
-                             let el = activePane ? activePane.querySelector('.bottom-search-input') : document.querySelector('.bottom-search-input'); \
-                             if (el) { el.focus(); el.select(); } \
-                             else if (attempts < 25) { setTimeout(() => focusSearch(attempts + 1), 20); } \
-                         }; \
-                         focusSearch(0);"
-                    );
+                    let _ = document::eval("let el = document.querySelector('.tab-pane-container.is-active .bottom-search-input'); if (el) { el.focus(); el.select(); }");
                 },
             }
 
@@ -420,7 +404,7 @@ pub fn BoardView(
                                 e.stop_propagation();
                                 if e.key() == Key::Enter || e.key() == Key::Escape {
                                     e.prevent_default();
-                                    let _ = document::eval("setTimeout(() => { if (window.__rschan_focus_content) window.__rschan_focus_content(); else { let el = document.querySelector('.app-root'); if (el) el.focus(); } }, 15);");
+                                    let _ = document::eval("if (window.__rschan_focus_content) window.__rschan_focus_content(); else { let el = document.querySelector('.app-root'); if (el) el.focus(); }");
                                 }
                             },
                         }
@@ -665,17 +649,12 @@ pub fn BoardView(
                             class: "lightbox-body",
                             if url.ends_with(".webm") || url.ends_with(".mp4") {
                                 video {
-                                    src: "{url}",
+                                    src: "{crate::model::api::to_media_stream_url(&url)}",
                                     class: "lightbox-video",
                                     controls: true,
                                     autoplay: true,
+                                    loop: true,
                                     playsinline: true,
-                                    onmounted: move |_| {
-                                        let _ = document::eval("let v = document.querySelector('.lightbox-video'); if (v && window.__rschan_resolve_video) window.__rschan_resolve_video(v);");
-                                    },
-                                    onended: move |_| {
-                                        let _ = document::eval("let v = document.querySelector('.lightbox-video'); if (v) { v.currentTime = 0; v.play().catch(() => {}); }");
-                                    },
                                 }
                             } else {
                                 img {
@@ -781,6 +760,18 @@ fn ThreadCard(
                                 class: "post-file-box",
                                 div {
                                     class: "file-meta-line",
+                                    style: "cursor: pointer;",
+                                    onclick: {
+                                        let p_no = op_no;
+                                        move |e| {
+                                            e.stop_propagation();
+                                            let script = format!(
+                                                "let target = document.querySelector('.tab-pane-container.is-active #thumb-thread-{} .file-thumbnail') || document.querySelector('#thumb-thread-{} .file-thumbnail'); if (target && window.__rschan_toggle_inline_expand_img) window.__rschan_toggle_inline_expand_img(target);",
+                                                p_no, p_no
+                                            );
+                                            let _ = document::eval(&script);
+                                        }
+                                    },
                                     span { class: "file-name-label", title: "{fullname}", "{fullname}" }
                                     span { class: "file-dimensions", "({meta_desc})" }
                                 }
@@ -831,7 +822,14 @@ fn ThreadCard(
                                         }
                                     }
                                     if op.is_video() {
-                                        span { class: "video-tag-overlay", "▶ WEBM" }
+                                        span {
+                                            class: "video-tag-overlay",
+                                            if op.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".mp4")).unwrap_or(false) {
+                                                "▶ MP4"
+                                            } else {
+                                                "▶ WEBM"
+                                            }
+                                        }
                                     }
                                     if op.is_spoiler() {
                                         span { class: "spoiler-tag-overlay", "SPOILER" }

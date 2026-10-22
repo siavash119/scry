@@ -1481,6 +1481,18 @@ body, html {
     transition: all 0.2s ease;
 }
 
+.post-card.is-deleted-post {
+    opacity: 0.85;
+    border-left: 3px solid #d9534f;
+}
+
+.post-deleted-badge {
+    background-color: #d9534f !important;
+    color: #fff !important;
+    font-weight: bold;
+    border-radius: 3px;
+}
+
 .post-subject-line {
     color: #89a8ff;
     font-size: calc(15px * var(--post-font-scale, 1));
@@ -2289,6 +2301,17 @@ pub fn App() -> Element {
         let _ = snapshot.save_session();
     });
 
+    // Reactive signal tracking active tab focus: whenever active_tab_id changes,
+    // immediately focus the active tab pane container directly after Dioxus diff/mount
+    let mut last_focused_tab = use_signal(|| None::<TabId>);
+    use_effect(move || {
+        let active_id = tree.read().active_tab_id;
+        if *last_focused_tab.peek() != active_id {
+            last_focused_tab.set(active_id);
+            let _ = document::eval("if (window.__rschan_focus_content) window.__rschan_focus_content();");
+        }
+    });
+
     // Automatically persist application settings to disk whenever settings change
     let settings_persist = settings;
     use_effect(move || {
@@ -2305,6 +2328,10 @@ pub fn App() -> Element {
 
     // Capture Ctrl+Tab & Ctrl+Shift+Tab in webview to prevent browser stealing focus
     use_effect(move || {
+        let media_port = crate::model::api::get_media_server_port();
+        let port_script = format!("window.__rschan_media_server_port = {};", media_port);
+        let _ = document::eval(&port_script);
+
         let script = r#"
             if (!window.__rschan_tab_capture_installed) {
                 window.__rschan_tab_capture_installed = true;
@@ -2439,7 +2466,7 @@ pub fn App() -> Element {
                             }
                         } else if (attempts < 30) {
                             attempts++;
-                            setTimeout(check, 25);
+                            requestAnimationFrame(check);
                         }
                     };
                     check();
@@ -2485,39 +2512,18 @@ pub fn App() -> Element {
                     }
                 };
 
-                window.__rschan_resolve_video = function(video) {
-                    if (!video) return;
-                    let rawSrc = video.getAttribute('data-archive-src') || video.src || video.getAttribute('src');
-                    if (rawSrc && rawSrc.startsWith('archive://')) {
-                        video.setAttribute('data-archive-src', rawSrc);
-                        let tryFetch = function(retries) {
-                            fetch(rawSrc)
-                                .then(r => {
-                                    if (!r.ok) throw new Error("HTTP " + r.status);
-                                    return r.blob();
-                                })
-                                .then(blob => {
-                                    if (blob.size <= 64 && retries < 5) {
-                                        setTimeout(() => tryFetch(retries + 1), 800);
-                                        return;
-                                    }
-                                    if (video.src && video.src.startsWith('blob:')) {
-                                        URL.revokeObjectURL(video.src);
-                                    }
-                                    let blobUrl = URL.createObjectURL(blob);
-                                    video.src = blobUrl;
-                                    video.play().catch(() => {});
-                                })
-                                .catch(err => {
-                                    if (retries < 5) {
-                                        setTimeout(() => tryFetch(retries + 1), 800);
-                                    } else {
-                                        video.src = rawSrc;
-                                    }
-                                });
-                        };
-                        tryFetch(0);
+                window.__rschan_to_video_src = function(src) {
+                    if (!src) return '';
+                    let port = window.__rschan_media_server_port;
+                    if (!port) return src;
+                    if (src.startsWith('archive://file')) {
+                        return 'http://127.0.0.1:' + port + src.slice('archive://file'.length);
+                    } else if (src.startsWith('archive://localhost')) {
+                        return 'http://127.0.0.1:' + port + src.slice('archive://localhost'.length);
+                    } else if (src.startsWith('archive://')) {
+                        return 'http://127.0.0.1:' + port + '/file/' + src.slice('archive://'.length).replace(/^\/+/, '');
                     }
+                    return src;
                 };
 
                 window.__rschan_attach_img_retry = function(img) {
@@ -2547,15 +2553,10 @@ pub fn App() -> Element {
                     }
                 };
 
-                let videoObserver = new MutationObserver(mutations => {
+                let imgObserver = new MutationObserver(mutations => {
                     for (let m of mutations) {
                         for (let node of m.addedNodes) {
                             if (node.nodeType === 1) {
-                                if (node.tagName === 'VIDEO') {
-                                    window.__rschan_resolve_video(node);
-                                } else if (node.querySelectorAll) {
-                                    node.querySelectorAll('video').forEach(v => window.__rschan_resolve_video(v));
-                                }
                                 if (node.tagName === 'IMG' && (node.classList.contains('file-thumbnail') || node.classList.contains('reply-img') || node.classList.contains('gallery-thumb-img') || node.classList.contains('country-flag-icon'))) {
                                     window.__rschan_attach_img_retry(node);
                                 } else if (node.querySelectorAll) {
@@ -2566,7 +2567,7 @@ pub fn App() -> Element {
                     }
                 });
                 if (document.body) {
-                    videoObserver.observe(document.body, { childList: true, subtree: true });
+                    imgObserver.observe(document.body, { childList: true, subtree: true });
                     document.querySelectorAll('img.file-thumbnail, img.reply-img, img.gallery-thumb-img, img.country-flag-icon').forEach(window.__rschan_attach_img_retry);
                 }
 
@@ -2585,9 +2586,8 @@ pub fn App() -> Element {
                         let existingVideo = container ? container.querySelector('.file-video') : null;
                         if (existingVideo) {
                             existingVideo.pause();
-                            if (existingVideo.src && existingVideo.src.startsWith('blob:')) {
-                                URL.revokeObjectURL(existingVideo.src);
-                            }
+                            existingVideo.removeAttribute('src');
+                            existingVideo.load();
                             existingVideo.remove();
                             img.style.display = '';
                             img.classList.remove('is-expanded-inline');
@@ -2601,12 +2601,12 @@ pub fn App() -> Element {
                             video.className = 'file-video is-expanded-inline';
                             video.controls = true;
                             video.autoplay = true;
+                            video.loop = true;
                             video.playsInline = true;
                             video.preload = 'auto';
-                            // True end-of-stream looping: avoids premature looping while buffering
-                            video.onended = function() {
-                                video.currentTime = 0;
-                                video.play().catch(() => {});
+                            video.src = window.__rschan_to_video_src(fullSrc);
+                            video.onclick = function(e) {
+                                e.stopPropagation();
                             };
                             if (container) {
                                 container.classList.add('is-expanded-container');
@@ -2617,14 +2617,7 @@ pub fn App() -> Element {
                             video.onloadedmetadata = function() {
                                 window.__rschan_scroll_to_fit(video);
                             };
-                            setTimeout(() => window.__rschan_scroll_to_fit(video), 80);
-
-                            if (fullSrc.startsWith('archive://')) {
-                                video.setAttribute('data-archive-src', fullSrc);
-                                window.__rschan_resolve_video(video);
-                            } else {
-                                video.src = fullSrc;
-                            }
+                            requestAnimationFrame(() => window.__rschan_scroll_to_fit(video));
                         }
                     } else {
                         if (img.classList.contains('is-expanded-inline')) {
@@ -2677,7 +2670,7 @@ pub fn App() -> Element {
                                     };
                                 }
                             }
-                            setTimeout(() => window.__rschan_scroll_to_fit(img), 80);
+                            requestAnimationFrame(() => window.__rschan_scroll_to_fit(img));
                         }
                     }
                 };
@@ -2729,7 +2722,12 @@ pub fn App() -> Element {
                         if (allExpanded) {
                             if (isVideo) {
                                 let video = container ? container.querySelector('.file-video') : null;
-                                if (video) { video.pause(); video.remove(); }
+                                if (video) {
+                                    video.pause();
+                                    video.removeAttribute('src');
+                                    video.load();
+                                    video.remove();
+                                }
                                 img.style.display = '';
                             } else {
                                 if (thumbSrc) img.src = thumbSrc;
@@ -2744,14 +2742,14 @@ pub fn App() -> Element {
                                     img.style.display = 'none';
                                     let v = document.createElement('video');
                                     v.className = 'file-video is-expanded-inline';
-                                    v.src = fullSrc;
+                                    v.src = window.__rschan_to_video_src(fullSrc);
                                     v.controls = true;
                                     v.autoplay = true;
+                                    v.loop = true;
                                     v.playsInline = true;
                                     v.preload = 'auto';
-                                    v.onended = function() {
-                                        v.currentTime = 0;
-                                        v.play().catch(() => {});
+                                    v.onclick = function(e) {
+                                        e.stopPropagation();
                                     };
                                     if (container) container.appendChild(v);
                                 }
@@ -2791,11 +2789,10 @@ pub fn App() -> Element {
                         }
 
                         anchorSelected();
-                        requestAnimationFrame(anchorSelected);
-                        setTimeout(anchorSelected, 50);
-                        setTimeout(anchorSelected, 150);
-                        setTimeout(anchorSelected, 300);
-                        setTimeout(anchorSelected, 600);
+                        requestAnimationFrame(() => {
+                            anchorSelected();
+                            requestAnimationFrame(anchorSelected);
+                        });
                     }
                 };
 
@@ -2804,9 +2801,8 @@ pub fn App() -> Element {
                     let videos = activePane.querySelectorAll('.file-video');
                     videos.forEach(v => {
                         v.pause();
-                        if (v.src && v.src.startsWith('blob:')) {
-                            URL.revokeObjectURL(v.src);
-                        }
+                        v.removeAttribute('src');
+                        v.load();
                         v.remove();
                     });
                     let containers = activePane.querySelectorAll('.file-thumb-container.is-expanded-container');
@@ -2848,17 +2844,12 @@ pub fn App() -> Element {
                     if (btn) {
                         btn.click();
                     } else {
-                        let focusSearch = function(attempts) {
-                            let pane = document.querySelector('.tab-pane-container.is-active');
-                            let el = pane ? pane.querySelector('.bottom-search-input') : document.querySelector('.bottom-search-input');
-                            if (el) {
-                                el.focus();
-                                el.select();
-                            } else if (attempts < 25) {
-                                setTimeout(() => focusSearch(attempts + 1), 20);
-                            }
-                        };
-                        focusSearch(0);
+                        let pane = document.querySelector('.tab-pane-container.is-active');
+                        let el = pane ? pane.querySelector('.bottom-search-input') : document.querySelector('.bottom-search-input');
+                        if (el) {
+                            el.focus();
+                            el.select();
+                        }
                     }
                 };
 
@@ -2936,12 +2927,10 @@ pub fn App() -> Element {
                 AppCommand::SelectNextTab => {
                     evt.prevent_default();
                     tree_clone.write().select_next();
-                    let _ = document::eval("setTimeout(() => { if (window.__rschan_focus_content) window.__rschan_focus_content(); }, 15);");
                 }
                 AppCommand::SelectPrevTab => {
                     evt.prevent_default();
                     tree_clone.write().select_prev();
-                    let _ = document::eval("setTimeout(() => { if (window.__rschan_focus_content) window.__rschan_focus_content(); }, 15);");
                 }
                 AppCommand::NewTab => {
                     let active_is_container = tree_clone
@@ -3020,7 +3009,6 @@ pub fn App() -> Element {
                     if let Some(id) = active_id {
                         let title = tree_clone.read().get_node(id).map(|n| n.title.clone()).unwrap_or_default();
                         renaming_tab.set(Some((id, title)));
-                        let _ = document::eval("setTimeout(() => { let el = document.querySelector('.tab-rename-input'); if (el) { el.focus(); el.select(); } }, 25);");
                     }
                 }
                 AppCommand::IncreaseFontSize => {

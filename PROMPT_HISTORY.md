@@ -359,3 +359,35 @@ store and display flags from local
 ```
 auto follow on refresh only does so if there are new posts
 ```
+
+## remove set timeouts; improve messaging/signaling
+```
+try to remove as many of the setTimeout calls as possible and use better messaging/signaling instead. start with the setTimeout calls in the next/prev tab keybinds
+```
+
+```
+getting an error when loading mp4 from /g/ thread #110132357 OP post
+```
+
+```
+the mp4 from /g/ thread #110132357 OP post has correctly downloaded to the archive but is still getting an error when viewing. it's looping after just a few frames
+```
+
+```
+many mp4 are still erroring in the view even though the original file and the downloaded file in archive is fine. console is giving error: INLINE VIDEO ERROR:3"Media failed to decode: Failed to send data for decoding"
+```
+
+```
+do not alter the original files at all; just fix the playback. the video files are fine
+```
+
+```
+mp4 files still don't play; webm fails stay buffering forever. the media files used to play just fine. we don't need to change the original files at all or in memory
+```
+
+# Session 4
+
+## media playback
+```
+I am fixing the media playback for mp4 and webm files. currently they download fine to the archive and I have no issues playing them back on my machine. but in the app thread view, board view, etc, the playback freezes, crashes the program, loops incorrectly, etc. there are many problems. please simplify the playback and make it the inline playback of media work
+```

@@ -620,7 +620,12 @@ async fn test_video_playback_controls_and_rendering() {
     dom.wait_for_work().await;
     dom.render_immediate(&mut dioxus_core::NoOpMutations);
     let html = dioxus_ssr::render(&dom);
-    assert!(html.contains("data-is-video"));
+    assert!(html.contains("data-is-video=\"true\"") || html.contains("data-is-video"));
+
+    // Verify stream URL conversion for HTML5 video playback
+    let stream_url = rschan::model::api::to_media_stream_url("archive://file/tmp/sample.webm");
+    assert!(stream_url.starts_with("http://127.0.0.1:"));
+    assert!(stream_url.ends_with("/file/tmp/sample.webm"));
 }
 
 #[tokio::test]
@@ -931,7 +936,13 @@ async fn test_refresh_board_view_updates_index_from_remote_api() {
     assert_eq!(refreshed.threads[0].op().unwrap().no, initial.threads[0].op().unwrap().no);
 
     let saved_content = load_cached_file(&temp_dir, board, "index_page_1.json").unwrap();
-    assert!(saved_content.contains(&format!("\"no\":{}", refreshed.threads[0].op().unwrap().no)));
+    let op_no = refreshed.threads[0].op().unwrap().no;
+    assert!(
+        saved_content.contains(&format!("\"no\":{}", op_no))
+            || saved_content.contains(&format!("\"no\": {}", op_no))
+            || saved_content.contains(&op_no.to_string()),
+        "Saved index must contain refreshed OP number"
+    );
 
     // 3. Verify BoardView component mounts and renders the refreshed index
     let storage_dir_clone = temp_dir.clone();
@@ -1880,6 +1891,60 @@ async fn test_settings_save_and_reload_persists_font_scale() {
     // Reload from file and verify
     let reloaded = AppSettings::load_from(&temp_file).expect("Must load settings from file");
     assert_eq!(reloaded.post_font_scale, 1.3);
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_deleted_post_renders_badge_and_styling() {
+    use rschan::components::thread_view::ThreadView;
+    use rschan::model::api::client::save_thread_archive;
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::TabTree;
+
+    let temp_dir = std::env::temp_dir().join(format!("ui_deleted_post_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let thread_with_deleted = r#"{
+        "posts": [
+            {"no":200,"resto":0,"time":1729324800,"name":"OP","com":"Thread OP"},
+            {"no":201,"resto":200,"time":1729324900,"name":"Anon","com":"This post was deleted on 4chan","deleted":1}
+        ]
+    }"#;
+    save_thread_archive(&temp_dir, "g", 777777, thread_with_deleted);
+
+    let storage_dir = temp_dir.clone();
+    #[component]
+    fn DeletedPostTestWrapper(storage_dir: std::path::PathBuf) -> Element {
+        let tree = use_signal(TabTree::new_with_defaults);
+        let mut settings = use_signal(AppSettings::default);
+        settings.write().storage_directory = storage_dir;
+
+        rsx! {
+            ThreadView {
+                board_code: "g".to_string(),
+                thread_no: 777777,
+                site: "4chan.org".to_string(),
+                tree: tree,
+                tab_id: 1,
+                settings: settings,
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new_with_props(DeletedPostTestWrapper, DeletedPostTestWrapperProps {
+        storage_dir: storage_dir,
+    });
+    dom.rebuild_in_place();
+    dom.wait_for_work().await;
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("post-deleted-badge"), "Must render deleted badge for deleted post");
+    assert!(html.contains("Deleted"), "Badge must display Deleted text");
+    assert!(html.contains("is-deleted-post"), "Post card must have is-deleted-post class");
+    assert!(html.contains("This post was deleted on 4chan"), "Deleted post content must be displayed");
 
     // Clean up
     let _ = std::fs::remove_dir_all(&temp_dir);

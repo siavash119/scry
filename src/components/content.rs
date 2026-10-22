@@ -28,12 +28,6 @@ pub fn ContentArea(
         visited_tabs.write().retain(|id| existing_ids.contains(id));
     }
 
-    let mut last_active = use_signal(|| None::<TabId>);
-    if *last_active.read() != active_id {
-        last_active.set(active_id);
-        let _ = document::eval("setTimeout(() => { if (window.__rschan_focus_content) window.__rschan_focus_content(); }, 15);");
-    }
-
     rsx! {
         main {
             class: "content-area",

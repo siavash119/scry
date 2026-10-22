@@ -691,3 +691,201 @@ async fn test_country_flag_local_storage_and_archive_url() {
     // Clean up
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn test_mp4_video_handling_and_downloading_status() {
+    use rschan::model::api::client::{handle_archive_request, is_real_media_file, path_to_archive_url, thread_archive_dir};
+    use rschan::model::api::post::Post;
+    use dioxus::desktop::wry::http::Request;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_mp4_test_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let thread_dir = thread_archive_dir(&temp_dir, "g", 110132357);
+    std::fs::create_dir_all(&thread_dir).unwrap();
+
+    let post = Post {
+        no: 110132357,
+        resto: 0,
+        filename: Some("2.5 dimensional jemmaction".to_string()),
+        ext: Some(".mp4".to_string()),
+        tim: Some(1792677393666712),
+        ..Default::default()
+    };
+    assert!(post.is_video(), "MP4 post must be identified as video");
+
+    let mp4_file = thread_dir.join("1792677393666712.mp4");
+    let archive_url = path_to_archive_url(&mp4_file);
+
+    // 1. While MP4 does not exist on disk, handle_archive_request serves fallback without failing
+    let req = Request::builder()
+        .uri(&archive_url)
+        .body(Vec::new())
+        .unwrap();
+
+    let res = handle_archive_request(&req);
+    assert_eq!(res.status(), 200);
+
+    // 2. Real MP4 video is accepted by is_real_media_file
+    let mut real_video = vec![0u8; 2048];
+    real_video[0..12].copy_from_slice(b"\x00\x00\x00\x18ftypmp42");
+    std::fs::write(&mp4_file, &real_video).unwrap();
+    assert!(is_real_media_file(&mp4_file), "Must accept valid MP4 file");
+
+    // 3. Once downloaded, handle_archive_request serves the real file with 200 OK and Range support
+    let res2 = handle_archive_request(&req);
+    assert_eq!(res2.status(), 200);
+    assert_eq!(res2.headers().get("content-type").unwrap(), "video/mp4");
+    assert_eq!(res2.body().len(), 2048);
+
+    // 4. Test Range request on MP4 file
+    let range_req = Request::builder()
+        .uri(&archive_url)
+        .header("Range", "bytes=0-99")
+        .body(Vec::new())
+        .unwrap();
+    let range_res = handle_archive_request(&range_req);
+    assert_eq!(range_res.status(), 206, "Must support 206 Partial Content for streaming");
+    assert_eq!(range_res.body().len(), 100);
+
+    // 5. Test Suffix Range request (e.g. bytes=-100 for tail / cluster search in Matroska)
+    let suffix_req = Request::builder()
+        .uri(&archive_url)
+        .header("Range", "bytes=-100")
+        .body(Vec::new())
+        .unwrap();
+    let suffix_res = handle_archive_request(&suffix_req);
+    assert_eq!(suffix_res.status(), 206, "Must support suffix Range requests for Matroska/MP4 demuxing");
+    assert_eq!(suffix_res.body().len(), 100);
+    let cr = suffix_res.headers().get("content-range").unwrap().to_str().unwrap();
+    assert_eq!(cr, "bytes 1948-2047/2048", "Suffix range must resolve to the last 100 bytes of the file");
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_merge_thread_posts_preserves_deleted_posts_and_adds_new_posts() {
+    use rschan::model::api::post::{merge_thread_posts, Post, Thread};
+
+    let existing = Thread {
+        posts: vec![
+            Post { no: 100, resto: 0, time: 1000, name: "OP".to_string(), com: Some("OP Post".to_string()), ..Default::default() },
+            Post { no: 101, resto: 100, time: 1001, name: "Anon".to_string(), com: Some("Reply 1".to_string()), ..Default::default() },
+            Post { no: 102, resto: 100, time: 1002, name: "Anon".to_string(), com: Some("Reply 2".to_string()), ..Default::default() },
+            Post { no: 103, resto: 100, time: 1003, name: "Anon".to_string(), com: Some("Reply 3".to_string()), ..Default::default() },
+        ],
+    };
+
+    // Remote thread is missing post 101 (deleted on 4chan), and has added post 104 (new post)
+    let remote = Thread {
+        posts: vec![
+            Post { no: 100, resto: 0, time: 1000, name: "OP".to_string(), com: Some("OP Post Updated".to_string()), replies: Some(3), ..Default::default() },
+            Post { no: 102, resto: 100, time: 1002, name: "Anon".to_string(), com: Some("Reply 2".to_string()), ..Default::default() },
+            Post { no: 103, resto: 100, time: 1003, name: "Anon".to_string(), com: Some("Reply 3".to_string()), ..Default::default() },
+            Post { no: 104, resto: 100, time: 1004, name: "Anon".to_string(), com: Some("Reply 4 (New)".to_string()), ..Default::default() },
+        ],
+    };
+
+    let merged = merge_thread_posts(&existing, &remote);
+
+    // 1. All 5 posts must be present: [100, 101, 102, 103, 104]
+    assert_eq!(merged.posts.len(), 5, "Merged thread must retain deleted post 101 and include new post 104");
+    let post_nos: Vec<u64> = merged.posts.iter().map(|p| p.no).collect();
+    assert_eq!(post_nos, vec![100, 101, 102, 103, 104], "Posts must be ordered chronologically");
+
+    // 2. Post 101 must be flagged as deleted
+    let post_101 = merged.find_post(101).expect("Post 101 must not be removed");
+    assert!(post_101.is_deleted(), "Missing post 101 must be marked as deleted");
+    assert_eq!(post_101.deleted, Some(1));
+    assert_eq!(post_101.com.as_deref(), Some("Reply 1"), "Original post content must be preserved");
+
+    // 3. Other posts must NOT be flagged as deleted
+    assert!(!merged.find_post(100).unwrap().is_deleted());
+    assert!(!merged.find_post(102).unwrap().is_deleted());
+    assert!(!merged.find_post(103).unwrap().is_deleted());
+    assert!(!merged.find_post(104).unwrap().is_deleted());
+
+    // 4. New post 104 must be present with remote content
+    let post_104 = merged.find_post(104).expect("New post 104 must be added");
+    assert_eq!(post_104.com.as_deref(), Some("Reply 4 (New)"));
+
+    // 5. deleted_posts() helper must return exactly post 101
+    let deleted = merged.deleted_posts();
+    assert_eq!(deleted.len(), 1);
+    assert_eq!(deleted[0].no, 101);
+}
+
+#[tokio::test]
+async fn test_thread_archive_json_preserves_deleted_posts_across_updates() {
+    use rschan::model::api::client::{load_thread_archive, save_thread_archive};
+    use rschan::model::api::{merge_thread_posts, parse_thread, Post, Thread};
+
+    let temp_dir = std::env::temp_dir().join(format!("thread_archive_deleted_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let board = "g";
+    let thread_no = 888888;
+
+    // Step 1: Initial archived thread with posts 100, 101, 102
+    let initial_json = r#"{
+        "posts": [
+            {"no":100,"resto":0,"time":1729324800,"name":"Anonymous","com":"OP"},
+            {"no":101,"resto":100,"time":1729324900,"name":"Anonymous","com":"Post 101 to delete later"},
+            {"no":102,"resto":100,"time":1729325000,"name":"Anonymous","com":"Post 102"}
+        ]
+    }"#;
+    save_thread_archive(&temp_dir, board, thread_no, initial_json);
+
+    // Step 2: Thread update 1 - Remote board has deleted post 101 and added post 103
+    let remote_update_1 = Thread {
+        posts: vec![
+            Post { no: 100, resto: 0, time: 1729324800, name: "Anonymous".to_string(), com: Some("OP".to_string()), ..Default::default() },
+            Post { no: 102, resto: 100, time: 1729325000, name: "Anonymous".to_string(), com: Some("Post 102".to_string()), ..Default::default() },
+            Post { no: 103, resto: 100, time: 1729325100, name: "Anonymous".to_string(), com: Some("Post 103 (New)".to_string()), ..Default::default() },
+        ],
+    };
+
+    let existing_1 = parse_thread(&load_thread_archive(&temp_dir, board, thread_no).unwrap()).unwrap();
+    let merged_1 = merge_thread_posts(&existing_1, &remote_update_1);
+    let merged_json_1 = serde_json::to_string(&merged_1).unwrap();
+    save_thread_archive(&temp_dir, board, thread_no, &merged_json_1);
+
+    // Verify archived JSON on disk after update 1
+    let saved_json_1 = load_thread_archive(&temp_dir, board, thread_no).unwrap();
+    let loaded_1 = parse_thread(&saved_json_1).unwrap();
+    assert_eq!(loaded_1.posts.len(), 4, "Must contain posts 100, 101, 102, 103");
+    let p101 = loaded_1.find_post(101).expect("Post 101 must not be removed from archived JSON");
+    assert!(p101.is_deleted(), "Post 101 must be preserved and marked deleted in archived JSON");
+    assert!(saved_json_1.contains("\"deleted\":1") || saved_json_1.contains("\"deleted\": 1"));
+
+    // Step 3: Thread update 2 - Remote board has now ALSO deleted post 102, and added post 104
+    let remote_update_2 = Thread {
+        posts: vec![
+            Post { no: 100, resto: 0, time: 1729324800, name: "Anonymous".to_string(), com: Some("OP".to_string()), ..Default::default() },
+            Post { no: 103, resto: 100, time: 1729325100, name: "Anonymous".to_string(), com: Some("Post 103 (New)".to_string()), ..Default::default() },
+            Post { no: 104, resto: 100, time: 1729325200, name: "Anonymous".to_string(), com: Some("Post 104 (Newer)".to_string()), ..Default::default() },
+        ],
+    };
+
+    let existing_2 = parse_thread(&load_thread_archive(&temp_dir, board, thread_no).unwrap()).unwrap();
+    let merged_2 = merge_thread_posts(&existing_2, &remote_update_2);
+    let merged_json_2 = serde_json::to_string(&merged_2).unwrap();
+    save_thread_archive(&temp_dir, board, thread_no, &merged_json_2);
+
+    // Verify archived JSON on disk after update 2
+    let saved_json_2 = load_thread_archive(&temp_dir, board, thread_no).unwrap();
+    let loaded_2 = parse_thread(&saved_json_2).unwrap();
+    assert_eq!(loaded_2.posts.len(), 5, "Must contain all 5 posts across multiple updates");
+
+    // Both post 101 and post 102 must be preserved as deleted
+    let p101_after = loaded_2.find_post(101).unwrap();
+    assert!(p101_after.is_deleted(), "Previously deleted post 101 must remain preserved as deleted");
+    let p102_after = loaded_2.find_post(102).unwrap();
+    assert!(p102_after.is_deleted(), "Newly deleted post 102 must be preserved as deleted");
+
+    // Post 104 must be present as active
+    let p104_after = loaded_2.find_post(104).unwrap();
+    assert!(!p104_after.is_deleted(), "New post 104 must be active");
+    assert_eq!(p104_after.com.as_deref(), Some("Post 104 (Newer)"));
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

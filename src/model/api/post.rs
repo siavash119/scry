@@ -49,6 +49,8 @@ pub struct Post {
     pub tn_h: Option<u32>,
     #[serde(default)]
     pub filedeleted: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_optional_u8_or_bool")]
+    pub deleted: Option<u8>,
     #[serde(default)]
     pub spoiler: Option<u8>,
     #[serde(default)]
@@ -77,6 +79,68 @@ pub struct Post {
 
 fn default_name() -> String {
     "Anonymous".to_string()
+}
+
+fn deserialize_optional_u8_or_bool<'de, D>(deserializer: D) -> Result<Option<u8>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::{self, Visitor};
+    use std::fmt;
+
+    struct OptU8OrBoolVisitor;
+
+    impl<'de> Visitor<'de> for OptU8OrBoolVisitor {
+        type Value = Option<u8>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+            formatter.write_str("an integer 0/1, a boolean, or null")
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(None)
+        }
+
+        fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(None)
+        }
+
+        fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(if v { Some(1) } else { Some(0) })
+        }
+
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(Some(v as u8))
+        }
+
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(Some(v as u8))
+        }
+    }
+
+    deserializer.deserialize_option(OptU8OrBoolVisitor)
 }
 
 impl Post {
@@ -142,6 +206,11 @@ impl Post {
     /// True if thread is closed.
     pub fn is_closed(&self) -> bool {
         self.closed.unwrap_or(0) == 1
+    }
+
+    /// True if post has been deleted from the remote board but preserved in the local archive.
+    pub fn is_deleted(&self) -> bool {
+        self.deleted.map(|d| d != 0).unwrap_or(false)
     }
 
     /// True if post contains an uploaded image/file.
@@ -488,6 +557,75 @@ impl Thread {
     /// Finds a specific post by post number.
     pub fn find_post(&self, no: u64) -> Option<&Post> {
         self.posts.iter().find(|p| p.no == no)
+    }
+
+    /// Merges this existing archived thread with an update from the remote API:
+    /// - Detects posts that existed locally but are missing from remote (deleted on remote) and keeps them, marking `deleted: Some(1)`.
+    /// - Updates posts that still exist on remote.
+    /// - Appends new posts from remote.
+    /// - Keeps posts strictly ordered chronologically by post number.
+    pub fn merge_with_remote(&self, remote: &Thread) -> Thread {
+        merge_thread_posts(self, remote)
+    }
+
+    /// Returns all posts that have been marked as deleted.
+    pub fn deleted_posts(&self) -> Vec<&Post> {
+        self.posts.iter().filter(|p| p.is_deleted()).collect()
+    }
+}
+
+/// Merges an existing (locally archived) thread with an updated thread from the remote API:
+/// 1. Identifies any posts present in `existing` that are absent from `remote` (deleted on remote).
+/// 2. Retains these deleted posts without removing them, setting `deleted: Some(1)`.
+/// 3. Updates existing posts that are still present on remote with the latest remote data.
+/// 4. Adds any new posts from `remote`.
+/// 5. Ensures all posts are ordered chronologically by `no`.
+pub fn merge_thread_posts(existing: &Thread, remote: &Thread) -> Thread {
+    use std::collections::{HashMap, HashSet};
+
+    if existing.posts.is_empty() {
+        return remote.clone();
+    }
+    if remote.posts.is_empty() {
+        let mut cloned = existing.clone();
+        for p in &mut cloned.posts {
+            p.deleted = Some(1);
+        }
+        return cloned;
+    }
+
+    let remote_post_map: HashMap<u64, &Post> = remote.posts.iter().map(|p| (p.no, p)).collect();
+    let mut merged_posts: Vec<Post> = Vec::new();
+    let mut seen_ids: HashSet<u64> = HashSet::new();
+
+    // 1. Process all posts from existing thread
+    for existing_post in &existing.posts {
+        if seen_ids.insert(existing_post.no) {
+            if let Some(remote_post) = remote_post_map.get(&existing_post.no) {
+                // Post still exists on remote: use remote post
+                merged_posts.push((*remote_post).clone());
+            } else {
+                // Post is in existing archive but missing from remote update: it was deleted!
+                // Do not remove it; mark as deleted.
+                let mut deleted_post = existing_post.clone();
+                deleted_post.deleted = Some(1);
+                merged_posts.push(deleted_post);
+            }
+        }
+    }
+
+    // 2. Add all new posts from remote that weren't in existing
+    for remote_post in &remote.posts {
+        if seen_ids.insert(remote_post.no) {
+            merged_posts.push(remote_post.clone());
+        }
+    }
+
+    // 3. Keep posts strictly ordered by post number (OP always first at index 0)
+    merged_posts.sort_by_key(|p| p.no);
+
+    Thread {
+        posts: merged_posts,
     }
 }
 

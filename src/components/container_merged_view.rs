@@ -202,15 +202,7 @@ pub fn ContainerMergedView(
             match event.command {
                 AppCommand::OpenSearch => {
                     is_search_open.set(true);
-                    let _ = document::eval(
-                        "let focusSearch = function(attempts) { \
-                             let activePane = document.querySelector('.tab-pane-container.is-active'); \
-                             let el = activePane ? activePane.querySelector('.bottom-search-input') : document.querySelector('.bottom-search-input'); \
-                             if (el) { el.focus(); el.select(); } \
-                             else if (attempts < 25) { setTimeout(() => focusSearch(attempts + 1), 20); } \
-                         }; \
-                         focusSearch(0);"
-                    );
+                    let _ = document::eval("let el = document.querySelector('.tab-pane-container.is-active .bottom-search-input'); if (el) { el.focus(); el.select(); }");
                 }
                 AppCommand::FindNext => {
                     jump_to_next_item_match(&current_matching, active_match_idx, focused_post_idx, &items);
@@ -314,15 +306,7 @@ pub fn ContainerMergedView(
                 style: "display: none;",
                 onclick: move |_| {
                     is_search_open.set(true);
-                    let _ = document::eval(
-                        "let focusSearch = function(attempts) { \
-                             let activePane = document.querySelector('.tab-pane-container.is-active'); \
-                             let el = activePane ? activePane.querySelector('.bottom-search-input') : document.querySelector('.bottom-search-input'); \
-                             if (el) { el.focus(); el.select(); } \
-                             else if (attempts < 25) { setTimeout(() => focusSearch(attempts + 1), 20); } \
-                         }; \
-                         focusSearch(0);"
-                    );
+                    let _ = document::eval("let el = document.querySelector('.tab-pane-container.is-active .bottom-search-input'); if (el) { el.focus(); el.select(); }");
                 },
             }
 
@@ -522,17 +506,12 @@ pub fn ContainerMergedView(
                                         class: "lightbox-body",
                                         if active_item.post.is_video() {
                                             video {
-                                                src: "{full_url}",
+                                                src: "{crate::model::api::to_media_stream_url(&full_url)}",
                                                 class: "lightbox-video",
                                                 controls: true,
                                                 autoplay: true,
+                                                loop: true,
                                                 playsinline: true,
-                                                onmounted: move |_| {
-                                                    let _ = document::eval("let v = document.querySelector('.lightbox-video'); if (v && window.__rschan_resolve_video) window.__rschan_resolve_video(v);");
-                                                },
-                                                onended: move |_| {
-                                                    let _ = document::eval("let v = document.querySelector('.lightbox-video'); if (v) { v.currentTime = 0; v.play().catch(() => {}); }");
-                                                },
                                             }
                                         } else {
                                             img {
@@ -585,9 +564,10 @@ fn MergedSinglePostCard(
 ) -> Element {
     let post_no = item.post.no;
     let card_class = format!(
-        "post-card {} {}",
+        "post-card {} {} {}",
         if item.post.is_op() { "is-op" } else { "is-reply" },
-        if is_focused { "is-focused" } else { "" }
+        if is_focused { "is-focused" } else { "" },
+        if item.post.is_deleted() { "is-deleted-post" } else { "" },
     );
     let card_id = format!("post-{}", post_no);
     let thumb_id = format!("thumb-{}", post_no);
@@ -618,6 +598,9 @@ fn MergedSinglePostCard(
                 }
                 if item.post.is_sticky() {
                     span { class: "badge badge-warning", "📌 Sticky" }
+                }
+                if item.post.is_deleted() {
+                    span { class: "badge badge-danger post-deleted-badge", "🗑 Deleted" }
                 }
                 if let Some(flag_src) = item.post.local_flag_url(&storage_dir) {
                     img {
@@ -663,6 +646,18 @@ fn MergedSinglePostCard(
                                 class: "post-file-box",
                                 div {
                                     class: "file-meta-line",
+                                    style: "cursor: pointer;",
+                                    onclick: {
+                                        let p_no = post_no;
+                                        move |e| {
+                                            e.stop_propagation();
+                                            let script = format!(
+                                                "let target = document.querySelector('.tab-pane-container.is-active #thumb-{} .file-thumbnail') || document.querySelector('#thumb-{} .file-thumbnail'); if (target && window.__rschan_toggle_inline_expand_img) window.__rschan_toggle_inline_expand_img(target);",
+                                                p_no, p_no
+                                            );
+                                            let _ = document::eval(&script);
+                                        }
+                                    },
                                     span { class: "file-name-label", title: "{fullname}", "{fullname}" }
                                     span { class: "file-dimensions", "({dim}, {size_str})" }
                                 }
@@ -712,7 +707,14 @@ fn MergedSinglePostCard(
                                         }
                                     }
                                     if item.post.is_video() {
-                                        span { class: "video-tag-overlay", "▶ WEBM" }
+                                        span {
+                                            class: "video-tag-overlay",
+                                            if item.post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".mp4")).unwrap_or(false) {
+                                                "▶ MP4"
+                                            } else {
+                                                "▶ WEBM"
+                                            }
+                                        }
                                     }
                                     if item.post.is_spoiler() {
                                         span { class: "spoiler-tag-overlay", "SPOILER" }

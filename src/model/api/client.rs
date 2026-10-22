@@ -219,12 +219,30 @@ impl ChanClient {
             }
             Ok(response) if response.status().is_success() => {
                 if let Ok(text) = response.text().await
-                    && let Ok(thread) = parse_thread(&text)
+                    && let Ok(remote_thread) = parse_thread(&text)
                 {
-                    // Remote API endpoint -> local storage
+                    // Merge with existing archived thread if present to preserve deleted posts
+                    let final_thread = if let Some(dir) = storage_dir
+                        && let Some(existing_text) = load_thread_archive(dir, &clean_board, thread_no)
+                        && let Ok(existing_thread) = parse_thread(&existing_text)
+                    {
+                        let merged = super::merge_thread_posts(&existing_thread, &remote_thread);
+                        if let Ok(merged_json) = serde_json::to_string(&merged) {
+                            save_thread_archive(dir, &clean_board, thread_no, &merged_json);
+                        } else {
+                            save_thread_archive(dir, &clean_board, thread_no, &text);
+                        }
+                        merged
+                    } else {
+                        // Remote API endpoint -> local storage
+                        if let Some(dir) = storage_dir {
+                            save_thread_archive(dir, &clean_board, thread_no, &text);
+                        }
+                        remote_thread
+                    };
+
                     if let Some(dir) = storage_dir {
-                        save_thread_archive(dir, &clean_board, thread_no, &text);
-                        self.download_thread_thumbnails(dir, &clean_board, &thread);
+                        self.download_thread_thumbnails(dir, &clean_board, &final_thread);
                     }
                     // Local storage -> local viewing
                     if let Some(dir) = storage_dir
@@ -233,7 +251,7 @@ impl ChanClient {
                     {
                         return Ok(loaded_thread);
                     }
-                    return Ok(thread);
+                    return Ok(final_thread);
                 }
             }
             _ => {
@@ -329,12 +347,30 @@ impl ChanClient {
             }
             Ok(response) if response.status().is_success() => {
                 if let Ok(text) = response.text().await
-                    && let Ok(thread) = parse_thread(&text)
+                    && let Ok(remote_thread) = parse_thread(&text)
                 {
-                    // Remote API endpoint -> local storage
+                    // Merge with existing archived thread if present to preserve deleted posts
+                    let final_thread = if let Some(dir) = storage_dir
+                        && let Some(existing_text) = load_thread_archive(dir, &clean_board, thread_no)
+                        && let Ok(existing_thread) = parse_thread(&existing_text)
+                    {
+                        let merged = super::merge_thread_posts(&existing_thread, &remote_thread);
+                        if let Ok(merged_json) = serde_json::to_string(&merged) {
+                            save_thread_archive(dir, &clean_board, thread_no, &merged_json);
+                        } else {
+                            save_thread_archive(dir, &clean_board, thread_no, &text);
+                        }
+                        merged
+                    } else {
+                        // Remote API endpoint -> local storage
+                        if let Some(dir) = storage_dir {
+                            save_thread_archive(dir, &clean_board, thread_no, &text);
+                        }
+                        remote_thread
+                    };
+
                     if let Some(dir) = storage_dir {
-                        save_thread_archive(dir, &clean_board, thread_no, &text);
-                        self.download_thread_thumbnails(dir, &clean_board, &thread);
+                        self.download_thread_thumbnails(dir, &clean_board, &final_thread);
                         save_mock_thread_media(dir, &clean_board, thread_no);
                     }
                     // Local storage -> local viewing
@@ -344,7 +380,7 @@ impl ChanClient {
                     {
                         return Ok(loaded);
                     }
-                    return Ok(thread);
+                    return Ok(final_thread);
                 }
             }
             _ => {}
@@ -1544,32 +1580,48 @@ pub fn handle_archive_request(
     let total_len = metadata.len();
     let mime = get_archive_mime_type(&file_path);
 
-    // Support Range requests (essential for HTML5 video playback in WebKit)
+    // Support Range requests (RFC 7233 / RFC 9110 - essential for HTML5 video playback in WebKit)
     if let Some(range_val) = request.headers().get(header::RANGE).and_then(|v| v.to_str().ok())
         && let Some(spec) = range_val.strip_prefix("bytes=")
     {
-        let mut parts = spec.split('-');
-        let start: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        let end: u64 = parts
-            .next()
-            .and_then(|s| if s.is_empty() { None } else { s.parse().ok() })
-            .unwrap_or(total_len.saturating_sub(1));
-        let end = end.min(total_len.saturating_sub(1));
+        let (start, end) = if let Some(suffix) = spec.strip_prefix('-') {
+            // Suffix range: bytes=-500 -> last 500 bytes of file
+            let suffix_len: u64 = suffix.parse().unwrap_or(0);
+            let start = total_len.saturating_sub(suffix_len);
+            let end = total_len.saturating_sub(1);
+            (start, end)
+        } else {
+            let mut parts = spec.split('-');
+            let start_str = parts.next().unwrap_or("");
+            let end_str = parts.next().unwrap_or("");
+
+            let start: u64 = start_str.parse().unwrap_or(0);
+            let end: u64 = if end_str.is_empty() {
+                total_len.saturating_sub(1)
+            } else {
+                end_str
+                    .parse()
+                    .unwrap_or(total_len.saturating_sub(1))
+                    .min(total_len.saturating_sub(1))
+            };
+            (start, end)
+        };
 
         if start <= end && start < total_len {
             let range_len = (end - start + 1) as usize;
             if let Ok(mut file) = std::fs::File::open(&file_path)
                 && file.seek(SeekFrom::Start(start)).is_ok()
             {
-                let mut buf = vec![0u8; range_len];
-                if file.read_exact(&mut buf).is_ok() {
+                let mut buf = Vec::with_capacity(range_len.min(8 * 1024 * 1024));
+                if file.take(range_len as u64).read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+                    let actual_end = start + buf.len() as u64 - 1;
                     return Response::builder()
                         .status(StatusCode::PARTIAL_CONTENT)
                         .header(header::CONTENT_TYPE, mime)
-                        .header(header::CONTENT_LENGTH, range_len)
+                        .header(header::CONTENT_LENGTH, buf.len())
                         .header(
                             header::CONTENT_RANGE,
-                            format!("bytes {}-{}/{}", start, end, total_len),
+                            format!("bytes {}-{}/{}", start, actual_end, total_len),
                         )
                         .header(header::ACCEPT_RANGES, "bytes")
                         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
@@ -1581,7 +1633,6 @@ pub fn handle_archive_request(
         }
     }
 
-    // Default full file response
     match std::fs::read(&file_path) {
         Ok(data) => Response::builder()
             .status(StatusCode::OK)

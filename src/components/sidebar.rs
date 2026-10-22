@@ -347,7 +347,6 @@ fn TabRow(
                     } else if !is_renaming {
                         // Clicked without dragging: select tab
                         tree.write().select_tab(tab_id);
-                        let _ = document::eval("setTimeout(() => { if (window.__rschan_focus_content) window.__rschan_focus_content(); }, 15);");
                     }
                 }
                 drag_state.set(None);
@@ -417,6 +416,12 @@ fn TabRow(
                                 class: "tab-rename-input",
                                 value: "{current_rename_value}",
                                 autofocus: true,
+                                onmounted: move |e| {
+                                    spawn(async move {
+                                        let _ = e.set_focus(true).await;
+                                    });
+                                    let _ = document::eval("let el = document.querySelector('.tab-rename-input'); if (el && el.select) el.select();");
+                                },
                                 onclick: move |e| e.stop_propagation(),
                                 oninput: move |e| {
                                     renaming_tab.set(Some((tab_id, e.value())));
@@ -456,7 +461,6 @@ fn TabRow(
                         ondoubleclick: move |e| {
                             e.stop_propagation();
                             renaming_tab.set(Some((tab_id, title_for_dblclick.clone())));
-                            let _ = document::eval("setTimeout(() => { let el = document.querySelector('.tab-rename-input'); if (el) { el.focus(); el.select(); } }, 25);");
                         },
                         "{tab.title}"
                     }
@@ -556,7 +560,6 @@ fn TabRow(
                     onclick: move |e| {
                         e.stop_propagation();
                         renaming_tab.set(Some((tab_id, title_for_rename_btn.clone())));
-                        let _ = document::eval("setTimeout(() => { let el = document.querySelector('.tab-rename-input'); if (el) { el.focus(); el.select(); } }, 25);");
                     },
                     "✎"
                 }

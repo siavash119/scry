@@ -38,6 +38,12 @@ pub fn BottomSearchBar(
                     placeholder: "Search posts (Enter / n: next, Shift+Enter / N: prev, Esc: close)...",
                     autofocus: true,
                     value: "{q_str}",
+                    onmounted: move |e| {
+                        spawn(async move {
+                            let _ = e.set_focus(true).await;
+                        });
+                        let _ = document::eval("let el = document.querySelector('.tab-pane-container.is-active .bottom-search-input') || document.querySelector('.bottom-search-input'); if (el && el.select) el.select();");
+                    },
                     oninput: move |e| query.set(e.value()),
                     onkeydown: move |e| {
                         e.stop_propagation();
@@ -49,12 +55,12 @@ pub fn BottomSearchBar(
                                 } else {
                                     on_next.call(());
                                 }
-                                let _ = document::eval("setTimeout(() => { if (window.__rschan_focus_content) window.__rschan_focus_content(); else { let el = document.querySelector('.app-root'); if (el) el.focus(); } }, 15);");
+                                let _ = document::eval("if (window.__rschan_focus_content) window.__rschan_focus_content(); else { let el = document.querySelector('.app-root'); if (el) el.focus(); }");
                             }
                             Key::Escape => {
                                 e.prevent_default();
                                 on_close.call(());
-                                let _ = document::eval("setTimeout(() => { if (window.__rschan_focus_content) window.__rschan_focus_content(); else { let el = document.querySelector('.app-root'); if (el) el.focus(); } }, 15);");
+                                let _ = document::eval("if (window.__rschan_focus_content) window.__rschan_focus_content(); else { let el = document.querySelector('.app-root'); if (el) el.focus(); }");
                             }
                             Key::ArrowDown => {
                                 e.prevent_default();

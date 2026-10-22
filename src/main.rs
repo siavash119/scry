@@ -19,6 +19,8 @@ fn main() {
         eprintln!("rschan caught panic at [{}]: {}", loc, msg);
     }));
 
+    rschan::model::api::ensure_media_server_started();
+
     let cfg = Config::new()
         .with_disable_drag_drop_handler(true)
         .with_custom_protocol("archive", move |_webview_id, request| {

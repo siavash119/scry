@@ -49,21 +49,32 @@ fn trigger_incremental_refresh(mut ctx: ThreadRefreshContext) {
         if let Ok(updated_thread) = client.refresh_thread(&b, t_no, Some(&dir)).await {
             let mut current_inc = ctx.incremental_posts.read().clone();
             let mut added_count = 0;
+            let mut updated_existing = false;
             for p in updated_thread.posts {
                 if !ctx.known_post_ids.read().contains(&p.no) {
                     ctx.known_post_ids.write().insert(p.no);
                     current_inc.push(p);
                     added_count += 1;
+                } else if p.is_deleted() {
+                    if let Some(pos) = current_inc.iter().position(|x| x.no == p.no) {
+                        current_inc[pos] = p;
+                    } else {
+                        current_inc.push(p);
+                    }
+                    updated_existing = true;
                 }
             }
 
             let mut seen_inc = HashSet::new();
             current_inc.retain(|p| seen_inc.insert(p.no));
 
+            if added_count > 0 || updated_existing {
+                *ctx.incremental_posts.write() = current_inc.clone();
+            }
+
             if added_count > 0 {
                 let new_total = current_total + added_count;
                 *ctx.new_posts_badge.write() = added_count;
-                *ctx.incremental_posts.write() = current_inc.clone();
 
                 if was_at_last_post && new_total > 0 {
                     let new_last_idx = new_total.saturating_sub(1);
@@ -218,13 +229,15 @@ pub fn ThreadView(
         }
     }
 
-    // Base posts + incrementally appended posts (preserves DOM and scroll position)
+    // Base posts + incrementally appended/updated posts (preserves DOM and scroll position)
     let all_posts: Vec<Post> = match &*thread_data_read {
         Some(Ok(thread)) => {
-            let mut posts = thread.posts.clone();
-            posts.extend(incremental_posts.read().clone());
-            let mut seen = HashSet::new();
-            posts.retain(|p| seen.insert(p.no));
+            let mut posts_map: HashMap<u64, Post> = thread.posts.iter().map(|p| (p.no, p.clone())).collect();
+            for p in incremental_posts.read().iter() {
+                posts_map.insert(p.no, p.clone());
+            }
+            let mut posts: Vec<Post> = posts_map.into_values().collect();
+            posts.sort_by_key(|p| p.no);
             posts
         }
         _ => Vec::new(),
@@ -347,15 +360,7 @@ pub fn ThreadView(
             match event.command {
                 AppCommand::OpenSearch => {
                     is_search_open.set(true);
-                    let _ = document::eval(
-                        "let focusSearch = function(attempts) { \
-                             let activePane = document.querySelector('.tab-pane-container.is-active'); \
-                             let el = activePane ? activePane.querySelector('.bottom-search-input') : document.querySelector('.bottom-search-input'); \
-                             if (el) { el.focus(); el.select(); } \
-                             else if (attempts < 25) { setTimeout(() => focusSearch(attempts + 1), 20); } \
-                         }; \
-                         focusSearch(0);"
-                    );
+                    let _ = document::eval("let el = document.querySelector('.tab-pane-container.is-active .bottom-search-input'); if (el) { el.focus(); el.select(); }");
                 }
                 AppCommand::FindNext => {
                     jump_to_next_match(&current_matching, active_match_idx, focused_post_idx, &current_posts);
@@ -535,15 +540,7 @@ pub fn ThreadView(
                 style: "display: none;",
                 onclick: move |_| {
                     is_search_open.set(true);
-                    let _ = document::eval(
-                        "let focusSearch = function(attempts) { \
-                             let activePane = document.querySelector('.tab-pane-container.is-active'); \
-                             let el = activePane ? activePane.querySelector('.bottom-search-input') : document.querySelector('.bottom-search-input'); \
-                             if (el) { el.focus(); el.select(); } \
-                             else if (attempts < 25) { setTimeout(() => focusSearch(attempts + 1), 20); } \
-                         }; \
-                         focusSearch(0);"
-                    );
+                    let _ = document::eval("let el = document.querySelector('.tab-pane-container.is-active .bottom-search-input'); if (el) { el.focus(); el.select(); }");
                 },
             }
 
@@ -874,17 +871,12 @@ pub fn ThreadView(
                                         }
                                         if active_img.is_video() {
                                             video {
-                                                src: "{full_url}",
+                                                src: "{crate::model::api::to_media_stream_url(&full_url)}",
                                                 class: "lightbox-video",
                                                 controls: true,
                                                 autoplay: true,
+                                                loop: true,
                                                 playsinline: true,
-                                                onmounted: move |_| {
-                                                    let _ = document::eval("let v = document.querySelector('.lightbox-video'); if (v && window.__rschan_resolve_video) window.__rschan_resolve_video(v);");
-                                                },
-                                                onended: move |_| {
-                                                    let _ = document::eval("let v = document.querySelector('.lightbox-video'); if (v) { v.currentTime = 0; v.play().catch(() => {}); }");
-                                                },
                                             }
                                         } else {
                                             img {
@@ -939,9 +931,10 @@ fn SinglePostCard(
 ) -> Element {
     let post_no = post.no;
     let card_class = format!(
-        "post-card {} {}",
+        "post-card {} {} {}",
         if post.is_op() { "is-op" } else { "is-reply" },
-        if is_focused { "is-focused" } else { "" }
+        if is_focused { "is-focused" } else { "" },
+        if post.is_deleted() { "is-deleted-post" } else { "" },
     );
     let card_id = format!("post-{}", post_no);
     let thumb_id = format!("thumb-{}", post_no);
@@ -974,6 +967,9 @@ fn SinglePostCard(
                 }
                 if post.is_closed() {
                     span { class: "badge badge-danger", "🔒 Closed" }
+                }
+                if post.is_deleted() {
+                    span { class: "badge badge-danger post-deleted-badge", "🗑 Deleted" }
                 }
                 if let Some(flag_src) = post.local_flag_url(&storage_dir) {
                     img {
@@ -1022,6 +1018,18 @@ fn SinglePostCard(
                                 class: "post-file-box",
                                 div {
                                     class: "file-meta-line",
+                                    style: "cursor: pointer;",
+                                    onclick: {
+                                        let p_no = post_no;
+                                        move |e| {
+                                            e.stop_propagation();
+                                            let script = format!(
+                                                "let target = document.querySelector('.tab-pane-container.is-active #thumb-{} .file-thumbnail') || document.querySelector('#thumb-{} .file-thumbnail'); if (target && window.__rschan_toggle_inline_expand_img) window.__rschan_toggle_inline_expand_img(target);",
+                                                p_no, p_no
+                                            );
+                                            let _ = document::eval(&script);
+                                        }
+                                    },
                                     span { class: "file-name-label", title: "{fullname}", "{fullname}" }
                                     span { class: "file-dimensions", "({dim}, {size_str})" }
                                 }
@@ -1074,7 +1082,14 @@ fn SinglePostCard(
                                         }
                                     }
                                     if post.is_video() {
-                                        span { class: "video-tag-overlay", "▶ WEBM" }
+                                        span {
+                                            class: "video-tag-overlay",
+                                            if post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".mp4")).unwrap_or(false) {
+                                                "▶ MP4"
+                                            } else {
+                                                "▶ WEBM"
+                                            }
+                                        }
                                     }
                                     if post.is_spoiler() {
                                         span { class: "spoiler-tag-overlay", "SPOILER" }
