@@ -836,6 +836,7 @@ body, html {
     transition: border-color 0.1s ease;
     width: 100%;
     box-sizing: border-box;
+    font-size: calc(13px * var(--post-font-scale, 1));
 }
 
 .thread-card:hover {
@@ -888,7 +889,7 @@ body, html {
 .file-meta-line {
     display: flex;
     flex-direction: column;
-    font-size: 11px;
+    font-size: calc(11px * var(--post-font-scale, 1));
     line-height: 1.2;
     max-width: 260px;
 }
@@ -901,6 +902,7 @@ body, html {
     font-weight: 600;
     cursor: pointer;
     max-width: 260px;
+    font-size: calc(11px * var(--post-font-scale, 1));
 }
 
 .file-name-label:hover {
@@ -909,7 +911,7 @@ body, html {
 
 .file-dimensions {
     color: var(--text-muted);
-    font-size: 10px;
+    font-size: calc(10px * var(--post-font-scale, 1));
     font-family: var(--font-mono);
 }
 
@@ -1027,13 +1029,13 @@ body, html {
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
-    font-size: 12px;
+    font-size: calc(12px * var(--post-font-scale, 1));
 }
 
 .post-no-badge {
     color: var(--text-muted);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: calc(11px * var(--post-font-scale, 1));
     font-weight: 600;
 }
 
@@ -1052,14 +1054,14 @@ body, html {
 .post-tripcode {
     color: #2e8b57;
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: calc(11px * var(--post-font-scale, 1));
 }
 
 .post-user-id {
     background: var(--bg-card);
     color: #a0a8be;
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: calc(10px * var(--post-font-scale, 1));
     padding: 1px 4px;
     border-radius: 3px;
     border: 1px solid var(--border-subtle);
@@ -1067,19 +1069,19 @@ body, html {
 
 .post-date-time {
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: calc(11px * var(--post-font-scale, 1));
 }
 
 .thread-subject {
     color: #89a8ff;
-    font-size: 16px;
+    font-size: calc(16px * var(--post-font-scale, 1));
     font-weight: 700;
     line-height: 1.3;
 }
 
 .post-comment-body {
     color: var(--text-primary);
-    font-size: 13px;
+    font-size: calc(13px * var(--post-font-scale, 1));
     line-height: 1.5;
     word-break: break-word;
 }
@@ -1117,7 +1119,7 @@ body, html {
     align-items: center;
     gap: 6px;
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: calc(12px * var(--post-font-scale, 1));
 }
 
 .stat-separator {
@@ -1129,7 +1131,7 @@ body, html {
     border: 1px dashed var(--border-color);
     border-radius: 6px;
     padding: 6px 12px;
-    font-size: 12px;
+    font-size: calc(12px * var(--post-font-scale, 1));
     color: var(--text-muted);
     cursor: pointer;
     transition: all 0.15s ease;
@@ -1161,13 +1163,14 @@ body, html {
     gap: 6px;
     width: 100%;
     box-sizing: border-box;
+    font-size: calc(12px * var(--post-font-scale, 1));
 }
 
 .reply-header {
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 11px;
+    font-size: calc(11px * var(--post-font-scale, 1));
 }
 
 .reply-no {
@@ -1206,7 +1209,7 @@ body, html {
 
 .reply-comment-wrapper {
     flex: 1;
-    font-size: 12px;
+    font-size: calc(12px * var(--post-font-scale, 1));
     line-height: 1.4;
 }
 
@@ -1449,6 +1452,7 @@ body, html {
     transition: border-color 0.1s ease;
     width: 100%;
     box-sizing: border-box;
+    font-size: calc(13px * var(--post-font-scale, 1));
 }
 
 .post-card.is-op {
@@ -1479,7 +1483,7 @@ body, html {
 
 .post-subject-line {
     color: #89a8ff;
-    font-size: 15px;
+    font-size: calc(15px * var(--post-font-scale, 1));
     font-weight: 700;
 }
 
@@ -1495,7 +1499,7 @@ body, html {
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
-    font-size: 11px;
+    font-size: calc(11px * var(--post-font-scale, 1));
     color: var(--text-muted);
     border-top: 1px solid var(--border-subtle);
     padding-top: 6px;
@@ -2070,6 +2074,17 @@ body, html {
     background: var(--accent-hover);
 }
 
+.btn-success {
+    background: #1b5e20;
+    border: 1px solid #2e7d32;
+    color: #a5d6a7;
+}
+
+.btn-success:hover {
+    background: #2e7d32;
+    color: #fff;
+}
+
 .btn-secondary {
     background: var(--bg-card);
     border-color: var(--border-color);
@@ -2257,10 +2272,11 @@ body, html {
 #[component]
 pub fn App() -> Element {
     let mut tree = use_signal(TabTree::load_or_default);
-    let settings = use_signal(AppSettings::default);
+    let mut settings = use_signal(AppSettings::load_or_default);
     let mut active_modal = use_signal(|| None::<ModalType>);
-    let renaming_tab = use_signal(|| None::<(TabId, String)>);
+    let mut renaming_tab = use_signal(|| None::<(TabId, String)>);
     let mut sidebar_collapsed = use_signal(|| false);
+    let mut post_font_scale = use_signal(|| settings.peek().post_font_scale);
 
     let mut command_bus = use_signal(|| None::<CommandEvent>);
     let mut next_cmd_id = use_signal(|| 1u64);
@@ -2271,6 +2287,13 @@ pub fn App() -> Element {
     use_effect(move || {
         let snapshot = tree_persist.read().clone();
         let _ = snapshot.save_session();
+    });
+
+    // Automatically persist application settings to disk whenever settings change
+    let settings_persist = settings;
+    use_effect(move || {
+        let snapshot = settings_persist.read().clone();
+        let _ = snapshot.save();
     });
 
     // Automatically migrate any legacy flat thread files into dedicated thread archive folders
@@ -2367,6 +2390,61 @@ pub fn App() -> Element {
                     window.__rschan_scroll_card_into_view(cards[lastIdx], 'end');
                 };
 
+                window.__rschan_prepare_refresh = function() {
+                    let pane = document.querySelector('.tab-pane-container.is-active') || document.querySelector('.content-area') || document.documentElement;
+                    let scrollTop = pane.scrollTop || window.scrollY || 0;
+                    let scrollHeight = pane.scrollHeight || document.documentElement.scrollHeight || 0;
+                    let clientHeight = pane.clientHeight || window.innerHeight || 0;
+                    let atBottom = (scrollTop + clientHeight) >= (scrollHeight - 100);
+
+                    let cards = Array.from(pane.querySelectorAll('.post-card'));
+                    let lastSelected = cards.length > 0 && cards[cards.length - 1].classList.contains('is-focused');
+
+                    window.__rschan_follow_bottom_pending = atBottom || lastSelected;
+                };
+
+                window.__rschan_scroll_to_bottom_post = function(targetPostNo, forceFollow) {
+                    let shouldFollow = forceFollow || window.__rschan_follow_bottom_pending;
+                    if (!shouldFollow) {
+                        return;
+                    }
+                    window.__rschan_follow_bottom_pending = false;
+
+                    let attempts = 0;
+                    let check = function() {
+                        let activePane = document.querySelector('.tab-pane-container.is-active') || document.querySelector('.content-area') || document;
+                        let card = targetPostNo ? activePane.querySelector('#post-' + targetPostNo) : null;
+                        if (!card && attempts >= 15) {
+                            let cards = Array.from(activePane.querySelectorAll('.post-card, .thread-card'));
+                            if (cards.length > 0) {
+                                card = cards[cards.length - 1];
+                            }
+                        }
+                        if (card) {
+                            if (window.__rschan_focus_card) window.__rschan_focus_card(card);
+                            if (window.__rschan_scroll_card_into_view) {
+                                window.__rschan_scroll_card_into_view(card, 'auto');
+                            } else {
+                                card.scrollIntoView({ behavior: 'auto', block: 'end' });
+                            }
+                            let scrollTarget = activePane.scrollTop !== undefined ? activePane : document.documentElement;
+                            if (scrollTarget.scrollTo) {
+                                scrollTarget.scrollTo({ top: scrollTarget.scrollHeight, behavior: 'auto' });
+                            } else {
+                                scrollTarget.scrollTop = scrollTarget.scrollHeight;
+                            }
+                            let selectBtn = activePane.querySelector('.btn-select-last-post');
+                            if (selectBtn) {
+                                selectBtn.click();
+                            }
+                        } else if (attempts < 30) {
+                            attempts++;
+                            setTimeout(check, 25);
+                        }
+                    };
+                    check();
+                };
+
                 window.__rschan_focus_card = function(card) {
                     if (!card) return;
                     let pane = card.closest('.tab-pane-container') || document.querySelector('.tab-pane-container.is-active') || document;
@@ -2392,6 +2470,10 @@ pub fn App() -> Element {
                 };
 
                 window.__rschan_focus_content = function() {
+                    let active = document.activeElement;
+                    if (active && (active.classList?.contains('tab-rename-input') || active.classList?.contains('hero-rename-input') || active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
+                        return;
+                    }
                     let pane = document.querySelector('.tab-pane-container.is-active') || document.querySelector('.board-view-container')?.closest('.tab-pane-container');
                     let appRoot = document.querySelector('.app-root');
 
@@ -2442,15 +2524,27 @@ pub fn App() -> Element {
                     if (!img || img.__has_retry) return;
                     img.__has_retry = true;
                     let retries = 0;
-                    img.addEventListener('error', function() {
-                        if (retries < 6) {
+
+                    let scheduleRetry = function() {
+                        if (retries < 12) {
                             retries++;
                             setTimeout(() => {
                                 let base = img.src.split('?')[0];
                                 img.src = base + '?retry=' + Date.now();
-                            }, 500 * retries);
+                            }, 350 * Math.min(retries, 4));
+                        }
+                    };
+
+                    img.addEventListener('error', scheduleRetry);
+                    img.addEventListener('load', function() {
+                        if (img.naturalWidth <= 1 && img.naturalHeight <= 1) {
+                            scheduleRetry();
                         }
                     });
+
+                    if (img.complete && img.naturalWidth <= 1 && img.naturalHeight <= 1) {
+                        scheduleRetry();
+                    }
                 };
 
                 let videoObserver = new MutationObserver(mutations => {
@@ -2462,10 +2556,10 @@ pub fn App() -> Element {
                                 } else if (node.querySelectorAll) {
                                     node.querySelectorAll('video').forEach(v => window.__rschan_resolve_video(v));
                                 }
-                                if (node.tagName === 'IMG' && (node.classList.contains('file-thumbnail') || node.classList.contains('reply-img') || node.classList.contains('gallery-thumb-img'))) {
+                                if (node.tagName === 'IMG' && (node.classList.contains('file-thumbnail') || node.classList.contains('reply-img') || node.classList.contains('gallery-thumb-img') || node.classList.contains('country-flag-icon'))) {
                                     window.__rschan_attach_img_retry(node);
                                 } else if (node.querySelectorAll) {
-                                    node.querySelectorAll('img.file-thumbnail, img.reply-img, img.gallery-thumb-img').forEach(window.__rschan_attach_img_retry);
+                                    node.querySelectorAll('img.file-thumbnail, img.reply-img, img.gallery-thumb-img, img.country-flag-icon').forEach(window.__rschan_attach_img_retry);
                                 }
                             }
                         }
@@ -2473,7 +2567,7 @@ pub fn App() -> Element {
                 });
                 if (document.body) {
                     videoObserver.observe(document.body, { childList: true, subtree: true });
-                    document.querySelectorAll('img.file-thumbnail, img.reply-img, img.gallery-thumb-img').forEach(window.__rschan_attach_img_retry);
+                    document.querySelectorAll('img.file-thumbnail, img.reply-img, img.gallery-thumb-img, img.country-flag-icon').forEach(window.__rschan_attach_img_retry);
                 }
 
                 window.__rschan_toggle_inline_expand_img = function(img) {
@@ -2799,6 +2893,10 @@ pub fn App() -> Element {
                         return;
                     }
 
+                    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === '=' || e.key === '+' || e.key === '-' || e.key === '_' || e.key === '0' || e.code === 'Equal' || e.code === 'Minus' || e.code === 'Digit0' || e.code === 'NumpadAdd' || e.code === 'NumpadSubtract' || e.code === 'Numpad0')) {
+                        e.preventDefault();
+                    }
+
                     if (!isInput) {
                         let appRoot = document.querySelector('.app-root');
                         if (appRoot && (!document.activeElement || document.activeElement === document.body)) {
@@ -2917,6 +3015,33 @@ pub fn App() -> Element {
                         tree_clone.write().set_collapsed(id, false);
                     }
                 }
+                AppCommand::RenameActiveTab => {
+                    let active_id = tree_clone.read().active_tab_id;
+                    if let Some(id) = active_id {
+                        let title = tree_clone.read().get_node(id).map(|n| n.title.clone()).unwrap_or_default();
+                        renaming_tab.set(Some((id, title)));
+                        let _ = document::eval("setTimeout(() => { let el = document.querySelector('.tab-rename-input'); if (el) { el.focus(); el.select(); } }, 25);");
+                    }
+                }
+                AppCommand::IncreaseFontSize => {
+                    evt.prevent_default();
+                    let current = *post_font_scale.read();
+                    let next = ((current + 0.1).min(2.5) * 10.0).round() / 10.0;
+                    post_font_scale.set(next);
+                    settings.write().post_font_scale = next;
+                }
+                AppCommand::DecreaseFontSize => {
+                    evt.prevent_default();
+                    let current = *post_font_scale.read();
+                    let next = ((current - 0.1).max(0.6) * 10.0).round() / 10.0;
+                    post_font_scale.set(next);
+                    settings.write().post_font_scale = next;
+                }
+                AppCommand::ResetFontSize => {
+                    evt.prevent_default();
+                    post_font_scale.set(1.0);
+                    settings.write().post_font_scale = 1.0;
+                }
                 // Forward view commands to the command bus for active view consumption
                 view_command => {
                     let active_id = tree_clone.read().active_tab_id;
@@ -2932,6 +3057,7 @@ pub fn App() -> Element {
         style { "{APP_STYLE}" }
         div {
             class: "app-root",
+            style: "--post-font-scale: {post_font_scale};",
             tabindex: "0",
             onkeydown: handle_keydown,
 

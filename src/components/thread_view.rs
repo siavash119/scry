@@ -15,42 +15,78 @@ pub enum ThreadViewMode {
     Gallery,
 }
 
-fn trigger_incremental_refresh(
-    mut is_refreshing: Signal<bool>,
-    current_board: Signal<String>,
-    current_thread_no: Signal<u64>,
-    settings: Signal<AppSettings>,
-    mut incremental_posts: Signal<Vec<Post>>,
-    mut known_post_ids: Signal<HashSet<u64>>,
-    mut new_posts_badge: Signal<usize>,
-) {
-    if *is_refreshing.read() {
+#[derive(Clone, Copy)]
+struct ThreadRefreshContext {
+    pub is_refreshing: Signal<bool>,
+    pub current_board: Signal<String>,
+    pub current_thread_no: Signal<u64>,
+    pub settings: Signal<AppSettings>,
+    pub incremental_posts: Signal<Vec<Post>>,
+    pub known_post_ids: Signal<HashSet<u64>>,
+    pub new_posts_badge: Signal<usize>,
+    pub focused_post_idx: Signal<usize>,
+    pub filtered_posts_sig: Signal<Vec<Post>>,
+}
+
+fn trigger_incremental_refresh(mut ctx: ThreadRefreshContext) {
+    if *ctx.is_refreshing.read() {
         return;
     }
-    *is_refreshing.write() = true;
-    let b = current_board.read().clone();
-    let t_no = *current_thread_no.read();
-    let dir = settings.read().storage_directory.clone();
+    *ctx.is_refreshing.write() = true;
+    let b = ctx.current_board.read().clone();
+    let t_no = *ctx.current_thread_no.read();
+    let dir = ctx.settings.read().storage_directory.clone();
+
+    let current_total = ctx.filtered_posts_sig.peek().len();
+    let current_focused = *ctx.focused_post_idx.peek();
+    let was_at_last_post = current_total > 0 && current_focused + 1 >= current_total;
+
+    // Check if scroll wheel is at the bottom OR last post is selected in the DOM before refresh starts
+    let _ = document::eval("if (window.__rschan_prepare_refresh) window.__rschan_prepare_refresh();");
 
     spawn(async move {
         let client = ChanClient::new(ChanSite::four_chan());
         if let Ok(updated_thread) = client.refresh_thread(&b, t_no, Some(&dir)).await {
-            let mut current_inc = incremental_posts.read().clone();
+            let mut current_inc = ctx.incremental_posts.read().clone();
             let mut added_count = 0;
             for p in updated_thread.posts {
-                if !known_post_ids.read().contains(&p.no) {
-                    known_post_ids.write().insert(p.no);
+                if !ctx.known_post_ids.read().contains(&p.no) {
+                    ctx.known_post_ids.write().insert(p.no);
                     current_inc.push(p);
                     added_count += 1;
                 }
             }
 
+            let mut seen_inc = HashSet::new();
+            current_inc.retain(|p| seen_inc.insert(p.no));
+
             if added_count > 0 {
-                *new_posts_badge.write() = added_count;
-                *incremental_posts.write() = current_inc;
+                let new_total = current_total + added_count;
+                *ctx.new_posts_badge.write() = added_count;
+                *ctx.incremental_posts.write() = current_inc.clone();
+
+                if was_at_last_post && new_total > 0 {
+                    let new_last_idx = new_total.saturating_sub(1);
+                    if let Ok(mut w) = ctx.focused_post_idx.try_write() {
+                        *w = new_last_idx;
+                    }
+                }
+
+                if let Some(last_p) = current_inc.last() {
+                    let last_p_no = last_p.no;
+                    let _ = document::eval(&format!(
+                        "if (window.__rschan_scroll_to_bottom_post) window.__rschan_scroll_to_bottom_post({}, {});",
+                        last_p_no, was_at_last_post
+                    ));
+                } else {
+                    let _ = document::eval(&format!(
+                        "if (window.__rschan_scroll_to_bottom_post) window.__rschan_scroll_to_bottom_post(null, {});",
+                        was_at_last_post
+                    ));
+                }
             }
         }
-        *is_refreshing.write() = false;
+        *ctx.is_refreshing.write() = false;
     });
 }
 
@@ -80,7 +116,9 @@ pub fn ThreadView(
     let active_match_idx = use_signal(|| None::<usize>);
     let mut expanded_image_idx = use_signal(|| None::<usize>); // index in gallery/images list
     let mut focused_post_idx = use_signal(|| 0usize);
+    let mut filtered_posts_sig = use_signal(Vec::<Post>::new);
     let is_refreshing = use_signal(|| false);
+    let mut auto_update_enabled = use_signal(|| settings.peek().auto_update_threads);
     let mut incremental_posts = use_signal(Vec::<Post>::new);
     let mut known_post_ids = use_signal(HashSet::<u64>::new);
     let mut new_posts_badge = use_signal(|| 0usize);
@@ -125,14 +163,52 @@ pub fn ThreadView(
         });
     });
 
+    let refresh_ctx = ThreadRefreshContext {
+        is_refreshing,
+        current_board,
+        current_thread_no,
+        settings,
+        incremental_posts,
+        known_post_ids,
+        new_posts_badge,
+        focused_post_idx,
+        filtered_posts_sig,
+    };
+
+    // Periodic auto thread updater: fetches new replies every 30 seconds by default when enabled
+    use_future(move || {
+        let is_enabled = *auto_update_enabled.read();
+        async move {
+            if !is_enabled {
+                return;
+            }
+            loop {
+                tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
+                trigger_incremental_refresh(refresh_ctx);
+            }
+        }
+    });
+
     let thread_data_read = thread_data.read();
 
-    if let Some(Ok(base_thread)) = &*thread_data_read
-        && known_post_ids.read().is_empty()
-    {
+    if let Some(Ok(base_thread)) = &*thread_data_read {
         let mut ids = known_post_ids.write();
         for p in &base_thread.posts {
             ids.insert(p.no);
+        }
+        if let Some(op) = base_thread.op() {
+            let current_title = tree.peek().get_node(tab_id).map(|n| n.title.clone()).unwrap_or_default();
+            let generic_title = format!("/{}/ - #{}", board_code, thread_no);
+            if current_title.is_empty()
+                || current_title == "New tab"
+                || current_title == generic_title
+                || current_title == format!("Thread #{}", thread_no)
+            {
+                let new_title = format!("/{}/ - {}", board_code, op.tab_title(36));
+                if current_title != new_title {
+                    tree.write().rename_tab(tab_id, new_title);
+                }
+            }
         }
     }
 
@@ -141,6 +217,8 @@ pub fn ThreadView(
         Some(Ok(thread)) => {
             let mut posts = thread.posts.clone();
             posts.extend(incremental_posts.read().clone());
+            let mut seen = HashSet::new();
+            posts.retain(|p| seen.insert(p.no));
             posts
         }
         _ => Vec::new(),
@@ -220,7 +298,6 @@ pub fn ThreadView(
     let command_bus = try_use_context::<Signal<Option<CommandEvent>>>();
     let mut last_cmd_id = use_signal(|| 0u64);
 
-    let mut filtered_posts_sig = use_signal(Vec::<Post>::new);
     filtered_posts_sig.set(filtered_posts.clone());
 
     let cmd_posts = all_posts.clone();
@@ -317,15 +394,11 @@ pub fn ThreadView(
                     view_mode.set(next);
                 }
                 AppCommand::RefreshView => {
-                    trigger_incremental_refresh(
-                        is_refreshing,
-                        current_board,
-                        current_thread_no,
-                        settings,
-                        incremental_posts,
-                        known_post_ids,
-                        new_posts_badge,
-                    );
+                    trigger_incremental_refresh(refresh_ctx);
+                }
+                AppCommand::ToggleAutoUpdate => {
+                    let curr = *auto_update_enabled.read();
+                    auto_update_enabled.set(!curr);
                 }
                 AppCommand::OpenSelected | AppCommand::ToggleInlineExpand => {
                     let _ = document::eval("if (window.__rschan_toggle_inline_expand) window.__rschan_toggle_inline_expand();");
@@ -468,6 +541,20 @@ pub fn ThreadView(
                 },
             }
 
+            button {
+                class: "btn-select-last-post",
+                style: "display: none;",
+                onclick: move |_| {
+                    let total = filtered_posts_sig.peek().len();
+                    if total > 0 {
+                        let last_idx = total - 1;
+                        if let Ok(mut w) = focused_post_idx.try_write() {
+                            *w = last_idx;
+                        }
+                    }
+                },
+            }
+
             // Thread Toolbar
             div {
                 class: "thread-toolbar",
@@ -527,20 +614,32 @@ pub fn ThreadView(
                         class: format!("btn btn-secondary btn-sm {}", if *is_refreshing.read() { "is-loading" } else { "" }),
                         title: "Fetch new replies (r)",
                         onclick: move |_| {
-                            trigger_incremental_refresh(
-                                is_refreshing,
-                                current_board,
-                                current_thread_no,
-                                settings,
-                                incremental_posts,
-                                known_post_ids,
-                                new_posts_badge,
-                            );
+                            trigger_incremental_refresh(refresh_ctx);
                         },
                         if *is_refreshing.read() {
                             "🔄 Fetching..."
                         } else {
                             "🔄 Refresh (r)"
+                        }
+                    }
+                    button {
+                        class: format!(
+                            "btn btn-sm {}",
+                            if *auto_update_enabled.read() {
+                                "btn-success"
+                            } else {
+                                "btn-secondary"
+                            }
+                        ),
+                        title: "Toggle automatic thread updates every 30 seconds (u)",
+                        onclick: move |_| {
+                            let curr = *auto_update_enabled.read();
+                            auto_update_enabled.set(!curr);
+                        },
+                        if *auto_update_enabled.read() {
+                            "⏱ Auto (30s): ON"
+                        } else {
+                            "⏱ Auto (30s): OFF"
                         }
                     }
                     if *new_posts_badge.read() > 0 {
@@ -626,7 +725,7 @@ pub fn ThreadView(
                                 class: "thread-posts-stream",
                                 for (idx, post) in filtered_posts.iter().enumerate() {
                                     SinglePostCard {
-                                        key: "{post.no}",
+                                        key: "{post.no}-{idx}",
                                         tab_id: tab_id,
                                         thread_no: thread_no,
                                         post: post.clone(),
@@ -684,15 +783,7 @@ pub fn ThreadView(
                             button {
                                 class: "btn btn-primary btn-sm",
                                 onclick: move |_| {
-                                    trigger_incremental_refresh(
-                                        is_refreshing,
-                                        current_board,
-                                        current_thread_no,
-                                        settings,
-                                        incremental_posts,
-                                        known_post_ids,
-                                        new_posts_badge,
-                                    );
+                                    trigger_incremental_refresh(refresh_ctx);
                                 },
                                 "Retry"
                             }
@@ -878,12 +969,13 @@ fn SinglePostCard(
                 if post.is_closed() {
                     span { class: "badge badge-danger", "🔒 Closed" }
                 }
-                if let Some(flag_src) = post.flag_url(&site) {
+                if let Some(flag_src) = post.local_flag_url(&storage_dir) {
                     img {
                         class: "country-flag-icon",
                         src: "{flag_src}",
                         title: post.country_name.as_deref().unwrap_or(""),
                         alt: "flag",
+                        loading: "eager",
                     }
                 }
                 span { class: "post-author", "{post.clean_name()}" }

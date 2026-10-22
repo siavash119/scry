@@ -444,7 +444,7 @@ pub fn ContainerMergedView(
                             class: "thread-posts-stream",
                             for (idx, item) in filtered_items.iter().enumerate() {
                                 MergedSinglePostCard {
-                                    key: "{item.post.no}",
+                                    key: "{item.board_code}-{item.thread_no}-{item.post.no}-{idx}",
                                     container_id: container_id,
                                     item: item.clone(),
                                     site: site_config.clone(),
@@ -619,12 +619,13 @@ fn MergedSinglePostCard(
                 if item.post.is_sticky() {
                     span { class: "badge badge-warning", "📌 Sticky" }
                 }
-                if let Some(flag_src) = item.post.flag_url(&site) {
+                if let Some(flag_src) = item.post.local_flag_url(&storage_dir) {
                     img {
                         class: "country-flag-icon",
                         src: "{flag_src}",
                         title: item.post.country_name.as_deref().unwrap_or(""),
                         alt: "flag",
+                        loading: "eager",
                     }
                 }
                 span { class: "post-author", "{item.post.clean_name()}" }

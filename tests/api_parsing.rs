@@ -594,3 +594,100 @@ fn test_html_entity_decoding_single_quotes_and_special_chars() {
     assert_eq!(post.clean_filename().as_deref(), Some("my_cat's_photo"));
     assert!(post.clean_com().unwrap().contains("Here's a test & example \"quote\" with >greentext"));
 }
+
+#[test]
+fn test_op_tab_title_fallback_to_body_with_ellipsis() {
+    // 1. OP with subject: uses subject
+    let op_with_sub = Post {
+        no: 100,
+        resto: 0,
+        sub: Some("Desktop Thread".to_string()),
+        com: Some("Post your desktop pictures".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(op_with_sub.tab_title(36), "Desktop Thread");
+
+    // 2. OP with no subject, short body (<= 36 chars): uses full body content
+    let op_no_sub_short = Post {
+        no: 101,
+        resto: 0,
+        sub: None,
+        com: Some("What mechanical keyboard to buy?".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(op_no_sub_short.tab_title(36), "What mechanical keyboard to buy?");
+
+    // 3. OP with no subject, long body (> 36 chars): truncates with ellipsis
+    let op_no_sub_long = Post {
+        no: 102,
+        resto: 0,
+        sub: None,
+        com: Some("Just bought a ThinkPad T480 and installed Debian 12 with XFCE, what are some essential packages?".to_string()),
+        ..Default::default()
+    };
+    let title = op_no_sub_long.tab_title(36);
+    assert_eq!(title, "Just bought a ThinkPad T480 and inst…");
+    assert!(title.ends_with('…'), "Must end with ellipsis when overflowing 36 characters");
+
+    // 4. OP with no subject and no comment: falls back to #no
+    let op_no_sub_no_com = Post {
+        no: 103,
+        resto: 0,
+        sub: None,
+        com: None,
+        ..Default::default()
+    };
+    assert_eq!(op_no_sub_no_com.tab_title(36), "#103");
+
+    // 5. OP with no subject and HTML tags / entities in body: decodes and removes tags
+    let op_with_html_com = Post {
+        no: 104,
+        resto: 0,
+        sub: None,
+        com: Some("&gt;tfw no gf<br>Why live? What&#039;s your coping mechanism?".to_string()),
+        ..Default::default()
+    };
+    let clean_title = op_with_html_com.tab_title(36);
+    assert_eq!(clean_title, ">tfw no gf Why live? What's your cop…");
+}
+
+#[tokio::test]
+async fn test_country_flag_local_storage_and_archive_url() {
+    use rschan::model::api::client::{country_flag_path, handle_archive_request};
+    use rschan::model::api::post::Post;
+    use dioxus::desktop::wry::http::Request;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_flag_test_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let post = Post {
+        no: 999,
+        resto: 0,
+        country: Some("US".to_string()),
+        country_name: Some("United States".to_string()),
+        ..Default::default()
+    };
+
+    // 1. Verify country_flag_path
+    let flag_file = country_flag_path(&temp_dir, "US");
+    assert_eq!(flag_file, temp_dir.join("flags").join("us.gif"));
+
+    // 2. Verify local_flag_url resolves to archive://
+    let archive_url = post.local_flag_url(&temp_dir).expect("Must generate local flag url");
+    assert!(archive_url.starts_with("archive://file"));
+    assert!(archive_url.ends_with("/flags/us.gif"));
+    assert!(!archive_url.contains("4cdn.org"), "Must never contain remote 4cdn.org URL");
+
+    // 3. Verify handle_archive_request serves valid GIF
+    let req = Request::builder()
+        .uri(&archive_url)
+        .body(Vec::new())
+        .unwrap();
+
+    let res = handle_archive_request(&req);
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.headers().get("content-type").unwrap(), "image/gif");
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

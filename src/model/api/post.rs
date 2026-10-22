@@ -1,7 +1,7 @@
 use crate::model::api::endpoint::ChanSite;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Post {
     pub no: u64,
     #[serde(default)]
@@ -80,6 +80,35 @@ fn default_name() -> String {
 }
 
 impl Post {
+    /// Returns a suitable title for a tab representing this post (typically an OP post):
+    /// - If subject is present and non-empty, returns the clean subject.
+    /// - If no subject, returns the clean post comment body, truncated with ellipsis if it overflows `max_body_len`.
+    /// - If neither subject nor comment is present, falls back to `"#<no>"`.
+    pub fn tab_title(&self, max_body_len: usize) -> String {
+        if let Some(sub) = self.clean_sub() {
+            let s = sub.trim();
+            if !s.is_empty() {
+                return s.to_string();
+            }
+        }
+
+        if let Some(com) = self.clean_com() {
+            let single_line = com.split_whitespace().collect::<Vec<_>>().join(" ");
+            let trimmed = single_line.trim();
+            if !trimmed.is_empty() {
+                let char_count = trimmed.chars().count();
+                return if char_count > max_body_len {
+                    let truncated: String = trimmed.chars().take(max_body_len).collect();
+                    format!("{}…", truncated.trim_end())
+                } else {
+                    trimmed.to_string()
+                };
+            }
+        }
+
+        format!("#{}", self.no)
+    }
+
     /// Returns the decoded subject with all HTML entities resolved (e.g. &#039; -> ').
     pub fn clean_sub(&self) -> Option<String> {
         self.sub.as_ref().map(|s| decode_html_entities(s))
@@ -355,6 +384,13 @@ impl Post {
     /// Country flag icon URL if present.
     pub fn flag_url(&self, site: &ChanSite) -> Option<String> {
         self.country.as_deref().map(|code| site.country_flag_url(code))
+    }
+
+    /// Returns the local `archive://` URL for the country flag icon if country is present.
+    pub fn local_flag_url(&self, storage_dir: &std::path::Path) -> Option<String> {
+        self.country
+            .as_deref()
+            .map(|code| crate::model::api::client::country_flag_archive_url(storage_dir, code))
     }
 
     /// Extracts referenced reply post IDs from HTML comment (e.g. `>>100000000` or `&gt;&gt;100000000`).

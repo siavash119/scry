@@ -11,7 +11,7 @@
 3. Index page viewing with threads and posts
 4. Thread page viewing
 5. Local thread archive
-6. thread/post filtering
+6. thread/post filtering and searching
 
 # RULES
 
@@ -58,6 +58,7 @@
     2. WebM video playback and keyboard controls (autoplay, loop, native controls, mute, pause/play)
     3. Able to view just posts with images
     4. Able to view all images like a gallery
+    5. Auto thread updater
 
 6. Merged container view
     1. Able to merge multiple threads into a new thread view

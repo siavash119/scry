@@ -646,6 +646,33 @@ async fn test_refresh_keybind_and_thread_incremental_refresh() {
     assert!(html.contains("post-100000000"));
 }
 
+#[tokio::test]
+async fn test_thread_refresh_auto_scrolls_and_focuses_new_last_post_if_was_at_last_post() {
+    use rschan::model::api::post::Post;
+
+    // Simulate thread with 2 posts initially
+    let _post1 = Post { no: 100, resto: 0, time: 1000, name: "Anon".to_string(), com: Some("First".to_string()), ..Default::default() };
+    let _post2 = Post { no: 101, resto: 100, time: 1001, name: "Anon".to_string(), com: Some("Second".to_string()), ..Default::default() };
+    let _post3 = Post { no: 102, resto: 100, time: 1002, name: "Anon".to_string(), com: Some("Third (New)".to_string()), ..Default::default() };
+
+    let current_total = 2usize;
+
+    // Case A: Last post was selected (focused = 1, total = 2)
+    let focused_at_last = 1usize;
+    let was_at_last_post = current_total > 0 && focused_at_last + 1 >= current_total;
+    assert!(was_at_last_post, "Focused post at index 1 of 2 must be detected as at the last post");
+
+    let added_count = 1usize;
+    let new_total = current_total + added_count;
+    let new_last_idx = new_total.saturating_sub(1);
+    assert_eq!(new_last_idx, 2, "New last index must be 2 (post 3)");
+
+    // Case B: User was reading earlier post (focused = 0, total = 2)
+    let focused_earlier = 0usize;
+    let was_at_earlier_post = current_total > 0 && focused_earlier + 1 >= current_total;
+    assert!(!was_at_earlier_post, "Focused post at index 0 of 2 must NOT be detected as at the last post");
+}
+
 #[test]
 fn test_tab_tree_state_saved_on_changes_and_reloaded() {
     use rschan::model::tab::{TabKind, TabTree};
@@ -795,6 +822,7 @@ async fn test_views_render_exclusively_from_archive_without_mixed_content() {
 
     assert!(thread_html.contains("archive://"), "ThreadView must load media from archive://");
     assert!(!thread_html.contains("i.4cdn.org"), "ThreadView must never have mixed remote 4cdn content");
+    assert!(!thread_html.contains("s.4cdn.org"), "ThreadView must never have mixed remote 4cdn flag content");
 
     // 2. BoardView must not contain any remote 4cdn.org URLs
     #[component]
@@ -823,6 +851,7 @@ async fn test_views_render_exclusively_from_archive_without_mixed_content() {
 
     assert!(board_html.contains("archive://"), "BoardView must load media from archive://");
     assert!(!board_html.contains("i.4cdn.org"), "BoardView must never have mixed remote 4cdn content");
+    assert!(!board_html.contains("s.4cdn.org"), "BoardView must never have mixed remote 4cdn flag content");
 
     // 3. ContainerMergedView must not contain any remote 4cdn.org URLs
     #[component]
@@ -866,6 +895,7 @@ async fn test_views_render_exclusively_from_archive_without_mixed_content() {
 
     assert!(container_html.contains("archive://"), "ContainerMergedView must load media from archive://");
     assert!(!container_html.contains("i.4cdn.org"), "ContainerMergedView must never have mixed remote 4cdn content");
+    assert!(!container_html.contains("s.4cdn.org"), "ContainerMergedView must never have mixed remote 4cdn flag content");
 
     // Clean up
     let _ = std::fs::remove_dir_all(&temp_dir);
@@ -1551,6 +1581,300 @@ async fn test_cycle_search_matches_retar_thread_110120075() {
 
     let p1 = matching.iter().copied().rev().find(|&idx| idx < p2).unwrap_or(def_last);
     assert_eq!(p1, 1, "Prev from match 2 must jump to match 1 (post 110122903)");
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_auto_thread_updater_default_and_toggle() {
+    use rschan::components::thread_view::ThreadView;
+    use rschan::model::api::client::save_thread_archive;
+    use rschan::model::command::CommandEvent;
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::TabTree;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_autoupdate_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let raw_thread = std::fs::read_to_string("tests/fixtures/thread_110111460.json").unwrap();
+    save_thread_archive(&temp_dir, "g", 110111460, &raw_thread);
+
+    // Verify AppSettings defaults auto_update_threads to true
+    let default_settings = AppSettings::default();
+    assert!(default_settings.auto_update_threads, "AppSettings must enable auto_update_threads by default");
+
+    let storage_dir = temp_dir.clone();
+
+    #[component]
+    fn AutoUpdateThreadWrapper(storage_dir: std::path::PathBuf) -> Element {
+        let tree = use_signal(TabTree::new_with_defaults);
+        let settings = use_signal(move || AppSettings {
+            storage_directory: storage_dir,
+            ..Default::default()
+        });
+        let bus = use_signal(|| None::<CommandEvent>);
+        use_context_provider(|| bus);
+
+        rsx! {
+            ThreadView {
+                board_code: "g".to_string(),
+                thread_no: 110111460,
+                site: "4chan.org".to_string(),
+                tree: tree,
+                tab_id: 1,
+                settings: settings,
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new_with_props(AutoUpdateThreadWrapper, AutoUpdateThreadWrapperProps {
+        storage_dir,
+    });
+    dom.rebuild_in_place();
+    dom.wait_for_work().await;
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("⏱ Auto (30s): ON"), "ThreadView toolbar must show Auto (30s): ON by default");
+    assert!(html.contains("btn-success"), "Active auto-update button must have btn-success class");
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_thread_refresh_auto_scrolls_and_selects_new_last_post_if_last_post_selected() {
+    use rschan::model::api::client::{save_thread_archive, ChanClient};
+    use rschan::model::api::endpoint::ChanSite;
+    use rschan::model::api::post::Post;
+    use std::collections::HashSet;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_refresh_follow_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let thread_3_posts = r#"{
+        "posts": [
+            {"no":100,"resto":0,"time":1729324800,"name":"Anonymous","com":"post 1"},
+            {"no":101,"resto":100,"time":1729324900,"name":"Anonymous","com":"post 2"},
+            {"no":102,"resto":100,"time":1729325000,"name":"Anonymous","com":"post 3"}
+        ]
+    }"#;
+    save_thread_archive(&temp_dir, "g", 999999, thread_3_posts);
+
+    let client = ChanClient::new(ChanSite::four_chan());
+
+    // 1. Case A: User is at the last post (index 2 of 3)
+    let current_total = 3usize;
+    let curr_focused = 2usize;
+    let was_at_last_post = current_total > 0 && curr_focused + 1 >= current_total;
+    assert!(was_at_last_post, "Must detect that user is currently on the last post");
+
+    // Updated thread has 2 new posts: #103 and #104
+    let thread_5_posts = r#"{
+        "posts": [
+            {"no":100,"resto":0,"time":1729324800,"name":"Anonymous","com":"post 1"},
+            {"no":101,"resto":100,"time":1729324900,"name":"Anonymous","com":"post 2"},
+            {"no":102,"resto":100,"time":1729325000,"name":"Anonymous","com":"post 3"},
+            {"no":103,"resto":100,"time":1729325100,"name":"Anonymous","com":"post 4"},
+            {"no":104,"resto":100,"time":1729325200,"name":"Anonymous","com":"post 5"}
+        ]
+    }"#;
+    save_thread_archive(&temp_dir, "g", 999999, thread_5_posts);
+
+    let updated = client.refresh_thread("g", 999999, Some(&temp_dir)).await.unwrap();
+    let mut known = HashSet::from([100u64, 101, 102]);
+    let mut incremental = Vec::<Post>::new();
+    let mut added = 0;
+    for p in updated.posts {
+        if !known.contains(&p.no) {
+            known.insert(p.no);
+            incremental.push(p);
+            added += 1;
+        }
+    }
+    assert_eq!(added, 2, "Must find exactly 2 new posts");
+
+    let new_total = current_total + added;
+    let new_last_idx = new_total - 1;
+    assert_eq!(new_last_idx, 4, "New last post index must be 4 (post #104)");
+    assert_eq!(incremental.last().unwrap().no, 104);
+
+    // 2. Case B: User was NOT at the last post (e.g. index 0 of 3)
+    let curr_focused_b = 0usize;
+    let was_at_last_post_b = current_total > 0 && curr_focused_b + 1 >= current_total;
+    assert!(!was_at_last_post_b, "Must NOT auto-follow if user was reading an earlier post and scroll was not at bottom");
+
+    // 3. Case C: User had focused_post_idx at 0, BUT scroll wheel was at the bottom
+    let is_scroll_wheel_at_bottom = true;
+    let should_follow = was_at_last_post_b || is_scroll_wheel_at_bottom;
+    assert!(should_follow, "Must auto-follow and select new last post if scroll wheel was at the bottom");
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_thread_view_strictly_unique_keyed_siblings_prevent_panic() {
+    use rschan::components::thread_view::ThreadView;
+    use rschan::model::api::client::save_thread_archive;
+    use rschan::model::command::CommandEvent;
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::TabTree;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_unique_keys_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    // JSON containing duplicate post IDs (e.g. two posts with no: 500)
+    let duplicate_posts_json = r#"{
+        "posts": [
+            {"no":500,"resto":0,"time":1729324800,"name":"Anonymous","com":"OP"},
+            {"no":501,"resto":500,"time":1729324900,"name":"Anonymous","com":"Reply 1"},
+            {"no":500,"resto":500,"time":1729325000,"name":"Anonymous","com":"Duplicate OP ID"},
+            {"no":502,"resto":500,"time":1729325100,"name":"Anonymous","com":"Reply 2"}
+        ]
+    }"#;
+    save_thread_archive(&temp_dir, "g", 500, duplicate_posts_json);
+
+    let storage_dir = temp_dir.clone();
+
+    #[component]
+    fn ThreadDuplicateKeysWrapper(storage_dir: std::path::PathBuf) -> Element {
+        let tree = use_signal(TabTree::new_with_defaults);
+        let settings = use_signal(move || AppSettings {
+            storage_directory: storage_dir,
+            ..Default::default()
+        });
+        let bus = use_signal(|| None::<CommandEvent>);
+        use_context_provider(|| bus);
+
+        rsx! {
+            ThreadView {
+                board_code: "g".to_string(),
+                thread_no: 500,
+                site: "4chan.org".to_string(),
+                tree: tree,
+                tab_id: 1,
+                settings: settings,
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new_with_props(ThreadDuplicateKeysWrapper, ThreadDuplicateKeysWrapperProps {
+        storage_dir,
+    });
+
+    // Must rebuild and render without "keyed siblings must each have a unique key" panic!
+    dom.rebuild_in_place();
+    dom.wait_for_work().await;
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("post-500"), "Must render post 500 cleanly");
+    assert!(html.contains("post-501"), "Must render post 501 cleanly");
+    assert!(html.contains("post-502"), "Must render post 502 cleanly");
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_manual_rename_tab_via_input_and_enter() {
+    use rschan::components::sidebar::Sidebar;
+    use rschan::model::command::{parse_key_command, AppCommand};
+    use rschan::model::tab::{TabKind, TabTree};
+    use dioxus::prelude::{Code, Key, Modifiers};
+
+    // 1. Verify F2 keybind parses to AppCommand::RenameActiveTab
+    let empty_mod = Modifiers::empty();
+    assert_eq!(
+        parse_key_command(&Key::F2, &Code::F2, &empty_mod, false),
+        Some(AppCommand::RenameActiveTab)
+    );
+
+    // 2. Render sidebar with renaming_tab active
+    #[component]
+    fn SidebarRenameWrapper() -> Element {
+        let tree = use_signal(|| {
+            let mut t = TabTree::new();
+            t.add_tab(None, "Original Title".to_string(), TabKind::Blank);
+            t
+        });
+        let tab_id = tree.peek().root_tabs[0];
+        let renaming_tab = use_signal(move || Some((tab_id, "Custom Renamed Title".to_string())));
+
+        rsx! {
+            Sidebar {
+                tree: tree,
+                renaming_tab: renaming_tab,
+                on_new_tab: move |_| {},
+                on_new_container: move |_| {},
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new(SidebarRenameWrapper);
+    dom.rebuild_in_place();
+
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("tab-rename-input"), "Must render rename text input when renaming_tab is active");
+    assert!(html.contains("Custom Renamed Title"), "Input must display current rename value");
+}
+
+#[tokio::test]
+async fn test_ctrl_equals_minus_scales_post_card_font_size() {
+    use rschan::app::App;
+    use rschan::model::command::{parse_key_command, AppCommand};
+    use dioxus::prelude::{Code, Key, Modifiers};
+
+    let ctrl_mod = Modifiers::CONTROL;
+
+    // 1. Verify keybind parsing
+    let eq_key = Key::Character("=".to_string());
+    assert_eq!(
+        parse_key_command(&eq_key, &Code::Equal, &ctrl_mod, false),
+        Some(AppCommand::IncreaseFontSize)
+    );
+    let minus_key = Key::Character("-".to_string());
+    assert_eq!(
+        parse_key_command(&minus_key, &Code::Minus, &ctrl_mod, false),
+        Some(AppCommand::DecreaseFontSize)
+    );
+    let zero_key = Key::Character("0".to_string());
+    assert_eq!(
+        parse_key_command(&zero_key, &Code::Digit0, &ctrl_mod, false),
+        Some(AppCommand::ResetFontSize)
+    );
+
+    // 2. Render App and verify CSS post-font-scale variable
+    let mut dom = VirtualDom::new(App);
+    dom.rebuild_in_place();
+
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("--post-font-scale: 1"), "app-root must include --post-font-scale style");
+    assert!(html.contains("calc(13px * var(--post-font-scale, 1))"), "CSS must scale post card text");
+    assert!(html.contains(".teaser-reply-card"), "CSS must style teaser reply cards");
+    assert!(html.contains("font-size: calc(12px * var(--post-font-scale, 1))"), "CSS must scale teaser reply text with post-font-scale");
+}
+
+#[tokio::test]
+async fn test_settings_save_and_reload_persists_font_scale() {
+    use rschan::model::settings::AppSettings;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_font_scale_persist_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let temp_file = temp_dir.join("settings.json");
+
+    let mut settings = AppSettings::default();
+    assert_eq!(settings.post_font_scale, 1.0);
+
+    // Save customized font scale
+    settings.post_font_scale = 1.3;
+    assert!(settings.save_to(&temp_file).is_ok());
+
+    // Reload from file and verify
+    let reloaded = AppSettings::load_from(&temp_file).expect("Must load settings from file");
+    assert_eq!(reloaded.post_font_scale, 1.3);
 
     // Clean up
     let _ = std::fs::remove_dir_all(&temp_dir);

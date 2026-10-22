@@ -18,6 +18,7 @@ pub enum AppCommand {
     DecreaseIndent,
     CollapseActiveTab,
     ExpandActiveTab,
+    RenameActiveTab,
 
     // View-Specific Actions
     NavigateNext,
@@ -38,6 +39,10 @@ pub enum AppCommand {
     OpenSearch,
     FindNext,
     FindPrev,
+    ToggleAutoUpdate,
+    IncreaseFontSize,
+    DecreaseFontSize,
+    ResetFontSize,
     CloseOverlay,
 }
 
@@ -92,13 +97,21 @@ pub fn parse_key_command(
             Key::Character(c) if c.eq_ignore_ascii_case("w") => Some(AppCommand::CloseActiveTab),
             Key::Character(c) if c.eq_ignore_ascii_case("b") => Some(AppCommand::ToggleSidebar),
             Key::Character(c) if c.eq_ignore_ascii_case("f") => Some(AppCommand::OpenSearch),
+            Key::Character(c) if c == "=" || c == "+" => Some(AppCommand::IncreaseFontSize),
+            Key::Character(c) if c == "-" || c == "_" => Some(AppCommand::DecreaseFontSize),
+            Key::Character(c) if c == "0" => Some(AppCommand::ResetFontSize),
             Key::Character(c) if c == "]" => Some(AppCommand::IncreaseIndent),
             Key::Character(c) if c == "[" => Some(AppCommand::DecreaseIndent),
             Key::ArrowRight => Some(AppCommand::IncreaseIndent),
             Key::ArrowLeft => Some(AppCommand::DecreaseIndent),
             Key::ArrowUp if shift => Some(AppCommand::MoveTabUp),
             Key::ArrowDown if shift => Some(AppCommand::MoveTabDown),
-            _ => None,
+            _ => match code {
+                Code::Equal | Code::NumpadAdd => Some(AppCommand::IncreaseFontSize),
+                Code::Minus | Code::NumpadSubtract => Some(AppCommand::DecreaseFontSize),
+                Code::Digit0 | Code::Numpad0 => Some(AppCommand::ResetFontSize),
+                _ => None,
+            },
         }
     } else if alt {
         match key {
@@ -121,6 +134,7 @@ pub fn parse_key_command(
 
         match key {
             // Arrow navigation for tabs in sidebar
+            Key::F2 => Some(AppCommand::RenameActiveTab),
             Key::ArrowUp => Some(AppCommand::SelectPrevTab),
             Key::ArrowDown => Some(AppCommand::SelectNextTab),
             Key::ArrowLeft => Some(AppCommand::CollapseActiveTab),
@@ -155,6 +169,10 @@ pub fn parse_key_command(
             _ if shift && !ctrl && !alt && *code == Code::KeyN => Some(AppCommand::FindPrev),
             _ if !shift && !ctrl && !alt && *code == Code::KeyN => Some(AppCommand::FindNext),
             Key::Character(c) if c.eq_ignore_ascii_case("p") => Some(AppCommand::PrevPage),
+            Key::Character(c) if !ctrl && !alt && (c.eq_ignore_ascii_case("u") || *code == Code::KeyU) => {
+                Some(AppCommand::ToggleAutoUpdate)
+            }
+            _ if !shift && !ctrl && !alt && *code == Code::KeyU => Some(AppCommand::ToggleAutoUpdate),
 
             _ => None,
         }
@@ -210,6 +228,50 @@ mod tests {
     }
 
     #[test]
+    fn test_parse_ctrl_equals_minus_font_size() {
+        let ctrl_mod = Modifiers::CONTROL;
+
+        // Ctrl+= / Ctrl++ -> IncreaseFontSize
+        let eq_key = Key::Character("=".to_string());
+        assert_eq!(
+            parse_key_command(&eq_key, &Code::Equal, &ctrl_mod, false),
+            Some(AppCommand::IncreaseFontSize)
+        );
+        let plus_key = Key::Character("+".to_string());
+        assert_eq!(
+            parse_key_command(&plus_key, &Code::Equal, &ctrl_mod, false),
+            Some(AppCommand::IncreaseFontSize)
+        );
+        assert_eq!(
+            parse_key_command(&plus_key, &Code::NumpadAdd, &ctrl_mod, false),
+            Some(AppCommand::IncreaseFontSize)
+        );
+
+        // Ctrl+- / Ctrl+_ -> DecreaseFontSize
+        let minus_key = Key::Character("-".to_string());
+        assert_eq!(
+            parse_key_command(&minus_key, &Code::Minus, &ctrl_mod, false),
+            Some(AppCommand::DecreaseFontSize)
+        );
+        let underscore_key = Key::Character("_".to_string());
+        assert_eq!(
+            parse_key_command(&underscore_key, &Code::Minus, &ctrl_mod, false),
+            Some(AppCommand::DecreaseFontSize)
+        );
+        assert_eq!(
+            parse_key_command(&minus_key, &Code::NumpadSubtract, &ctrl_mod, false),
+            Some(AppCommand::DecreaseFontSize)
+        );
+
+        // Ctrl+0 -> ResetFontSize
+        let zero_key = Key::Character("0".to_string());
+        assert_eq!(
+            parse_key_command(&zero_key, &Code::Digit0, &ctrl_mod, false),
+            Some(AppCommand::ResetFontSize)
+        );
+    }
+
+    #[test]
     fn test_escape_always_closes_overlay() {
         let empty_mod = Modifiers::empty();
         let esc = Key::Escape;
@@ -246,6 +308,30 @@ mod tests {
         // Inside text input: 'o' is ignored for typing
         assert_eq!(
             parse_key_command(&o_key, &code_o, &empty_mod, true),
+            None
+        );
+    }
+
+    #[test]
+    fn test_parse_toggle_auto_update_key_u() {
+        let empty_mod = Modifiers::empty();
+        let u_key = Key::Character("u".to_string());
+        let code_u = Code::KeyU;
+
+        assert_eq!(
+            parse_key_command(&u_key, &code_u, &empty_mod, false),
+            Some(AppCommand::ToggleAutoUpdate)
+        );
+
+        let cap_u_key = Key::Character("U".to_string());
+        assert_eq!(
+            parse_key_command(&cap_u_key, &code_u, &empty_mod, false),
+            Some(AppCommand::ToggleAutoUpdate)
+        );
+
+        // Inside text input: 'u' is ignored for typing
+        assert_eq!(
+            parse_key_command(&u_key, &code_u, &empty_mod, true),
             None
         );
     }

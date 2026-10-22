@@ -225,12 +225,7 @@ pub fn BoardView(
                         && let Some(op) = threads[curr].op()
                     {
                         let thread_no = op.no;
-                        let subject = op.sub.clone().unwrap_or_default();
-                        let title = if subject.trim().is_empty() {
-                            format!("/{}/ - #{thread_no}", b_code_key)
-                        } else {
-                            format!("/{}/ - {}", b_code_key, subject)
-                        };
+                        let title = format!("/{}/ - {}", b_code_key, op.tab_title(36));
                         tree_clone.write().add_tab(
                             Some(tab_id),
                             title.clone(),
@@ -564,7 +559,7 @@ pub fn BoardView(
                                 class: "threads-stream",
                                 for (idx, thread) in filtered_threads.iter().enumerate() {
                                     ThreadCard {
-                                        key: "{thread.op().map(|o| o.no).unwrap_or(idx as u64)}",
+                                        key: "{thread.op().map(|o| o.no).unwrap_or(idx as u64)}-{idx}",
                                         tab_id: tab_id,
                                         thread: thread.clone(),
                                         board_code: board_code.clone(),
@@ -575,12 +570,8 @@ pub fn BoardView(
                                         on_open: {
                                             let b_code = board_code.clone();
                                             let s_str = site.clone();
-                                            move |(thread_no, subject): (u64, String)| {
-                                                let title = if subject.trim().is_empty() {
-                                                    format!("/{}/ - #{thread_no}", b_code)
-                                                } else {
-                                                    format!("/{}/ - {}", b_code, subject)
-                                                };
+                                            move |(thread_no, title_summary): (u64, String)| {
+                                                let title = format!("/{}/ - {}", b_code, title_summary);
                                                 tree.write().add_tab(
                                                     Some(tab_id),
                                                     title.clone(),
@@ -736,6 +727,7 @@ fn ThreadCard(
     let Some(op) = thread.op() else { return rsx! {}; };
     let op_no = op.no;
     let subject = op.clean_sub().unwrap_or_default();
+    let title_summary = op.tab_title(36);
     let teaser_replies = thread.replies();
 
     let omitted_posts = op.omitted_posts.unwrap_or(0);
@@ -863,12 +855,13 @@ fn ThreadCard(
                         if op.is_closed() {
                             span { class: "badge badge-danger", "🔒 Closed" }
                         }
-                        if let Some(flag_src) = op.flag_url(&site) {
+                        if let Some(flag_src) = op.local_flag_url(&storage_dir) {
                             img {
                                 class: "country-flag-icon",
                                 src: "{flag_src}",
                                 title: op.country_name.as_deref().unwrap_or(""),
                                 alt: "flag",
+                                loading: "eager",
                             }
                         }
                         span { class: "post-author", "{op.clean_name()}" }
@@ -914,10 +907,10 @@ fn ThreadCard(
                                 class: "btn btn-primary btn-sm btn-open-thread",
                                 title: "Open this thread in a new tab (Enter / O)",
                                 onclick: {
-                                    let sub = subject.clone();
+                                    let summary = title_summary.clone();
                                     move |e| {
                                         e.stop_propagation();
-                                        on_open.call((op_no, sub.clone()));
+                                        on_open.call((op_no, summary.clone()));
                                     }
                                 },
                                 "Open Thread →"
@@ -932,10 +925,10 @@ fn ThreadCard(
                 div {
                     class: "omitted-posts-banner",
                     onclick: {
-                        let sub = subject.clone();
+                        let summary = title_summary.clone();
                         move |e| {
                             e.stop_propagation();
-                            on_open.call((op_no, sub.clone()));
+                            on_open.call((op_no, summary.clone()));
                         }
                     },
                     span { "⋯ {omitted_posts} posts and {omitted_images} images omitted. Click to view full thread →" }
@@ -980,11 +973,12 @@ fn TeaserReplyCard(
             div {
                 class: "reply-header",
                 span { class: "reply-no", "#{reply.no}" }
-                if let Some(flag_src) = reply.flag_url(&site) {
+                if let Some(flag_src) = reply.local_flag_url(&storage_dir) {
                     img {
                         class: "country-flag-icon",
                         src: "{flag_src}",
                         alt: "flag",
+                        loading: "eager",
                     }
                 }
                 span { class: "reply-author", "{reply.clean_name()}" }

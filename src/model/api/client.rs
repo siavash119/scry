@@ -595,6 +595,14 @@ impl ChanClient {
                         let _ = client.download_and_save_original(&b, thread_no, &orig_url, &orig_fname, &dir).await;
                     }
                 }
+
+                // 3. Download country flag icon into {storage_dir}/flags/{code}.gif
+                if let Some(code) = &p.country {
+                    let flag_path = country_flag_path(&dir, code);
+                    if !is_real_media_file(&flag_path) {
+                        let _ = client.download_and_save_flag(code, &dir).await;
+                    }
+                }
             }
         });
     }
@@ -647,6 +655,14 @@ impl ChanClient {
                             && let Some(orig_url) = p.image_url(&site, &b)
                         {
                             let _ = client.download_and_save_board_original(&b, &ym, &orig_url, &orig_fname, &dir).await;
+                        }
+                    }
+
+                    // 3. Download country flag icon into {storage_dir}/flags/{code}.gif
+                    if let Some(code) = &p.country {
+                        let flag_path = country_flag_path(&dir, code);
+                        if !is_real_media_file(&flag_path) {
+                            let _ = client.download_and_save_flag(code, &dir).await;
                         }
                     }
                 }
@@ -935,6 +951,38 @@ impl ChanClient {
             self.download_and_save_original(board, thread_no, media_url, filename, storage_dir).await
         }
     }
+
+    /// Downloads and saves a country flag icon into `{storage_dir}/flags/{code}.gif`.
+    pub async fn download_and_save_flag(
+        &self,
+        code: &str,
+        storage_dir: &Path,
+    ) -> Result<PathBuf, ApiError> {
+        let flag_path = country_flag_path(storage_dir, code);
+        if flag_path.exists() && is_real_media_file(&flag_path) {
+            return Ok(flag_path);
+        }
+        if let Some(parent) = flag_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let url = self.site.country_flag_url(code);
+        let res = self.client.get(&url).send().await.map_err(|e| {
+            ApiError::InvalidFormat(format!("Flag network error: {}", e))
+        })?;
+        if res.status().is_success() {
+            let bytes = res.bytes().await.map_err(|e| {
+                ApiError::InvalidFormat(format!("Failed reading flag bytes: {}", e))
+            })?;
+            let temp_path = flag_path.with_extension("part");
+            std::fs::write(&temp_path, &bytes).map_err(|e| {
+                ApiError::InvalidFormat(format!("Failed writing temp flag: {}", e))
+            })?;
+            let _ = std::fs::rename(&temp_path, &flag_path);
+            Ok(flag_path)
+        } else {
+            Err(ApiError::InvalidFormat(format!("HTTP {}", res.status())))
+        }
+    }
 }
 
 pub const VALID_1X1_JPEG: &[u8] = b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x01\x00H\x00H\x00\x00\xFF\xDB\x00C\x00\x08\x06\x06\x07\x06\x05\x08\x07\x07\x07\t\t\x08\n\x0c\x14\r\x0c\x0b\x0b\x0c\x19\x12\x13\x0f\x14\x1d\x1a\x1f\x1e\x1d\x1a\x1c\x1c $.' \",#\x1c\x1c(7),01444\x1f'9=82<.342\xFF\xC0\x00\x11\x08\x00\x01\x00\x01\x01\x01\x11\x00\xFF\xC4\x00\x1f\x00\x00\x01\x05\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\xFF\xDA\x00\x08\x01\x01\x00\x00?\x00\xbf\x00\xFF\xD9";
@@ -1080,6 +1128,22 @@ pub fn board_index_media_dir(base_dir: &Path, board: &str, year_month: &str) -> 
 /// `{storage_dir}/{board}/{year-month-of-OP}/index/thumbnails/`
 pub fn board_index_thumbnails_dir(base_dir: &Path, board: &str, year_month: &str) -> PathBuf {
     board_index_media_dir(base_dir, board, year_month).join("thumbnails")
+}
+
+/// Returns the dedicated directory for storing country flag icons: `{storage_dir}/flags/`.
+pub fn flags_dir(storage_dir: &Path) -> PathBuf {
+    storage_dir.join("flags")
+}
+
+/// Returns the local filesystem path for a country flag icon: `{storage_dir}/flags/{code}.gif`.
+pub fn country_flag_path(storage_dir: &Path, code: &str) -> PathBuf {
+    flags_dir(storage_dir).join(format!("{}.gif", code.to_lowercase()))
+}
+
+/// Returns the `archive://` URL for a local country flag icon.
+pub fn country_flag_archive_url(storage_dir: &Path, code: &str) -> String {
+    let path = country_flag_path(storage_dir, code);
+    path_to_archive_url(&path)
 }
 
 /// Ensures all OP and reply thumbnails and media directories in an index page exist locally:
@@ -1333,6 +1397,84 @@ pub fn spawn_background_media_download(board: &str, filename: &str, file_path: &
     });
 }
 
+/// Extracts country flag code from an archive path, e.g. `/.../flags/{code}.gif`.
+pub fn extract_country_flag_code(file_path: &Path) -> Option<String> {
+    let parent = file_path.parent()?;
+    let p_name = parent.file_name()?.to_str()?;
+    if p_name == "flags" {
+        let stem = file_path.file_stem()?.to_str()?;
+        return Some(stem.to_lowercase());
+    }
+    None
+}
+
+/// Spawns a background thread to download an unarchived country flag into local storage.
+pub fn spawn_background_flag_download(code: &str, file_path: &Path) {
+    let path = file_path.to_path_buf();
+    {
+        let mut downloading = match DOWNLOADING_FILES.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !downloading.insert(path.clone()) {
+            return; // Already downloading in background
+        }
+    }
+
+    let code = code.to_string();
+
+    std::thread::spawn(move || {
+        let temp_path = path.with_extension("part");
+        let client = match reqwest::blocking::Client::builder()
+            .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 rschan/0.1.0")
+            .timeout(std::time::Duration::from_secs(8))
+            .build()
+        {
+            Ok(c) => c,
+            Err(_) => {
+                if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
+                    dl.remove(&path);
+                }
+                return;
+            }
+        };
+
+        let url1 = format!("https://s.4cdn.org/image/country/{}.gif", code.to_lowercase());
+        let res = client
+            .get(&url1)
+            .header("Referer", "https://boards.4channel.org/")
+            .header("Accept", "*/*")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .send();
+
+        let bytes = if let Ok(ref r) = res && r.status().is_success() {
+            res.unwrap().bytes().ok()
+        } else {
+            let url2 = format!("https://s.4cdn.org/image/country/troll/{}.gif", code.to_lowercase());
+            if let Ok(r2) = client.get(&url2).header("Referer", "https://boards.4channel.org/").send()
+                && r2.status().is_success()
+            {
+                r2.bytes().ok()
+            } else {
+                None
+            }
+        };
+
+        if let Some(bytes) = bytes {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if std::fs::write(&temp_path, &bytes).is_ok() {
+                let _ = std::fs::rename(&temp_path, &path);
+            }
+        }
+
+        if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
+            dl.remove(&path);
+        }
+    });
+}
+
 /// In-process protocol handler for `archive://` scheme in WebKit/Dioxus Desktop.
 pub fn handle_archive_request(
     request: &dioxus::desktop::wry::http::Request<Vec<u8>>,
@@ -1353,8 +1495,20 @@ pub fn handle_archive_request(
     let (metadata, file_path) = match std::fs::metadata(&file_path) {
         Ok(m) if is_real_media_file(&file_path) => (m, file_path),
         _ => {
-            // Trigger asynchronous background download non-blockingly so the UI and WebKit are NEVER blocked
-            if let Some((board, fname)) = extract_board_and_media_name(&file_path) {
+            // 1. Check if this is a country flag icon
+            if let Some(flag_code) = extract_country_flag_code(&file_path) {
+                spawn_background_flag_download(&flag_code, &file_path);
+
+                return Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "image/gif")
+                    .header(header::CONTENT_LENGTH, VALID_1X1_GIF.len())
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                    .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
+                    .body(Cow::Borrowed(VALID_1X1_GIF))
+                    .unwrap();
+            } else if let Some((board, fname)) = extract_board_and_media_name(&file_path) {
                 spawn_background_media_download(&board, &fname, &file_path);
 
                 // Immediately return a valid 1x1 image so WebKit decoders never fail and the UI remains 100% fluid

@@ -34,6 +34,7 @@ fn SettingsModal(
         settings.read().storage_directory.to_string_lossy().to_string()
     });
     let mut api_url = use_signal(|| settings.read().api_base_url.clone());
+    let mut auto_update = use_signal(|| settings.read().auto_update_threads);
 
     rsx! {
         div {
@@ -78,6 +79,20 @@ fn SettingsModal(
                         }
                         span { class: "form-help", "Reference endpoint is https://a.4cdn.org. Other imageboard endpoints can be configured." }
                     }
+
+                    div {
+                        class: "form-group",
+                        label {
+                            style: "display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;",
+                            input {
+                                r#type: "checkbox",
+                                checked: *auto_update.read(),
+                                onchange: move |e| auto_update.set(e.checked()),
+                            }
+                            span { "Automatically fetch new thread replies every 30 seconds" }
+                        }
+                        span { class: "form-help", "When enabled, thread views will periodically check for and display new posts every 30 seconds." }
+                    }
                 }
 
                 div {
@@ -100,6 +115,7 @@ fn SettingsModal(
                             if !url.is_empty() {
                                 s.api_base_url = url;
                             }
+                            s.auto_update_threads = *auto_update.read();
                             on_close.call(());
                         },
                         "Save Settings"

@@ -311,3 +311,47 @@ after switching to another thread view tab, I need to press 'tab' again before '
 ```
 '/' still does not always go to search bottom bar text field when on a board or thread view.
 ```
+
+## auto thread updater
+
+```
+automatically get new posts for threads in threadview every 30 seconds by default. Users can toggle auto thread updater feature.
+```
+
+```
+if a thread is refreshed while the last post is selected, scroll down to the bottom and select the new last post
+```
+
+```
+rschan caught panic at [/home/arya/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/dioxus-core-0.7.10/src/diff/iterator.rs:107:17]: assertion `left == right` failed: keyed siblings must each have a unique key
+    left: 314
+    right: 312
+```
+
+```
+if OP does not have a subject, make the default tab name be the post body content (use ellipsis if overflow)
+```
+
+```
+cannot manually rename tabs
+```
+
+```
+ctrl equals / ctrl minus keybinds should increase and decrease text size for all post card text
+```
+
+```
+text scaling settings should be saved/reload
+```
+
+```
+auto select last post and scroll to bottom on active thread view on refresh (both manual and automatic) if scroll wheel at the bottom or last post is selected is not working
+```
+
+```
+the reply posts in the board tab should also follow the text scaling settings
+```
+
+```
+store and display flags from local
+```

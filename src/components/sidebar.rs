@@ -407,29 +407,48 @@ fn TabRow(
             div {
                 class: "tab-title-container",
                 if is_renaming {
-                    input {
-                        class: "tab-rename-input",
-                        value: "{tab.title}",
-                        autofocus: true,
-                        onclick: move |e| e.stop_propagation(),
-                        oninput: move |e| {
-                            renaming_tab.set(Some((tab_id, e.value())));
-                        },
-                        onkeydown: move |e| {
-                            e.stop_propagation();
-                            if e.key() == Key::Enter {
-                                e.prevent_default();
-                                if let Some((_, new_title)) = renaming_tab.read().clone()
-                                    && !new_title.trim().is_empty()
-                                {
-                                    tree.write().rename_tab(tab_id, new_title);
-                                }
-                                renaming_tab.set(None);
-                            } else if e.key() == Key::Escape {
-                                e.prevent_default();
-                                renaming_tab.set(None);
+                    {
+                        let current_rename_value = renaming_tab.read().as_ref()
+                            .filter(|(id, _)| *id == tab_id)
+                            .map(|(_, val)| val.clone())
+                            .unwrap_or_else(|| tab.title.clone());
+                        rsx! {
+                            input {
+                                class: "tab-rename-input",
+                                value: "{current_rename_value}",
+                                autofocus: true,
+                                onclick: move |e| e.stop_propagation(),
+                                oninput: move |e| {
+                                    renaming_tab.set(Some((tab_id, e.value())));
+                                },
+                                onblur: move |_| {
+                                    if let Some((id, new_title)) = renaming_tab.read().clone()
+                                        && id == tab_id
+                                    {
+                                        let trimmed = new_title.trim();
+                                        if !trimmed.is_empty() {
+                                            tree.write().rename_tab(tab_id, trimmed.to_string());
+                                        }
+                                    }
+                                    renaming_tab.set(None);
+                                },
+                                onkeydown: move |e| {
+                                    e.stop_propagation();
+                                    if e.key() == Key::Enter {
+                                        e.prevent_default();
+                                        if let Some((_, new_title)) = renaming_tab.read().clone()
+                                            && !new_title.trim().is_empty()
+                                        {
+                                            tree.write().rename_tab(tab_id, new_title.trim().to_string());
+                                        }
+                                        renaming_tab.set(None);
+                                    } else if e.key() == Key::Escape {
+                                        e.prevent_default();
+                                        renaming_tab.set(None);
+                                    }
+                                },
                             }
-                        },
+                        }
                     }
                 } else {
                     span {
@@ -437,6 +456,7 @@ fn TabRow(
                         ondoubleclick: move |e| {
                             e.stop_propagation();
                             renaming_tab.set(Some((tab_id, title_for_dblclick.clone())));
+                            let _ = document::eval("setTimeout(() => { let el = document.querySelector('.tab-rename-input'); if (el) { el.focus(); el.select(); } }, 25);");
                         },
                         "{tab.title}"
                     }
@@ -530,9 +550,13 @@ fn TabRow(
                 // Rename button
                 button {
                     class: "btn-tab-action",
-                    title: "Rename tab",
-                    onclick: move |_| {
+                    title: "Rename tab (F2)",
+                    onmousedown: move |e| e.stop_propagation(),
+                    onmouseup: move |e| e.stop_propagation(),
+                    onclick: move |e| {
+                        e.stop_propagation();
                         renaming_tab.set(Some((tab_id, title_for_rename_btn.clone())));
+                        let _ = document::eval("setTimeout(() => { let el = document.querySelector('.tab-rename-input'); if (el) { el.focus(); el.select(); } }, 25);");
                     },
                     "✎"
                 }
