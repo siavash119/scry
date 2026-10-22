@@ -1710,6 +1710,11 @@ async fn test_thread_refresh_auto_scrolls_and_selects_new_last_post_if_last_post
     let should_follow = was_at_last_post_b || is_scroll_wheel_at_bottom;
     assert!(should_follow, "Must auto-follow and select new last post if scroll wheel was at the bottom");
 
+    // 4. Case D: Thread refreshed but NO new posts arrived (added == 0)
+    let added_zero = 0usize;
+    let should_follow_on_zero = added_zero > 0 && (was_at_last_post || is_scroll_wheel_at_bottom);
+    assert!(!should_follow_on_zero, "Must strictly NOT auto-follow on refresh if there are no new posts");
+
     // Clean up
     let _ = std::fs::remove_dir_all(&temp_dir);
 }

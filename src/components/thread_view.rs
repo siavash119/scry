@@ -84,7 +84,13 @@ fn trigger_incremental_refresh(mut ctx: ThreadRefreshContext) {
                         was_at_last_post
                     ));
                 }
+            } else {
+                // No new posts: strictly do NOT auto-follow or scroll
+                let _ = document::eval("window.__rschan_follow_bottom_pending = false;");
             }
+        } else {
+            // Refresh failed or unchanged: clear any pending auto-follow flag
+            let _ = document::eval("window.__rschan_follow_bottom_pending = false;");
         }
         *ctx.is_refreshing.write() = false;
     });

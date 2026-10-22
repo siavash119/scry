@@ -355,3 +355,7 @@ the reply posts in the board tab should also follow the text scaling settings
 ```
 store and display flags from local
 ```
+
+```
+auto follow on refresh only does so if there are new posts
+```
