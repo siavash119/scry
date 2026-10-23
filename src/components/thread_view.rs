@@ -8,6 +8,8 @@ use crate::model::settings::AppSettings;
 use crate::model::tab::{TabId, TabKind, TabTree};
 use std::collections::{HashMap, HashSet};
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThreadViewMode {
     All,
@@ -80,30 +82,43 @@ fn trigger_incremental_refresh(mut ctx: ThreadRefreshContext) {
 
             if added_count > 0 {
                 let new_total = current_total + added_count;
-                *ctx.new_posts_badge.write() = added_count;
 
                 if is_tab_active {
                     if was_at_last_post && new_total > 0 {
+                        // User is already at the bottom and auto-following: clear badge and update focus
+                        *ctx.new_posts_badge.write() = 0;
+                        if let Some(node) = ctx.tree.write().nodes.get_mut(&tab_id) {
+                            node.unread_count = 0;
+                        }
                         let new_last_idx = new_total.saturating_sub(1);
                         if let Ok(mut w) = ctx.focused_post_idx.try_write() {
                             *w = new_last_idx;
                         }
-                    }
 
-                    if let Some(last_p) = current_inc.last() {
-                        let last_p_no = last_p.no;
-                        let _ = document::eval(&format!(
-                            "if (window.__rschan_scroll_to_bottom_post) window.__rschan_scroll_to_bottom_post({}, {});",
-                            last_p_no, was_at_last_post
-                        ));
+                        if let Some(last_p) = current_inc.last() {
+                            let last_p_no = last_p.no;
+                            let _ = document::eval(&format!(
+                                "if (window.__rschan_scroll_to_bottom_post) window.__rschan_scroll_to_bottom_post({}, {});",
+                                last_p_no, was_at_last_post
+                            ));
+                        } else {
+                            let _ = document::eval(&format!(
+                                "if (window.__rschan_scroll_to_bottom_post) window.__rschan_scroll_to_bottom_post(null, {});",
+                                was_at_last_post
+                            ));
+                        }
                     } else {
-                        let _ = document::eval(&format!(
-                            "if (window.__rschan_scroll_to_bottom_post) window.__rschan_scroll_to_bottom_post(null, {});",
-                            was_at_last_post
-                        ));
+                        // User is reading higher up in active thread: accumulate unread badge count!
+                        let prev = *ctx.new_posts_badge.read();
+                        *ctx.new_posts_badge.write() = prev + added_count;
+                        if let Some(node) = ctx.tree.write().nodes.get_mut(&tab_id) {
+                            node.unread_count += added_count;
+                        }
                     }
                 } else {
-                    // Background tab: increment unread count on sidebar node!
+                    // Background tab: accumulate unread count and new posts badge!
+                    let prev = *ctx.new_posts_badge.read();
+                    *ctx.new_posts_badge.write() = prev + added_count;
                     if let Some(node) = ctx.tree.write().nodes.get_mut(&tab_id) {
                         node.unread_count += added_count;
                     }
@@ -386,8 +401,16 @@ pub fn ThreadView(
                 }
                 AppCommand::NavigateNext => {
                     let curr = *focused_post_idx.read();
-                    if curr + 1 < cmd_filtered.len() {
-                        focused_post_idx.set(curr + 1);
+                    let total = cmd_filtered.len();
+                    if total > 0 && curr + 1 < total {
+                        let next = curr + 1;
+                        focused_post_idx.set(next);
+                        if next + 1 >= total {
+                            *new_posts_badge.write() = 0;
+                            if let Some(node) = tree.write().nodes.get_mut(&tab_id) {
+                                node.unread_count = 0;
+                            }
+                        }
                     }
                     let _ = document::eval("if (window.__rschan_navigate_next) window.__rschan_navigate_next();");
                 }
@@ -404,6 +427,10 @@ pub fn ThreadView(
                 }
                 AppCommand::NavigateBottom => {
                     focused_post_idx.set(cmd_filtered.len().saturating_sub(1));
+                    *new_posts_badge.write() = 0;
+                    if let Some(node) = tree.write().nodes.get_mut(&tab_id) {
+                        node.unread_count = 0;
+                    }
                     let _ = document::eval("if (window.__rschan_navigate_bottom) window.__rschan_navigate_bottom();");
                 }
                 AppCommand::ToggleImagesOnly => {
@@ -653,9 +680,26 @@ pub fn ThreadView(
                         }
                     }
                     if *new_posts_badge.read() > 0 {
-                        span {
-                            class: "badge badge-success",
-                            "+{*new_posts_badge.read()} new"
+                        button {
+                            class: "badge badge-success btn-new-posts-badge",
+                            style: "cursor: pointer; border: none;",
+                            title: "Jump to new unread posts and clear badge",
+                            onclick: {
+                                let total = all_posts.len();
+                                move |_| {
+                                    *new_posts_badge.write() = 0;
+                                    if let Some(node) = tree.write().nodes.get_mut(&tab_id) {
+                                        node.unread_count = 0;
+                                    }
+                                    if total > 0 {
+                                        let last_idx = total - 1;
+                                        *focused_post_idx.write() = last_idx;
+                                        let _ = document::eval("if (window.__rschan_navigate_bottom) window.__rschan_navigate_bottom(); \
+                                                               if (window.__rschan_scroll_to_bottom_post) window.__rschan_scroll_to_bottom_post(null, true);");
+                                    }
+                                }
+                            },
+                            "▼ +{*new_posts_badge.read()} new"
                         }
                     }
                     button {
@@ -744,7 +788,18 @@ pub fn ThreadView(
                                         storage_dir: settings.read().storage_directory.clone(),
                                         is_focused: idx == curr_focused_idx,
                                         backlinks: backlinks.read().get(&post.no).cloned().unwrap_or_default(),
-                                        on_focus: move |_| { *focused_post_idx.write() = idx; },
+                                        on_focus: {
+                                            let total = filtered_posts.len();
+                                            move |_| {
+                                                *focused_post_idx.write() = idx;
+                                                if total > 0 && idx + 1 >= total {
+                                                    *new_posts_badge.write() = 0;
+                                                    if let Some(node) = tree.write().nodes.get_mut(&tab_id) {
+                                                        node.unread_count = 0;
+                                                    }
+                                                }
+                                            }
+                                        },
                                         on_expand_image: {
                                             let post_no = post.no;
                                             let gal = gallery_images.clone();
@@ -1019,6 +1074,7 @@ fn SinglePostCard(
                         let fullname = format!("{}{}", fname, ext);
                         let dim = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
                         let size_str = format_filesize(post.fsize.unwrap_or(0));
+                        let enc_url = URL_SAFE_NO_PAD.encode(full_url.clone().unwrap_or_default().strip_prefix("archive://file").unwrap_or_default().as_bytes());
 
                         rsx! {
                             div {
@@ -1103,6 +1159,7 @@ fn SinglePostCard(
                                             "data-thumb-src": "{src}",
                                             "data-full-src": "{full_url.clone().unwrap_or_default()}",
                                             "data-is-video": if post.is_video() { "true" } else { "false" },
+                                            "data-enc-src": "media://{enc_url}",
                                             alt: "{fullname}",
                                             loading: "eager",
                                         }

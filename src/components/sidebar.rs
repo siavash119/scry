@@ -245,6 +245,12 @@ fn TabRow(
         None => "",
     };
 
+    let display_unread = if is_container && tab.is_collapsed {
+        tab.total_unread_count
+    } else {
+        tab.unread_count
+    };
+
     let drag_class = if is_direct_drag {
         "is-dragging is-drag-root"
     } else if is_descendant_drag {
@@ -486,11 +492,11 @@ fn TabRow(
                 }
             }
 
-            // Unread replies badge for background tabs
-            if tab.unread_count > 0 && !is_active {
+            // Unread replies badge for background tabs or collapsed containers
+            if display_unread > 0 && !is_active {
                 span {
                     class: "badge badge-unread",
-                    "+{tab.unread_count}"
+                    "+{display_unread}"
                 }
             }
 

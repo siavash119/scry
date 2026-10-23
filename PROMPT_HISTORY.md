@@ -412,3 +412,11 @@ only download original image if expanded
 ```
 background tabs should also auto update
 ```
+
+```
+unread posts badge should update/clear accordingly
+```
+
+```
+board views should not auto refresh
+```

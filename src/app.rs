@@ -2422,6 +2422,8 @@ pub fn App() -> Element {
                     let lastIdx = cards.length - 1;
                     cards[lastIdx].classList.add('is-focused');
                     window.__rschan_scroll_card_into_view(cards[lastIdx], 'end');
+                    let unreadBadge = activePane.querySelector('.btn-new-posts-badge');
+                    if (unreadBadge) unreadBadge.click();
                 };
 
                 window.__rschan_prepare_refresh = function() {
@@ -2471,6 +2473,10 @@ pub fn App() -> Element {
                             if (selectBtn) {
                                 selectBtn.click();
                             }
+                            let unreadBadge = activePane.querySelector('.btn-new-posts-badge');
+                            if (unreadBadge) {
+                                unreadBadge.click();
+                            }
                         } else if (attempts < 30) {
                             attempts++;
                             requestAnimationFrame(check);
@@ -2478,6 +2484,16 @@ pub fn App() -> Element {
                     };
                     check();
                 };
+
+                window.addEventListener('scroll', function(e) {
+                    let target = e.target;
+                    if (target && target.classList && (target.classList.contains('tab-pane-container') || target.classList.contains('content-area'))) {
+                        if (target.scrollHeight - target.scrollTop - target.clientHeight < 60) {
+                            let badge = target.querySelector('.btn-new-posts-badge');
+                            if (badge) badge.click();
+                        }
+                    }
+                }, true);
 
                 window.__rschan_focus_card = function(card) {
                     if (!card) return;
@@ -2582,6 +2598,7 @@ pub fn App() -> Element {
                     if (!img) return;
                     let fullSrc = img.getAttribute('data-full-src');
                     let thumbSrc = img.getAttribute('data-thumb-src');
+                    let encSrc = img.getAttribute('data-enc-src');
                     let isVideo = img.getAttribute('data-is-video') === 'true' || (fullSrc && (fullSrc.toLowerCase().includes('.webm') || fullSrc.toLowerCase().includes('.mp4')));
                     if (!fullSrc) return;
 
@@ -2719,6 +2736,7 @@ pub fn App() -> Element {
                     images.forEach(img => {
                         let fullSrc = img.getAttribute('data-full-src');
                         let thumbSrc = img.getAttribute('data-thumb-src');
+                        let encSrc = img.getAttribute('data-enc-src');
                         let isVideo = img.getAttribute('data-is-video') === 'true' || (fullSrc && (fullSrc.endsWith('.webm') || fullSrc.endsWith('.mp4')));
                         if (!fullSrc) return;
 

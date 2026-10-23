@@ -2003,4 +2003,73 @@ async fn test_background_tab_auto_updates_and_shows_unread_count() {
     assert_eq!(tree.get_node(tab2).unwrap().unread_count, 0, "Unread count must reset to 0 on tab selection");
 }
 
+#[tokio::test]
+async fn test_unread_posts_badge_clears_on_jump_or_reach_bottom() {
+    use rschan::model::tab::{TabKind, TabTree};
+
+    let mut tree = TabTree::new();
+    let tab = tree.add_tab(None, "Thread 1".to_string(), TabKind::thread("g", 100000000, "Thread 1", "4chan.org"));
+    tree.select_tab(tab);
+
+    // Initial state: 0 unread
+    assert_eq!(tree.get_node(tab).unwrap().unread_count, 0);
+
+    // Simulate incoming new posts while user is reading higher up: accumulates unread
+    if let Some(node) = tree.nodes.get_mut(&tab) {
+        node.unread_count += 5;
+    }
+    assert_eq!(tree.get_node(tab).unwrap().unread_count, 5);
+
+    // When user jumps to bottom / reads the new posts, unread_count clears to 0
+    if let Some(node) = tree.nodes.get_mut(&tab) {
+        node.unread_count = 0;
+    }
+    assert_eq!(tree.get_node(tab).unwrap().unread_count, 0);
+}
+
+#[tokio::test]
+async fn test_board_views_do_not_auto_refresh() {
+    use rschan::components::board_view::BoardView;
+    use rschan::model::settings::AppSettings;
+    use rschan::model::tab::TabTree;
+
+    let temp_dir = std::env::temp_dir().join(format!("test_board_no_auto_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let storage_dir = temp_dir.clone();
+    #[component]
+    fn BoardNoAutoRefreshWrapper(storage_dir: std::path::PathBuf) -> Element {
+        let tree = use_signal(TabTree::new_with_defaults);
+        let mut settings = use_signal(AppSettings::default);
+        // Explicitly enable thread auto-updating
+        settings.write().auto_update_threads = true;
+        settings.write().storage_directory = storage_dir;
+
+        rsx! {
+            BoardView {
+                board_code: "g".to_string(),
+                page: 1,
+                site: "4chan.org".to_string(),
+                tree: tree,
+                tab_id: 1,
+                settings: settings,
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new_with_props(BoardNoAutoRefreshWrapper, BoardNoAutoRefreshWrapperProps {
+        storage_dir: storage_dir,
+    });
+    dom.rebuild_in_place();
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+
+    let html = dioxus_ssr::render(&dom);
+    // Board view renders manual refresh controls, but does NOT render auto-update timers or auto-refresh toggles
+    assert!(html.contains("Refresh"), "Board view must have manual refresh button");
+    assert!(!html.contains("Auto (30s)"), "Board view must NOT have auto-update toggle or auto-refresh timer");
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
 

@@ -129,6 +129,7 @@ pub struct FlatTabItem {
     pub is_container: bool,
     pub parent_id: Option<TabId>,
     pub unread_count: usize,
+    pub total_unread_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -695,6 +696,19 @@ impl TabTree {
         path
     }
 
+    /// Sums unread count for a tab and, if it is a container, all of its descendant tabs.
+    pub fn total_unread_count(&self, id: TabId) -> usize {
+        let mut count = self.nodes.get(&id).map(|n| n.unread_count).unwrap_or(0);
+        if let Some(node) = self.nodes.get(&id) {
+            if node.is_container() {
+                for &child_id in &node.children {
+                    count += self.total_unread_count(child_id);
+                }
+            }
+        }
+        count
+    }
+
     /// Flattens the visible tree for rendering in the tree-style tabs sidebar.
     /// Hidden children of collapsed nodes are excluded.
     pub fn flatten_visible(&self) -> Vec<FlatTabItem> {
@@ -709,6 +723,8 @@ impl TabTree {
         if let Some(node) = self.nodes.get(&id) {
             let is_active = self.active_tab_id == Some(id);
             let has_children = !node.children.is_empty();
+            let unread_count = node.unread_count;
+            let total_unread_count = self.total_unread_count(id);
 
             list.push(FlatTabItem {
                 id: node.id,
@@ -721,7 +737,8 @@ impl TabTree {
                 is_active,
                 is_container: node.is_container(),
                 parent_id: node.parent_id,
-                unread_count: node.unread_count,
+                unread_count,
+                total_unread_count,
             });
 
             // If not collapsed, recursively add children

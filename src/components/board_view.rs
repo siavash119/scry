@@ -26,16 +26,13 @@ fn trigger_board_refresh(
     current_page: u32,
     storage_dir: std::path::PathBuf,
     mut board_index: Signal<Option<Result<IndexPage, ApiError>>>,
-    is_active: bool,
 ) {
     if *is_refreshing.read() {
         return;
     }
     is_refreshing.set(true);
-    if is_active {
-        focused_thread_idx.set(0);
-        scroll_board_to_top();
-    }
+    focused_thread_idx.set(0);
+    scroll_board_to_top();
 
     spawn(async move {
         let site_config = ChanSite::four_chan();
@@ -43,9 +40,7 @@ fn trigger_board_refresh(
         let res = client.refresh_index_page(&board_code, current_page, Some(&storage_dir)).await;
         board_index.set(Some(res));
         is_refreshing.set(false);
-        if is_active {
-            scroll_board_to_top();
-        }
+        scroll_board_to_top();
     });
 }
 
@@ -99,34 +94,6 @@ pub fn BoardView(
             let res = client.fetch_index_page(&b, p, Some(&dir)).await;
             board_index.set(Some(res));
         });
-    });
-
-    // Periodic auto-update for board view when enabled
-    let b_auto = board_code.clone();
-    let dir_auto = storage_dir.clone();
-    use_future(move || {
-        let settings_sig = settings;
-        let b = b_auto.clone();
-        let dir = dir_auto.clone();
-        let tree_sig = tree;
-        async move {
-            loop {
-                tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
-                if settings_sig.read().auto_update_threads {
-                    let is_active = tree_sig.read().active_tab_id == Some(tab_id);
-                    let p = *current_page.peek();
-                    trigger_board_refresh(
-                        is_refreshing,
-                        focused_thread_idx,
-                        b.clone(),
-                        p,
-                        dir.clone(),
-                        board_index,
-                        is_active,
-                    );
-                }
-            }
-        }
     });
 
     let index_data = board_index.read();
@@ -274,7 +241,6 @@ pub fn BoardView(
                         *current_page.peek(),
                         storage_dir_cmd.clone(),
                         board_index,
-                        true,
                     );
                 }
                 AppCommand::ToggleInlineExpand => {
@@ -469,7 +435,6 @@ pub fn BoardView(
                                     *current_page.peek(),
                                     dir.clone(),
                                     board_index,
-                                    true,
                                 );
                             }
                         },
@@ -624,7 +589,6 @@ pub fn BoardView(
                                         *current_page.peek(),
                                         dir.clone(),
                                         board_index,
-                                        true,
                                     );
                                 }
                             },

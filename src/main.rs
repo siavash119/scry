@@ -26,6 +26,44 @@ fn main() {
         .with_custom_protocol("archive", move |_webview_id, request| {
             handle_archive_request(&request)
         })
+        // .with_custom_protocol("media".to_string(), |_webview_id, request| {
+
+        //     let path = request.uri().to_string();
+        //     let media_path = path.strip_prefix("media://file").unwrap_or_default();
+        //     if let Ok(mut file) = File::open(media_path) {
+        //         let mut buf = Vec::new();
+        //         if file.read_to_end(&mut buf).is_ok() {
+        //             return dioxus::desktop::wry::http::Response::builder()
+        //                 .header("Content-Type", "video/mp4")
+        //                 .body(buf.into())
+        //                 .unwrap();
+        //         }
+        //     }
+        //     // let path = request.uri().to_string();
+        //     // let b64_path = path.strip_prefix("media://").unwrap_or_default().strip_suffix('/').unwrap_or_default();
+        //     // // let b64_path = request.uri().path().trim_start_matches('/');
+        //     // // 2. Decode the Base64 string back into the true absolute path bytes
+        //     // if let Ok(decoded_bytes) = URL_SAFE_NO_PAD.decode(b64_path) {
+        //     //     if let Ok(absolute_path) = String::from_utf8(decoded_bytes) {
+                    
+        //     //         // 3. Attempt to stream the file from the absolute external path
+        //     //         if let Ok(mut file) = File::open(&absolute_path) {
+        //     //             let mut buf = Vec::new();
+        //     //             if file.read_to_end(&mut buf).is_ok() {
+        //     //                 return dioxus::desktop::wry::http::Response::builder()
+        //     //                     .header("Content-Type", "video/mp4")
+        //     //                     .body(buf.into())
+        //     //                     .unwrap();
+        //     //             }
+        //     //         }
+        //     //     }
+        //     // }
+        //     // Return 404 if anything fails
+        //     dioxus::desktop::wry::http::Response::builder()
+        //         .status(404)
+        //         .body(Vec::new().into())
+        //         .unwrap()
+        // })
         .with_window(
             WindowBuilder::new()
                 .with_title("rschan - 4chan Browser")
