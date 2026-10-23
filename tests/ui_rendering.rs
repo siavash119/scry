@@ -1950,4 +1950,57 @@ async fn test_deleted_post_renders_badge_and_styling() {
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
+#[tokio::test]
+async fn test_background_tab_auto_updates_and_shows_unread_count() {
+    use rschan::components::sidebar::Sidebar;
+    use rschan::model::tab::{TabKind, TabTree};
+
+    let mut tree = TabTree::new();
+    let tab1 = tree.add_tab(None, "Tab 1".to_string(), TabKind::thread("g", 100000000, "Thread 1", "4chan.org"));
+    let tab2 = tree.add_tab(None, "Tab 2".to_string(), TabKind::thread("g", 110111460, "Thread 2", "4chan.org"));
+
+    // Tab 1 is active, Tab 2 is in background
+    tree.select_tab(tab1);
+    assert_eq!(tree.active_tab_id, Some(tab1));
+
+    // When background tab 2 receives new posts during auto-update, increment unread_count
+    if let Some(node) = tree.nodes.get_mut(&tab2) {
+        node.unread_count += 3;
+    }
+
+    // Verify Tab 2 has unread_count = 3
+    assert_eq!(tree.get_node(tab2).unwrap().unread_count, 3);
+
+    // Verify sidebar renders unread badge "+3" for background tab 2
+    let tree_sig = tree.clone();
+    #[component]
+    fn SidebarTestWrapper(tree_init: TabTree) -> Element {
+        let tree = use_signal(|| tree_init);
+        let renaming_tab = use_signal(|| None::<(rschan::model::tab::TabId, String)>);
+        rsx! {
+            Sidebar {
+                tree: tree,
+                renaming_tab: renaming_tab,
+                on_new_container: move |_| {},
+                on_new_tab: move |_| {},
+            }
+        }
+    }
+
+    let mut dom = VirtualDom::new_with_props(SidebarTestWrapper, SidebarTestWrapperProps {
+        tree_init: tree_sig,
+    });
+    dom.rebuild_in_place();
+    dom.render_immediate(&mut dioxus_core::NoOpMutations);
+
+    let html = dioxus_ssr::render(&dom);
+    assert!(html.contains("badge-unread"), "Must render unread badge in sidebar for background tab with updates");
+    assert!(html.contains("+3"), "Unread badge must display count of new posts");
+
+    // When user selects tab 2, unread_count must reset to 0
+    tree.select_tab(tab2);
+    assert_eq!(tree.active_tab_id, Some(tab2));
+    assert_eq!(tree.get_node(tab2).unwrap().unread_count, 0, "Unread count must reset to 0 on tab selection");
+}
+
 

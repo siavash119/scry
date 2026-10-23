@@ -48,6 +48,21 @@ pub fn ContainerMergedView(
 
     let storage_dir = settings.read().storage_directory.clone();
 
+    // Periodic auto-update for merged container child threads when enabled
+    use_future(move || {
+        let settings_sig = settings;
+        let mut counter = refresh_counter;
+        async move {
+            loop {
+                tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
+                if settings_sig.read().auto_update_threads {
+                    let r = *counter.read();
+                    counter.set(r + 1);
+                }
+            }
+        }
+    });
+
     // Asynchronously loads and merges all child threads recursively
     let merged_resource = use_resource(move || {
         let client = client.clone();
@@ -649,8 +664,28 @@ fn MergedSinglePostCard(
                                     style: "cursor: pointer;",
                                     onclick: {
                                         let p_no = post_no;
+                                        let b = item.board_code.clone();
+                                        let t = item.thread_no;
+                                        let dir = storage_dir.clone();
+                                        let s = site.clone();
+                                        let post_c = item.post.clone();
                                         move |e| {
                                             e.stop_propagation();
+                                            if post_c.has_file() {
+                                                let b = b.clone();
+                                                let dir = dir.clone();
+                                                let s = s.clone();
+                                                let post = post_c.clone();
+                                                tokio::spawn(async move {
+                                                    let client = ChanClient::new(s.clone());
+                                                    if let Some(orig_url) = post.image_url(&s, &b) {
+                                                        let ext = post.ext.clone().unwrap_or_else(|| ".jpg".to_string());
+                                                        let clean_ext = if ext.starts_with('.') { ext } else { format!(".{}", ext) };
+                                                        let orig_fname = format!("{}{}", post.tim.unwrap_or(post.no), clean_ext);
+                                                        let _ = client.download_and_save_original(&b, t, &orig_url, &orig_fname, &dir).await;
+                                                    }
+                                                });
+                                            }
                                             let script = format!(
                                                 "let target = document.querySelector('.tab-pane-container.is-active #thumb-{} .file-thumbnail') || document.querySelector('#thumb-{} .file-thumbnail'); if (target && window.__rschan_toggle_inline_expand_img) window.__rschan_toggle_inline_expand_img(target);",
                                                 p_no, p_no

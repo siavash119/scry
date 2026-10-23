@@ -456,6 +456,13 @@ body, html {
     border: 1px solid var(--border-color);
 }
 
+.badge-unread {
+    background: #268bd2;
+    color: #ffffff;
+    border: 1px solid rgba(38, 139, 210, 0.6);
+    font-weight: 700;
+}
+
 .tab-actions-hover {
     display: none;
     align-items: center;
@@ -2517,9 +2524,9 @@ pub fn App() -> Element {
                     let port = window.__rschan_media_server_port;
                     if (!port) return src;
                     if (src.startsWith('archive://file')) {
-                        return 'http://127.0.0.1:' + port + src.slice('archive://file'.length);
+                        return 'http://127.0.0.1:' + port + '/file' + src.slice('archive://file'.length);
                     } else if (src.startsWith('archive://localhost')) {
-                        return 'http://127.0.0.1:' + port + src.slice('archive://localhost'.length);
+                        return 'http://127.0.0.1:' + port + '/file' + src.slice('archive://localhost'.length);
                     } else if (src.startsWith('archive://')) {
                         return 'http://127.0.0.1:' + port + '/file/' + src.slice('archive://'.length).replace(/^\/+/, '');
                     }
@@ -2602,9 +2609,8 @@ pub fn App() -> Element {
                             video.controls = true;
                             video.autoplay = true;
                             video.loop = true;
-                            video.playsInline = true;
-                            video.preload = 'auto';
-                            video.src = window.__rschan_to_video_src(fullSrc);
+                            // video.playsInline = true;
+                            // video.preload = 'auto';
                             video.onclick = function(e) {
                                 e.stopPropagation();
                             };
@@ -2614,6 +2620,7 @@ pub fn App() -> Element {
                             }
                             if (box) box.classList.add('is-expanded-file-box');
                             if (layout) layout.classList.add('is-expanded-layout');
+                            video.src = window.__rschan_to_video_src(fullSrc);
                             video.onloadedmetadata = function() {
                                 window.__rschan_scroll_to_fit(video);
                             };
@@ -2742,16 +2749,16 @@ pub fn App() -> Element {
                                     img.style.display = 'none';
                                     let v = document.createElement('video');
                                     v.className = 'file-video is-expanded-inline';
-                                    v.src = window.__rschan_to_video_src(fullSrc);
                                     v.controls = true;
                                     v.autoplay = true;
                                     v.loop = true;
-                                    v.playsInline = true;
-                                    v.preload = 'auto';
+                                    // v.playsInline = true;
+                                    // v.preload = 'auto';
                                     v.onclick = function(e) {
                                         e.stopPropagation();
                                     };
                                     if (container) container.appendChild(v);
+                                    v.src = window.__rschan_to_video_src(fullSrc);
                                 }
                             } else {
                                 let isGif = fullSrc.toLowerCase().includes('.gif');

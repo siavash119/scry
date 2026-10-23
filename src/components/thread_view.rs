@@ -26,6 +26,8 @@ struct ThreadRefreshContext {
     pub new_posts_badge: Signal<usize>,
     pub focused_post_idx: Signal<usize>,
     pub filtered_posts_sig: Signal<Vec<Post>>,
+    pub tab_id: TabId,
+    pub tree: Signal<TabTree>,
 }
 
 fn trigger_incremental_refresh(mut ctx: ThreadRefreshContext) {
@@ -36,13 +38,17 @@ fn trigger_incremental_refresh(mut ctx: ThreadRefreshContext) {
     let b = ctx.current_board.read().clone();
     let t_no = *ctx.current_thread_no.read();
     let dir = ctx.settings.read().storage_directory.clone();
+    let tab_id = ctx.tab_id;
+    let is_tab_active = ctx.tree.read().active_tab_id == Some(tab_id);
 
     let current_total = ctx.filtered_posts_sig.peek().len();
     let current_focused = *ctx.focused_post_idx.peek();
-    let was_at_last_post = current_total > 0 && current_focused + 1 >= current_total;
+    let was_at_last_post = is_tab_active && current_total > 0 && current_focused + 1 >= current_total;
 
-    // Check if scroll wheel is at the bottom OR last post is selected in the DOM before refresh starts
-    let _ = document::eval("if (window.__rschan_prepare_refresh) window.__rschan_prepare_refresh();");
+    if is_tab_active {
+        // Check if scroll wheel is at the bottom OR last post is selected in the DOM before refresh starts
+        let _ = document::eval("if (window.__rschan_prepare_refresh) window.__rschan_prepare_refresh();");
+    }
 
     spawn(async move {
         let client = ChanClient::new(ChanSite::four_chan());
@@ -76,30 +82,37 @@ fn trigger_incremental_refresh(mut ctx: ThreadRefreshContext) {
                 let new_total = current_total + added_count;
                 *ctx.new_posts_badge.write() = added_count;
 
-                if was_at_last_post && new_total > 0 {
-                    let new_last_idx = new_total.saturating_sub(1);
-                    if let Ok(mut w) = ctx.focused_post_idx.try_write() {
-                        *w = new_last_idx;
+                if is_tab_active {
+                    if was_at_last_post && new_total > 0 {
+                        let new_last_idx = new_total.saturating_sub(1);
+                        if let Ok(mut w) = ctx.focused_post_idx.try_write() {
+                            *w = new_last_idx;
+                        }
+                    }
+
+                    if let Some(last_p) = current_inc.last() {
+                        let last_p_no = last_p.no;
+                        let _ = document::eval(&format!(
+                            "if (window.__rschan_scroll_to_bottom_post) window.__rschan_scroll_to_bottom_post({}, {});",
+                            last_p_no, was_at_last_post
+                        ));
+                    } else {
+                        let _ = document::eval(&format!(
+                            "if (window.__rschan_scroll_to_bottom_post) window.__rschan_scroll_to_bottom_post(null, {});",
+                            was_at_last_post
+                        ));
+                    }
+                } else {
+                    // Background tab: increment unread count on sidebar node!
+                    if let Some(node) = ctx.tree.write().nodes.get_mut(&tab_id) {
+                        node.unread_count += added_count;
                     }
                 }
-
-                if let Some(last_p) = current_inc.last() {
-                    let last_p_no = last_p.no;
-                    let _ = document::eval(&format!(
-                        "if (window.__rschan_scroll_to_bottom_post) window.__rschan_scroll_to_bottom_post({}, {});",
-                        last_p_no, was_at_last_post
-                    ));
-                } else {
-                    let _ = document::eval(&format!(
-                        "if (window.__rschan_scroll_to_bottom_post) window.__rschan_scroll_to_bottom_post(null, {});",
-                        was_at_last_post
-                    ));
-                }
-            } else {
+            } else if is_tab_active {
                 // No new posts: strictly do NOT auto-follow or scroll
                 let _ = document::eval("window.__rschan_follow_bottom_pending = false;");
             }
-        } else {
+        } else if is_tab_active {
             // Refresh failed or unchanged: clear any pending auto-follow flag
             let _ = document::eval("window.__rschan_follow_bottom_pending = false;");
         }
@@ -190,18 +203,21 @@ pub fn ThreadView(
         new_posts_badge,
         focused_post_idx,
         filtered_posts_sig,
+        tab_id,
+        tree,
     };
 
     // Periodic auto thread updater: fetches new replies every 30 seconds by default when enabled
     use_future(move || {
-        let is_enabled = *auto_update_enabled.read();
+        let enabled_sig = auto_update_enabled;
+        let settings_sig = settings;
         async move {
-            if !is_enabled {
-                return;
-            }
             loop {
                 tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
-                trigger_incremental_refresh(refresh_ctx);
+                let is_on = *enabled_sig.read() && settings_sig.read().auto_update_threads;
+                if is_on {
+                    trigger_incremental_refresh(refresh_ctx);
+                }
             }
         }
     });
@@ -514,16 +530,7 @@ pub fn ThreadView(
                         let _ = client.download_and_save_thumbnail(&b, t, &t_url, &fname, &dir).await;
                     }
 
-                    // 2. Download original full-size image/video
-                    let ext = p.ext.clone().unwrap_or_else(|| ".jpg".to_string());
-                    let clean_ext = if ext.starts_with('.') { ext } else { format!(".{}", ext) };
-                    let orig_fname = format!("{}{}", tim, clean_ext);
-                    let orig_path = crate::model::api::client::thread_archive_dir(&dir, &b, t).join(&orig_fname);
-                    if !crate::model::api::client::is_real_media_file(&orig_path)
-                        && let Some(orig_url) = p.image_url(&site, &b)
-                    {
-                        let _ = client.download_and_save_original(&b, t, &orig_url, &orig_fname, &dir).await;
-                    }
+                    // Original images are only downloaded on-demand if expanded.
                 }
             }
         });
@@ -1021,8 +1028,27 @@ fn SinglePostCard(
                                     style: "cursor: pointer;",
                                     onclick: {
                                         let p_no = post_no;
+                                        let b = board_code.clone();
+                                        let actual_thread_no = thread_no;
+                                        let dir = storage_dir.clone();
+                                        let site = site.clone();
+                                        let p = post.clone();
                                         move |e| {
                                             e.stop_propagation();
+                                            if p.has_file() {
+                                                let b = b.clone();
+                                                let dir = dir.clone();
+                                                let site = site.clone();
+                                                let p = p.clone();
+                                                tokio::spawn(async move {
+                                                    let client = ChanClient::new(ChanSite::four_chan());
+                                                    if let Some(full_url) = p.image_url(&site, &b) {
+                                                        let clean_ext = p.ext.clone().unwrap_or_default();
+                                                        let fname = format!("{}{}", p.tim.unwrap_or(p.no), clean_ext);
+                                                        let _ = client.download_and_save_original(&b, actual_thread_no, &full_url, &fname, &dir).await;
+                                                    }
+                                                });
+                                            }
                                             let script = format!(
                                                 "let target = document.querySelector('.tab-pane-container.is-active #thumb-{} .file-thumbnail') || document.querySelector('#thumb-{} .file-thumbnail'); if (target && window.__rschan_toggle_inline_expand_img) window.__rschan_toggle_inline_expand_img(target);",
                                                 p_no, p_no

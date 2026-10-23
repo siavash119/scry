@@ -125,136 +125,192 @@ fn parse_range(range_header: &str, total_len: u64) -> Option<(u64, u64)> {
 }
 
 async fn handle_connection(mut socket: TcpStream) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mut buf = vec![0u8; 4096];
-    let n = socket.read(&mut buf).await?;
-    if n == 0 {
-        return Ok(());
-    }
-    let req_str = String::from_utf8_lossy(&buf[..n]);
+    let mut buf = vec![0u8; 8192];
 
-    let mut lines = req_str.lines();
-    let req_line = match lines.next() {
-        Some(l) => l,
-        None => return Ok(()),
-    };
+    loop {
+        // Read with 60s idle keep-alive timeout
+        let read_res = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            socket.read(&mut buf),
+        ).await;
 
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let raw_uri = parts.next().unwrap_or("");
+        let n = match read_res {
+            Ok(Ok(0)) => break, // Client closed connection cleanly
+            Ok(Ok(n)) => n,
+            _ => break, // Socket error or timeout
+        };
 
-    if method != "GET" && method != "HEAD" {
-        let resp = "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        let _ = socket.write_all(resp.as_bytes()).await;
-        let _ = socket.shutdown().await;
-        return Ok(());
-    }
+        let req_str = String::from_utf8_lossy(&buf[..n]);
+        let mut lines = req_str.lines();
+        let req_line = match lines.next() {
+            Some(l) => l,
+            None => break,
+        };
 
-    // Extract path without query parameters
-    let path_part = raw_uri.split('?').next().unwrap_or(raw_uri);
-    let decoded_path = url_decode(path_part);
+        let mut parts = req_line.split_whitespace();
+        let method = parts.next().unwrap_or("");
+        let raw_uri = parts.next().unwrap_or("");
 
-    // Strip /file or /file/ prefix if present
-    let file_path_str = decoded_path
-        .strip_prefix("/file")
-        .unwrap_or(&decoded_path);
-    let file_path = PathBuf::from(file_path_str);
-
-    // Check Range header
-    let mut range_val: Option<String> = None;
-    for line in lines {
-        if line.is_empty() {
-            break;
-        }
-        if let Some(idx) = line.find(':') {
-            let key = line[..idx].trim();
-            if key.eq_ignore_ascii_case("range") {
-                range_val = Some(line[idx + 1..].trim().to_string());
+        if method == "OPTIONS" {
+            println!("[MEDIA SERVER REQ] OPTIONS {}", raw_uri);
+            let resp = "HTTP/1.1 204 No Content\r\n\
+                        Access-Control-Allow-Origin: *\r\n\
+                        Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n\
+                        Access-Control-Allow-Headers: *\r\n\
+                        Connection: keep-alive\r\n\r\n";
+            if socket.write_all(resp.as_bytes()).await.is_err() {
                 break;
             }
+            println!("[MEDIA SERVER RES] OPTIONS {} -> 204 No Content", raw_uri);
+            continue;
         }
-    }
 
-    // Check if the file exists on disk and is a real media file
-    if file_path.exists() && crate::model::api::client::is_real_media_file(&file_path) {
-        let metadata = tokio::fs::metadata(&file_path).await?;
-        let total_len = metadata.len();
-        let mime = get_media_mime_type(&file_path);
+        if method != "GET" && method != "HEAD" {
+            println!("[MEDIA SERVER REQ] {} {}", method, raw_uri);
+            let resp = "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = socket.write_all(resp.as_bytes()).await;
+            println!("[MEDIA SERVER RES] {} {} -> 405 Method Not Allowed", method, raw_uri);
+            break;
+        }
 
-        if let Some(ref r_header) = range_val
-            && let Some((start, end)) = parse_range(r_header, total_len)
-        {
-            let content_len = end - start + 1;
+        // Extract path without query parameters
+        let path_part = raw_uri.split('?').next().unwrap_or(raw_uri);
+        let decoded_path = url_decode(path_part);
+
+        // Strip /file or /file/ prefix if present
+        let file_path_str = decoded_path
+            .strip_prefix("/file")
+            .unwrap_or(&decoded_path);
+        let file_path = PathBuf::from(file_path_str);
+
+        // Check Range header
+        let mut range_val: Option<String> = None;
+        for line in lines {
+            if line.is_empty() {
+                break;
+            }
+            if let Some(idx) = line.find(':') {
+                let key = line[..idx].trim();
+                if key.eq_ignore_ascii_case("range") {
+                    range_val = Some(line[idx + 1..].trim().to_string());
+                    break;
+                }
+            }
+        }
+
+        let range_info = range_val.as_ref().map(|r| format!(" (Range: {})", r)).unwrap_or_default();
+        println!("[MEDIA SERVER REQ] {} {}{}", method, raw_uri, range_info);
+
+        // Check if the file exists on disk and is a real media file
+        if file_path.exists() && crate::model::api::client::is_real_media_file(&file_path) {
+            let Ok(metadata) = tokio::fs::metadata(&file_path).await else {
+                break;
+            };
+            let total_len = metadata.len();
+            let mime = get_media_mime_type(&file_path);
+            let modified = metadata.modified().ok();
+            let last_modified_str = modified
+                .map(|m| httpdate::fmt_http_date(m))
+                .unwrap_or_else(|| "Thu, 01 Jan 1970 00:00:00 GMT".to_string());
+            let mod_secs = modified
+                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let etag = format!("\"{:x}-{:x}\"", total_len, mod_secs);
+
+            if let Some(ref r_header) = range_val
+                && let Some((start, end)) = parse_range(r_header, total_len)
+            {
+                let content_len = end - start + 1;
+                let headers = format!(
+                    "HTTP/1.1 206 Partial Content\r\n\
+                     Content-Type: {}\r\n\
+                     Content-Length: {}\r\n\
+                     Content-Range: bytes {}-{}/{}\r\n\
+                     Accept-Ranges: bytes\r\n\
+                     Cache-Control: public, max-age=31536000, immutable\r\n\
+                     ETag: {}\r\n\
+                     Last-Modified: {}\r\n\
+                     Access-Control-Allow-Origin: *\r\n\
+                     Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n\
+                     Access-Control-Allow-Headers: *\r\n\
+                     Connection: keep-alive\r\n\
+                     Keep-Alive: timeout=60, max=1000\r\n\r\n",
+                    mime, content_len, start, end, total_len, etag, last_modified_str
+                );
+                if socket.write_all(headers.as_bytes()).await.is_err() {
+                    break;
+                }
+
+                if method == "GET" {
+                    if let Ok(mut file) = tokio::fs::File::open(&file_path).await
+                        && file.seek(std::io::SeekFrom::Start(start)).await.is_ok()
+                    {
+                        let mut reader = file.take(content_len);
+                        if tokio::io::copy(&mut reader, &mut socket).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                let _ = socket.flush().await;
+                println!("[MEDIA SERVER RES] {} {} -> 206 Partial Content (bytes {}-{}/{})", method, raw_uri, start, end, total_len);
+                continue;
+            }
+
             let headers = format!(
-                "HTTP/1.1 206 Partial Content\r\n\
+                "HTTP/1.1 200 OK\r\n\
                  Content-Type: {}\r\n\
                  Content-Length: {}\r\n\
-                 Content-Range: bytes {}-{}/{}\r\n\
                  Accept-Ranges: bytes\r\n\
+                 Cache-Control: public, max-age=31536000, immutable\r\n\
+                 ETag: {}\r\n\
+                 Last-Modified: {}\r\n\
                  Access-Control-Allow-Origin: *\r\n\
                  Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n\
                  Access-Control-Allow-Headers: *\r\n\
-                 Connection: close\r\n\r\n",
-                mime, content_len, start, end, total_len
+                 Connection: keep-alive\r\n\
+                 Keep-Alive: timeout=60, max=1000\r\n\r\n",
+                mime, total_len, etag, last_modified_str
             );
-            socket.write_all(headers.as_bytes()).await?;
+            if socket.write_all(headers.as_bytes()).await.is_err() {
+                break;
+            }
 
             if method == "GET" {
-                if let Ok(mut file) = tokio::fs::File::open(&file_path).await
-                    && file.seek(std::io::SeekFrom::Start(start)).await.is_ok()
-                {
-                    let mut reader = file.take(content_len);
-                    let _ = tokio::io::copy(&mut reader, &mut socket).await;
+                if let Ok(mut file) = tokio::fs::File::open(&file_path).await {
+                    if tokio::io::copy(&mut file, &mut socket).await.is_err() {
+                        break;
+                    }
                 }
             }
             let _ = socket.flush().await;
-            let _ = socket.shutdown().await;
-            return Ok(());
+            println!("[MEDIA SERVER RES] {} {} -> 200 OK ({} bytes)", method, raw_uri, total_len);
+            continue;
         }
 
-        let headers = format!(
-            "HTTP/1.1 200 OK\r\n\
-             Content-Type: {}\r\n\
-             Content-Length: {}\r\n\
-             Accept-Ranges: bytes\r\n\
-             Access-Control-Allow-Origin: *\r\n\
-             Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n\
-             Access-Control-Allow-Headers: *\r\n\
-             Connection: close\r\n\r\n",
-            mime, total_len
-        );
-        socket.write_all(headers.as_bytes()).await?;
-
-        if method == "GET" {
-            if let Ok(mut file) = tokio::fs::File::open(&file_path).await {
-                let _ = tokio::io::copy(&mut file, &mut socket).await;
-            }
+        // File not on disk yet: If it's a 4chan media file, redirect to remote CDN while initiating background download
+        if let Some((board, fname)) = crate::model::api::client::extract_board_and_media_name(&file_path) {
+            crate::model::api::client::spawn_background_media_download(&board, &fname, &file_path);
+            let redirect_url = format!("https://i.4cdn.org/{}/{}", board, fname);
+            let headers = format!(
+                "HTTP/1.1 302 Found\r\n\
+                 Location: {}\r\n\
+                 Access-Control-Allow-Origin: *\r\n\
+                 Content-Length: 0\r\n\
+                 Connection: close\r\n\r\n",
+                redirect_url
+            );
+            let _ = socket.write_all(headers.as_bytes()).await;
+            println!("[MEDIA SERVER RES] {} {} -> 302 Found -> {}", method, raw_uri, redirect_url);
+            break;
         }
-        let _ = socket.flush().await;
-        let _ = socket.shutdown().await;
-        return Ok(());
-    }
 
-    // File not on disk yet: If it's a 4chan media file, redirect to remote CDN while initiating background download
-    if let Some((board, fname)) = crate::model::api::client::extract_board_and_media_name(&file_path) {
-        crate::model::api::client::spawn_background_media_download(&board, &fname, &file_path);
-        let redirect_url = format!("https://i.4cdn.org/{}/{}", board, fname);
-        let headers = format!(
-            "HTTP/1.1 302 Found\r\n\
-             Location: {}\r\n\
-             Access-Control-Allow-Origin: *\r\n\
-             Content-Length: 0\r\n\
-             Connection: close\r\n\r\n",
-            redirect_url
-        );
-        let _ = socket.write_all(headers.as_bytes()).await;
-        let _ = socket.shutdown().await;
-        return Ok(());
+        // Otherwise 404
+        let not_found = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = socket.write_all(not_found.as_bytes()).await;
+        println!("[MEDIA SERVER RES] {} {} -> 404 Not Found", method, raw_uri);
+        break;
     }
-
-    // Otherwise 404
-    let not_found = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    let _ = socket.write_all(not_found.as_bytes()).await;
-    let _ = socket.shutdown().await;
     Ok(())
 }
 
@@ -307,6 +363,8 @@ mod tests {
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
         assert_eq!(resp.headers().get("content-type").unwrap(), "video/mp4");
         assert_eq!(resp.headers().get("accept-ranges").unwrap(), "bytes");
+        assert!(resp.headers().contains_key("etag"));
+        assert!(resp.headers().contains_key("cache-control"));
         let bytes = resp.bytes().await.unwrap();
         assert_eq!(bytes.len(), 1024);
         assert_eq!(&bytes[..], &sample_bytes[..]);

@@ -128,6 +128,7 @@ pub struct FlatTabItem {
     pub is_active: bool,
     pub is_container: bool,
     pub parent_id: Option<TabId>,
+    pub unread_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,6 +291,9 @@ impl TabTree {
     pub fn select_tab(&mut self, id: TabId) {
         if self.nodes.contains_key(&id) {
             self.active_tab_id = Some(id);
+            if let Some(node) = self.nodes.get_mut(&id) {
+                node.unread_count = 0;
+            }
         }
     }
 
@@ -717,6 +721,7 @@ impl TabTree {
                 is_active,
                 is_container: node.is_container(),
                 parent_id: node.parent_id,
+                unread_count: node.unread_count,
             });
 
             // If not collapsed, recursively add children

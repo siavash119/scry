@@ -26,13 +26,16 @@ fn trigger_board_refresh(
     current_page: u32,
     storage_dir: std::path::PathBuf,
     mut board_index: Signal<Option<Result<IndexPage, ApiError>>>,
+    is_active: bool,
 ) {
     if *is_refreshing.read() {
         return;
     }
     is_refreshing.set(true);
-    focused_thread_idx.set(0);
-    scroll_board_to_top();
+    if is_active {
+        focused_thread_idx.set(0);
+        scroll_board_to_top();
+    }
 
     spawn(async move {
         let site_config = ChanSite::four_chan();
@@ -40,7 +43,9 @@ fn trigger_board_refresh(
         let res = client.refresh_index_page(&board_code, current_page, Some(&storage_dir)).await;
         board_index.set(Some(res));
         is_refreshing.set(false);
-        scroll_board_to_top();
+        if is_active {
+            scroll_board_to_top();
+        }
     });
 }
 
@@ -94,6 +99,34 @@ pub fn BoardView(
             let res = client.fetch_index_page(&b, p, Some(&dir)).await;
             board_index.set(Some(res));
         });
+    });
+
+    // Periodic auto-update for board view when enabled
+    let b_auto = board_code.clone();
+    let dir_auto = storage_dir.clone();
+    use_future(move || {
+        let settings_sig = settings;
+        let b = b_auto.clone();
+        let dir = dir_auto.clone();
+        let tree_sig = tree;
+        async move {
+            loop {
+                tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
+                if settings_sig.read().auto_update_threads {
+                    let is_active = tree_sig.read().active_tab_id == Some(tab_id);
+                    let p = *current_page.peek();
+                    trigger_board_refresh(
+                        is_refreshing,
+                        focused_thread_idx,
+                        b.clone(),
+                        p,
+                        dir.clone(),
+                        board_index,
+                        is_active,
+                    );
+                }
+            }
+        }
     });
 
     let index_data = board_index.read();
@@ -241,6 +274,7 @@ pub fn BoardView(
                         *current_page.peek(),
                         storage_dir_cmd.clone(),
                         board_index,
+                        true,
                     );
                 }
                 AppCommand::ToggleInlineExpand => {
@@ -435,6 +469,7 @@ pub fn BoardView(
                                     *current_page.peek(),
                                     dir.clone(),
                                     board_index,
+                                    true,
                                 );
                             }
                         },
@@ -589,6 +624,7 @@ pub fn BoardView(
                                         *current_page.peek(),
                                         dir.clone(),
                                         board_index,
+                                        true,
                                     );
                                 }
                             },
@@ -763,8 +799,29 @@ fn ThreadCard(
                                     style: "cursor: pointer;",
                                     onclick: {
                                         let p_no = op_no;
+                                        let b = board_code.clone();
+                                        let dir = storage_dir.clone();
+                                        let s = site.clone();
+                                        let op_c = op.clone();
+                                        let ym_c = ym.clone();
                                         move |e| {
                                             e.stop_propagation();
+                                            if op_c.has_file() {
+                                                let b = b.clone();
+                                                let dir = dir.clone();
+                                                let s = s.clone();
+                                                let op = op_c.clone();
+                                                let ym = ym_c.clone();
+                                                tokio::spawn(async move {
+                                                    let client = ChanClient::new(s.clone());
+                                                    if let Some(orig_url) = op.image_url(&s, &b) {
+                                                        let ext = op.ext.clone().unwrap_or_else(|| ".jpg".to_string());
+                                                        let clean_ext = if ext.starts_with('.') { ext } else { format!(".{}", ext) };
+                                                        let orig_fname = format!("{}{}", op.tim.unwrap_or(op.no), clean_ext);
+                                                        let _ = client.download_and_save_board_original(&b, &ym, &orig_url, &orig_fname, &dir).await;
+                                                    }
+                                                });
+                                            }
                                             let script = format!(
                                                 "let target = document.querySelector('.tab-pane-container.is-active #thumb-thread-{} .file-thumbnail') || document.querySelector('#thumb-thread-{} .file-thumbnail'); if (target && window.__rschan_toggle_inline_expand_img) window.__rschan_toggle_inline_expand_img(target);",
                                                 p_no, p_no

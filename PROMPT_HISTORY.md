@@ -391,3 +391,24 @@ mp4 files still don't play; webm fails stay buffering forever. the media files u
 ```
 I am fixing the media playback for mp4 and webm files. currently they download fine to the archive and I have no issues playing them back on my machine. but in the app thread view, board view, etc, the playback freezes, crashes the program, loops incorrectly, etc. there are many problems. please simplify the playback and make it the inline playback of media work
 ```
+
+```
+when a thread is updated; check if any posts have been deleted since the last update but do not remove them; add new posts and update the archived json of the thread accordingly.
+```
+
+```
+videos on first play loop once after just a few seconds even though there is more video to play
+```
+
+## downloading
+```
+log all web requests to console
+```
+
+```
+only download original image if expanded
+```
+
+```
+background tabs should also auto update
+```

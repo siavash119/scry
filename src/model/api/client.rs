@@ -19,6 +19,21 @@ pub struct ChanClient {
     pub site: ChanSite,
 }
 
+/// Helper to log outgoing HTTP requests to the console.
+pub fn log_web_request(method: &str, url: &str) {
+    println!("[WEB REQ] {} {}", method, url);
+}
+
+/// Helper to log HTTP responses to the console.
+pub fn log_web_response(method: &str, url: &str, status: impl std::fmt::Display) {
+    println!("[WEB RES] {} {} -> {}", method, url, status);
+}
+
+/// Helper to log HTTP request errors to the console.
+pub fn log_web_error(method: &str, url: &str, err: impl std::fmt::Display) {
+    println!("[WEB RES ERROR] {} {} -> {}", method, url, err);
+}
+
 impl Default for ChanClient {
     fn default() -> Self {
         Self::new(ChanSite::four_chan())
@@ -54,7 +69,12 @@ impl ChanClient {
         }
 
         // 1. Download from remote API endpoint
+        log_web_request("GET", &url);
         let net_result = req.send().await;
+        match &net_result {
+            Ok(resp) => log_web_response("GET", &url, resp.status()),
+            Err(e) => log_web_error("GET", &url, e),
+        }
 
         match net_result {
             Ok(response) if response.status() == reqwest::StatusCode::NOT_MODIFIED => {
@@ -129,7 +149,12 @@ impl ChanClient {
             req = req.header("If-Modified-Since", ims);
         }
 
+        log_web_request("GET", &url);
         let net_result = req.send().await;
+        match &net_result {
+            Ok(resp) => log_web_response("GET", &url, resp.status()),
+            Err(e) => log_web_error("GET", &url, e),
+        }
 
         match net_result {
             Ok(response) if response.status() == reqwest::StatusCode::NOT_MODIFIED => {
@@ -204,7 +229,12 @@ impl ChanClient {
         }
 
         // 1. Download from remote API endpoint
+        log_web_request("GET", &url);
         let net_result = req.send().await;
+        match &net_result {
+            Ok(resp) => log_web_response("GET", &url, resp.status()),
+            Err(e) => log_web_error("GET", &url, e),
+        }
 
         match net_result {
             Ok(response) if response.status() == reqwest::StatusCode::NOT_MODIFIED => {
@@ -332,7 +362,12 @@ impl ChanClient {
             req = req.header("If-Modified-Since", ims);
         }
 
+        log_web_request("GET", &url);
         let net_result = req.send().await;
+        match &net_result {
+            Ok(resp) => log_web_response("GET", &url, resp.status()),
+            Err(e) => log_web_error("GET", &url, e),
+        }
 
         match net_result {
             Ok(response) if response.status() == reqwest::StatusCode::NOT_MODIFIED => {
@@ -416,7 +451,12 @@ impl ChanClient {
         }
 
         // 1. Download from remote API endpoint
+        log_web_request("GET", &url);
         let net_result = req.send().await;
+        match &net_result {
+            Ok(resp) => log_web_response("GET", &url, resp.status()),
+            Err(e) => log_web_error("GET", &url, e),
+        }
 
         match net_result {
             Ok(response) if response.status() == reqwest::StatusCode::NOT_MODIFIED => {
@@ -477,7 +517,12 @@ impl ChanClient {
         }
 
         // 1. Download from remote API endpoint
+        log_web_request("GET", &url);
         let net_result = req.send().await;
+        match &net_result {
+            Ok(resp) => log_web_response("GET", &url, resp.status()),
+            Err(e) => log_web_error("GET", &url, e),
+        }
 
         match net_result {
             Ok(response) if response.status() == reqwest::StatusCode::NOT_MODIFIED => {
@@ -539,7 +584,12 @@ impl ChanClient {
         }
 
         // 1. Download from remote API endpoint
+        log_web_request("GET", &url);
         let net_result = req.send().await;
+        match &net_result {
+            Ok(resp) => log_web_response("GET", &url, resp.status()),
+            Err(e) => log_web_error("GET", &url, e),
+        }
 
         match net_result {
             Ok(response) if response.status() == reqwest::StatusCode::NOT_MODIFIED => {
@@ -620,19 +670,10 @@ impl ChanClient {
                         let _ = client.download_and_save_thumbnail(&b, thread_no, &t_url, &thumb_fname, &dir).await;
                     }
 
-                    // 2. Download original full-size image/video if missing or placeholder
-                    let ext = p.ext.clone().unwrap_or_else(|| ".jpg".to_string());
-                    let clean_ext = if ext.starts_with('.') { ext } else { format!(".{}", ext) };
-                    let orig_fname = format!("{}{}", tim, clean_ext);
-                    let orig_path = thread_dir.join(&orig_fname);
-                    if !is_real_media_file(&orig_path)
-                        && let Some(orig_url) = p.image_url(&site, &b)
-                    {
-                        let _ = client.download_and_save_original(&b, thread_no, &orig_url, &orig_fname, &dir).await;
-                    }
+                    // Original images are only downloaded on-demand if expanded.
                 }
 
-                // 3. Download country flag icon into {storage_dir}/flags/{code}.gif
+                // 2. Download country flag icon into {storage_dir}/flags/{code}.gif
                 if let Some(code) = &p.country {
                     let flag_path = country_flag_path(&dir, code);
                     if !is_real_media_file(&flag_path) {
@@ -682,19 +723,10 @@ impl ChanClient {
                             let _ = client.download_and_save_board_thumbnail(&b, &ym, &t_url, &fname, &dir).await;
                         }
 
-                        // 2. Download original media into {board}/{year-month-of-OP}/index/
-                        let ext = p.ext.clone().unwrap_or_else(|| ".jpg".to_string());
-                        let clean_ext = if ext.starts_with('.') { ext } else { format!(".{}", ext) };
-                        let orig_fname = format!("{}{}", tim, clean_ext);
-                        let orig_path = media_dir.join(&orig_fname);
-                        if !is_real_media_file(&orig_path)
-                            && let Some(orig_url) = p.image_url(&site, &b)
-                        {
-                            let _ = client.download_and_save_board_original(&b, &ym, &orig_url, &orig_fname, &dir).await;
-                        }
+                        // Original media is only downloaded on-demand if expanded.
                     }
 
-                    // 3. Download country flag icon into {storage_dir}/flags/{code}.gif
+                    // 2. Download country flag icon into {storage_dir}/flags/{code}.gif
                     if let Some(code) = &p.country {
                         let flag_path = country_flag_path(&dir, code);
                         if !is_real_media_file(&flag_path) {
@@ -738,14 +770,19 @@ impl ChanClient {
 
         let temp_dest = thumb_dir.join(format!("{}.part", filename));
 
+        log_web_request("GET", &resolved_url);
         let res = self
             .client
             .get(&resolved_url)
             .header("Referer", "https://boards.4channel.org/")
             .header("Accept", "*/*")
             .send()
-            .await
-            .map_err(|e| ApiError::InvalidFormat(format!("Network error: {}", e)))?;
+            .await;
+        match &res {
+            Ok(resp) => log_web_response("GET", &resolved_url, resp.status()),
+            Err(e) => log_web_error("GET", &resolved_url, e),
+        }
+        let res = res.map_err(|e| ApiError::InvalidFormat(format!("Network error: {}", e)))?;
 
         if res.status().is_success() {
             let bytes = res
@@ -807,7 +844,14 @@ impl ChanClient {
                 .header("Accept", "*/*")
                 .header("Accept-Language", "en-US,en;q=0.9");
 
-            match req.send().await {
+            log_web_request("GET", &resolved_url);
+            let send_res = req.send().await;
+            match &send_res {
+                Ok(resp) => log_web_response("GET", &resolved_url, resp.status()),
+                Err(e) => log_web_error("GET", &resolved_url, e),
+            }
+
+            match send_res {
                 Ok(res) => {
                     let status = res.status();
                     if status.is_success() {
@@ -871,14 +915,19 @@ impl ChanClient {
 
         let temp_dest = thumb_dir.join(format!("{}.part", filename));
 
+        log_web_request("GET", &resolved_url);
         let res = self
             .client
             .get(&resolved_url)
             .header("Referer", "https://boards.4channel.org/")
             .header("Accept", "*/*")
             .send()
-            .await
-            .map_err(|e| ApiError::InvalidFormat(format!("Network error: {}", e)))?;
+            .await;
+        match &res {
+            Ok(resp) => log_web_response("GET", &resolved_url, resp.status()),
+            Err(e) => log_web_error("GET", &resolved_url, e),
+        }
+        let res = res.map_err(|e| ApiError::InvalidFormat(format!("Network error: {}", e)))?;
 
         if res.status().is_success() {
             let bytes = res
@@ -940,7 +989,14 @@ impl ChanClient {
                 .header("Accept", "*/*")
                 .header("Accept-Language", "en-US,en;q=0.9");
 
-            match req.send().await {
+            log_web_request("GET", &resolved_url);
+            let send_res = req.send().await;
+            match &send_res {
+                Ok(resp) => log_web_response("GET", &resolved_url, resp.status()),
+                Err(e) => log_web_error("GET", &resolved_url, e),
+            }
+
+            match send_res {
                 Ok(res) => {
                     let status = res.status();
                     if status.is_success() {
@@ -1002,7 +1058,13 @@ impl ChanClient {
             let _ = std::fs::create_dir_all(parent);
         }
         let url = self.site.country_flag_url(code);
-        let res = self.client.get(&url).send().await.map_err(|e| {
+        log_web_request("GET", &url);
+        let res = self.client.get(&url).send().await;
+        match &res {
+            Ok(resp) => log_web_response("GET", &url, resp.status()),
+            Err(e) => log_web_error("GET", &url, e),
+        }
+        let res = res.map_err(|e| {
             ApiError::InvalidFormat(format!("Flag network error: {}", e))
         })?;
         if res.status().is_success() {
@@ -1410,12 +1472,19 @@ pub fn spawn_background_media_download(board: &str, filename: &str, file_path: &
             }
         };
 
-        if let Ok(res) = client
+        log_web_request("GET", &url);
+        let send_res = client
             .get(&url)
             .header("Referer", "https://boards.4channel.org/")
             .header("Accept", "*/*")
             .header("Accept-Language", "en-US,en;q=0.9")
-            .send()
+            .send();
+        match &send_res {
+            Ok(resp) => log_web_response("GET", &url, resp.status()),
+            Err(e) => log_web_error("GET", &url, e),
+        }
+
+        if let Ok(res) = send_res
             && res.status().is_success()
             && let Ok(bytes) = res.bytes()
         {
@@ -1476,18 +1545,29 @@ pub fn spawn_background_flag_download(code: &str, file_path: &Path) {
         };
 
         let url1 = format!("https://s.4cdn.org/image/country/{}.gif", code.to_lowercase());
+        log_web_request("GET", &url1);
         let res = client
             .get(&url1)
             .header("Referer", "https://boards.4channel.org/")
             .header("Accept", "*/*")
             .header("Accept-Language", "en-US,en;q=0.9")
             .send();
+        match &res {
+            Ok(resp) => log_web_response("GET", &url1, resp.status()),
+            Err(e) => log_web_error("GET", &url1, e),
+        }
 
         let bytes = if let Ok(ref r) = res && r.status().is_success() {
             res.unwrap().bytes().ok()
         } else {
             let url2 = format!("https://s.4cdn.org/image/country/troll/{}.gif", code.to_lowercase());
-            if let Ok(r2) = client.get(&url2).header("Referer", "https://boards.4channel.org/").send()
+            log_web_request("GET", &url2);
+            let r2 = client.get(&url2).header("Referer", "https://boards.4channel.org/").send();
+            match &r2 {
+                Ok(resp) => log_web_response("GET", &url2, resp.status()),
+                Err(e) => log_web_error("GET", &url2, e),
+            }
+            if let Ok(r2) = r2
                 && r2.status().is_success()
             {
                 r2.bytes().ok()
@@ -1515,12 +1595,24 @@ pub fn spawn_background_flag_download(code: &str, file_path: &Path) {
 pub fn handle_archive_request(
     request: &dioxus::desktop::wry::http::Request<Vec<u8>>,
 ) -> dioxus::desktop::wry::http::Response<std::borrow::Cow<'static, [u8]>> {
+    let method = request.method().as_str().to_string();
+    let uri = request.uri().to_string();
+    println!("[CUSTOM PROTOCOL REQ] {} {}", method, uri);
+
+    let res = handle_archive_request_inner(request, &uri);
+    println!("[CUSTOM PROTOCOL RES] {} {} -> {}", method, uri, res.status());
+    res
+}
+
+fn handle_archive_request_inner(
+    request: &dioxus::desktop::wry::http::Request<Vec<u8>>,
+    uri: &str,
+) -> dioxus::desktop::wry::http::Response<std::borrow::Cow<'static, [u8]>> {
     use dioxus::desktop::wry::http::{header, Response, StatusCode};
     use std::borrow::Cow;
     use std::io::{Read, Seek, SeekFrom};
 
-    let uri = request.uri().to_string();
-    let Some(file_path) = uri_to_archive_path(&uri) else {
+    let Some(file_path) = uri_to_archive_path(uri) else {
         return Response::builder()
             .status(StatusCode::BAD_REQUEST)
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")

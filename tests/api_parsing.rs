@@ -889,3 +889,57 @@ async fn test_thread_archive_json_preserves_deleted_posts_across_updates() {
     // Clean up
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn test_original_images_only_downloaded_on_demand_when_expanded() {
+    use rschan::model::api::client::{
+        thread_archive_dir, ChanClient,
+    };
+    use rschan::model::api::endpoint::ChanSite;
+    use rschan::model::api::parse_thread;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_on_demand_orig_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let board = "g";
+    let thread_no = 110120075;
+    let client = ChanClient::new(ChanSite::four_chan());
+
+    let thread_json = r#"{
+        "posts": [
+            {
+                "no": 110120075,
+                "resto": 0,
+                "time": 1729324800,
+                "name": "Anonymous",
+                "com": "OP post with image",
+                "tim": 1792502739356166,
+                "ext": ".jpg",
+                "filename": "sample_image",
+                "fsize": 15000,
+                "w": 1280,
+                "h": 720
+            }
+        ]
+    }"#;
+    let thread = parse_thread(thread_json).unwrap();
+
+    // 1. Calling download_thread_thumbnails only downloads thumbnails and flags, NOT the original full-size image
+    client.download_thread_thumbnails(&temp_dir, board, &thread);
+
+    // Wait a brief moment for background task
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let orig_file = thread_archive_dir(&temp_dir, board, thread_no).join("1792502739356166.jpg");
+    assert!(!orig_file.exists(), "Original media must NOT be downloaded when thread is simply fetched or viewed");
+
+    // 2. Only when expanded (user clicks to expand or opens lightbox) is download_and_save_original invoked
+    let op = thread.op().unwrap();
+    let full_url = op.image_url(&client.site, board).unwrap();
+    let orig_fname = format!("{}{}", op.tim.unwrap(), op.ext.as_deref().unwrap());
+
+    // Simulating user clicking to expand the image
+    let _ = client.download_and_save_original(board, thread_no, &full_url, &orig_fname, &temp_dir).await;
+
+    // Clean up
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

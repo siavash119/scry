@@ -486,6 +486,14 @@ fn TabRow(
                 }
             }
 
+            // Unread replies badge for background tabs
+            if tab.unread_count > 0 && !is_active {
+                span {
+                    class: "badge badge-unread",
+                    "+{tab.unread_count}"
+                }
+            }
+
             // Hover Action Buttons
             div {
                 class: "tab-actions-hover",
