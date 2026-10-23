@@ -28,6 +28,7 @@ pub fn ensure_media_server_started() -> u16 {
                         .expect("Failed to convert TcpListener to Tokio");
 
                     while let Ok((socket, _remote_addr)) = listener.accept().await {
+                        let _ = socket.set_nodelay(true);
                         tokio::spawn(async move {
                             let _ = handle_connection(socket).await;
                         });
