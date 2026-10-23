@@ -27,15 +27,10 @@ pub fn ensure_media_server_started() -> u16 {
                     let listener = TcpListener::from_std(std_listener)
                         .expect("Failed to convert TcpListener to Tokio");
 
-                    loop {
-                        match listener.accept().await {
-                            Ok((socket, _remote_addr)) => {
-                                tokio::spawn(async move {
-                                    let _ = handle_connection(socket).await;
-                                });
-                            }
-                            Err(_) => break,
-                        }
+                    while let Ok((socket, _remote_addr)) = listener.accept().await {
+                        tokio::spawn(async move {
+                            let _ = handle_connection(socket).await;
+                        });
                     }
                 });
             })
@@ -73,13 +68,12 @@ fn url_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(val) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+        if bytes[i] == b'%' && i + 2 < bytes.len()
+            && let Ok(val) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
                 out.push(val);
                 i += 3;
                 continue;
             }
-        }
         out.push(bytes[i]);
         i += 1;
     }
@@ -210,7 +204,7 @@ async fn handle_connection(mut socket: TcpStream) -> Result<(), Box<dyn std::err
             let mime = get_media_mime_type(&file_path);
             let modified = metadata.modified().ok();
             let last_modified_str = modified
-                .map(|m| httpdate::fmt_http_date(m))
+                .map(httpdate::fmt_http_date)
                 .unwrap_or_else(|| "Thu, 01 Jan 1970 00:00:00 GMT".to_string());
             let mod_secs = modified
                 .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
@@ -242,8 +236,8 @@ async fn handle_connection(mut socket: TcpStream) -> Result<(), Box<dyn std::err
                     break;
                 }
 
-                if method == "GET" {
-                    if let Ok(mut file) = tokio::fs::File::open(&file_path).await
+                if method == "GET"
+                    && let Ok(mut file) = tokio::fs::File::open(&file_path).await
                         && file.seek(std::io::SeekFrom::Start(start)).await.is_ok()
                     {
                         let mut reader = file.take(content_len);
@@ -251,7 +245,6 @@ async fn handle_connection(mut socket: TcpStream) -> Result<(), Box<dyn std::err
                             break;
                         }
                     }
-                }
                 let _ = socket.flush().await;
                 println!("[MEDIA SERVER RES] {} {} -> 206 Partial Content (bytes {}-{}/{})", method, raw_uri, start, end, total_len);
                 continue;
@@ -276,13 +269,11 @@ async fn handle_connection(mut socket: TcpStream) -> Result<(), Box<dyn std::err
                 break;
             }
 
-            if method == "GET" {
-                if let Ok(mut file) = tokio::fs::File::open(&file_path).await {
-                    if tokio::io::copy(&mut file, &mut socket).await.is_err() {
+            if method == "GET"
+                && let Ok(mut file) = tokio::fs::File::open(&file_path).await
+                    && tokio::io::copy(&mut file, &mut socket).await.is_err() {
                         break;
                     }
-                }
-            }
             let _ = socket.flush().await;
             println!("[MEDIA SERVER RES] {} {} -> 200 OK ({} bytes)", method, raw_uri, total_len);
             continue;
