@@ -19,6 +19,26 @@ fn main() {
         eprintln!("rschan caught panic at [{}]: {}", loc, msg);
     }));
 
+    // Optimize WebKitGTK and GStreamer video playback performance:
+    // 1. Disable DMA-BUF renderer on Linux (prevents NVIDIA compositor stall and 100% CPU memory copies)
+    if std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").is_err() {
+        unsafe {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
+    }
+    // 2. Force hardware compositing mode
+    if std::env::var("WEBKIT_FORCE_COMPOSITING_MODE").is_err() {
+        unsafe {
+            std::env::set_var("WEBKIT_FORCE_COMPOSITING_MODE", "1");
+        }
+    }
+    // 3. Prioritize hardware decoders when present without spawning multi-threaded CPU thread pools
+    if std::env::var("GST_PLUGIN_FEATURE_RANK").is_err() {
+        unsafe {
+            std::env::set_var("GST_PLUGIN_FEATURE_RANK", "vavp9dec:MAX,vah264dec:MAX");
+        }
+    }
+
     rschan::model::api::ensure_media_server_started();
 
     let cfg = Config::new()

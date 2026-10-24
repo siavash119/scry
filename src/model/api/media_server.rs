@@ -241,9 +241,19 @@ async fn handle_connection(mut socket: TcpStream) -> Result<(), Box<dyn std::err
                     && let Ok(mut file) = tokio::fs::File::open(&file_path).await
                         && file.seek(std::io::SeekFrom::Start(start)).await.is_ok()
                     {
+                        use tokio::io::AsyncReadExt;
                         let mut reader = file.take(content_len);
-                        if tokio::io::copy(&mut reader, &mut socket).await.is_err() {
-                            break;
+                        let mut chunk_buf = vec![0u8; 524288];
+                        loop {
+                            match reader.read(&mut chunk_buf).await {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    if socket.write_all(&chunk_buf[..n]).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(_) => break,
+                            }
                         }
                     }
                 let _ = socket.flush().await;
@@ -272,9 +282,21 @@ async fn handle_connection(mut socket: TcpStream) -> Result<(), Box<dyn std::err
 
             if method == "GET"
                 && let Ok(mut file) = tokio::fs::File::open(&file_path).await
-                    && tokio::io::copy(&mut file, &mut socket).await.is_err() {
-                        break;
+            {
+                use tokio::io::AsyncReadExt;
+                let mut chunk_buf = vec![0u8; 65536];
+                loop {
+                    match file.read(&mut chunk_buf).await {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if socket.write_all(&chunk_buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
                     }
+                }
+            }
             let _ = socket.flush().await;
             println!("[MEDIA SERVER RES] {} {} -> 200 OK ({} bytes)", method, raw_uri, total_len);
             continue;

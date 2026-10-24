@@ -1001,6 +1001,12 @@ body, html {
     box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
 }
 
+.file-thumb-container.is-expanded-container {
+    border-radius: 6px;
+    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.6);
+    overflow: hidden;
+}
+
 .file-video.is-expanded-inline {
     display: block;
     max-width: min(100%, calc(100vw - 320px));
@@ -1008,9 +1014,10 @@ body, html {
     width: auto;
     height: auto;
     object-fit: contain;
-    border-radius: 6px;
-    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.6);
     background: #000;
+    transform: translateZ(0);
+    will-change: transform;
+    contain: content;
 }
 
 .lightbox-video {
@@ -1021,6 +1028,9 @@ body, html {
     object-fit: contain;
     border-radius: 4px;
     background: #000;
+    transform: translateZ(0);
+    will-change: transform;
+    contain: content;
 }
 
 .post-main-content {
@@ -2576,10 +2586,73 @@ pub fn App() -> Element {
                     }
                 };
 
+                window.__rschan_attach_video_loop_guard = function(video) {
+                    if (!video || video.__has_loop_guard) return;
+                    video.__has_loop_guard = true;
+                    video.loop = false;
+
+                    let lastPlaybackTime = 0;
+                    let isLooping = false;
+
+                    video.addEventListener('timeupdate', function() {
+                        let curr = video.currentTime;
+                        let dur = video.duration;
+                        if (!dur || !isFinite(dur) || isLooping) {
+                            lastPlaybackTime = curr;
+                            return;
+                        }
+
+                        let endThreshold = Math.min(0.75, dur * 0.15);
+                        let minPlayTime = Math.min(1.0, dur * 0.3);
+
+                        // Guard against premature reset to 0 in middle of playback
+                        if (curr < 0.35 && lastPlaybackTime > minPlayTime && lastPlaybackTime < dur - endThreshold) {
+                            console.log(`[RSCHAN VIDEO] Intercepted premature loop at ${lastPlaybackTime.toFixed(2)}s / ${dur.toFixed(2)}s. Resuming playback!`);
+                            video.currentTime = lastPlaybackTime;
+                            video.play().catch(() => {});
+                            return;
+                        }
+
+                        lastPlaybackTime = curr;
+                    });
+
+                    video.addEventListener('seeking', function() {
+                        lastPlaybackTime = video.currentTime;
+                    });
+
+                    video.addEventListener('ended', function() {
+                        if (isLooping) return;
+                        let curr = video.currentTime;
+                        let dur = video.duration;
+
+                        let endThreshold = (dur && isFinite(dur)) ? Math.min(0.75, dur * 0.15) : 0.75;
+
+                        // If 'ended' fired prematurely before reaching the actual end of duration
+                        if (dur && isFinite(dur) && curr < dur - endThreshold) {
+                            console.log(`[RSCHAN VIDEO] Premature ended event fired at ${curr.toFixed(2)}s / ${dur.toFixed(2)}s. Resuming playback!`);
+                            video.play().catch(() => {});
+                            return;
+                        }
+
+                        // True end of stream: seamless loop back to start
+                        isLooping = true;
+                        lastPlaybackTime = 0;
+                        video.currentTime = 0;
+                        video.play().catch(() => {}).finally(() => {
+                            isLooping = false;
+                        });
+                    });
+                };
+
                 let imgObserver = new MutationObserver(mutations => {
                     for (let m of mutations) {
                         for (let node of m.addedNodes) {
                             if (node.nodeType === 1) {
+                                if (node.tagName === 'VIDEO') {
+                                    window.__rschan_attach_video_loop_guard(node);
+                                } else if (node.querySelectorAll) {
+                                    node.querySelectorAll('video').forEach(window.__rschan_attach_video_loop_guard);
+                                }
                                 if (node.tagName === 'IMG' && (node.classList.contains('file-thumbnail') || node.classList.contains('reply-img') || node.classList.contains('gallery-thumb-img') || node.classList.contains('country-flag-icon'))) {
                                     window.__rschan_attach_img_retry(node);
                                 } else if (node.querySelectorAll) {
@@ -2592,6 +2665,7 @@ pub fn App() -> Element {
                 if (document.body) {
                     imgObserver.observe(document.body, { childList: true, subtree: true });
                     document.querySelectorAll('img.file-thumbnail, img.reply-img, img.gallery-thumb-img, img.country-flag-icon').forEach(window.__rschan_attach_img_retry);
+                    document.querySelectorAll('video').forEach(window.__rschan_attach_video_loop_guard);
                 }
 
                 window.__rschan_toggle_inline_expand_img = function(img) {
@@ -2625,9 +2699,9 @@ pub fn App() -> Element {
                             video.className = 'file-video is-expanded-inline';
                             video.controls = true;
                             video.autoplay = true;
-                            video.loop = true;
-                            // video.playsInline = true;
-                            // video.preload = 'auto';
+                            video.playsInline = true;
+                            video.preload = 'auto';
+                            window.__rschan_attach_video_loop_guard(video);
                             video.onclick = function(e) {
                                 e.stopPropagation();
                             };
@@ -2769,9 +2843,9 @@ pub fn App() -> Element {
                                     v.className = 'file-video is-expanded-inline';
                                     v.controls = true;
                                     v.autoplay = true;
-                                    v.loop = true;
-                                    // v.playsInline = true;
-                                    // v.preload = 'auto';
+                                    v.playsInline = true;
+                                    v.preload = 'auto';
+                                    window.__rschan_attach_video_loop_guard(v);
                                     v.onclick = function(e) {
                                         e.stopPropagation();
                                     };

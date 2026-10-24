@@ -420,3 +420,7 @@ unread posts badge should update/clear accordingly
 ```
 board views should not auto refresh
 ```
+
+```
+some video files loop early on first playthrough when they shouldn't even when the local file is completely correct and can play all the way through. one example is /wsg/ thread #6244233 OP post
+```

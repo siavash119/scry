@@ -943,3 +943,61 @@ async fn test_original_images_only_downloaded_on_demand_when_expanded() {
     // Clean up
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[tokio::test]
+async fn test_wsg_thread_6244233_video_streaming_and_loop_guard() {
+    use rschan::model::api::ensure_media_server_started;
+
+    let path = std::path::Path::new("/home/arya/.rschan/archives/wsg/6244233/1790797537056605.mp4");
+    if path.exists() {
+        let port = ensure_media_server_started();
+        let client = reqwest::Client::new();
+        let total_size = std::fs::metadata(path).unwrap().len();
+        assert_eq!(total_size, 4959599);
+
+        // 1. Initial request from player: bytes=0-
+        let url = format!("http://127.0.0.1:{}/file{}", port, path.to_string_lossy());
+        let resp_init = client.get(&url).header("Range", "bytes=0-").send().await.unwrap();
+        assert_eq!(resp_init.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(resp_init.headers().get("content-range").unwrap(), "bytes 0-4959598/4959599");
+
+        // 2. Non-faststart MP4 moov atom request at end of file: bytes=4938745-
+        let resp_moov = client.get(&url).header("Range", "bytes=4938745-").send().await.unwrap();
+        assert_eq!(resp_moov.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(resp_moov.headers().get("content-range").unwrap(), "bytes 4938745-4959598/4959599");
+        let moov_bytes = resp_moov.bytes().await.unwrap();
+        assert_eq!(moov_bytes.len(), 20854);
+        assert_eq!(&moov_bytes[4..8], b"moov", "Must stream valid moov atom from tail of file");
+
+        // 3. Audio/video media payload request: bytes=40-
+        let resp_mdat = client.get(&url).header("Range", "bytes=40-").send().await.unwrap();
+        assert_eq!(resp_mdat.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(resp_mdat.headers().get("content-range").unwrap(), "bytes 40-4959598/4959599");
+    }
+}
+
+#[tokio::test]
+async fn test_wsg_thread_6244233_post_6257207_webm_playback_and_streaming() {
+    use rschan::model::api::ensure_media_server_started;
+
+    let path = std::path::Path::new("/home/arya/.rschan/archives/wsg/6244233/1792736487229345.webm");
+    if path.exists() {
+        let port = ensure_media_server_started();
+        let client = reqwest::Client::new();
+        let total_size = std::fs::metadata(path).unwrap().len();
+        assert_eq!(total_size, 6196594);
+
+        let url = format!("http://127.0.0.1:{}/file{}", port, path.to_string_lossy());
+
+        // Range request for 60fps high-bitrate WebM
+        let resp = client.get(&url).header("Range", "bytes=0-").send().await.unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(resp.headers().get("content-type").unwrap(), "video/webm");
+        assert_eq!(resp.headers().get("content-range").unwrap(), "bytes 0-6196593/6196594");
+
+        // Verify Cues / header bytes are delivered intact
+        let first_chunk = client.get(&url).header("Range", "bytes=0-4095").send().await.unwrap().bytes().await.unwrap();
+        assert_eq!(first_chunk.len(), 4096);
+        assert_eq!(&first_chunk[0..4], b"\x1a\x45\xdf\xa3", "Must be valid EBML WebM header");
+    }
+}

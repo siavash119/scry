@@ -525,8 +525,10 @@ pub fn ContainerMergedView(
                                                 class: "lightbox-video",
                                                 controls: true,
                                                 autoplay: true,
-                                                loop: true,
                                                 playsinline: true,
+                                                onmounted: move |_| {
+                                                    let _ = document::eval("let v = document.querySelector('.lightbox-video'); if (v && window.__rschan_attach_video_loop_guard) window.__rschan_attach_video_loop_guard(v);");
+                                                },
                                             }
                                         } else {
                                             img {
