@@ -1,0 +1,91 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use iced::widget::{text, Container};
+use iced::{Element, Length};
+use crate::iced_ui::app::{Message, TabViewState};
+use crate::iced_ui::components::board_view::BoardView;
+use crate::iced_ui::components::container_merged_view::ContainerMergedView;
+use crate::iced_ui::components::thread_view::ThreadView;
+use crate::iced_ui::gif::GifAnimation;
+use crate::iced_ui::theme::{BG_BASE, TEXT_PRIMARY};
+use crate::model::tab::{TabKind, TabTree};
+
+pub struct ContentArea;
+
+impl ContentArea {
+    pub fn view<'a>(
+        tab_tree: &'a TabTree,
+        tab_state: &'a TabViewState,
+        is_refreshing: bool,
+        auto_update_threads: bool,
+        storage_dir: &'a Path,
+        gif_cache: &'a HashMap<PathBuf, GifAnimation>,
+        elapsed: Duration,
+    ) -> Element<'a, Message> {
+        let content: Element<'a, Message> = match tab_tree.get_active_tab() {
+            Some(tab) => match &tab.kind {
+                TabKind::Board { board_code, page, .. } => {
+                    BoardView::view(
+                        board_code,
+                        *page as usize,
+                        tab_state.board_data.as_ref(),
+                        &tab_state.search_filter,
+                        is_refreshing,
+                        storage_dir,
+                        tab_state.focused_idx,
+                    )
+                    .map(Message::Board)
+                }
+                TabKind::Thread { board_code, thread_no, .. } => {
+                    let effective_unread = tab_state.unread_count.max(tab.unread_count);
+                    ThreadView::view(
+                        board_code,
+                        *thread_no,
+                        tab_state.thread_data.as_ref(),
+                        tab_state.view_mode,
+                        &tab_state.search_filter,
+                        is_refreshing,
+                        auto_update_threads,
+                        effective_unread,
+                        &tab_state.expanded_media,
+                        storage_dir,
+                        tab_state.focused_idx,
+                        gif_cache,
+                        elapsed,
+                    )
+                    .map(Message::Thread)
+                }
+                TabKind::Container => {
+                    let child_thread_count = tab_tree.collect_child_threads(tab.id).len();
+                    ContainerMergedView::view(
+                        &tab.title,
+                        child_thread_count,
+                        &tab_state.merged_posts,
+                        &tab_state.search_filter,
+                        is_refreshing,
+                    )
+                    .map(Message::Container)
+                }
+                TabKind::Catalog { board_code, .. } => {
+                    text(format!("Viewing Catalog: /{}/", board_code)).into()
+                }
+                TabKind::Blank => text("Blank Tab").into(),
+                TabKind::Custom { url, title } => {
+                    text(format!("Custom View: {} ({})", title, url)).into()
+                }
+            },
+            None => text("No tab selected").into(),
+        };
+
+        Container::new(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_theme| iced::widget::container::Style {
+                background: Some(BG_BASE.into()),
+                text_color: Some(TEXT_PRIMARY),
+                ..Default::default()
+            })
+            .into()
+    }
+}

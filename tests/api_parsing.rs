@@ -405,7 +405,7 @@ async fn test_archive_first_content_loading_never_mixes_remote_content() {
 
 #[test]
 fn test_path_to_archive_url_and_protocol_handler_with_range_requests() {
-    use dioxus::desktop::wry::http::{header, Request, StatusCode};
+    use http::{header, Request, StatusCode};
     use rschan::model::api::client::{handle_archive_request, path_to_archive_url};
     use std::path::Path;
 
@@ -455,7 +455,7 @@ fn test_path_to_archive_url_and_protocol_handler_with_range_requests() {
 
 #[tokio::test]
 async fn test_remote_api_to_local_storage_to_local_viewing_data_flow() {
-    use dioxus::desktop::wry::http::Request;
+    use http::Request;
     use rschan::model::api::client::{handle_archive_request, ChanClient};
     use rschan::model::api::endpoint::ChanSite;
 
@@ -526,7 +526,7 @@ async fn test_download_and_save_original_media_pipeline() {
 
 #[tokio::test]
 async fn test_first_run_thumbnail_on_demand_download_and_serving() {
-    use dioxus::desktop::wry::http::Request;
+    use http::Request;
     use rschan::model::api::client::{handle_archive_request, thread_thumbnails_dir};
 
     let temp_dir = std::env::temp_dir().join(format!("rschan_first_run_thumb_{}", std::process::id()));
@@ -655,7 +655,7 @@ fn test_op_tab_title_fallback_to_body_with_ellipsis() {
 async fn test_country_flag_local_storage_and_archive_url() {
     use rschan::model::api::client::{country_flag_path, handle_archive_request};
     use rschan::model::api::post::Post;
-    use dioxus::desktop::wry::http::Request;
+    use http::Request;
 
     let temp_dir = std::env::temp_dir().join(format!("rschan_flag_test_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir_all(&temp_dir).unwrap();
@@ -696,7 +696,7 @@ async fn test_country_flag_local_storage_and_archive_url() {
 async fn test_mp4_video_handling_and_downloading_status() {
     use rschan::model::api::client::{handle_archive_request, is_real_media_file, path_to_archive_url, thread_archive_dir};
     use rschan::model::api::post::Post;
-    use dioxus::desktop::wry::http::Request;
+    use http::Request;
 
     let temp_dir = std::env::temp_dir().join(format!("rschan_mp4_test_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     let thread_dir = thread_archive_dir(&temp_dir, "g", 110132357);

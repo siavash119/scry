@@ -1159,6 +1159,76 @@ pub fn load_thread_archive(base_dir: &Path, board: &str, thread_no: u64) -> Opti
     load_cached_file(base_dir, &clean_board, &format!("thread_{}.json", thread_no))
 }
 
+/// Metadata summary of a locally archived thread.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ArchivedThreadSummary {
+    pub board: String,
+    pub thread_no: u64,
+    pub title: String,
+    pub post_count: usize,
+    pub image_count: usize,
+}
+
+/// Scans the local storage directory and lists all locally archived threads.
+pub fn list_archived_threads(base_dir: &Path) -> Vec<ArchivedThreadSummary> {
+    let mut summaries = Vec::new();
+    let Ok(board_entries) = std::fs::read_dir(base_dir) else {
+        return summaries;
+    };
+
+    for b_entry in board_entries.flatten() {
+        let board_path = b_entry.path();
+        if !board_path.is_dir() {
+            continue;
+        }
+        let board_name = b_entry.file_name().to_string_lossy().to_string();
+        if board_name == "flags" || board_name.starts_with('.') {
+            continue;
+        }
+
+        let Ok(thread_entries) = std::fs::read_dir(&board_path) else {
+            continue;
+        };
+
+        for t_entry in thread_entries.flatten() {
+            let t_path = t_entry.path();
+            if !t_path.is_dir() {
+                continue;
+            }
+            let t_no_str = t_entry.file_name().to_string_lossy().to_string();
+            let Ok(thread_no) = t_no_str.parse::<u64>() else {
+                continue;
+            };
+
+            let thread_json = t_path.join("thread.json");
+            let alt_json = t_path.join(format!("thread_{}.json", thread_no));
+            let content_opt = std::fs::read_to_string(&thread_json)
+                .or_else(|_| std::fs::read_to_string(&alt_json));
+
+            if let Ok(content) = content_opt {
+                if let Ok(thread) = super::parse_thread(&content) {
+                    let title = thread
+                        .op()
+                        .and_then(|op| op.clean_sub().or_else(|| op.clean_com()))
+                        .unwrap_or_else(|| format!("/{} - #{}", board_name, thread_no));
+                    let post_count = thread.posts.len();
+                    let image_count = thread.posts.iter().filter(|p| p.has_file()).count();
+                    summaries.push(ArchivedThreadSummary {
+                        board: board_name.clone(),
+                        thread_no,
+                        title,
+                        post_count,
+                        image_count,
+                    });
+                }
+            }
+        }
+    }
+
+    summaries.sort_by(|a, b| b.thread_no.cmp(&a.thread_no));
+    summaries
+}
+
 /// Ensures that all media files for posts in an archived thread exist in the local thread directory.
 pub fn ensure_thread_archive_media(base_dir: &Path, board: &str, thread: &Thread) {
     let clean_board = board.trim_matches('/').to_lowercase();
@@ -1591,10 +1661,10 @@ pub fn spawn_background_flag_download(code: &str, file_path: &Path) {
     });
 }
 
-/// In-process protocol handler for `archive://` scheme in WebKit/Dioxus Desktop.
+/// In-process protocol handler for `archive://` scheme.
 pub fn handle_archive_request(
-    request: &dioxus::desktop::wry::http::Request<Vec<u8>>,
-) -> dioxus::desktop::wry::http::Response<std::borrow::Cow<'static, [u8]>> {
+    request: &http::Request<Vec<u8>>,
+) -> http::Response<std::borrow::Cow<'static, [u8]>> {
     let method = request.method().as_str().to_string();
     let uri = request.uri().to_string();
     println!("[CUSTOM PROTOCOL REQ] {} {}", method, uri);
@@ -1605,10 +1675,10 @@ pub fn handle_archive_request(
 }
 
 fn handle_archive_request_inner(
-    request: &dioxus::desktop::wry::http::Request<Vec<u8>>,
+    request: &http::Request<Vec<u8>>,
     uri: &str,
-) -> dioxus::desktop::wry::http::Response<std::borrow::Cow<'static, [u8]>> {
-    use dioxus::desktop::wry::http::{header, Response, StatusCode};
+) -> http::Response<std::borrow::Cow<'static, [u8]>> {
+    use http::{header, Response, StatusCode};
     use std::borrow::Cow;
     use std::io::{Read, Seek, SeekFrom};
 

@@ -1,3 +1,2 @@
-pub mod app;
-pub mod components;
+pub mod iced_ui;
 pub mod model;

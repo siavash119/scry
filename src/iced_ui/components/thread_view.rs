@@ -1,0 +1,630 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use iced::widget::{button, column, container, image, row, scrollable, text, text_input, Space};
+use iced::{Alignment, ContentFit, Element, Length};
+use crate::iced_ui::gif::GifAnimation;
+use crate::iced_ui::media::{resolve_thread_media, resolve_thread_thumbnail};
+use crate::iced_ui::theme::{
+    ACCENT, ACCENT_GREEN, BG_BASE, BG_CARD, BG_INPUT, BG_SURFACE, BORDER_COLOR, DANGER, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
+};
+use crate::model::api::post::Post;
+use crate::model::api::Thread;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThreadViewMode {
+    #[default]
+    All,
+    ImagesOnly,
+    Gallery,
+}
+
+#[derive(Debug, Clone)]
+pub enum ThreadMessage {
+    ViewModeChanged(ThreadViewMode),
+    FilterChanged(String),
+    Refresh,
+    ToggleAutoUpdate,
+    BackToBoard,
+    ToggleExpandMedia(u64),
+    PlayVideo(String),
+    StopVideo,
+    CloseOverlay,
+    BacklinkClicked(u64),
+    PostFocused(usize),
+    Scrolled(iced::widget::scrollable::Viewport),
+    JumpToNewPosts,
+    RequestLoadGif(PathBuf),
+}
+
+pub const THREAD_SCROLLABLE_ID: &str = "thread_scrollable";
+
+pub fn post_card_id(post_no: u64) -> iced::widget::container::Id {
+    iced::widget::container::Id::new(format!("post_card_{}", post_no))
+}
+
+pub struct ThreadView;
+
+impl ThreadView {
+    pub fn view<'a>(
+        board_code: &'a str,
+        thread_no: u64,
+        thread_data: Option<&'a Thread>,
+        view_mode: ThreadViewMode,
+        search_filter: &'a str,
+        is_refreshing: bool,
+        auto_update: bool,
+        unread_count: usize,
+        expanded_media: &'a [u64],
+        storage_dir: &'a Path,
+        focused_idx: usize,
+        gif_cache: &'a HashMap<PathBuf, GifAnimation>,
+        elapsed: Duration,
+    ) -> Element<'a, ThreadMessage> {
+        let back_btn = button(text(format!("← /{}/", board_code)))
+            .on_press(ThreadMessage::BackToBoard);
+
+        let title_text = text(format!("Thread #{}", thread_no))
+            .size(18)
+            .color(TEXT_PRIMARY);
+
+        let total_posts = thread_data.map(|t| t.posts.len()).unwrap_or(0);
+        let total_images = thread_data
+            .map(|t| t.posts.iter().filter(|p| p.has_file()).count())
+            .unwrap_or(0);
+
+        let posts_badge = container(
+            text(format!("{} posts", total_posts))
+                .size(12)
+                .color(TEXT_SECONDARY),
+        )
+        .padding([4, 8])
+        .style(|_theme| iced::widget::container::Style {
+            background: Some(BG_INPUT.into()),
+            border: iced::Border {
+                color: BORDER_COLOR,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        });
+
+        let images_badge = container(
+            text(format!("{} images", total_images))
+                .size(12)
+                .color(TEXT_SECONDARY),
+        )
+        .padding([4, 8])
+        .style(|_theme| iced::widget::container::Style {
+            background: Some(BG_INPUT.into()),
+            border: iced::Border {
+                color: BORDER_COLOR,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        });
+
+        let all_btn = button(text("All Posts"))
+            .on_press(ThreadMessage::ViewModeChanged(ThreadViewMode::All))
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: if view_mode == ThreadViewMode::All { Some(ACCENT.into()) } else { None },
+                text_color: TEXT_PRIMARY,
+                border: iced::Border {
+                    radius: 4.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+
+        let images_btn = button(text("📷 Images (i)"))
+            .on_press(ThreadMessage::ViewModeChanged(ThreadViewMode::ImagesOnly))
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: if view_mode == ThreadViewMode::ImagesOnly { Some(ACCENT.into()) } else { None },
+                text_color: TEXT_PRIMARY,
+                border: iced::Border {
+                    radius: 4.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+
+        let gallery_btn = button(text("🖼 Gallery (v)"))
+            .on_press(ThreadMessage::ViewModeChanged(ThreadViewMode::Gallery))
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: if view_mode == ThreadViewMode::Gallery { Some(ACCENT.into()) } else { None },
+                text_color: TEXT_PRIMARY,
+                border: iced::Border {
+                    radius: 4.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+
+        let refresh_btn = button(text(if is_refreshing { "🔄 Refreshing..." } else { "🔄 Refresh (r)" }))
+            .on_press(ThreadMessage::Refresh);
+
+        let auto_btn = button(text(if auto_update { "⏱ Auto (30s): ON" } else { "⏱ Auto (30s): OFF" }))
+            .on_press(ThreadMessage::ToggleAutoUpdate);
+
+        let mut toolbar = row![
+            back_btn,
+            title_text,
+            posts_badge,
+            images_badge,
+            Space::with_width(Length::Fill),
+            all_btn,
+            images_btn,
+            gallery_btn,
+            refresh_btn,
+            auto_btn,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .padding(12);
+
+        if unread_count > 0 {
+            let unread_badge = button(
+                text(format!("▼ +{} new", unread_count))
+                    .size(12)
+                    .color(TEXT_PRIMARY),
+            )
+            .padding([4, 8])
+            .style(|_theme, _status| iced::widget::button::Style {
+                background: Some(ACCENT_GREEN.into()),
+                border: iced::Border {
+                    radius: 4.0.into(),
+                    ..Default::default()
+                },
+                text_color: TEXT_PRIMARY,
+                ..Default::default()
+            })
+            .on_press(ThreadMessage::JumpToNewPosts);
+            toolbar = toolbar.push(unread_badge);
+        }
+
+        let toolbar_container = container(toolbar)
+            .width(Length::Fill)
+            .style(|_theme| iced::widget::container::Style {
+                background: Some(BG_SURFACE.into()),
+                border: iced::Border {
+                    color: BORDER_COLOR,
+                    width: 1.0,
+                    radius: 0.0.into(),
+                },
+                ..Default::default()
+            });
+
+        let search_input = text_input("Search posts, comments, authors, or #numbers...", search_filter)
+            .on_input(ThreadMessage::FilterChanged)
+            .padding(8)
+            .width(Length::Fill);
+
+        let search_row = container(search_input)
+            .padding([8, 12])
+            .width(Length::Fill)
+            .style(|_theme| iced::widget::container::Style {
+                background: Some(BG_SURFACE.into()),
+                border: iced::Border {
+                    color: BORDER_COLOR,
+                    width: 1.0,
+                    radius: 0.0.into(),
+                },
+                ..Default::default()
+            });
+
+        // Body Content: Gallery or Posts Stream
+        let body_content: Element<'a, ThreadMessage> = if view_mode == ThreadViewMode::Gallery {
+            let mut cards = Vec::new();
+            if let Some(thread) = thread_data {
+                for post in &thread.posts {
+                    if !post.has_file() {
+                        continue;
+                    }
+                    let card = Self::view_gallery_card(board_code, thread_no, post, storage_dir);
+                    cards.push(card);
+                }
+            }
+            let gallery_grid = row(cards).spacing(12).wrap();
+            scrollable(container(gallery_grid).padding(16)).height(Length::Fill).into()
+        } else {
+            let mut post_list = column![].spacing(12).padding(12);
+
+            if let Some(thread) = thread_data {
+                let q = search_filter.trim().to_lowercase();
+                for (idx, post) in thread.posts.iter().enumerate() {
+                    if view_mode == ThreadViewMode::ImagesOnly && !post.has_file() {
+                        continue;
+                    }
+
+                    let sub = post.clean_sub().unwrap_or_default();
+                    let com = post.clean_com().unwrap_or_default();
+                    let name = post.clean_name();
+
+                    if !q.is_empty()
+                        && !sub.to_lowercase().contains(&q)
+                        && !com.to_lowercase().contains(&q)
+                        && !name.to_lowercase().contains(&q)
+                        && !post.no.to_string().contains(&q)
+                    {
+                        continue;
+                    }
+
+                    let is_focused = idx == focused_idx;
+                    let is_expanded = expanded_media.contains(&post.no);
+                    let card = Self::view_single_post(
+                        board_code,
+                        thread_no,
+                        post,
+                        is_expanded,
+                        storage_dir,
+                        is_focused,
+                        idx,
+                        gif_cache,
+                        elapsed,
+                    );
+                    post_list = post_list.push(card);
+                }
+            } else {
+                post_list = post_list.push(
+                    container(text("Loading thread posts...").size(14).color(TEXT_MUTED))
+                        .padding(24)
+                        .center_x(Length::Fill),
+                );
+            }
+
+            scrollable(post_list)
+                .id(scrollable::Id::new(THREAD_SCROLLABLE_ID))
+                .on_scroll(ThreadMessage::Scrolled)
+                .height(Length::Fill)
+                .into()
+        };
+
+        let main_layout = column![
+            toolbar_container,
+            search_row,
+            body_content,
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        container(main_layout)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_theme| iced::widget::container::Style {
+                background: Some(BG_BASE.into()),
+                ..Default::default()
+            })
+            .into()
+    }
+
+    fn view_single_post<'a>(
+        board_code: &'a str,
+        thread_no: u64,
+        post: &'a Post,
+        is_expanded: bool,
+        storage_dir: &'a Path,
+        is_focused: bool,
+        idx: usize,
+        gif_cache: &'a HashMap<PathBuf, GifAnimation>,
+        elapsed: Duration,
+    ) -> Element<'a, ThreadMessage> {
+        let post_no_badge = text(format!("#{}", post.no))
+            .size(13)
+            .color(if is_focused { ACCENT } else { TEXT_PRIMARY });
+
+        let mut header_row = row![post_no_badge].spacing(8).align_y(Alignment::Center);
+
+        if post.is_op() {
+            header_row = header_row.push(
+                container(text("OP").size(11).color(TEXT_PRIMARY))
+                    .padding([2, 6])
+                    .style(|_theme| iced::widget::container::Style {
+                        background: Some(ACCENT.into()),
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+            );
+        }
+
+        if post.is_sticky() {
+            header_row = header_row.push(
+                container(text("📌 Sticky").size(11).color(TEXT_PRIMARY))
+                    .padding([2, 6])
+                    .style(|_theme| iced::widget::container::Style {
+                        background: Some(ACCENT_GREEN.into()),
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+            );
+        }
+
+        if post.is_deleted() {
+            header_row = header_row.push(
+                container(text("🗑 Deleted").size(11).color(TEXT_PRIMARY))
+                    .padding([2, 6])
+                    .style(|_theme| iced::widget::container::Style {
+                        background: Some(DANGER.into()),
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+            );
+        }
+
+        header_row = header_row.push(text(post.clean_name()).size(13).color(TEXT_SECONDARY));
+
+        if let Some(trip) = &post.trip {
+            header_row = header_row.push(text(trip).size(13).color(ACCENT_GREEN));
+        }
+
+        if let Some(now) = &post.now {
+            header_row = header_row.push(text(now).size(12).color(TEXT_MUTED));
+        }
+
+        let mut card_content = column![header_row].spacing(8);
+
+        if let Some(sub) = post.clean_sub() {
+            card_content = card_content.push(
+                text(sub)
+                    .size(15)
+                    .color(TEXT_PRIMARY),
+            );
+        }
+
+        // Build media element (thumbnail or expanded image/gif/video)
+        let media_element: Option<Element<'a, ThreadMessage>> = if post.has_file() {
+            let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
+            let ext = post.ext.clone().unwrap_or_default();
+            let dim = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
+            let p_no = post.no;
+            let is_gif = post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".gif")).unwrap_or(false);
+
+            let file_info = text(format!("📁 {}{} ({})", fname, ext, dim))
+                .size(11)
+                .color(TEXT_MUTED);
+
+            let media_widget: Element<'a, ThreadMessage> = if is_expanded {
+                let (local_path, remote_url) = resolve_thread_media(storage_dir, board_code, thread_no, post);
+                if post.is_video() {
+                    let play_target = if let Some(p) = local_path {
+                        p.to_string_lossy().to_string()
+                    } else {
+                        remote_url
+                    };
+                    let play_btn = button(text("▶ Play Video in MPV").size(14))
+                        .on_press(ThreadMessage::PlayVideo(play_target))
+                        .style(|_theme, _status| iced::widget::button::Style {
+                            background: Some(ACCENT.into()),
+                            text_color: TEXT_PRIMARY,
+                            border: iced::Border {
+                                radius: 4.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        });
+
+                    let stop_btn = button(text("⏹ Close / Stop Video").size(14))
+                        .on_press(ThreadMessage::StopVideo)
+                        .style(|_theme, _status| iced::widget::button::Style {
+                            background: Some(DANGER.into()),
+                            text_color: TEXT_PRIMARY,
+                            border: iced::Border {
+                                radius: 4.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        });
+
+                    let collapse_btn = button(text("▲ Collapse"))
+                        .on_press(ThreadMessage::ToggleExpandMedia(p_no));
+
+                    column![play_btn, stop_btn, collapse_btn].spacing(6).into()
+                } else if let Some(p) = local_path {
+                    if is_gif {
+                        if let Some(anim) = gif_cache.get(&p) {
+                            let handle = anim.frame_at(elapsed);
+                            let gif_img = image(handle.clone())
+                                .width(Length::Shrink)
+                                .height(Length::Shrink)
+                                .content_fit(ContentFit::ScaleDown);
+
+                            button(gif_img)
+                                .on_press(ThreadMessage::ToggleExpandMedia(p_no))
+                                .padding(0)
+                                .style(|_theme, _status| iced::widget::button::Style::default())
+                                .into()
+                        } else {
+                            button(text("📷 Loading GIF frames...").size(12))
+                                .on_press(ThreadMessage::RequestLoadGif(p.clone()))
+                                .into()
+                        }
+                    } else {
+                        let full_img = image(p)
+                            .width(Length::Shrink)
+                            .height(Length::Shrink)
+                            .content_fit(ContentFit::ScaleDown);
+
+                        button(full_img)
+                            .on_press(ThreadMessage::ToggleExpandMedia(p_no))
+                            .padding(0)
+                            .style(|_theme, _status| iced::widget::button::Style::default())
+                            .into()
+                    }
+                } else {
+                    button(text("📷 Loading full-size media...").size(12))
+                        .on_press(ThreadMessage::ToggleExpandMedia(p_no))
+                        .into()
+                }
+            } else if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, post) {
+                let img_widget = image(thumb_path)
+                    .width(Length::Fixed(125.0))
+                    .height(Length::Fixed(125.0))
+                    .content_fit(ContentFit::Contain);
+
+                let thumb_btn = button(img_widget)
+                    .on_press(ThreadMessage::ToggleExpandMedia(p_no))
+                    .padding(2)
+                    .style(|_theme, _status| iced::widget::button::Style {
+                        background: Some(BG_INPUT.into()),
+                        border: iced::Border {
+                            color: BORDER_COLOR,
+                            width: 1.0,
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    });
+
+                let mut thumb_col = column![thumb_btn].spacing(4);
+                if post.is_video() {
+                    let video_tag = container(
+                        text(if post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".mp4")).unwrap_or(false) {
+                            "▶ MP4"
+                        } else {
+                            "▶ WEBM"
+                        })
+                        .size(11)
+                        .color(TEXT_PRIMARY),
+                    )
+                    .padding([2, 6])
+                    .style(|_theme| iced::widget::container::Style {
+                        background: Some(ACCENT.into()),
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    });
+                    thumb_col = thumb_col.push(video_tag);
+                }
+                thumb_col.into()
+            } else {
+                button(text("📷 Loading thumb...").size(11))
+                    .on_press(ThreadMessage::ToggleExpandMedia(p_no))
+                    .into()
+            };
+
+            let media_col = column![file_info, container(media_widget).align_x(Alignment::Start)].spacing(4);
+            Some(media_col.into())
+        } else {
+            None
+        };
+
+        // Comment body with greentext line-by-line parsing
+        let com_element: Option<Element<'a, ThreadMessage>> = if let Some(com) = &post.com {
+            let clean = crate::model::api::clean_html_comment(com);
+            let mut com_column = column![].spacing(2);
+
+            for line in clean.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with('>') && !trimmed.starts_with(">>") {
+                    com_column = com_column.push(
+                        text(line.to_string())
+                            .size(13)
+                            .color(ACCENT_GREEN),
+                    );
+                } else if trimmed.starts_with(">>") {
+                    com_column = com_column.push(
+                        text(line.to_string())
+                            .size(13)
+                            .color(ACCENT),
+                    );
+                } else {
+                    com_column = com_column.push(
+                        text(line.to_string())
+                            .size(13)
+                            .color(TEXT_PRIMARY),
+                    );
+                }
+            }
+
+            Some(com_column.into())
+        } else {
+            None
+        };
+
+        // Body row: media on the LEFT, comment on the RIGHT
+        let mut body_row = row![].spacing(16).align_y(Alignment::Start);
+        if let Some(media) = media_element {
+            body_row = body_row.push(media);
+        }
+        if let Some(com) = com_element {
+            body_row = body_row.push(com);
+        }
+
+        card_content = card_content.push(body_row);
+
+        let card = container(card_content)
+            .id(post_card_id(post.no))
+            .padding(12)
+            .width(Length::Fill)
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(BG_CARD.into()),
+                border: iced::Border {
+                    color: if is_focused { ACCENT } else { BORDER_COLOR },
+                    width: if is_focused { 2.0 } else { 1.0 },
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            });
+
+        let clickable_card = button(card)
+            .on_press(ThreadMessage::PostFocused(idx))
+            .padding(0)
+            .style(|_theme, _status| iced::widget::button::Style::default())
+            .width(Length::Fill);
+
+        clickable_card.into()
+    }
+
+    fn view_gallery_card<'a>(
+        board_code: &'a str,
+        thread_no: u64,
+        post: &'a Post,
+        storage_dir: &'a Path,
+    ) -> Element<'a, ThreadMessage> {
+        let p_no = post.no;
+        let content: Element<'a, ThreadMessage> = if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, post) {
+            let img = image(thumb_path)
+                .width(Length::Fixed(150.0))
+                .height(Length::Fixed(150.0))
+                .content_fit(ContentFit::Contain);
+
+            let action = ThreadMessage::ToggleExpandMedia(p_no);
+
+            button(img)
+                .on_press(action)
+                .style(|_theme, _status| iced::widget::button::Style::default())
+                .into()
+        } else {
+            container(text("📷 Loading...").size(12).color(TEXT_MUTED))
+                .width(Length::Fixed(150.0))
+                .height(Length::Fixed(150.0))
+                .center_x(Length::Fixed(150.0))
+                .center_y(Length::Fixed(150.0))
+                .into()
+        };
+
+        container(content)
+            .padding(6)
+            .style(|_theme| iced::widget::container::Style {
+                background: Some(BG_CARD.into()),
+                border: iced::Border {
+                    color: BORDER_COLOR,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            })
+            .into()
+    }
+}

@@ -1,5 +1,6 @@
 use crate::model::tab::TabId;
-use dioxus::prelude::{Code, Key, Modifiers};
+use iced::keyboard::key::{Code, Named};
+use iced::keyboard::{Key, Modifiers};
 use serde::{Deserialize, Serialize};
 
 /// High-level application commands triggered by user keybindings or menus.
@@ -67,12 +68,12 @@ pub fn parse_key_command(
     modifiers: &Modifiers,
     is_input_focused: bool,
 ) -> Option<AppCommand> {
-    let ctrl = modifiers.ctrl();
+    let ctrl = modifiers.control();
     let shift = modifiers.shift();
     let alt = modifiers.alt();
 
     let is_tab_key = *code == Code::Tab
-        || *key == Key::Tab
+        || matches!(key, Key::Named(Named::Tab))
         || matches!(key, Key::Character(s) if s.eq_ignore_ascii_case("tab") || s.eq_ignore_ascii_case("backtab") || s == "ISO_Left_Tab");
 
     if ctrl {
@@ -102,28 +103,36 @@ pub fn parse_key_command(
             Key::Character(c) if c == "0" => Some(AppCommand::ResetFontSize),
             Key::Character(c) if c == "]" => Some(AppCommand::IncreaseIndent),
             Key::Character(c) if c == "[" => Some(AppCommand::DecreaseIndent),
-            Key::ArrowRight => Some(AppCommand::IncreaseIndent),
-            Key::ArrowLeft => Some(AppCommand::DecreaseIndent),
-            Key::ArrowUp if shift => Some(AppCommand::MoveTabUp),
-            Key::ArrowDown if shift => Some(AppCommand::MoveTabDown),
+            Key::Named(Named::ArrowRight) => Some(AppCommand::IncreaseIndent),
+            Key::Named(Named::ArrowLeft) => Some(AppCommand::DecreaseIndent),
+            Key::Named(Named::ArrowUp) if shift => Some(AppCommand::MoveTabUp),
+            Key::Named(Named::ArrowDown) if shift => Some(AppCommand::MoveTabDown),
             _ => match code {
                 Code::Equal | Code::NumpadAdd => Some(AppCommand::IncreaseFontSize),
                 Code::Minus | Code::NumpadSubtract => Some(AppCommand::DecreaseFontSize),
                 Code::Digit0 | Code::Numpad0 => Some(AppCommand::ResetFontSize),
+                Code::BracketRight => Some(AppCommand::IncreaseIndent),
+                Code::BracketLeft => Some(AppCommand::DecreaseIndent),
                 _ => None,
             },
         }
     } else if alt {
         match key {
-            Key::ArrowUp => Some(AppCommand::MoveTabUp),
-            Key::ArrowDown => Some(AppCommand::MoveTabDown),
-            Key::ArrowRight => Some(AppCommand::IncreaseIndent),
-            Key::ArrowLeft => Some(AppCommand::DecreaseIndent),
-            _ => None,
+            Key::Named(Named::ArrowUp) => Some(AppCommand::MoveTabUp),
+            Key::Named(Named::ArrowDown) => Some(AppCommand::MoveTabDown),
+            Key::Named(Named::ArrowRight) => Some(AppCommand::IncreaseIndent),
+            Key::Named(Named::ArrowLeft) => Some(AppCommand::DecreaseIndent),
+            _ => match code {
+                Code::ArrowRight => Some(AppCommand::IncreaseIndent),
+                Code::ArrowLeft => Some(AppCommand::DecreaseIndent),
+                Code::ArrowUp => Some(AppCommand::MoveTabUp),
+                Code::ArrowDown => Some(AppCommand::MoveTabDown),
+                _ => None,
+            },
         }
     } else {
         // Global overlay dismissal works even in inputs
-        if *key == Key::Escape {
+        if matches!(key, Key::Named(Named::Escape)) || *code == Code::Escape {
             return Some(AppCommand::CloseOverlay);
         }
 
@@ -134,27 +143,32 @@ pub fn parse_key_command(
 
         match key {
             // Arrow navigation for tabs in sidebar
-            Key::F2 => Some(AppCommand::RenameActiveTab),
-            Key::ArrowUp => Some(AppCommand::SelectPrevTab),
-            Key::ArrowDown => Some(AppCommand::SelectNextTab),
-            Key::ArrowLeft => Some(AppCommand::CollapseActiveTab),
-            Key::ArrowRight => Some(AppCommand::ExpandActiveTab),
+            Key::Named(Named::F2) | _ if *code == Code::F2 => Some(AppCommand::RenameActiveTab),
+            Key::Named(Named::ArrowUp) | _ if *code == Code::ArrowUp => Some(AppCommand::SelectPrevTab),
+            Key::Named(Named::ArrowDown) | _ if *code == Code::ArrowDown => Some(AppCommand::SelectNextTab),
+            Key::Named(Named::ArrowLeft) | _ if *code == Code::ArrowLeft => Some(AppCommand::CollapseActiveTab),
+            Key::Named(Named::ArrowRight) | _ if *code == Code::ArrowRight => Some(AppCommand::ExpandActiveTab),
 
             // Vim navigation for posts & threads
             Key::Character(c) if c == "j" || c == "J" => Some(AppCommand::NavigateNext),
             Key::Character(c) if c == "k" || c == "K" => Some(AppCommand::NavigatePrev),
-            Key::Character(c) if c == "g" => Some(AppCommand::NavigateTop),
-            Key::Character(c) if c == "G" => Some(AppCommand::NavigateBottom),
-            Key::Character(c) if c.eq_ignore_ascii_case("o") => Some(AppCommand::OpenSelected),
-            Key::Enter => Some(AppCommand::OpenSelected),
-            Key::Character(c) if c.eq_ignore_ascii_case("i") => Some(AppCommand::ToggleImagesOnly),
-            Key::Character(c) if c.eq_ignore_ascii_case("v") => Some(AppCommand::ToggleGallery),
-            Key::Character(c) if c.eq_ignore_ascii_case("r") => Some(AppCommand::RefreshView),
+            Key::Character(c) if c == "g" && !shift => Some(AppCommand::NavigateTop),
+            Key::Character(c) if c == "G" || (shift && c == "g") => Some(AppCommand::NavigateBottom),
+            _ if *code == Code::KeyJ => Some(AppCommand::NavigateNext),
+            _ if *code == Code::KeyK => Some(AppCommand::NavigatePrev),
+            _ if *code == Code::KeyG && shift => Some(AppCommand::NavigateBottom),
+            _ if *code == Code::KeyG && !shift => Some(AppCommand::NavigateTop),
+
+            Key::Character(c) if c.eq_ignore_ascii_case("o") || *code == Code::KeyO => Some(AppCommand::OpenSelected),
+            Key::Named(Named::Enter) | _ if *code == Code::Enter => Some(AppCommand::OpenSelected),
+            Key::Character(c) if c.eq_ignore_ascii_case("i") || *code == Code::KeyI => Some(AppCommand::ToggleImagesOnly),
+            Key::Character(c) if c.eq_ignore_ascii_case("v") || *code == Code::KeyV => Some(AppCommand::ToggleGallery),
+            Key::Character(c) if c.eq_ignore_ascii_case("r") || *code == Code::KeyR => Some(AppCommand::RefreshView),
             Key::Character(c) if c == "e" => Some(AppCommand::ToggleInlineExpand),
             Key::Character(c) if c == "E" => Some(AppCommand::ToggleAllInlineExpand),
-            Key::Character(c) if c.eq_ignore_ascii_case("x") => Some(AppCommand::ExpandImage),
+            Key::Character(c) if c.eq_ignore_ascii_case("x") || *code == Code::KeyX => Some(AppCommand::ExpandImage),
             Key::Character(c) if c == " " || *code == Code::Space => Some(AppCommand::ToggleVideoPlayback),
-            Key::Character(c) if c.eq_ignore_ascii_case("m") => Some(AppCommand::ToggleVideoMute),
+            Key::Character(c) if c.eq_ignore_ascii_case("m") || *code == Code::KeyM => Some(AppCommand::ToggleVideoMute),
             Key::Character(c) if (c == "/" || *code == Code::Slash) && !ctrl && !alt => Some(AppCommand::OpenSearch),
             _ if !ctrl && !alt && *code == Code::Slash => Some(AppCommand::OpenSearch),
             Key::Character(c)
@@ -185,8 +199,8 @@ mod tests {
 
     #[test]
     fn test_parse_ctrl_tab_and_shift_tab() {
-        let mut ctrl_mod = Modifiers::CONTROL;
-        let tab_key = Key::Tab;
+        let mut ctrl_mod = Modifiers::CTRL;
+        let tab_key = Key::Named(Named::Tab);
         let tab_code = Code::Tab;
 
         assert_eq!(
@@ -201,7 +215,7 @@ mod tests {
         );
 
         // Also works with Backtab keysym
-        let backtab_key = Key::Character("Backtab".to_string());
+        let backtab_key = Key::Character("Backtab".into());
         assert_eq!(
             parse_key_command(&backtab_key, &tab_code, &ctrl_mod, false),
             Some(AppCommand::SelectPrevTab)
@@ -211,7 +225,7 @@ mod tests {
     #[test]
     fn test_parse_vim_keys_ignore_in_input() {
         let empty_mod = Modifiers::empty();
-        let j_key = Key::Character("j".to_string());
+        let j_key = Key::Character("j".into());
         let code = Code::KeyJ;
 
         // Outside input: triggers NavigateNext
@@ -229,15 +243,15 @@ mod tests {
 
     #[test]
     fn test_parse_ctrl_equals_minus_font_size() {
-        let ctrl_mod = Modifiers::CONTROL;
+        let ctrl_mod = Modifiers::CTRL;
 
         // Ctrl+= / Ctrl++ -> IncreaseFontSize
-        let eq_key = Key::Character("=".to_string());
+        let eq_key = Key::Character("=".into());
         assert_eq!(
             parse_key_command(&eq_key, &Code::Equal, &ctrl_mod, false),
             Some(AppCommand::IncreaseFontSize)
         );
-        let plus_key = Key::Character("+".to_string());
+        let plus_key = Key::Character("+".into());
         assert_eq!(
             parse_key_command(&plus_key, &Code::Equal, &ctrl_mod, false),
             Some(AppCommand::IncreaseFontSize)
@@ -248,12 +262,12 @@ mod tests {
         );
 
         // Ctrl+- / Ctrl+_ -> DecreaseFontSize
-        let minus_key = Key::Character("-".to_string());
+        let minus_key = Key::Character("-".into());
         assert_eq!(
             parse_key_command(&minus_key, &Code::Minus, &ctrl_mod, false),
             Some(AppCommand::DecreaseFontSize)
         );
-        let underscore_key = Key::Character("_".to_string());
+        let underscore_key = Key::Character("_".into());
         assert_eq!(
             parse_key_command(&underscore_key, &Code::Minus, &ctrl_mod, false),
             Some(AppCommand::DecreaseFontSize)
@@ -264,7 +278,7 @@ mod tests {
         );
 
         // Ctrl+0 -> ResetFontSize
-        let zero_key = Key::Character("0".to_string());
+        let zero_key = Key::Character("0".into());
         assert_eq!(
             parse_key_command(&zero_key, &Code::Digit0, &ctrl_mod, false),
             Some(AppCommand::ResetFontSize)
@@ -274,7 +288,7 @@ mod tests {
     #[test]
     fn test_escape_always_closes_overlay() {
         let empty_mod = Modifiers::empty();
-        let esc = Key::Escape;
+        let esc = Key::Named(Named::Escape);
         let code = Code::Escape;
 
         assert_eq!(
@@ -290,7 +304,7 @@ mod tests {
     #[test]
     fn test_parse_open_selected_key_o_and_enter() {
         let empty_mod = Modifiers::empty();
-        let o_key = Key::Character("o".to_string());
+        let o_key = Key::Character("o".into());
         let code_o = Code::KeyO;
 
         assert_eq!(
@@ -298,7 +312,7 @@ mod tests {
             Some(AppCommand::OpenSelected)
         );
 
-        let enter_key = Key::Enter;
+        let enter_key = Key::Named(Named::Enter);
         let code_enter = Code::Enter;
         assert_eq!(
             parse_key_command(&enter_key, &code_enter, &empty_mod, false),
@@ -315,7 +329,7 @@ mod tests {
     #[test]
     fn test_parse_toggle_auto_update_key_u() {
         let empty_mod = Modifiers::empty();
-        let u_key = Key::Character("u".to_string());
+        let u_key = Key::Character("u".into());
         let code_u = Code::KeyU;
 
         assert_eq!(
@@ -323,7 +337,7 @@ mod tests {
             Some(AppCommand::ToggleAutoUpdate)
         );
 
-        let cap_u_key = Key::Character("U".to_string());
+        let cap_u_key = Key::Character("U".into());
         assert_eq!(
             parse_key_command(&cap_u_key, &code_u, &empty_mod, false),
             Some(AppCommand::ToggleAutoUpdate)
@@ -339,7 +353,7 @@ mod tests {
     #[test]
     fn test_parse_toggle_inline_expand_key_e() {
         let empty_mod = Modifiers::empty();
-        let e_key = Key::Character("e".to_string());
+        let e_key = Key::Character("e".into());
         let code_e = Code::KeyE;
 
         assert_eq!(
@@ -347,13 +361,13 @@ mod tests {
             Some(AppCommand::ToggleInlineExpand)
         );
 
-        let cap_e_key = Key::Character("E".to_string());
+        let cap_e_key = Key::Character("E".into());
         assert_eq!(
             parse_key_command(&cap_e_key, &code_e, &empty_mod, false),
             Some(AppCommand::ToggleAllInlineExpand)
         );
 
-        let x_key = Key::Character("x".to_string());
+        let x_key = Key::Character("x".into());
         let code_x = Code::KeyX;
 
         assert_eq!(
@@ -365,7 +379,7 @@ mod tests {
     #[test]
     fn test_parse_video_controls() {
         let empty_mod = Modifiers::empty();
-        let space_key = Key::Character(" ".to_string());
+        let space_key = Key::Character(" ".into());
         let code_space = Code::Space;
 
         assert_eq!(
@@ -373,7 +387,7 @@ mod tests {
             Some(AppCommand::ToggleVideoPlayback)
         );
 
-        let m_key = Key::Character("m".to_string());
+        let m_key = Key::Character("m".into());
         let code_m = Code::KeyM;
 
         assert_eq!(
@@ -395,11 +409,11 @@ mod tests {
     #[test]
     fn test_parse_search_keybinds_slash_ctrl_f_n_and_capital_n() {
         let empty_mod = Modifiers::empty();
-        let ctrl_mod = Modifiers::CONTROL;
+        let ctrl_mod = Modifiers::CTRL;
         let shift_mod = Modifiers::SHIFT;
 
         // 1. Slash '/' opens search
-        let slash_key = Key::Character("/".to_string());
+        let slash_key = Key::Character("/".into());
         let code_slash = Code::Slash;
         assert_eq!(
             parse_key_command(&slash_key, &code_slash, &empty_mod, false),
@@ -413,7 +427,7 @@ mod tests {
         );
 
         // 2. Ctrl+f opens search even if an input was focused
-        let f_key = Key::Character("f".to_string());
+        let f_key = Key::Character("f".into());
         let code_f = Code::KeyF;
         assert_eq!(
             parse_key_command(&f_key, &code_f, &ctrl_mod, false),
@@ -425,7 +439,7 @@ mod tests {
         );
 
         // 3. 'n' goes to next search result
-        let n_key = Key::Character("n".to_string());
+        let n_key = Key::Character("n".into());
         let code_n = Code::KeyN;
         assert_eq!(
             parse_key_command(&n_key, &code_n, &empty_mod, false),
@@ -433,7 +447,7 @@ mod tests {
         );
 
         // 4. 'N' (or Shift+n) goes to prev search result
-        let cap_n_key = Key::Character("N".to_string());
+        let cap_n_key = Key::Character("N".into());
         assert_eq!(
             parse_key_command(&cap_n_key, &code_n, &empty_mod, false),
             Some(AppCommand::FindPrev)

@@ -424,3 +424,14 @@ board views should not auto refresh
 ```
 some video files loop early on first playthrough when they shouldn't even when the local file is completely correct and can play all the way through. one example is /wsg/ thread #6244233 OP post
 ```
+
+# Session 5
+## porting to Iced
+
+```
+i am porting this entire application over to Iced. Iced book: https://book.iced.rs/ Iced doc: https://docs.iced.rs/iced/ and removing all dependencies on dioxus. Keep all styling, keybinds, and functionality, UI/UX, etc as much as possible.
+```
+
+```
+none of the keybinds are working.
+```

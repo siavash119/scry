@@ -93,3 +93,143 @@ impl ChanSite {
         format!("{}/image/country/{}.gif", self.static_base, country_code.to_lowercase())
     }
 }
+
+/// A target destination parsed from user input (URL or shorthand format).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ParsedTarget {
+    Board { board_code: String },
+    Thread { board_code: String, thread_no: u64 },
+}
+
+/// Parses an input string (full URL, shorthand `board`, or `board/thread_no`) into a board or thread target.
+pub fn parse_target_url(input: &str) -> Option<ParsedTarget> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Strip common schemes if present
+    let without_scheme = if let Some(rest) = trimmed.strip_prefix("https://") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("chan://") {
+        rest
+    } else {
+        trimmed
+    };
+
+    // Strip common domain names
+    let path = if let Some(rest) = without_scheme.strip_prefix("boards.4channel.org/") {
+        rest
+    } else if let Some(rest) = without_scheme.strip_prefix("boards.4chan.org/") {
+        rest
+    } else if let Some(rest) = without_scheme.strip_prefix("4channel.org/") {
+        rest
+    } else if let Some(rest) = without_scheme.strip_prefix("4chan.org/") {
+        rest
+    } else {
+        without_scheme
+    };
+
+    // Split path into clean segments
+    let segments: Vec<&str> = path
+        .split('/')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    match segments.as_slice() {
+        // e.g. "g" -> Board
+        [board] => Some(ParsedTarget::Board {
+            board_code: board.to_lowercase(),
+        }),
+        // e.g. "g", "catalog" -> Board, or "g", "12345" -> Thread
+        [board, second] => {
+            if second.eq_ignore_ascii_case("catalog") {
+                Some(ParsedTarget::Board {
+                    board_code: board.to_lowercase(),
+                })
+            } else if let Ok(thread_no) = second.parse::<u64>() {
+                Some(ParsedTarget::Thread {
+                    board_code: board.to_lowercase(),
+                    thread_no,
+                })
+            } else {
+                None
+            }
+        }
+        // e.g. "g", "thread", "12345" or "g", "thread", "12345", "slug"
+        [board, "thread", thread_no_str, ..] => {
+            if let Ok(thread_no) = thread_no_str.parse::<u64>() {
+                Some(ParsedTarget::Thread {
+                    board_code: board.to_lowercase(),
+                    thread_no,
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_target_url_shorthands() {
+        // Shorthand board: "g", "/g/", "/g"
+        assert_eq!(
+            parse_target_url("g"),
+            Some(ParsedTarget::Board { board_code: "g".to_string() })
+        );
+        assert_eq!(
+            parse_target_url("/g/"),
+            Some(ParsedTarget::Board { board_code: "g".to_string() })
+        );
+        assert_eq!(
+            parse_target_url("/v"),
+            Some(ParsedTarget::Board { board_code: "v".to_string() })
+        );
+
+        // Shorthand thread: "g/123456", "/g/123456", "g/thread/123456"
+        assert_eq!(
+            parse_target_url("g/123456"),
+            Some(ParsedTarget::Thread { board_code: "g".to_string(), thread_no: 123456 })
+        );
+        assert_eq!(
+            parse_target_url("/g/123456"),
+            Some(ParsedTarget::Thread { board_code: "g".to_string(), thread_no: 123456 })
+        );
+        assert_eq!(
+            parse_target_url("g/thread/123456"),
+            Some(ParsedTarget::Thread { board_code: "g".to_string(), thread_no: 123456 })
+        );
+    }
+
+    #[test]
+    fn test_parse_target_url_full_urls() {
+        assert_eq!(
+            parse_target_url("https://boards.4channel.org/g/"),
+            Some(ParsedTarget::Board { board_code: "g".to_string() })
+        );
+        assert_eq!(
+            parse_target_url("https://boards.4chan.org/v/thread/998877"),
+            Some(ParsedTarget::Thread { board_code: "v".to_string(), thread_no: 998877 })
+        );
+        assert_eq!(
+            parse_target_url("https://boards.4channel.org/biz/thread/112233/crypto-general"),
+            Some(ParsedTarget::Thread { board_code: "biz".to_string(), thread_no: 112233 })
+        );
+        assert_eq!(
+            parse_target_url("chan://g"),
+            Some(ParsedTarget::Board { board_code: "g".to_string() })
+        );
+        assert_eq!(
+            parse_target_url("chan://g/123456"),
+            Some(ParsedTarget::Thread { board_code: "g".to_string(), thread_no: 123456 })
+        );
+    }
+}
