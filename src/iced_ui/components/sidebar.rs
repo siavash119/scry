@@ -106,7 +106,7 @@ impl Sidebar {
 
             let mut tab_entry = row![].align_y(Alignment::Center);
             if tab.depth > 0 {
-                tab_entry = tab_entry.push(Space::with_width(Length::Fixed((tab.depth as f32) * 16.0)));
+                tab_entry = tab_entry.push(Space::new().width(Length::Fixed((tab.depth as f32) * 16.0)));
             }
             tab_entry = tab_entry.push(tab_btn);
 
@@ -135,7 +135,7 @@ impl Sidebar {
             text("OPEN URL OR BOARD").size(10).color(TEXT_MUTED),
             nav_box,
             archives_btn,
-            Space::with_height(Length::Fixed(6.0)),
+            Space::new().height(Length::Fixed(6.0)),
             text("TABS").size(10).color(TEXT_MUTED),
             scrollable(tab_list),
         ]

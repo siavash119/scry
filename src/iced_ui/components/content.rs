@@ -53,6 +53,7 @@ impl ContentArea {
                         tab_state.focused_idx,
                         gif_cache,
                         elapsed,
+                        tab_state.viewport_height,
                     )
                     .map(Message::Thread)
                 }

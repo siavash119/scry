@@ -40,8 +40,8 @@ pub enum ThreadMessage {
 
 pub const THREAD_SCROLLABLE_ID: &str = "thread_scrollable";
 
-pub fn post_card_id(post_no: u64) -> iced::widget::container::Id {
-    iced::widget::container::Id::new(format!("post_card_{}", post_no))
+pub fn post_card_id(post_no: u64) -> iced::widget::Id {
+    iced::widget::Id::from(format!("post_card_{}", post_no))
 }
 
 pub struct ThreadView;
@@ -61,6 +61,7 @@ impl ThreadView {
         focused_idx: usize,
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
+        viewport_height: f32,
     ) -> Element<'a, ThreadMessage> {
         let back_btn = button(text(format!("← /{}/", board_code)))
             .on_press(ThreadMessage::BackToBoard);
@@ -153,7 +154,7 @@ impl ThreadView {
             title_text,
             posts_badge,
             images_badge,
-            Space::with_width(Length::Fill),
+            Space::new().width(Length::Fill),
             all_btn,
             images_btn,
             gallery_btn,
@@ -263,6 +264,7 @@ impl ThreadView {
                         idx,
                         gif_cache,
                         elapsed,
+                        viewport_height,
                     );
                     post_list = post_list.push(card);
                 }
@@ -275,7 +277,7 @@ impl ThreadView {
             }
 
             scrollable(post_list)
-                .id(scrollable::Id::new(THREAD_SCROLLABLE_ID))
+                .id(iced::widget::Id::new(THREAD_SCROLLABLE_ID))
                 .on_scroll(ThreadMessage::Scrolled)
                 .height(Length::Fill)
                 .into()
@@ -309,6 +311,7 @@ impl ThreadView {
         idx: usize,
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
+        viewport_height: f32,
     ) -> Element<'a, ThreadMessage> {
         let post_no_badge = text(format!("#{}", post.no))
             .size(13)
@@ -388,82 +391,137 @@ impl ThreadView {
             let dim = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
             let p_no = post.no;
             let is_gif = post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".gif")).unwrap_or(false);
+            let is_video = post.is_video();
+            let (local_path, remote_url) = resolve_thread_media(storage_dir, board_code, thread_no, post);
 
             let file_info = text(format!("📁 {}{} ({})", fname, ext, dim))
                 .size(11)
                 .color(TEXT_MUTED);
 
-            let media_widget: Element<'a, ThreadMessage> = if is_expanded {
-                let (local_path, remote_url) = resolve_thread_media(storage_dir, board_code, thread_no, post);
-                if post.is_video() {
-                    let play_target = if let Some(p) = local_path {
-                        p.to_string_lossy().to_string()
+            let media_widget: Element<'a, ThreadMessage> = if is_video {
+                // Videos always keep their thumbnail; clicking opens the video directly in native player
+                let play_target = local_path
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or(remote_url);
+
+                let thumb_content: Element<'a, ThreadMessage> = if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, post) {
+                    image(thumb_path)
+                        .width(Length::Fixed(125.0))
+                        .height(Length::Fixed(125.0))
+                        .content_fit(ContentFit::Contain)
+                        .into()
+                } else {
+                    container(text("▶ Video").size(12).color(TEXT_MUTED))
+                        .width(Length::Fixed(125.0))
+                        .height(Length::Fixed(125.0))
+                        .center_x(Length::Fixed(125.0))
+                        .center_y(Length::Fixed(125.0))
+                        .into()
+                };
+
+                let thumb_btn = button(thumb_content)
+                    .on_press(ThreadMessage::PlayVideo(play_target))
+                    .padding(2)
+                    .style(|_theme, _status| iced::widget::button::Style {
+                        background: Some(BG_INPUT.into()),
+                        border: iced::Border {
+                            color: BORDER_COLOR,
+                            width: 1.0,
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    });
+
+                let video_tag = container(
+                    text(if post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".mp4")).unwrap_or(false) {
+                        "▶ MP4"
                     } else {
-                        remote_url
-                    };
-                    let play_btn = button(text("▶ Play Video in MPV").size(14))
-                        .on_press(ThreadMessage::PlayVideo(play_target))
-                        .style(|_theme, _status| iced::widget::button::Style {
-                            background: Some(ACCENT.into()),
-                            text_color: TEXT_PRIMARY,
-                            border: iced::Border {
-                                radius: 4.0.into(),
-                                ..Default::default()
-                            },
-                            ..Default::default()
-                        });
+                        "▶ WEBM"
+                    })
+                    .size(11)
+                    .color(TEXT_PRIMARY),
+                )
+                .padding([2, 6])
+                .style(|_theme| iced::widget::container::Style {
+                    background: Some(ACCENT.into()),
+                    border: iced::Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
 
-                    let stop_btn = button(text("⏹ Close / Stop Video").size(14))
-                        .on_press(ThreadMessage::StopVideo)
-                        .style(|_theme, _status| iced::widget::button::Style {
-                            background: Some(DANGER.into()),
-                            text_color: TEXT_PRIMARY,
-                            border: iced::Border {
-                                radius: 4.0.into(),
-                                ..Default::default()
-                            },
-                            ..Default::default()
-                        });
-
-                    let collapse_btn = button(text("▲ Collapse"))
-                        .on_press(ThreadMessage::ToggleExpandMedia(p_no));
-
-                    column![play_btn, stop_btn, collapse_btn].spacing(6).into()
-                } else if let Some(p) = local_path {
-                    if is_gif {
-                        if let Some(anim) = gif_cache.get(&p) {
-                            let handle = anim.frame_at(elapsed);
-                            let gif_img = image(handle.clone())
-                                .width(Length::Shrink)
-                                .height(Length::Shrink)
-                                .content_fit(ContentFit::ScaleDown);
-
-                            button(gif_img)
-                                .on_press(ThreadMessage::ToggleExpandMedia(p_no))
-                                .padding(0)
-                                .style(|_theme, _status| iced::widget::button::Style::default())
-                                .into()
+                column![thumb_btn, video_tag].spacing(4).into()
+            } else if is_expanded {
+                let available_h = (viewport_height - 60.0).max(200.0);
+                let (img_w, img_h) = match (post.w, post.h) {
+                    (Some(w), Some(h)) if w > 0 && h > 0 => {
+                        let orig_w = w as f32;
+                        let orig_h = h as f32;
+                        if orig_h > available_h {
+                            // Fit height only if it would be larger than the current view
+                            let scale = available_h / orig_h;
+                            (Length::Fixed((orig_w * scale).round()), Length::Fixed(available_h))
                         } else {
-                            button(text("📷 Loading GIF frames...").size(12))
-                                .on_press(ThreadMessage::RequestLoadGif(p.clone()))
-                                .into()
+                            // Does not exceed view: do not expand past 100%
+                            (Length::Fixed(orig_w), Length::Fixed(orig_h))
                         }
-                    } else {
-                        let full_img = image(p)
-                            .width(Length::Shrink)
-                            .height(Length::Shrink)
+                    }
+                    _ => (Length::Shrink, Length::Fixed(available_h)),
+                };
+
+                if is_gif {
+                    if let Some(anim) = local_path.as_ref().and_then(|p| gif_cache.get(p)) {
+                        let handle = anim.frame_at(elapsed);
+                        let gif_img = image(handle.clone())
+                            .width(img_w)
+                            .height(img_h)
                             .content_fit(ContentFit::ScaleDown);
 
-                        button(full_img)
+                        button(gif_img)
                             .on_press(ThreadMessage::ToggleExpandMedia(p_no))
                             .padding(0)
                             .style(|_theme, _status| iced::widget::button::Style::default())
                             .into()
+                    } else if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, post) {
+                        // Display the thumbnail image while decoding, seamlessly transitioning to animated GIF
+                        let img_widget = image(thumb_path)
+                            .width(img_w)
+                            .height(img_h)
+                            .content_fit(ContentFit::ScaleDown);
+
+                        button(img_widget)
+                            .on_press(ThreadMessage::ToggleExpandMedia(p_no))
+                            .padding(0)
+                            .style(|_theme, _status| iced::widget::button::Style::default())
+                            .into()
+                    } else {
+                        Space::new().into()
                     }
-                } else {
-                    button(text("📷 Loading full-size media...").size(12))
+                } else if let Some(p) = local_path {
+                    let full_img = image(p)
+                        .width(img_w)
+                        .height(img_h)
+                        .content_fit(ContentFit::ScaleDown);
+
+                    button(full_img)
                         .on_press(ThreadMessage::ToggleExpandMedia(p_no))
+                        .padding(0)
+                        .style(|_theme, _status| iced::widget::button::Style::default())
                         .into()
+                } else if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, post) {
+                    let img_widget = image(thumb_path)
+                        .width(img_w)
+                        .height(img_h)
+                        .content_fit(ContentFit::ScaleDown);
+
+                    button(img_widget)
+                        .on_press(ThreadMessage::ToggleExpandMedia(p_no))
+                        .padding(0)
+                        .style(|_theme, _status| iced::widget::button::Style::default())
+                        .into()
+                } else {
+                    Space::new().into()
                 }
             } else if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, post) {
                 let img_widget = image(thumb_path)
@@ -484,33 +542,9 @@ impl ThreadView {
                         ..Default::default()
                     });
 
-                let mut thumb_col = column![thumb_btn].spacing(4);
-                if post.is_video() {
-                    let video_tag = container(
-                        text(if post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".mp4")).unwrap_or(false) {
-                            "▶ MP4"
-                        } else {
-                            "▶ WEBM"
-                        })
-                        .size(11)
-                        .color(TEXT_PRIMARY),
-                    )
-                    .padding([2, 6])
-                    .style(|_theme| iced::widget::container::Style {
-                        background: Some(ACCENT.into()),
-                        border: iced::Border {
-                            radius: 3.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    });
-                    thumb_col = thumb_col.push(video_tag);
-                }
-                thumb_col.into()
+                column![thumb_btn].spacing(4).into()
             } else {
-                button(text("📷 Loading thumb...").size(11))
-                    .on_press(ThreadMessage::ToggleExpandMedia(p_no))
-                    .into()
+                Space::new().into()
             };
 
             let media_col = column![file_info, container(media_widget).align_x(Alignment::Start)].spacing(4);

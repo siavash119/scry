@@ -19,15 +19,16 @@ fn main() -> iced::Result {
     rschan::model::api::ensure_media_server_started();
 
     iced::application(
-        IcedApp::title,
+        IcedApp::new,
         IcedApp::update,
         IcedApp::view,
     )
+    .title(IcedApp::title)
     .subscription(IcedApp::subscription)
     .window(iced::window::Settings {
         size: iced::Size::new(1280.0, 840.0),
         ..Default::default()
     })
     .centered()
-    .run_with(IcedApp::new)
+    .run()
 }

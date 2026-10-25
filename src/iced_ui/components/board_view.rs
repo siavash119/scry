@@ -20,8 +20,8 @@ pub enum BoardMessage {
 
 pub const BOARD_SCROLLABLE_ID: &str = "board_scrollable";
 
-pub fn thread_card_id(thread_no: u64) -> iced::widget::container::Id {
-    iced::widget::container::Id::new(format!("thread_card_{}", thread_no))
+pub fn thread_card_id(thread_no: u64) -> iced::widget::Id {
+    iced::widget::Id::from(format!("thread_card_{}", thread_no))
 }
 
 pub struct BoardView;
@@ -69,7 +69,7 @@ impl BoardView {
         let toolbar = row![
             title_text,
             page_pill,
-            Space::with_width(Length::Fill),
+            Space::new().width(Length::Fill),
             search_input,
             prev_btn,
             next_btn,
@@ -140,7 +140,7 @@ impl BoardView {
                         } else {
                             text("").size(12)
                         },
-                        Space::with_width(Length::Fill),
+                        Space::new().width(Length::Fill),
                         open_btn,
                     ]
                     .spacing(8)
@@ -243,7 +243,7 @@ impl BoardView {
         let main_layout = column![
             toolbar_container,
             scrollable(thread_list)
-                .id(scrollable::Id::new(BOARD_SCROLLABLE_ID))
+                .id(iced::widget::Id::new(BOARD_SCROLLABLE_ID))
                 .on_scroll(BoardMessage::Scrolled)
                 .height(Length::Fill),
         ]

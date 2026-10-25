@@ -26,7 +26,11 @@ pub enum AppCommand {
     NavigatePrev,
     NavigateTop,
     NavigateBottom,
+    ScrollSelectedToTop,
+    ScrollSelectedToBottom,
     OpenSelected,
+    OpenImageExternal,
+    OpenFileExplorer,
     ToggleImagesOnly,
     ToggleGallery,
     RefreshView,
@@ -98,6 +102,7 @@ pub fn parse_key_command(
             Key::Character(c) if c.eq_ignore_ascii_case("w") => Some(AppCommand::CloseActiveTab),
             Key::Character(c) if c.eq_ignore_ascii_case("b") => Some(AppCommand::ToggleSidebar),
             Key::Character(c) if c.eq_ignore_ascii_case("f") => Some(AppCommand::OpenSearch),
+            Key::Character(c) if c.eq_ignore_ascii_case("e") => Some(AppCommand::OpenFileExplorer),
             Key::Character(c) if c == "=" || c == "+" => Some(AppCommand::IncreaseFontSize),
             Key::Character(c) if c == "-" || c == "_" => Some(AppCommand::DecreaseFontSize),
             Key::Character(c) if c == "0" => Some(AppCommand::ResetFontSize),
@@ -108,6 +113,7 @@ pub fn parse_key_command(
             Key::Named(Named::ArrowUp) if shift => Some(AppCommand::MoveTabUp),
             Key::Named(Named::ArrowDown) if shift => Some(AppCommand::MoveTabDown),
             _ => match code {
+                Code::KeyE => Some(AppCommand::OpenFileExplorer),
                 Code::Equal | Code::NumpadAdd => Some(AppCommand::IncreaseFontSize),
                 Code::Minus | Code::NumpadSubtract => Some(AppCommand::DecreaseFontSize),
                 Code::Digit0 | Code::Numpad0 => Some(AppCommand::ResetFontSize),
@@ -159,13 +165,26 @@ pub fn parse_key_command(
             _ if *code == Code::KeyG && shift => Some(AppCommand::NavigateBottom),
             _ if *code == Code::KeyG && !shift => Some(AppCommand::NavigateTop),
 
-            Key::Character(c) if c.eq_ignore_ascii_case("o") || *code == Code::KeyO => Some(AppCommand::OpenSelected),
+            Key::Character(c) if c == "O" || (shift && (c.eq_ignore_ascii_case("o") || *code == Code::KeyO)) => {
+                Some(AppCommand::OpenImageExternal)
+            }
+            _ if shift && *code == Code::KeyO => Some(AppCommand::OpenImageExternal),
+            Key::Character(c) if !shift && (c == "o" || *code == Code::KeyO) => Some(AppCommand::OpenSelected),
+            _ if !shift && *code == Code::KeyO => Some(AppCommand::OpenSelected),
             Key::Named(Named::Enter) | _ if *code == Code::Enter => Some(AppCommand::OpenSelected),
             Key::Character(c) if c.eq_ignore_ascii_case("i") || *code == Code::KeyI => Some(AppCommand::ToggleImagesOnly),
             Key::Character(c) if c.eq_ignore_ascii_case("v") || *code == Code::KeyV => Some(AppCommand::ToggleGallery),
             Key::Character(c) if c.eq_ignore_ascii_case("r") || *code == Code::KeyR => Some(AppCommand::RefreshView),
-            Key::Character(c) if c == "e" => Some(AppCommand::ToggleInlineExpand),
-            Key::Character(c) if c == "E" => Some(AppCommand::ToggleAllInlineExpand),
+            Key::Character(c)
+                if !ctrl && !alt && (c == "E" || (shift && (c.eq_ignore_ascii_case("e") || *code == Code::KeyE))) =>
+            {
+                Some(AppCommand::ToggleAllInlineExpand)
+            }
+            _ if !ctrl && !alt && shift && *code == Code::KeyE => Some(AppCommand::ToggleAllInlineExpand),
+            Key::Character(c) if !ctrl && !alt && !shift && (c == "e" || *code == Code::KeyE) => {
+                Some(AppCommand::ToggleInlineExpand)
+            }
+            _ if !ctrl && !alt && !shift && *code == Code::KeyE => Some(AppCommand::ToggleInlineExpand),
             Key::Character(c) if c.eq_ignore_ascii_case("x") || *code == Code::KeyX => Some(AppCommand::ExpandImage),
             Key::Character(c) if c == " " || *code == Code::Space => Some(AppCommand::ToggleVideoPlayback),
             Key::Character(c) if c.eq_ignore_ascii_case("m") || *code == Code::KeyM => Some(AppCommand::ToggleVideoMute),
@@ -187,6 +206,15 @@ pub fn parse_key_command(
                 Some(AppCommand::ToggleAutoUpdate)
             }
             _ if !shift && !ctrl && !alt && *code == Code::KeyU => Some(AppCommand::ToggleAutoUpdate),
+
+            Key::Character(c) if !ctrl && !alt && !shift && (c == "t" || *code == Code::KeyT) => {
+                Some(AppCommand::ScrollSelectedToTop)
+            }
+            _ if !ctrl && !alt && !shift && *code == Code::KeyT => Some(AppCommand::ScrollSelectedToTop),
+            Key::Character(c) if !ctrl && !alt && !shift && (c == "b" || *code == Code::KeyB) => {
+                Some(AppCommand::ScrollSelectedToBottom)
+            }
+            _ if !ctrl && !alt && !shift && *code == Code::KeyB => Some(AppCommand::ScrollSelectedToBottom),
 
             _ => None,
         }
@@ -324,6 +352,61 @@ mod tests {
             parse_key_command(&o_key, &code_o, &empty_mod, true),
             None
         );
+
+        // Shift+O ('O') opens image externally
+        let cap_o_key = Key::Character("O".into());
+        assert_eq!(
+            parse_key_command(&cap_o_key, &code_o, &empty_mod, false),
+            Some(AppCommand::OpenImageExternal)
+        );
+
+        let shift_mod = Modifiers::SHIFT;
+        assert_eq!(
+            parse_key_command(&o_key, &code_o, &shift_mod, false),
+            Some(AppCommand::OpenImageExternal)
+        );
+    }
+
+    #[test]
+    fn test_parse_ctrl_e_open_file_explorer() {
+        let ctrl_mod = Modifiers::CTRL;
+        let e_key = Key::Character("e".into());
+        let code_e = Code::KeyE;
+
+        assert_eq!(
+            parse_key_command(&e_key, &code_e, &ctrl_mod, false),
+            Some(AppCommand::OpenFileExplorer)
+        );
+    }
+
+    #[test]
+    fn test_parse_t_and_b_scroll_selected() {
+        let empty_mod = Modifiers::empty();
+        let t_key = Key::Character("t".into());
+        let code_t = Code::KeyT;
+
+        assert_eq!(
+            parse_key_command(&t_key, &code_t, &empty_mod, false),
+            Some(AppCommand::ScrollSelectedToTop)
+        );
+
+        let b_key = Key::Character("b".into());
+        let code_b = Code::KeyB;
+
+        assert_eq!(
+            parse_key_command(&b_key, &code_b, &empty_mod, false),
+            Some(AppCommand::ScrollSelectedToBottom)
+        );
+
+        // Inside text inputs, 't' and 'b' must not trigger commands
+        assert_eq!(
+            parse_key_command(&t_key, &code_t, &empty_mod, true),
+            None
+        );
+        assert_eq!(
+            parse_key_command(&b_key, &code_b, &empty_mod, true),
+            None
+        );
     }
 
     #[test]
@@ -364,6 +447,12 @@ mod tests {
         let cap_e_key = Key::Character("E".into());
         assert_eq!(
             parse_key_command(&cap_e_key, &code_e, &empty_mod, false),
+            Some(AppCommand::ToggleAllInlineExpand)
+        );
+
+        let shift_mod = Modifiers::SHIFT;
+        assert_eq!(
+            parse_key_command(&e_key, &code_e, &shift_mod, false),
             Some(AppCommand::ToggleAllInlineExpand)
         );
 

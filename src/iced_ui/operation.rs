@@ -15,23 +15,24 @@ pub fn find_bounds(target: Id) -> impl Operation<Option<WidgetPlacement>> {
     }
 
     impl Operation<Option<WidgetPlacement>> for FindBounds {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Option<WidgetPlacement>>)) {
+            if self.placement.is_none() {
+                operate(self);
+            }
+        }
+
         fn scrollable(
             &mut self,
-            _state: &mut dyn operation::Scrollable,
             _id: Option<&Id>,
             bounds: Rectangle,
             _content_bounds: Rectangle,
             translation: Vector,
+            _state: &mut dyn operation::Scrollable,
         ) {
             self.current_scrollable = Some((translation, bounds));
         }
 
-        fn container(
-            &mut self,
-            id: Option<&Id>,
-            bounds: Rectangle,
-            operate_on_children: &mut dyn FnMut(&mut dyn Operation<Option<WidgetPlacement>>),
-        ) {
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
             if self.placement.is_some() {
                 return;
             }
@@ -44,8 +45,6 @@ pub fn find_bounds(target: Id) -> impl Operation<Option<WidgetPlacement>> {
                         viewport_screen_bounds: viewport_bounds,
                     });
                 }
-            } else {
-                operate_on_children(self);
             }
         }
 

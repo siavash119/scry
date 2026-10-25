@@ -547,3 +547,197 @@ fn test_new_posts_badge_counter_lifecycle() {
     assert_eq!(app.tab_states[&t1].unread_count, 0);
     assert_eq!(app.tab_states[&t1].focused_idx, 4);
 }
+
+#[test]
+fn test_e_keybind_downloads_and_expands_images_gifs_not_videos() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/wsg/ - #6244233".to_string(),
+        TabKind::thread("wsg".to_string(), 6244233, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post {
+                no: 101,
+                tim: Some(101),
+                ext: Some(".jpg".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 102,
+                tim: Some(102),
+                ext: Some(".gif".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 103,
+                tim: Some(103),
+                ext: Some(".webm".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 104,
+                tim: Some(104),
+                ext: Some(".mp4".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+
+    app.tab_states.entry(t1).or_default().thread_data = Some(thread);
+
+    // 1. Initial state: nothing expanded
+    assert!(app.tab_states[&t1].expanded_media.is_empty());
+
+    // 2. Press 'E' (ToggleAllInlineExpand)
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleAllInlineExpand));
+
+    // Images and gifs (101, 102) must be expanded
+    assert!(app.tab_states[&t1].expanded_media.contains(&101));
+    assert!(app.tab_states[&t1].expanded_media.contains(&102));
+
+    // Videos (103, 104) must NOT be expanded or opened
+    assert!(!app.tab_states[&t1].expanded_media.contains(&103));
+    assert!(!app.tab_states[&t1].expanded_media.contains(&104));
+    assert_eq!(app.tab_states[&t1].expanded_media.len(), 2);
+
+    // 3. Press 'E' again -> collapses all
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleAllInlineExpand));
+    assert!(app.tab_states[&t1].expanded_media.is_empty());
+}
+
+#[test]
+fn test_o_keybind_from_board_view_opens_thread_not_expand_image() {
+    let mut app = create_test_app();
+
+    // 1. Board tab "/g/"
+    let board_tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/".to_string(),
+        TabKind::board("g".to_string(), "4chan.org".to_string()),
+    );
+    app.tab_tree.select_tab(board_tab_id);
+
+    // 2. Set up board index with threads
+    let board_index = rschan::model::api::index::IndexPage {
+        threads: vec![
+            rschan::model::api::index::PageThread {
+                posts: vec![
+                    rschan::model::api::post::Post {
+                        no: 123456,
+                        resto: 0,
+                        sub: Some("General Programming".to_string()),
+                        com: Some("Hello thread".to_string()),
+                        tim: Some(123456),
+                        ext: Some(".jpg".to_string()),
+                        ..Default::default()
+                    },
+                ],
+            },
+        ],
+    };
+    app.tab_states.entry(board_tab_id).or_default().board_data = Some(board_index);
+    app.tab_states.entry(board_tab_id).or_default().focused_idx = 0;
+
+    // 3. Press 'o' (OpenSelected) from board view
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
+
+    // 4. Verify thread was opened as active tab
+    let active_tab = app.tab_tree.get_active_tab().unwrap();
+    assert_ne!(active_tab.id, board_tab_id);
+    assert!(matches!(active_tab.kind, TabKind::Thread { thread_no, .. } if thread_no == 123456));
+
+    // 5. Verify image is NOT expanded
+    assert!(app.tab_states[&active_tab.id].expanded_media.is_empty(), "Opening thread from board must not expand image");
+}
+
+#[test]
+fn test_thread_with_video_post_scrollable_does_not_panic_size_hint() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/wsg/ - #6244233".to_string(),
+        TabKind::thread("wsg".to_string(), 6244233, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post {
+                no: 6244233,
+                tim: Some(1792736487229345),
+                ext: Some(".webm".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 6257207,
+                tim: Some(1792736487229346),
+                ext: Some(".mp4".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+
+    app.tab_states.entry(t1).or_default().thread_data = Some(thread);
+
+    // Call view() to ensure the scrollable widget validates without panic
+    let _ = app.view();
+}
+
+#[test]
+fn test_jk_navigation_skips_hidden_posts_when_filtering_images_only() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Thread structure:
+    // Post 0: OP with image
+    // Post 1: Text-only (no file)
+    // Post 2: Text-only (no file)
+    // Post 3: Reply with image
+    // Post 4: Text-only (no file)
+    // Post 5: Reply with image
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post { no: 100, tim: Some(100), ext: Some(".jpg".to_string()), ..Default::default() },
+            rschan::model::api::post::Post { no: 101, com: Some("Text 1".to_string()), ..Default::default() },
+            rschan::model::api::post::Post { no: 102, com: Some("Text 2".to_string()), ..Default::default() },
+            rschan::model::api::post::Post { no: 103, tim: Some(103), ext: Some(".png".to_string()), ..Default::default() },
+            rschan::model::api::post::Post { no: 104, com: Some("Text 3".to_string()), ..Default::default() },
+            rschan::model::api::post::Post { no: 105, tim: Some(105), ext: Some(".gif".to_string()), ..Default::default() },
+        ],
+    };
+
+    app.tab_states.entry(t1).or_default().thread_data = Some(thread);
+    app.tab_states.entry(t1).or_default().focused_idx = 0;
+
+    // Toggle Images Only view mode
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleImagesOnly));
+    assert_eq!(app.tab_states[&t1].view_mode, rschan::iced_ui::components::thread_view::ThreadViewMode::ImagesOnly);
+
+    // Press 'j' (NavigateNext): must skip post 1 and 2, jumping straight to visible post 3!
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+    assert_eq!(app.tab_states[&t1].focused_idx, 3, "j must skip text posts and land on next image post (idx 3)");
+
+    // Press 'j' again: must skip post 4, jumping straight to visible post 5!
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+    assert_eq!(app.tab_states[&t1].focused_idx, 5, "j must skip text post and land on next image post (idx 5)");
+
+    // Press 'k' (NavigatePrev): must skip post 4, jumping straight back to visible post 3!
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrev));
+    assert_eq!(app.tab_states[&t1].focused_idx, 3, "k must skip text post and land on previous image post (idx 3)");
+
+    // Press 'k' again: jumps back to visible post 0!
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrev));
+    assert_eq!(app.tab_states[&t1].focused_idx, 0, "k must land on image post 0");
+}

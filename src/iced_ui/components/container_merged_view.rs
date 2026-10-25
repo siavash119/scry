@@ -78,7 +78,7 @@ impl ContainerMergedView {
             title_text,
             threads_badge,
             posts_badge,
-            Space::with_width(Length::Fill),
+            Space::new().width(Length::Fill),
             search_input,
             refresh_btn,
         ]

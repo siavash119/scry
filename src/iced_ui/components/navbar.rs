@@ -15,9 +15,9 @@ impl Navbar {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let back_btn = button(text("◀").shaping(text::Shaping::Advanced)).on_press(Message::NavigateBack);
-        let forward_btn = button(text("▶").shaping(text::Shaping::Advanced)).on_press(Message::NavigateForward);
-        let refresh_btn = button(text("⟳").shaping(text::Shaping::Advanced)).on_press(Message::RefreshCurrentTab);
+        let back_btn = button(text("◀")).on_press(Message::NavigateBack);
+        let forward_btn = button(text("▶")).on_press(Message::NavigateForward);
+        let refresh_btn = button(text("⟳")).on_press(Message::RefreshCurrentTab);
 
         let nav_controls = row![back_btn, forward_btn, refresh_btn].spacing(4);
 
