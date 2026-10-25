@@ -4,7 +4,7 @@ use std::time::Duration;
 use iced::widget::{button, column, container, image, row, scrollable, text, text_input, Space};
 use iced::{Alignment, ContentFit, Element, Length};
 use crate::iced_ui::gif::GifAnimation;
-use crate::iced_ui::media::{get_existing_thread_media, resolve_thread_media, resolve_thread_thumbnail};
+use crate::iced_ui::media::{resolve_thread_media, resolve_thread_thumbnail};
 use crate::iced_ui::theme::{
     ACCENT, ACCENT_GREEN, BG_BASE, BG_CARD, BG_INPUT, BG_SURFACE, BORDER_COLOR, DANGER, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY,
@@ -399,11 +399,6 @@ impl ThreadView {
 
             let media_widget: Element<'a, ThreadMessage> = if is_video {
                 // Videos always keep their thumbnail; clicking opens the video directly in native player
-                let (local_path, remote_url) = get_existing_thread_media(storage_dir, board_code, thread_no, post);
-                let play_target = local_path
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or(remote_url);
-
                 let thumb_content: Element<'a, ThreadMessage> = if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, post) {
                     image(thumb_path)
                         .width(Length::Fixed(125.0))
@@ -420,7 +415,7 @@ impl ThreadView {
                 };
 
                 let thumb_btn = button(thumb_content)
-                    .on_press(ThreadMessage::PlayVideo(play_target))
+                    .on_press(ThreadMessage::ToggleExpandMedia(p_no))
                     .padding(2)
                     .style(|_theme, _status| iced::widget::button::Style {
                         background: Some(BG_INPUT.into()),

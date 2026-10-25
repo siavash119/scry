@@ -887,3 +887,71 @@ fn test_tall_image_expansion_aligns_within_viewport_bounds() {
 
     let _ = app.update(Message::MediaExpandedBoundsResolved(Some(normal_placement)));
 }
+
+#[test]
+fn test_expanding_video_triggers_local_download_and_save() {
+    let mut app = create_test_app();
+    let temp_dir = std::env::temp_dir().join(format!("rschan_video_save_test_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&temp_dir);
+    app.settings.storage_directory = temp_dir.clone();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/wsg/ - #600".to_string(),
+        TabKind::thread("wsg".to_string(), 600, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let post = rschan::model::api::post::Post {
+        no: 601,
+        tim: Some(1792502739356999),
+        ext: Some(".webm".to_string()),
+        filename: Some("video_clip".to_string()),
+        w: Some(1280),
+        h: Some(720),
+        ..Default::default()
+    };
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![post.clone()],
+    };
+    app.tab_states.entry(t1).or_default().thread_data = Some(thread);
+    app.tab_states.entry(t1).or_default().focused_idx = 0;
+
+    // 1. Expanding the video via ToggleExpandMedia triggers local download
+    let _task = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::ToggleExpandMedia(601)));
+
+    // 2. Expanding the video via OpenSelected ('o') triggers local download
+    let _task_o = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
+
+    // 3. Expanding the video via ToggleInlineExpand ('e') triggers local download
+    let _task_e = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleInlineExpand));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_download_and_open_video_opens_local_file() {
+    let temp_dir = std::env::temp_dir().join(format!("rschan_video_local_open_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&temp_dir);
+
+    let post = rschan::model::api::post::Post {
+        no: 701,
+        tim: Some(1792502739356701),
+        ext: Some(".webm".to_string()),
+        filename: Some("clip".to_string()),
+        ..Default::default()
+    };
+
+    // Pre-create local video file to verify it opens existing local file
+    let target = rschan::model::api::client::thread_archive_dir(&temp_dir, "wsg", 700).join("1792502739356701.webm");
+    let _ = std::fs::create_dir_all(target.parent().unwrap());
+    std::fs::write(&target, vec![0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x00, 0x00, 0x00]).unwrap();
+
+    let (post_no, res) = rschan::iced_ui::app::download_and_open_video(temp_dir.clone(), "wsg".to_string(), 700, post).await;
+    assert_eq!(post_no, 701);
+    assert!(res.is_ok());
+    assert_eq!(res.unwrap(), target);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

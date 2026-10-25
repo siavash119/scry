@@ -156,6 +156,39 @@ pub async fn download_thread_post_original(
     }
 }
 
+pub async fn download_and_open_video(
+    storage_dir: PathBuf,
+    board_code: String,
+    thread_no: u64,
+    post: crate::model::api::post::Post,
+) -> (u64, Result<PathBuf, String>) {
+    let clean_board = board_code.trim_matches('/').to_lowercase();
+    let tim = post.tim.unwrap_or(post.no);
+    let ext = post.ext.as_deref().unwrap_or(".webm");
+    let clean_ext = if ext.starts_with('.') {
+        ext.to_string()
+    } else {
+        format!(".{}", ext)
+    };
+    let filename = format!("{}{}", tim, clean_ext);
+    let target = crate::model::api::client::thread_archive_dir(&storage_dir, &clean_board, thread_no).join(&filename);
+
+    if target.exists() && crate::model::api::client::is_real_media_file(&target) {
+        let _ = crate::iced_ui::video::open_native_player(&target.to_string_lossy());
+        return (post.no, Ok(target));
+    }
+
+    let client = crate::model::api::client::ChanClient::default();
+    let remote_url = format!("https://i.4cdn.org/{}/{}", clean_board, filename);
+    match client.download_and_save_original(&clean_board, thread_no, &remote_url, &filename, &storage_dir).await {
+        Ok(path) => {
+            let _ = crate::iced_ui::video::open_native_player(&path.to_string_lossy());
+            (post.no, Ok(path))
+        }
+        Err(e) => (post.no, Err(e.to_string())),
+    }
+}
+
 pub fn is_post_visible(
     post: &crate::model::api::post::Post,
     view_mode: ThreadViewMode,
@@ -878,10 +911,17 @@ impl IcedApp {
                                             if let Some(p) = t.posts.get(state.focused_idx).or_else(|| t.posts.first()) {
                                                 if p.has_file() {
                                                     if p.is_video() {
-                                                        let (lp, ru) = crate::iced_ui::media::get_existing_thread_media(&self.settings.storage_directory, &b_code, t_no, p);
-                                                        let target = lp.map(|p| p.to_string_lossy().to_string()).unwrap_or(ru);
-                                                        let _ = crate::iced_ui::video::open_native_player(&target);
-                                                        return Task::none();
+                                                        let s_dir = self.settings.storage_directory.clone();
+                                                        let b_code_cloned = b_code.clone();
+                                                        let post_cloned = p.clone();
+                                                        return Task::perform(
+                                                            download_and_open_video(s_dir, b_code_cloned, t_no, post_cloned),
+                                                            move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                                                tab_id: id,
+                                                                post_no: p_no,
+                                                                result,
+                                                            },
+                                                        );
                                                     }
 
                                                     let p_no = p.no;
@@ -928,9 +968,16 @@ impl IcedApp {
                                     if let Some(t) = &state.thread_data {
                                         if let Some(p) = t.posts.get(state.focused_idx).or_else(|| t.posts.first()) {
                                             if p.has_file() {
-                                                let (lp, ru) = crate::iced_ui::media::resolve_thread_media(&self.settings.storage_directory, &b_code, t_no, p);
-                                                let target = lp.map(|p| p.to_string_lossy().to_string()).unwrap_or(ru);
-                                                let _ = crate::iced_ui::video::open_native_player(&target);
+                                                let s_dir = self.settings.storage_directory.clone();
+                                                let post_cloned = p.clone();
+                                                return Task::perform(
+                                                    download_and_open_video(s_dir, b_code, t_no, post_cloned),
+                                                    move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                                        tab_id: id,
+                                                        post_no: p_no,
+                                                        result,
+                                                    },
+                                                );
                                             }
                                         }
                                     }
@@ -1025,10 +1072,17 @@ impl IcedApp {
                                         if let Some(p) = t.posts.get(state.focused_idx).or_else(|| t.posts.first()) {
                                             if p.has_file() {
                                                 if p.is_video() {
-                                                    let (lp, ru) = crate::iced_ui::media::get_existing_thread_media(&self.settings.storage_directory, &b_code, t_no, p);
-                                                    let target = lp.map(|p| p.to_string_lossy().to_string()).unwrap_or(ru);
-                                                    let _ = crate::iced_ui::video::open_native_player(&target);
-                                                    return Task::none();
+                                                    let s_dir = self.settings.storage_directory.clone();
+                                                    let b_code_cloned = b_code.clone();
+                                                    let post_cloned = p.clone();
+                                                    return Task::perform(
+                                                        download_and_open_video(s_dir, b_code_cloned, t_no, post_cloned),
+                                                        move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                                            tab_id: id,
+                                                            post_no: p_no,
+                                                            result,
+                                                        },
+                                                    );
                                                 }
 
                                                 let p_no = p.no;
@@ -1089,8 +1143,10 @@ impl IcedApp {
                                             let mut tasks = Vec::new();
 
                                             for p in &t.posts {
-                                                if p.has_file() && !p.is_video() {
-                                                    to_expand.push(p.no);
+                                                if p.has_file() {
+                                                    if !p.is_video() {
+                                                        to_expand.push(p.no);
+                                                    }
                                                     let s_dir = storage_dir.clone();
                                                     let b_code_cloned = b_code.clone();
                                                     let post_cloned = p.clone();
@@ -1520,10 +1576,18 @@ impl IcedApp {
                                 if let Some(thread) = &state.thread_data {
                                     if let Some(post) = thread.posts.iter().find(|p| p.no == p_no) {
                                         if post.is_video() {
-                                            let (local_path, remote_url) = crate::iced_ui::media::get_existing_thread_media(&self.settings.storage_directory, board_code, *thread_no, post);
-                                            let target = local_path.map(|p| p.to_string_lossy().to_string()).unwrap_or(remote_url);
-                                            let _ = crate::iced_ui::video::open_native_player(&target);
-                                            return Task::none();
+                                            let s_dir = self.settings.storage_directory.clone();
+                                            let b_code_cloned = board_code.clone();
+                                            let t_no = *thread_no;
+                                            let post_cloned = post.clone();
+                                            return Task::perform(
+                                                download_and_open_video(s_dir, b_code_cloned, t_no, post_cloned),
+                                                move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                                    tab_id: id,
+                                                    post_no: p_no,
+                                                    result,
+                                                },
+                                            );
                                         }
                                     }
                                 }
