@@ -4,7 +4,7 @@ use std::time::Duration;
 use iced::widget::{button, column, container, image, row, scrollable, text, text_input, Space};
 use iced::{Alignment, ContentFit, Element, Length};
 use crate::iced_ui::gif::GifAnimation;
-use crate::iced_ui::media::{resolve_thread_media, resolve_thread_thumbnail};
+use crate::iced_ui::media::{get_existing_thread_media, resolve_thread_media, resolve_thread_thumbnail};
 use crate::iced_ui::theme::{
     ACCENT, ACCENT_GREEN, BG_BASE, BG_CARD, BG_INPUT, BG_SURFACE, BORDER_COLOR, DANGER, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY,
@@ -392,7 +392,6 @@ impl ThreadView {
             let p_no = post.no;
             let is_gif = post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".gif")).unwrap_or(false);
             let is_video = post.is_video();
-            let (local_path, remote_url) = resolve_thread_media(storage_dir, board_code, thread_no, post);
 
             let file_info = text(format!("📁 {}{} ({})", fname, ext, dim))
                 .size(11)
@@ -400,6 +399,7 @@ impl ThreadView {
 
             let media_widget: Element<'a, ThreadMessage> = if is_video {
                 // Videos always keep their thumbnail; clicking opens the video directly in native player
+                let (local_path, remote_url) = get_existing_thread_media(storage_dir, board_code, thread_no, post);
                 let play_target = local_path
                     .map(|p| p.to_string_lossy().to_string())
                     .unwrap_or(remote_url);
@@ -453,7 +453,9 @@ impl ThreadView {
 
                 column![thumb_btn, video_tag].spacing(4).into()
             } else if is_expanded {
-                let available_h = (viewport_height - 60.0).max(200.0);
+                // Only download/resolve full-size media when the image is expanded
+                let (local_path, _remote_url) = resolve_thread_media(storage_dir, board_code, thread_no, post);
+                let available_h = (viewport_height - 110.0).max(200.0);
                 let (img_w, img_h) = match (post.w, post.h) {
                     (Some(w), Some(h)) if w > 0 && h > 0 => {
                         let orig_w = w as f32;

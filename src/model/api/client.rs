@@ -24,14 +24,66 @@ pub fn log_web_request(method: &str, url: &str) {
     println!("[WEB REQ] {} {}", method, url);
 }
 
-/// Helper to log HTTP responses to the console.
-pub fn log_web_response(method: &str, url: &str, status: impl std::fmt::Display) {
+/// Helper to log HTTP responses to the console, showing detailed error info on failure.
+pub fn log_web_response(method: &str, url: &str, status: reqwest::StatusCode) {
     println!("[WEB RES] {} {} -> {}", method, url, status);
+    if !status.is_success() && status != reqwest::StatusCode::NOT_MODIFIED {
+        let reason = match status.as_u16() {
+            403 => "403 Forbidden (Cloudflare protection / IP block)",
+            404 => "404 Not Found (Thread / resource deleted or pruned)",
+            429 => "429 Too Many Requests (Rate limited by server)",
+            500 => "500 Internal Server Error (Server-side crash)",
+            502 => "502 Bad Gateway (Upstream server unreachable)",
+            503 => "503 Service Unavailable (Cloudflare challenge or server maintenance)",
+            _ => status.canonical_reason().unwrap_or("HTTP error"),
+        };
+        println!(
+            "[WEB RES ERROR] {} {} -> HTTP Status: {} | Details: {}",
+            method, url, status, reason
+        );
+    }
 }
 
-/// Helper to log HTTP request errors to the console.
-pub fn log_web_error(method: &str, url: &str, err: impl std::fmt::Display) {
-    println!("[WEB RES ERROR] {} {} -> {}", method, url, err);
+/// Helper to log HTTP request errors to the console with rich diagnostic details.
+pub fn log_web_error(method: &str, url: &str, err: &reqwest::Error) {
+    let mut details = Vec::new();
+
+    if let Some(status) = err.status() {
+        let reason = match status.as_u16() {
+            403 => "403 Forbidden (Cloudflare protection / IP block)",
+            404 => "404 Not Found (Thread / resource deleted or pruned)",
+            429 => "429 Too Many Requests (Rate limited by server)",
+            500 => "500 Internal Server Error (Server-side crash)",
+            502 => "502 Bad Gateway (Upstream server unreachable)",
+            503 => "503 Service Unavailable (Cloudflare challenge or server maintenance)",
+            _ => status.canonical_reason().unwrap_or("HTTP error"),
+        };
+        details.push(format!("status: {} ({})", status, reason));
+    }
+
+    if err.is_timeout() {
+        details.push("category: Timeout (connection or read deadline exceeded)".to_string());
+    } else if err.is_connect() {
+        details.push("category: Connection Failure (DNS resolution failed or host unreachable)".to_string());
+    } else if err.is_decode() {
+        details.push("category: Decode Error (unable to decode response payload)".to_string());
+    } else if err.is_body() {
+        details.push("category: Body Error (error reading streaming payload bytes)".to_string());
+    } else if err.is_request() {
+        details.push("category: Request Error (invalid URL or malformed headers)".to_string());
+    }
+
+    details.push(format!("error: \"{}\"", err));
+
+    let mut curr = std::error::Error::source(err);
+    let mut depth = 1;
+    while let Some(src) = curr {
+        details.push(format!("cause[{}]: \"{}\"", depth, src));
+        curr = src.source();
+        depth += 1;
+    }
+
+    println!("[WEB RES ERROR] {} {} -> {}", method, url, details.join(" | "));
 }
 
 impl Default for ChanClient {

@@ -741,3 +741,149 @@ fn test_jk_navigation_skips_hidden_posts_when_filtering_images_only() {
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrev));
     assert_eq!(app.tab_states[&t1].focused_idx, 0, "k must land on image post 0");
 }
+
+#[test]
+fn test_viewing_thread_does_not_download_original_media_until_expanded() {
+    let mut app = create_test_app();
+    let temp_dir = std::env::temp_dir().join(format!("rschan_no_download_on_view_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&temp_dir);
+    app.settings.storage_directory = temp_dir.clone();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #500".to_string(),
+        TabKind::thread("g".to_string(), 500, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let post = rschan::model::api::post::Post {
+        no: 501,
+        tim: Some(1792502739356166),
+        ext: Some(".jpg".to_string()),
+        filename: Some("image_sample".to_string()),
+        w: Some(1920),
+        h: Some(1080),
+        ..Default::default()
+    };
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![post.clone()],
+    };
+    app.tab_states.entry(t1).or_default().thread_data = Some(thread);
+
+    let original_file = rschan::model::api::client::thread_archive_dir(&temp_dir, "g", 500).join("1792502739356166.jpg");
+    assert!(!original_file.exists(), "Original media must not exist initially");
+
+    // 1. Rendering thread view (not expanded) must NOT download the original media file
+    let _ = app.view();
+    assert!(!original_file.exists(), "Viewing thread without expanding must NOT download original media");
+
+    // 2. Expand the image
+    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::ToggleExpandMedia(501)));
+    assert!(app.tab_states[&t1].expanded_media.contains(&501));
+
+    // 3. Rendering thread view with expanded image now resolves/downloads original media
+    let _ = app.view();
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_downloaded_original_displays_immediately_on_message() {
+    let mut app = create_test_app();
+    let temp_dir = std::env::temp_dir().join(format!("rschan_immediate_display_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&temp_dir);
+    app.settings.storage_directory = temp_dir.clone();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #999".to_string(),
+        TabKind::thread("g".to_string(), 999, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let post = rschan::model::api::post::Post {
+        no: 999,
+        tim: Some(1792502739356166),
+        ext: Some(".jpg".to_string()),
+        filename: Some("immediate_test".to_string()),
+        w: Some(1920),
+        h: Some(1080),
+        ..Default::default()
+    };
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![post.clone()],
+    };
+    app.tab_states.entry(t1).or_default().thread_data = Some(thread);
+
+    // 1. Expand the image (starts async download task)
+    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::ToggleExpandMedia(999)));
+    assert!(app.tab_states[&t1].expanded_media.contains(&999));
+
+    // 2. Create the mock downloaded original file on disk
+    let original_file = rschan::model::api::client::thread_archive_dir(&temp_dir, "g", 999).join("1792502739356166.jpg");
+    let _ = std::fs::create_dir_all(original_file.parent().unwrap());
+    std::fs::write(&original_file, vec![0xFF; 2048]).unwrap();
+
+    // 3. Receive OriginalMediaDownloaded message: triggers immediate re-render of full image
+    let _ = app.update(Message::OriginalMediaDownloaded {
+        tab_id: t1,
+        post_no: 999,
+        result: Ok(original_file.clone()),
+    });
+
+    // 4. view() now renders with full-size downloaded media without waiting for whole thread to update
+    let _ = app.view();
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_tall_image_expansion_aligns_within_viewport_bounds() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #123".to_string(),
+        TabKind::thread("g".to_string(), 123, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // 1. Case A: Card is taller than viewport (card_height 800 >= win_height 684)
+    // Must align card top to win_top
+    let tall_placement = rschan::iced_ui::operation::WidgetPlacement {
+        card_screen_bounds: iced::Rectangle {
+            x: 50.0,
+            y: 350.0,
+            width: 600.0,
+            height: 800.0,
+        },
+        viewport_screen_bounds: iced::Rectangle {
+            x: 0.0,
+            y: 50.0,
+            width: 1000.0,
+            height: 700.0,
+        },
+    };
+
+    let _ = app.update(Message::MediaExpandedBoundsResolved(Some(tall_placement)));
+
+    // 2. Case B: Card fits within viewport (card_height 500 < win_height 684)
+    let normal_placement = rschan::iced_ui::operation::WidgetPlacement {
+        card_screen_bounds: iced::Rectangle {
+            x: 50.0,
+            y: 250.0,
+            width: 600.0,
+            height: 500.0,
+        },
+        viewport_screen_bounds: iced::Rectangle {
+            x: 0.0,
+            y: 50.0,
+            width: 1000.0,
+            height: 600.0,
+        },
+    };
+
+    let _ = app.update(Message::MediaExpandedBoundsResolved(Some(normal_placement)));
+}

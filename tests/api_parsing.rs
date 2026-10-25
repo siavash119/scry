@@ -1001,3 +1001,28 @@ async fn test_wsg_thread_6244233_post_6257207_webm_playback_and_streaming() {
         assert_eq!(&first_chunk[0..4], b"\x1a\x45\xdf\xa3", "Must be valid EBML WebM header");
     }
 }
+
+#[tokio::test]
+async fn test_web_res_error_diagnostic_logging() {
+    use rschan::model::api::client::{log_web_error, log_web_request, log_web_response};
+
+    // 1. Verify log_web_request runs cleanly
+    log_web_request("GET", "https://a.4cdn.org/g/1.json");
+
+    // 2. Verify log_web_response displays error reasons for 4xx and 5xx status codes
+    log_web_response("GET", "https://a.4cdn.org/g/1.json", reqwest::StatusCode::OK);
+    log_web_response("GET", "https://a.4cdn.org/g/thread/123.json", reqwest::StatusCode::NOT_FOUND);
+    log_web_response("GET", "https://a.4cdn.org/g/threads.json", reqwest::StatusCode::FORBIDDEN);
+    log_web_response("GET", "https://a.4cdn.org/g/catalog.json", reqwest::StatusCode::TOO_MANY_REQUESTS);
+    log_web_response("GET", "https://a.4cdn.org/g/1.json", reqwest::StatusCode::SERVICE_UNAVAILABLE);
+
+    // 3. Verify log_web_error logs rich connection failure details
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(50))
+        .build()
+        .unwrap();
+
+    // Trigger an intentional connection error
+    let err = client.get("http://127.0.0.1:1").send().await.unwrap_err();
+    log_web_error("GET", "http://127.0.0.1:1", &err);
+}

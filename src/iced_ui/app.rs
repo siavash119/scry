@@ -120,6 +120,40 @@ pub enum Message {
         tab_id: TabId,
         result: Result<Vec<MergedPostItem>, String>,
     },
+    OriginalMediaDownloaded {
+        tab_id: TabId,
+        post_no: u64,
+        result: Result<PathBuf, String>,
+    },
+}
+
+pub async fn download_thread_post_original(
+    storage_dir: PathBuf,
+    board_code: String,
+    thread_no: u64,
+    post: crate::model::api::post::Post,
+) -> (u64, Result<PathBuf, String>) {
+    let clean_board = board_code.trim_matches('/').to_lowercase();
+    let tim = post.tim.unwrap_or(post.no);
+    let ext = post.ext.as_deref().unwrap_or(".jpg");
+    let clean_ext = if ext.starts_with('.') {
+        ext.to_string()
+    } else {
+        format!(".{}", ext)
+    };
+    let filename = format!("{}{}", tim, clean_ext);
+    let target = crate::model::api::client::thread_archive_dir(&storage_dir, &clean_board, thread_no).join(&filename);
+
+    if target.exists() && crate::model::api::client::is_real_media_file(&target) {
+        return (post.no, Ok(target));
+    }
+
+    let client = crate::model::api::client::ChanClient::default();
+    let remote_url = format!("https://i.4cdn.org/{}/{}", clean_board, filename);
+    match client.download_and_save_original(&clean_board, thread_no, &remote_url, &filename, &storage_dir).await {
+        Ok(path) => (post.no, Ok(path)),
+        Err(e) => (post.no, Err(e.to_string())),
+    }
 }
 
 pub fn is_post_visible(
@@ -390,6 +424,18 @@ impl IcedApp {
                 }
                 Task::none()
             }
+            Message::OriginalMediaDownloaded { result, .. } => {
+                if let Ok(path) = result {
+                    if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("gif")).unwrap_or(false) {
+                        if !self.gif_cache.contains_key(&path) {
+                            if let Ok(anim) = crate::iced_ui::gif::GifAnimation::load_from_file(&path) {
+                                self.gif_cache.insert(path, anim);
+                            }
+                        }
+                    }
+                }
+                Task::none()
+            }
             Message::PostBoundsResolved { placement, is_nav_down, is_thread } => {
                 if let Some(placement) = placement {
                     let scroller_id = if is_thread {
@@ -442,20 +488,23 @@ impl IcedApp {
                     let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 8.0;
                     let win_height = win_bottom - win_top;
 
-                    if card_height > win_height {
-                        if card_top != win_top {
-                            let delta = card_top - win_top;
-                            return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta });
-                        }
+                    let delta = if card_height > win_height {
+                        // Card is taller than viewport: position the top of the post at win_top so the post is fully in view
+                        card_top - win_top
+                    } else if card_bottom > win_bottom {
+                        // Card fits in viewport and bottom extends past bottom of view:
+                        // Scroll down so the bottom of the card is at win_bottom (and top is safely >= win_top)
+                        card_bottom - win_bottom
+                    } else if card_top < win_top {
+                        // Card top extends above viewport: scroll up so the top of the post is at win_top
+                        card_top - win_top
                     } else {
-                        if card_bottom > win_bottom {
-                            let delta = card_bottom - win_bottom;
-                            return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta });
-                        }
-                        if card_top < win_top {
-                            let delta = win_top - card_top;
-                            return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: -delta });
-                        }
+                        // Post is already fully in view!
+                        0.0
+                    };
+
+                    if delta.abs() > 1.0 {
+                        return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta });
                     }
                 }
                 Task::none()
@@ -829,7 +878,7 @@ impl IcedApp {
                                             if let Some(p) = t.posts.get(state.focused_idx).or_else(|| t.posts.first()) {
                                                 if p.has_file() {
                                                     if p.is_video() {
-                                                        let (lp, ru) = crate::iced_ui::media::resolve_thread_media(&self.settings.storage_directory, &b_code, t_no, p);
+                                                        let (lp, ru) = crate::iced_ui::media::get_existing_thread_media(&self.settings.storage_directory, &b_code, t_no, p);
                                                         let target = lp.map(|p| p.to_string_lossy().to_string()).unwrap_or(ru);
                                                         let _ = crate::iced_ui::video::open_native_player(&target);
                                                         return Task::none();
@@ -842,20 +891,21 @@ impl IcedApp {
                                                         state.expanded_media.push(p_no);
                                                         let mut tasks = Vec::new();
                                                         tasks.push(Task::perform(
-                                                            async { tokio::time::sleep(std::time::Duration::from_millis(16)).await; },
+                                                            async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
                                                             move |_| Message::CheckMediaExpandedBounds(p_no),
                                                         ));
 
-                                                        if p.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".gif")).unwrap_or(false) {
-                                                            let (local_path, _) = crate::iced_ui::media::resolve_thread_media(&self.settings.storage_directory, &b_code, t_no, p);
-                                                            if let Some(path) = local_path {
-                                                                if !self.gif_cache.contains_key(&path) {
-                                                                    if let Ok(anim) = crate::iced_ui::gif::GifAnimation::load_from_file(&path) {
-                                                                        self.gif_cache.insert(path, anim);
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
+                                                        let s_dir = self.settings.storage_directory.clone();
+                                                        let b_code_cloned = b_code.clone();
+                                                        let post_cloned = p.clone();
+                                                        tasks.push(Task::perform(
+                                                            download_thread_post_original(s_dir, b_code_cloned, t_no, post_cloned),
+                                                            move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                                                tab_id: id,
+                                                                post_no: p_no,
+                                                                result,
+                                                            },
+                                                        ));
 
                                                         return Task::batch(tasks);
                                                     }
@@ -901,13 +951,29 @@ impl IcedApp {
                     AppCommand::ExpandImage => {
                         if let Some(id) = active_id {
                             let state = self.tab_states.entry(id).or_default();
-                            if let Some(thread) = &state.thread_data {
-                                if let Some(p) = thread.posts.get(state.focused_idx) {
-                                    if p.has_file() {
-                                        if state.expanded_media.contains(&p.no) {
-                                            state.expanded_media.retain(|&no| no != p.no);
-                                        } else {
-                                            state.expanded_media.push(p.no);
+                            if let Some(tab) = self.tab_tree.get_active_tab() {
+                                if let TabKind::Thread { board_code, thread_no, .. } = &tab.kind {
+                                    let b_code = board_code.clone();
+                                    let t_no = *thread_no;
+                                    if let Some(thread) = &state.thread_data {
+                                        if let Some(p) = thread.posts.get(state.focused_idx) {
+                                            if p.has_file() && !p.is_video() {
+                                                if state.expanded_media.contains(&p.no) {
+                                                    state.expanded_media.retain(|&no| no != p.no);
+                                                } else {
+                                                    state.expanded_media.push(p.no);
+                                                    let s_dir = self.settings.storage_directory.clone();
+                                                    let post_clone = p.clone();
+                                                    return Task::perform(
+                                                        download_thread_post_original(s_dir, b_code, t_no, post_clone),
+                                                        move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                                            tab_id: id,
+                                                            post_no: p_no,
+                                                            result,
+                                                        },
+                                                    );
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -959,7 +1025,7 @@ impl IcedApp {
                                         if let Some(p) = t.posts.get(state.focused_idx).or_else(|| t.posts.first()) {
                                             if p.has_file() {
                                                 if p.is_video() {
-                                                    let (lp, ru) = crate::iced_ui::media::resolve_thread_media(&self.settings.storage_directory, &b_code, t_no, p);
+                                                    let (lp, ru) = crate::iced_ui::media::get_existing_thread_media(&self.settings.storage_directory, &b_code, t_no, p);
                                                     let target = lp.map(|p| p.to_string_lossy().to_string()).unwrap_or(ru);
                                                     let _ = crate::iced_ui::video::open_native_player(&target);
                                                     return Task::none();
@@ -972,20 +1038,21 @@ impl IcedApp {
                                                     state.expanded_media.push(p_no);
                                                     let mut tasks = Vec::new();
                                                     tasks.push(Task::perform(
-                                                        async { tokio::time::sleep(std::time::Duration::from_millis(16)).await; },
+                                                        async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
                                                         move |_| Message::CheckMediaExpandedBounds(p_no),
                                                     ));
 
-                                                    if p.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".gif")).unwrap_or(false) {
-                                                        let (local_path, _) = crate::iced_ui::media::resolve_thread_media(&self.settings.storage_directory, &b_code, t_no, p);
-                                                        if let Some(path) = local_path {
-                                                            if !self.gif_cache.contains_key(&path) {
-                                                                if let Ok(anim) = crate::iced_ui::gif::GifAnimation::load_from_file(&path) {
-                                                                    self.gif_cache.insert(path, anim);
-                                                                }
-                                                            }
-                                                        }
-                                                    }
+                                                    let s_dir = self.settings.storage_directory.clone();
+                                                    let b_code_cloned = b_code.clone();
+                                                    let post_cloned = p.clone();
+                                                    tasks.push(Task::perform(
+                                                        download_thread_post_original(s_dir, b_code_cloned, t_no, post_cloned),
+                                                        move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                                            tab_id: id,
+                                                            post_no: p_no,
+                                                            result,
+                                                        },
+                                                    ));
 
                                                     return Task::batch(tasks);
                                                 }
@@ -1013,47 +1080,37 @@ impl IcedApp {
                                             state.expanded_media.clear();
                                             if let Some(p_no) = focused_post_no {
                                                 return Task::perform(
-                                                    async { tokio::time::sleep(std::time::Duration::from_millis(32)).await; },
+                                                    async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
                                                     move |_| Message::CheckMediaExpandedBounds(p_no),
                                                 );
                                             }
                                         } else {
                                             let mut to_expand = Vec::new();
-                                            let mut gif_paths_to_load = Vec::new();
+                                            let mut tasks = Vec::new();
 
                                             for p in &t.posts {
-                                                if p.has_file() {
-                                                    // 1. Downloads all originals (images, gifs, AND videos)
-                                                    let (local_path, _) = crate::iced_ui::media::resolve_thread_media(&storage_dir, &b_code, t_no, p);
-
-                                                    // 2. Expands images and gifs, but does NOT open video files
-                                                    if !p.is_video() {
-                                                        to_expand.push(p.no);
-                                                        if p.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".gif")).unwrap_or(false) {
-                                                            if let Some(path) = local_path {
-                                                                if !self.gif_cache.contains_key(&path) {
-                                                                    gif_paths_to_load.push(path);
-                                                                }
-                                                            }
-                                                        }
-                                                    }
+                                                if p.has_file() && !p.is_video() {
+                                                    to_expand.push(p.no);
+                                                    let s_dir = storage_dir.clone();
+                                                    let b_code_cloned = b_code.clone();
+                                                    let post_cloned = p.clone();
+                                                    tasks.push(Task::perform(
+                                                        download_thread_post_original(s_dir, b_code_cloned, t_no, post_cloned),
+                                                        move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                                            tab_id: id,
+                                                            post_no: p_no,
+                                                            result,
+                                                        },
+                                                    ));
                                                 }
                                             }
 
                                             state.expanded_media = to_expand;
 
-                                            let mut tasks = Vec::new();
                                             if let Some(p_no) = focused_post_no {
                                                 tasks.push(Task::perform(
-                                                    async { tokio::time::sleep(std::time::Duration::from_millis(32)).await; },
+                                                    async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
                                                     move |_| Message::CheckMediaExpandedBounds(p_no),
-                                                ));
-                                            }
-
-                                            for path in gif_paths_to_load {
-                                                tasks.push(Task::perform(
-                                                    async move { (path.clone(), crate::iced_ui::gif::GifAnimation::load_from_file(&path)) },
-                                                    |(path, animation)| Message::GifLoaded { path, animation },
                                                 ));
                                             }
 
@@ -1463,7 +1520,7 @@ impl IcedApp {
                                 if let Some(thread) = &state.thread_data {
                                     if let Some(post) = thread.posts.iter().find(|p| p.no == p_no) {
                                         if post.is_video() {
-                                            let (local_path, remote_url) = crate::iced_ui::media::resolve_thread_media(&self.settings.storage_directory, board_code, *thread_no, post);
+                                            let (local_path, remote_url) = crate::iced_ui::media::get_existing_thread_media(&self.settings.storage_directory, board_code, *thread_no, post);
                                             let target = local_path.map(|p| p.to_string_lossy().to_string()).unwrap_or(remote_url);
                                             let _ = crate::iced_ui::video::open_native_player(&target);
                                             return Task::none();
@@ -1479,24 +1536,25 @@ impl IcedApp {
                             state.expanded_media.push(p_no);
                             let mut tasks = Vec::new();
                             tasks.push(Task::perform(
-                                async { tokio::time::sleep(std::time::Duration::from_millis(16)).await; },
+                                async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
                                 move |_| Message::CheckMediaExpandedBounds(p_no),
                             ));
 
                             if let Some(tab) = self.tab_tree.get_active_tab() {
                                 if let TabKind::Thread { board_code, thread_no, .. } = &tab.kind {
                                     if let Some(thread) = &state.thread_data {
-                                        if let Some(post) = thread.posts.iter().find(|p| p.no == p_no) {
-                                            if post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".gif")).unwrap_or(false) {
-                                                let (local_path, _) = crate::iced_ui::media::resolve_thread_media(&self.settings.storage_directory, board_code, *thread_no, post);
-                                                if let Some(path) = local_path {
-                                                    if !self.gif_cache.contains_key(&path) {
-                                                        if let Ok(anim) = crate::iced_ui::gif::GifAnimation::load_from_file(&path) {
-                                                            self.gif_cache.insert(path, anim);
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                        if let Some(post) = thread.posts.iter().find(|p| p.no == p_no).cloned() {
+                                            let s_dir = self.settings.storage_directory.clone();
+                                            let b_code_cloned = board_code.clone();
+                                            let t_no = *thread_no;
+                                            tasks.push(Task::perform(
+                                                download_thread_post_original(s_dir, b_code_cloned, t_no, post),
+                                                move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                                    tab_id: id,
+                                                    post_no: p_no,
+                                                    result,
+                                                },
+                                            ));
                                         }
                                     }
                                 }

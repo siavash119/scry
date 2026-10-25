@@ -35,6 +35,32 @@ pub fn resolve_thread_thumbnail(
     }
 }
 
+/// Checks if full-size media exists locally on disk without initiating any download.
+pub fn get_existing_thread_media(
+    storage_dir: &Path,
+    board_code: &str,
+    thread_no: u64,
+    post: &Post,
+) -> (Option<PathBuf>, String) {
+    let clean_board = board_code.trim_matches('/').to_lowercase();
+    let tim = post.tim.unwrap_or(post.no);
+    let ext = post.ext.as_deref().unwrap_or(".jpg");
+    let clean_ext = if ext.starts_with('.') {
+        ext.to_string()
+    } else {
+        format!(".{}", ext)
+    };
+    let fname = format!("{}{}", tim, clean_ext);
+    let target = thread_archive_dir(storage_dir, &clean_board, thread_no).join(&fname);
+    let remote_url = format!("https://i.4cdn.org/{}/{}", clean_board, fname);
+
+    if target.exists() && target.metadata().map(|m| m.len() > 64).unwrap_or(false) {
+        (Some(target), remote_url)
+    } else {
+        (None, remote_url)
+    }
+}
+
 /// Resolves or starts background download for full-size media (image or video).
 pub fn resolve_thread_media(
     storage_dir: &Path,
