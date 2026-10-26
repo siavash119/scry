@@ -30,6 +30,7 @@ pub struct TabViewState {
     pub view_mode: ThreadViewMode,
     pub expanded_media: Vec<Vec<u64>>,
     pub nested_quotes: Vec<(Vec<u64>, u64)>,
+    pub comment_contents: HashMap<Vec<u64>, iced::widget::text_editor::Content>,
     pub pending_target_post: Option<u64>,
     pub focused_idx: usize,
     pub unread_count: usize,
@@ -49,6 +50,7 @@ impl Default for TabViewState {
             view_mode: ThreadViewMode::All,
             expanded_media: Vec::new(),
             nested_quotes: Vec::new(),
+            comment_contents: HashMap::new(),
             pending_target_post: None,
             focused_idx: 0,
             unread_count: 0,
@@ -56,6 +58,31 @@ impl Default for TabViewState {
             viewport_y: 48.0,
             viewport_height: 700.0,
             content_height: 1000.0,
+        }
+    }
+}
+
+impl TabViewState {
+    pub fn ensure_comment_contents(&mut self) {
+        if let Some(thread) = &self.thread_data {
+            for post in &thread.posts {
+                if let Some(clean) = post.clean_com() {
+                    self.comment_contents
+                        .entry(vec![post.no])
+                        .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                }
+            }
+            for (parent_path, quoted_no) in &self.nested_quotes {
+                let mut child_path = parent_path.clone();
+                child_path.push(*quoted_no);
+                if let Some(post) = thread.find_post(*quoted_no) {
+                    if let Some(clean) = post.clean_com() {
+                        self.comment_contents
+                            .entry(child_path)
+                            .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                    }
+                }
+            }
         }
     }
 }
@@ -466,6 +493,7 @@ impl IcedApp {
                     }
 
                     state.thread_data = Some(remote_thread);
+                    state.ensure_comment_contents();
                 }
                 Task::none()
             }
@@ -1391,6 +1419,7 @@ impl IcedApp {
                             state.focused_idx = idx;
                             let target_id = post_card_id(target_post);
                             state.thread_data = Some(remote_thread);
+                            state.ensure_comment_contents();
                             return iced::advanced::widget::operate(find_bounds(target_id.into()))
                                 .map(|placement| Message::PostBoundsResolved {
                                     placement,
@@ -1427,6 +1456,7 @@ impl IcedApp {
                     }
 
                     state.thread_data = Some(remote_thread);
+                    state.ensure_comment_contents();
                 }
                 Task::none()
             }
@@ -1737,8 +1767,10 @@ impl IcedApp {
                                     prefix.push(quoted_no);
                                     state.nested_quotes.retain(|(p, q)| !p.starts_with(&prefix) && !(p == &pair.0 && q == &pair.1));
                                     state.expanded_media.retain(|p| !p.starts_with(&prefix));
+                                    state.comment_contents.retain(|p, _| !p.starts_with(&prefix));
                                 } else {
                                     state.nested_quotes.push(pair);
+                                    state.ensure_comment_contents();
                                 }
                             }
                             Task::none()
@@ -1750,6 +1782,51 @@ impl IcedApp {
                             self.open_cross_board_tab(board_code)
                         }
                     }
+                }
+                ThreadMessage::CommentAction { path, post_no: _, action } => {
+                    match action {
+                        iced::widget::text_editor::Action::Click(_) => {
+                            if let Some(id) = self.tab_tree.active_tab_id {
+                                let state = self.tab_states.entry(id).or_default();
+                                if let Some(top_no) = path.first() {
+                                    if let Some(thread) = &state.thread_data {
+                                        if let Some(idx) = thread.posts.iter().position(|p| p.no == *top_no) {
+                                            state.focused_idx = idx;
+                                        }
+                                    }
+                                }
+                                if let Some(content) = state.comment_contents.get_mut(&path) {
+                                    content.perform(action);
+                                    let cursor = content.cursor();
+                                    if let Some(line) = content.line(cursor.position.line) {
+                                        if let Some(target) = crate::model::api::quote_target_at_col(&line.text, cursor.position.column) {
+                                            return self.update(Message::Thread(ThreadMessage::QuoteLeftClicked {
+                                                path,
+                                                target,
+                                            }));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        iced::widget::text_editor::Action::Scroll { lines } => {
+                            let delta = (lines as f32) * 24.0;
+                            return scroll_by(
+                                Id::new(THREAD_SCROLLABLE_ID),
+                                AbsoluteOffset { x: 0.0, y: delta },
+                            );
+                        }
+                        iced::widget::text_editor::Action::Edit(_) => {}
+                        action => {
+                            if let Some(id) = self.tab_tree.active_tab_id {
+                                let state = self.tab_states.entry(id).or_default();
+                                if let Some(content) = state.comment_contents.get_mut(&path) {
+                                    content.perform(action);
+                                }
+                            }
+                        }
+                    }
+                    Task::none()
                 }
                 ThreadMessage::QuoteRightClicked { target } => {
                     match target {
@@ -1827,6 +1904,7 @@ impl IcedApp {
                     if let Some(cached_text) = load_thread_archive(&storage_dir, board_code, *thread_no) {
                         if let Ok(thread) = parse_thread(&cached_text) {
                             state.thread_data = Some(thread);
+                            state.ensure_comment_contents();
                             self.is_refreshing = false;
                             return Task::none();
                         }

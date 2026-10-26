@@ -183,6 +183,21 @@ impl Post {
         self.com.as_ref().map(|c| clean_html_comment(c))
     }
 
+    /// Extracts all unique quote targets referenced in this post's comment.
+    pub fn extract_quote_targets(&self) -> Vec<QuoteTarget> {
+        let mut targets = Vec::new();
+        if let Some(clean) = self.clean_com() {
+            for word in clean.split_whitespace() {
+                if let Some(target) = parse_quote_target(word) {
+                    if !targets.contains(&target) {
+                        targets.push(target);
+                    }
+                }
+            }
+        }
+        targets
+    }
+
     /// Returns the decoded poster name with all HTML entities resolved.
     pub fn clean_name(&self) -> String {
         decode_html_entities(&self.name)
@@ -559,6 +574,15 @@ impl Thread {
         self.posts.iter().find(|p| p.no == no)
     }
 
+    /// Returns the post numbers of all posts in this thread that quote/reply to `post_no`.
+    pub fn replies_to(&self, post_no: u64) -> Vec<u64> {
+        self.posts
+            .iter()
+            .filter(|p| p.no != post_no && p.extract_reply_quotes().contains(&post_no))
+            .map(|p| p.no)
+            .collect()
+    }
+
     /// Merges this existing archived thread with an update from the remote API:
     /// - Detects posts that existed locally but are missing from remote (deleted on remote) and keeps them, marking `deleted: Some(1)`.
     /// - Updates posts that still exist on remote.
@@ -813,6 +837,37 @@ pub enum QuoteTarget {
     },
     /// Cross-board reference: `>>>/board/`
     CrossBoard(String),
+}
+
+/// Extracts the quote target at a given character column in a line of text, if the clicked word is a quote link.
+pub fn quote_target_at_col(line: &str, col: usize) -> Option<QuoteTarget> {
+    if line.is_empty() {
+        return None;
+    }
+
+    let mut start_idx = 0;
+    while let Some(rel_idx) = line[start_idx..].find(">>") {
+        let quote_start_byte = start_idx + rel_idx;
+        let rest = &line[quote_start_byte..];
+        let word_byte_len = rest
+            .find(|c: char| c.is_whitespace())
+            .unwrap_or(rest.len());
+        let word = &rest[..word_byte_len];
+
+        if let Some(target) = parse_quote_target(word) {
+            let start_char = line[..quote_start_byte].chars().count();
+            let len_chars = word.chars().count();
+            let end_char = start_char + len_chars;
+
+            if col >= start_char && col < end_char {
+                return Some(target);
+            }
+        }
+
+        start_idx = quote_start_byte + word_byte_len.max(2);
+    }
+
+    None
 }
 
 /// Parses a potential quote token (such as `>>123456` or `>>>/g/110111460#p110111500`).

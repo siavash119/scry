@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text, text_input, Space};
+use iced::advanced::text::highlighter::{self, Highlighter};
+use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text, text_editor, text_input, Space};
 use iced::{Alignment, ContentFit, Element, Length};
 use crate::iced_ui::gif::GifAnimation;
 use crate::iced_ui::media::{resolve_thread_media, resolve_thread_thumbnail};
@@ -11,6 +12,70 @@ use crate::iced_ui::theme::{
 };
 use crate::model::api::post::{parse_quote_target, Post, QuoteTarget};
 use crate::model::api::Thread;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChanHighlight {
+    Greentext,
+    Quote,
+}
+
+pub struct ChanHighlighter {
+    current_line: usize,
+}
+
+impl Highlighter for ChanHighlighter {
+    type Settings = ();
+    type Highlight = ChanHighlight;
+    type Iterator<'a> = std::vec::IntoIter<(std::ops::Range<usize>, Self::Highlight)>;
+
+    fn new(_settings: &Self::Settings) -> Self {
+        Self { current_line: 0 }
+    }
+
+    fn update(&mut self, _new_settings: &Self::Settings) {}
+
+    fn change_line(&mut self, line: usize) {
+        self.current_line = line;
+    }
+
+    fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
+        self.current_line += 1;
+        let trimmed = line.trim();
+        let mut ranges = Vec::new();
+
+        if trimmed.starts_with('>') && !trimmed.starts_with(">>") {
+            ranges.push((0..line.len(), ChanHighlight::Greentext));
+        } else {
+            let mut start_idx = 0;
+            while let Some(rel_idx) = line[start_idx..].find(">>") {
+                let quote_start = start_idx + rel_idx;
+                let rest = &line[quote_start..];
+                let len = rest.chars().take_while(|c| *c == '>' || *c == '/' || c.is_ascii_alphanumeric() || *c == '#').count();
+                ranges.push((quote_start..quote_start + len, ChanHighlight::Quote));
+                start_idx = quote_start + len.max(2);
+            }
+        }
+
+        ranges.into_iter()
+    }
+
+    fn current_line(&self) -> usize {
+        self.current_line
+    }
+}
+
+pub fn chan_highlighter_format(highlight: &ChanHighlight, _theme: &iced::Theme) -> highlighter::Format<iced::Font> {
+    match highlight {
+        ChanHighlight::Greentext => highlighter::Format {
+            color: Some(ACCENT_GREEN),
+            font: None,
+        },
+        ChanHighlight::Quote => highlighter::Format {
+            color: Some(ACCENT),
+            font: None,
+        },
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThreadViewMode {
@@ -43,6 +108,11 @@ pub enum ThreadMessage {
     QuoteRightClicked {
         target: crate::model::api::post::QuoteTarget,
     },
+    CommentAction {
+        path: Vec<u64>,
+        post_no: u64,
+        action: iced::widget::text_editor::Action,
+    },
 }
 
 pub const THREAD_SCROLLABLE_ID: &str = "thread_scrollable";
@@ -70,6 +140,7 @@ impl ThreadView {
         unread_count: usize,
         expanded_media: &'a [Vec<u64>],
         nested_quotes: &'a [(Vec<u64>, u64)],
+        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
         storage_dir: &'a Path,
         focused_idx: usize,
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
@@ -281,6 +352,7 @@ impl ThreadView {
                         thread_data,
                         nested_quotes,
                         expanded_media,
+                        comment_contents,
                     );
                     post_list = post_list.push(card);
                 }
@@ -331,6 +403,7 @@ impl ThreadView {
         thread_data: Option<&'a Thread>,
         nested_quotes: &'a [(Vec<u64>, u64)],
         expanded_media: &'a [Vec<u64>],
+        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
     ) -> Element<'a, ThreadMessage> {
         let post_no_badge = text(format!("#{}", post.no))
             .size(13)
@@ -393,7 +466,11 @@ impl ThreadView {
             header_row = header_row.push(text(now).size(12).color(TEXT_MUTED));
         }
 
-        let mut card_content = column![header_row].spacing(8);
+        let header_clickable = mouse_area(header_row)
+            .on_press(ThreadMessage::PostFocused(idx))
+            .interaction(iced::mouse::Interaction::Pointer);
+
+        let mut card_content = column![header_clickable].spacing(8);
 
         if let Some(sub) = post.clean_sub() {
             card_content = card_content.push(
@@ -571,21 +648,89 @@ impl ThreadView {
 
         let current_path = vec![post.no];
 
-        // Comment body with clickable quote links and greentext
-        let com_element: Option<Element<'a, ThreadMessage>> = if let Some(com) = &post.com {
-            Some(Self::render_comment_with_clickable_quotes(com, &current_path))
+        // Post replies (backlinks to other posts that replied to this post)
+        let replies_to_this = if let Some(t) = thread_data {
+            t.replies_to(post.no)
+        } else {
+            Vec::new()
+        };
+
+        let reply_buttons: Option<Element<'a, ThreadMessage>> = if !replies_to_this.is_empty() {
+            let mut r_row = row![
+                text("Replies:").size(11).color(TEXT_MUTED)
+            ].spacing(6).align_y(Alignment::Center);
+
+            for reply_no in replies_to_this {
+                let label = format!(">>{}", reply_no);
+                let reply_btn = mouse_area(
+                    container(text(label).size(11).color(ACCENT))
+                        .padding([1, 4])
+                        .style(|_theme| iced::widget::container::Style {
+                            background: Some(BG_INPUT.into()),
+                            border: iced::Border {
+                                color: BORDER_COLOR,
+                                width: 1.0,
+                                radius: 3.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                )
+                .on_press(ThreadMessage::QuoteLeftClicked {
+                    path: current_path.to_vec(),
+                    target: QuoteTarget::Local(reply_no),
+                })
+                .on_right_press(ThreadMessage::QuoteRightClicked {
+                    target: QuoteTarget::Local(reply_no),
+                })
+                .interaction(iced::mouse::Interaction::Pointer);
+
+                r_row = r_row.push(reply_btn);
+            }
+            Some(r_row.into())
         } else {
             None
         };
 
-        // Body row: media on the LEFT, comment on the RIGHT
+        // Comment body: selectable text_editor with ChanHighlighter (greentext in green, quotes in accent)
+        let com_element: Option<Element<'a, ThreadMessage>> = if let Some(com) = &post.com {
+            if let Some(content) = comment_contents.get(&current_path) {
+                let post_no = post.no;
+                let path_cloned = current_path.clone();
+                let editor = text_editor(content)
+                    .size(13)
+                    .padding(0)
+                    .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
+                    .style(|_theme, _status| iced::widget::text_editor::Style {
+                        background: iced::Background::Color(iced::Color::TRANSPARENT),
+                        border: iced::Border::default(),
+                        placeholder: TEXT_MUTED,
+                        value: TEXT_PRIMARY,
+                        selection: ACCENT,
+                    })
+                    .on_action(move |action| ThreadMessage::CommentAction { path: path_cloned.clone(), post_no, action });
+
+                Some(editor.into())
+            } else {
+                Some(Self::render_comment_with_clickable_quotes(com, &current_path))
+            }
+        } else {
+            None
+        };
+
+        let mut right_col = column![].spacing(6).width(Length::Fill);
+        if let Some(r_btns) = reply_buttons {
+            right_col = right_col.push(r_btns);
+        }
+        if let Some(com) = com_element {
+            right_col = right_col.push(com);
+        }
+
+        // Body row: media on the LEFT, comment & replies on the RIGHT
         let mut body_row = row![].spacing(16).align_y(Alignment::Start);
         if let Some(media) = media_element {
             body_row = body_row.push(media);
         }
-        if let Some(com) = com_element {
-            body_row = body_row.push(com);
-        }
+        body_row = body_row.push(right_col);
 
         card_content = card_content.push(body_row);
 
@@ -601,6 +746,7 @@ impl ThreadView {
             gif_cache,
             elapsed,
             viewport_height,
+            comment_contents,
         );
         for nested_el in nested_elements {
             card_content = card_content.push(nested_el);
@@ -620,13 +766,9 @@ impl ThreadView {
                 ..Default::default()
             });
 
-        let clickable_card = button(card)
+        mouse_area(card)
             .on_press(ThreadMessage::PostFocused(idx))
-            .padding(0)
-            .style(|_theme, _status| iced::widget::button::Style::default())
-            .width(Length::Fill);
-
-        clickable_card.into()
+            .into()
     }
 
     fn render_comment_with_clickable_quotes<'a>(
@@ -694,6 +836,7 @@ impl ThreadView {
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
         viewport_height: f32,
+        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
     ) -> Vec<Element<'a, ThreadMessage>> {
         let mut elements = Vec::new();
         if current_path.len() > 15 {
@@ -702,7 +845,7 @@ impl ThreadView {
 
         for (parent_path, quoted_no) in nested_quotes {
             if parent_path == current_path {
-                if current_path.contains(quoted_no) {
+                if current_path.len() > 12 || current_path.last() == Some(quoted_no) {
                     continue;
                 }
 
@@ -748,8 +891,61 @@ impl ThreadView {
                         if let Some(sub) = quoted_post.clean_sub() {
                             nested_col = nested_col.push(text(sub).size(12).color(TEXT_PRIMARY));
                         }
+
+                        // Replies to this nested post
+                        let nested_replies = thread.replies_to(quoted_post.no);
+                        if !nested_replies.is_empty() {
+                            let mut r_row = row![text("Replies:").size(10).color(TEXT_MUTED)].spacing(4).align_y(Alignment::Center);
+                            for reply_no in nested_replies {
+                                let label = format!(">>{}", reply_no);
+                                let btn = mouse_area(
+                                    container(text(label).size(10).color(ACCENT))
+                                        .padding([1, 4])
+                                        .style(|_theme| iced::widget::container::Style {
+                                            background: Some(BG_CARD.into()),
+                                            border: iced::Border {
+                                                color: BORDER_COLOR,
+                                                width: 1.0,
+                                                radius: 3.0.into(),
+                                            },
+                                            ..Default::default()
+                                        }),
+                                )
+                                .on_press(ThreadMessage::QuoteLeftClicked {
+                                    path: child_path.clone(),
+                                    target: QuoteTarget::Local(reply_no),
+                                })
+                                .on_right_press(ThreadMessage::QuoteRightClicked {
+                                    target: QuoteTarget::Local(reply_no),
+                                })
+                                .interaction(iced::mouse::Interaction::Pointer);
+
+                                r_row = r_row.push(btn);
+                            }
+                            nested_col = nested_col.push(r_row);
+                        }
+
                         if let Some(com) = &quoted_post.com {
-                            nested_col = nested_col.push(Self::render_comment_with_clickable_quotes(com, &child_path));
+                            if let Some(content) = comment_contents.get(&child_path) {
+                                let post_no = quoted_post.no;
+                                let path_cloned = child_path.clone();
+                                let editor = text_editor(content)
+                                    .size(12)
+                                    .padding(0)
+                                    .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
+                                    .style(|_theme, _status| iced::widget::text_editor::Style {
+                                        background: iced::Background::Color(iced::Color::TRANSPARENT),
+                                        border: iced::Border::default(),
+                                        placeholder: TEXT_MUTED,
+                                        value: TEXT_PRIMARY,
+                                        selection: ACCENT,
+                                    })
+                                    .on_action(move |action| ThreadMessage::CommentAction { path: path_cloned.clone(), post_no, action });
+
+                                nested_col = nested_col.push(editor);
+                            } else {
+                                nested_col = nested_col.push(Self::render_comment_with_clickable_quotes(com, &child_path));
+                            }
                         }
 
                         let mut nested_row = row![].spacing(8).align_y(Alignment::Start);
@@ -872,6 +1068,7 @@ impl ThreadView {
                             gif_cache,
                             elapsed,
                             viewport_height,
+                            comment_contents,
                         );
 
                         for child in deeper_children {

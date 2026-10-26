@@ -50,6 +50,7 @@ impl ContentArea {
                         effective_unread,
                         &tab_state.expanded_media,
                         &tab_state.nested_quotes,
+                        &tab_state.comment_contents,
                         storage_dir,
                         tab_state.focused_idx,
                         gif_cache,

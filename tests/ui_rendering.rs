@@ -1327,3 +1327,222 @@ fn test_greentext_full_line_rendering() {
     // Verify view renders greentext multi-word lines cleanly without panic
     let _ = app.view();
 }
+
+#[test]
+fn test_post_replies_buttons_and_comment_text_preservation() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #10".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post {
+                no: 10,
+                resto: 0,
+                com: Some("Original post text that must never disappear".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 20,
+                resto: 10,
+                com: Some(">>10 reply one".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 30,
+                resto: 10,
+                com: Some(">>10 reply two".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread.clone());
+    state.ensure_comment_contents();
+
+    // 1. Post 10 has replies from 20 and 30
+    assert_eq!(thread.replies_to(10), vec![20, 30]);
+
+    // 2. Both posts have selectable comment content in comment_contents
+    let content_10 = app.tab_states[&t1].comment_contents.get(&vec![10]).unwrap();
+    assert_eq!(content_10.text(), "Original post text that must never disappear");
+
+    // Select text on Post 10: selection is active and copyable
+    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::CommentAction {
+        path: vec![10],
+        post_no: 10,
+        action: iced::widget::text_editor::Action::SelectAll,
+    }));
+    let content_10_selected = app.tab_states[&t1].comment_contents.get(&vec![10]).unwrap();
+    assert_eq!(content_10_selected.selection(), Some("Original post text that must never disappear".to_string()));
+
+    // 3. Click the reply button for >>20 on Post 10 to nest it
+    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![10],
+        target: rschan::model::api::post::QuoteTarget::Local(20),
+    }));
+    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 20)));
+
+    // Both top-level Post 10 and nested Post 20 have distinct comment contents!
+    assert!(app.tab_states[&t1].comment_contents.contains_key(&vec![10]));
+    assert!(app.tab_states[&t1].comment_contents.contains_key(&vec![10, 20]));
+
+    // 4. Render view: original post text must remain intact alongside nested reply (never disappears)
+    let _ = app.view();
+
+    let original_post = app.tab_states[&t1].thread_data.as_ref().unwrap().find_post(10).unwrap();
+    assert_eq!(original_post.clean_com().unwrap(), "Original post text that must never disappear");
+
+    // 5. Verify quote target detection at column in text editor
+    assert_eq!(
+        rschan::model::api::post::quote_target_at_col(">>10 reply one", 1),
+        Some(rschan::model::api::post::QuoteTarget::Local(10))
+    );
+    assert_eq!(
+        rschan::model::api::post::quote_target_at_col(">>10 reply one", 8),
+        None
+    );
+
+    // 6. Click inline quote >>10 inside Post 20 to un-nest
+    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![10],
+        target: rschan::model::api::post::QuoteTarget::Local(20),
+    }));
+    assert!(!app.tab_states[&t1].nested_quotes.contains(&(vec![10], 20)));
+
+    let _ = app.view();
+}
+
+#[test]
+fn test_quote_target_at_col_bounds_safety_and_whitespace() {
+    use rschan::model::api::post::{quote_target_at_col, QuoteTarget};
+
+    // 1. Click far to the right of the actual quote (reproduces col=33 panic condition)
+    assert_eq!(quote_target_at_col(">>110111460", 33), None);
+    assert_eq!(quote_target_at_col(">>110111460", 11), None);
+    assert_eq!(quote_target_at_col(">>110111460", 999), None);
+
+    // 2. Click in trailing whitespace on a line
+    assert_eq!(quote_target_at_col(">>110111460                                ", 33), None);
+    assert_eq!(quote_target_at_col(">>110111460 ", 11), None);
+
+    // 3. Click directly on the quote
+    assert_eq!(quote_target_at_col(">>110111460", 0), Some(QuoteTarget::Local(110111460)));
+    assert_eq!(quote_target_at_col(">>110111460", 5), Some(QuoteTarget::Local(110111460)));
+    assert_eq!(quote_target_at_col(">>110111460", 10), Some(QuoteTarget::Local(110111460)));
+
+    // 4. Click empty string
+    assert_eq!(quote_target_at_col("", 0), None);
+    assert_eq!(quote_target_at_col("", 10), None);
+
+    // 5. UTF-8 multi-byte strings with quotes
+    assert_eq!(quote_target_at_col("🦀 >>12345 🚀", 5), Some(QuoteTarget::Local(12345)));
+    assert_eq!(quote_target_at_col("🦀 >>12345 🚀", 0), None); // On emoji
+    assert_eq!(quote_target_at_col("🦀 >>12345 🚀", 1), None); // On space before quote
+    assert_eq!(quote_target_at_col("🦀 >>12345 🚀", 2), Some(QuoteTarget::Local(12345))); // Start of >>12345
+}
+
+#[test]
+fn test_quote_replies_clickable_in_nested_replies() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #10".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post {
+                no: 10,
+                resto: 0,
+                com: Some("Root OP post".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 20,
+                resto: 10,
+                com: Some(">>10 nested reply that quotes OP".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread.clone());
+    state.ensure_comment_contents();
+
+    // 1. Nest Post 20 under Post 10
+    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![10],
+        target: rschan::model::api::post::QuoteTarget::Local(20),
+    }));
+    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 20)));
+
+    // 2. Click quote reply >>10 inside the nested Post 20!
+    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![10, 20],
+        target: rschan::model::api::post::QuoteTarget::Local(10),
+    }));
+    assert!(
+        app.tab_states[&t1].nested_quotes.contains(&(vec![10, 20], 10)),
+        "Quote reply inside nested reply must be clickable and nest"
+    );
+
+    // 3. Render view: all nested comment levels render cleanly without panic
+    let _ = app.view();
+}
+
+#[test]
+fn test_clicking_post_card_selects_it() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #10".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post {
+                no: 10,
+                resto: 0,
+                com: Some("Post ten comment".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 20,
+                resto: 10,
+                com: Some("Post twenty comment".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+    state.ensure_comment_contents();
+    state.focused_idx = 0;
+
+    // 1. Clicking on Post 20's card selects it (focused_idx = 1)
+    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::PostFocused(1)));
+    assert_eq!(app.tab_states[&t1].focused_idx, 1);
+
+    // 2. Clicking inside Post 10's comment area also selects it (focused_idx = 0)
+    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::CommentAction {
+        path: vec![10],
+        post_no: 10,
+        action: iced::widget::text_editor::Action::Click(iced::Point::ORIGIN),
+    }));
+    assert_eq!(app.tab_states[&t1].focused_idx, 0);
+
+    // 3. Render view confirms selection highlight and card rendering
+    let _ = app.view();
+}
