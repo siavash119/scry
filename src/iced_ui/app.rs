@@ -230,13 +230,20 @@ pub fn is_thread_visible(
         let com = op.clean_com().unwrap_or_default();
         let name = op.clean_name();
 
-        sub.to_lowercase().contains(&q)
+        if sub.to_lowercase().contains(&q)
             || com.to_lowercase().contains(&q)
             || name.to_lowercase().contains(&q)
             || op.no.to_string().contains(&q)
-    } else {
-        false
+        {
+            return true;
+        }
     }
+
+    thread.replies().iter().any(|r| {
+        r.clean_com().unwrap_or_default().to_lowercase().contains(&q)
+            || r.clean_name().to_lowercase().contains(&q)
+            || r.no.to_string().contains(&q)
+    })
 }
 
 impl IcedApp {
@@ -479,28 +486,66 @@ impl IcedApp {
 
                     let card_top = placement.card_screen_bounds.y;
                     let card_bottom = placement.card_screen_bounds.y + placement.card_screen_bounds.height;
+                    let card_height = placement.card_screen_bounds.height;
                     let win_top = placement.viewport_screen_bounds.y + 8.0;
                     let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 8.0;
+                    let win_height = win_bottom - win_top;
 
                     if is_nav_down {
-                        // If the post extends below the bottom edge of the window,
-                        // scroll down by the exact pixel delta to snap the bottom of the post to the bottom of the window
-                        if card_bottom > win_bottom {
-                            let delta = card_bottom - win_bottom;
-                            return scroll_by(
-                                scroller_id,
-                                AbsoluteOffset { x: 0.0, y: delta },
-                            );
+                        // Scrolling forward/down using 'j':
+                        if card_height > win_height {
+                            // If post is larger than view, position post at the top of the view
+                            let delta = card_top - win_top;
+                            if delta.abs() > 1.0 {
+                                return scroll_by(
+                                    scroller_id,
+                                    AbsoluteOffset { x: 0.0, y: delta },
+                                );
+                            }
+                        } else {
+                            // Post fits inside view: ensure entire post is visible
+                            if card_bottom > win_bottom {
+                                let delta = card_bottom - win_bottom;
+                                return scroll_by(
+                                    scroller_id,
+                                    AbsoluteOffset { x: 0.0, y: delta },
+                                );
+                            }
+                            if card_top < win_top {
+                                let delta = card_top - win_top;
+                                return scroll_by(
+                                    scroller_id,
+                                    AbsoluteOffset { x: 0.0, y: delta },
+                                );
+                            }
                         }
                     } else {
-                        // If the post extends above the top edge of the window,
-                        // scroll up by the exact pixel delta to snap the top of the post to the top of the window
-                        if card_top < win_top {
-                            let delta = win_top - card_top;
-                            return scroll_by(
-                                scroller_id,
-                                AbsoluteOffset { x: 0.0, y: -delta },
-                            );
+                        // Scrolling backward/up using 'k':
+                        if card_height > win_height {
+                            // If post is larger than view, position bottom of post at the bottom of the view
+                            let delta = card_bottom - win_bottom;
+                            if delta.abs() > 1.0 {
+                                return scroll_by(
+                                    scroller_id,
+                                    AbsoluteOffset { x: 0.0, y: delta },
+                                );
+                            }
+                        } else {
+                            // Post fits inside view: ensure entire post is visible
+                            if card_top < win_top {
+                                let delta = card_top - win_top;
+                                return scroll_by(
+                                    scroller_id,
+                                    AbsoluteOffset { x: 0.0, y: delta },
+                                );
+                            }
+                            if card_bottom > win_bottom {
+                                let delta = card_bottom - win_bottom;
+                                return scroll_by(
+                                    scroller_id,
+                                    AbsoluteOffset { x: 0.0, y: delta },
+                                );
+                            }
                         }
                     }
                 }

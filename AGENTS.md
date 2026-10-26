@@ -1,12 +1,12 @@
 # PLAN
 
 - I am building a desktop application to view and interact with the 4chan.org imageboard.
-- This application is written in rust using the dioxus framework.
+- This application is written in rust using the Iced library.
 - Some notables features include tree style tab sidebar, auto-archiving viewed threads, reply notifications, quick post form, multiple thread merging, state saving/restoring.
 
 # MILESTONES
 
-1. Basic UI built with Dioxus. Tree style tab sidebar on left and navigation bar on top. Able to add empty container/parent tabs.
+1. Basic UI built with Iced. Tree style tab sidebar on left and navigation bar on top. Able to add empty container/parent tabs.
 2. Basic API parsing/modeling of board, catalog, index, thread, post, and archive.
 3. Index page viewing with threads and posts
 4. Thread page viewing
@@ -39,7 +39,7 @@
     2. Complete parsing of all endpoints from https://github.com/andrewmd5/8chan/
         1. Make adding more sites and similar site endpoints flexible
 
-2. UI made from Dioxus includes
+2. UI made from Iced includes
     1. Tree style tabs sidebar
     2. able to have multiple windows open
     3. keybinds both global and local
@@ -91,5 +91,5 @@
 
 - 4chan API: https://github.com/4chan/4chan-API
 - 4chan X user-script: https://github.com/ccd0/4chan-x
-- Dioxus learn: https://dioxuslabs.com/learn/0.7/
-- Dioxus doc: https://docs.rs/dioxus/latest/dioxus/
+- Iced learn: https://book.iced.rs/
+- Iced doc: https://docs.rs/crate/iced/latest

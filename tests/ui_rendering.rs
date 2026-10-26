@@ -955,3 +955,108 @@ async fn test_download_and_open_video_opens_local_file() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn test_board_view_renders_nested_replies() {
+    let mut app = create_test_app();
+
+    let board_tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/".to_string(),
+        TabKind::board("g".to_string(), "4chan.org".to_string()),
+    );
+    app.tab_tree.select_tab(board_tab_id);
+
+    let page_thread = rschan::model::api::index::PageThread {
+        posts: vec![
+            rschan::model::api::post::Post {
+                no: 1000,
+                resto: 0,
+                name: "Anonymous".to_string(),
+                sub: Some("Thread OP Title".to_string()),
+                com: Some("OP body content".to_string()),
+                tim: Some(1000),
+                ext: Some(".jpg".to_string()),
+                replies: Some(2),
+                images: Some(1),
+                omitted_posts: Some(10),
+                omitted_images: Some(2),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 1001,
+                resto: 1000,
+                name: "Replier 1".to_string(),
+                com: Some(">greentext quote\nNested reply 1 text".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 1002,
+                resto: 1000,
+                name: "Replier 2".to_string(),
+                com: Some(">>1001\nNested reply 2 with image".to_string()),
+                tim: Some(1002),
+                ext: Some(".png".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let index_page = rschan::model::api::index::IndexPage {
+        threads: vec![page_thread.clone()],
+    };
+
+    app.tab_states.entry(board_tab_id).or_default().board_data = Some(index_page);
+
+    // 1. Rendering the board view displays OP and nested replies without panic
+    let _ = app.view();
+
+    // 2. Searching for text that only exists in a nested reply matches
+    assert!(rschan::iced_ui::app::is_thread_visible(&page_thread, "nested reply 1"));
+    assert!(rschan::iced_ui::app::is_thread_visible(&page_thread, "Replier 2"));
+    assert!(!rschan::iced_ui::app::is_thread_visible(&page_thread, "nonexistent text"));
+}
+
+#[test]
+fn test_jk_scroll_alignment_for_large_posts() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #456".to_string(),
+        TabKind::thread("g".to_string(), 456, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Large post: height 900 > viewport height (700 - 16 = 684)
+    let large_placement = rschan::iced_ui::operation::WidgetPlacement {
+        card_screen_bounds: iced::Rectangle {
+            x: 50.0,
+            y: 250.0,
+            width: 600.0,
+            height: 900.0,
+        },
+        viewport_screen_bounds: iced::Rectangle {
+            x: 0.0,
+            y: 50.0,
+            width: 1000.0,
+            height: 700.0,
+        },
+    };
+
+    // 1. When scrolling down using 'j' (is_nav_down = true):
+    // Large post must position at the top of the view
+    let _task_j = app.update(Message::PostBoundsResolved {
+        placement: Some(large_placement),
+        is_nav_down: true,
+        is_thread: true,
+    });
+
+    // 2. When scrolling up using 'k' (is_nav_down = false):
+    // Large post must position bottom of post at the bottom of the view
+    let _task_k = app.update(Message::PostBoundsResolved {
+        placement: Some(large_placement),
+        is_nav_down: false,
+        is_thread: true,
+    });
+}

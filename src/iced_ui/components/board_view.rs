@@ -3,7 +3,7 @@ use iced::widget::{button, column, container, image, row, scrollable, text, text
 use iced::{Alignment, ContentFit, Element, Length};
 use crate::iced_ui::media::resolve_board_thumbnail;
 use crate::iced_ui::theme::{
-    ACCENT, BG_BASE, BG_CARD, BG_INPUT, BG_SURFACE, BORDER_COLOR, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    ACCENT, ACCENT_GREEN, BG_BASE, BG_CARD, BG_INPUT, BG_SURFACE, BORDER_COLOR, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::model::api::index::IndexPage;
 
@@ -102,12 +102,19 @@ impl BoardView {
                     let com = op.clean_com().unwrap_or_default();
                     let name = op.clean_name();
 
-                    if !q.is_empty()
-                        && !sub.to_lowercase().contains(&q)
-                        && !com.to_lowercase().contains(&q)
-                        && !name.to_lowercase().contains(&q)
-                        && !op.no.to_string().contains(&q)
-                    {
+                    let matches_op = q.is_empty()
+                        || sub.to_lowercase().contains(&q)
+                        || com.to_lowercase().contains(&q)
+                        || name.to_lowercase().contains(&q)
+                        || op.no.to_string().contains(&q);
+
+                    let matches_reply = !q.is_empty() && thread.replies().iter().any(|r| {
+                        r.clean_com().unwrap_or_default().to_lowercase().contains(&q)
+                            || r.clean_name().to_lowercase().contains(&q)
+                            || r.no.to_string().contains(&q)
+                    });
+
+                    if !matches_op && !matches_reply {
                         continue;
                     }
 
@@ -132,6 +139,12 @@ impl BoardView {
                             ..Default::default()
                         });
 
+                    let replies_count = op.replies.unwrap_or(thread.replies().len() as u32);
+                    let images_count = op.images.unwrap_or(0);
+                    let stats_badge = text(format!("💬 {}  🖼 {}", replies_count, images_count))
+                        .size(11)
+                        .color(TEXT_MUTED);
+
                     let op_header = row![
                         text(format!("#{}", op.no)).size(13).color(if is_focused { ACCENT } else { TEXT_MUTED }),
                         text(name).size(13).color(TEXT_SECONDARY),
@@ -140,6 +153,7 @@ impl BoardView {
                         } else {
                             text("").size(12)
                         },
+                        stats_badge,
                         Space::new().width(Length::Fill),
                         open_btn,
                     ]
@@ -164,7 +178,7 @@ impl BoardView {
                         );
                     }
 
-                    let mut card_row = row![].spacing(12).align_y(Alignment::Start);
+                    let mut op_row = row![].spacing(12).align_y(Alignment::Start);
 
                     if op.has_file() {
                         if let Some(thumb_path) = resolve_board_thumbnail(storage_dir, board_code, op) {
@@ -173,7 +187,7 @@ impl BoardView {
                                 .height(Length::Fixed(100.0))
                                 .content_fit(ContentFit::Contain);
 
-                            card_row = card_row.push(
+                            op_row = op_row.push(
                                 container(img_widget)
                                     .width(Length::Fixed(100.0))
                                     .height(Length::Fixed(100.0))
@@ -188,7 +202,7 @@ impl BoardView {
                                     }),
                             );
                         } else {
-                            card_row = card_row.push(
+                            op_row = op_row.push(
                                 container(text("📷 Loading...").size(11).color(TEXT_MUTED))
                                     .width(Length::Fixed(100.0))
                                     .height(Length::Fixed(100.0))
@@ -207,9 +221,140 @@ impl BoardView {
                         }
                     }
 
-                    card_row = card_row.push(text_col);
+                    op_row = op_row.push(text_col);
 
-                    let card = container(card_row)
+                    let mut card_content = column![op_row].spacing(10);
+
+                    // If posts are omitted, show an informational note
+                    let omitted_posts = op.omitted_posts.unwrap_or(0);
+                    let omitted_images = op.omitted_images.unwrap_or(0);
+                    if omitted_posts > 0 {
+                        let omitted_str = if omitted_images > 0 {
+                            format!("… {} posts and {} images omitted. Click to view.", omitted_posts, omitted_images)
+                        } else {
+                            format!("… {} posts omitted. Click to view.", omitted_posts)
+                        };
+                        card_content = card_content.push(
+                            text(omitted_str)
+                                .size(11)
+                                .color(TEXT_MUTED),
+                        );
+                    }
+
+                    // Render nested replies under the OP
+                    for reply in thread.replies() {
+                        let mut reply_row = row![].spacing(8).align_y(Alignment::Start);
+
+                        if reply.has_file() {
+                            if let Some(thumb_path) = resolve_board_thumbnail(storage_dir, board_code, reply) {
+                                let img_widget = image(thumb_path)
+                                    .width(Length::Fixed(60.0))
+                                    .height(Length::Fixed(60.0))
+                                    .content_fit(ContentFit::Contain);
+
+                                reply_row = reply_row.push(
+                                    container(img_widget)
+                                        .width(Length::Fixed(60.0))
+                                        .height(Length::Fixed(60.0))
+                                        .style(|_theme| iced::widget::container::Style {
+                                            background: Some(BG_INPUT.into()),
+                                            border: iced::Border {
+                                                color: BORDER_COLOR,
+                                                width: 1.0,
+                                                radius: 3.0.into(),
+                                            },
+                                            ..Default::default()
+                                        }),
+                                );
+                            } else {
+                                reply_row = reply_row.push(
+                                    container(text("📷").size(11).color(TEXT_MUTED))
+                                        .width(Length::Fixed(60.0))
+                                        .height(Length::Fixed(60.0))
+                                        .center_x(Length::Fixed(60.0))
+                                        .center_y(Length::Fixed(60.0))
+                                        .style(|_theme| iced::widget::container::Style {
+                                            background: Some(BG_INPUT.into()),
+                                            border: iced::Border {
+                                                color: BORDER_COLOR,
+                                                width: 1.0,
+                                                radius: 3.0.into(),
+                                            },
+                                            ..Default::default()
+                                        }),
+                                );
+                            }
+                        }
+
+                        let mut reply_header = row![
+                            text(format!("↳ #{}", reply.no)).size(11).color(ACCENT),
+                            text(reply.clean_name()).size(11).color(TEXT_SECONDARY),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center);
+
+                        if let Some(now) = &reply.now {
+                            reply_header = reply_header.push(text(now).size(10).color(TEXT_MUTED));
+                        }
+
+                        let mut reply_text_col = column![reply_header].spacing(4).width(Length::Fill);
+
+                        if let Some(com) = &reply.com {
+                            let clean = crate::model::api::clean_html_comment(com);
+                            let mut com_column = column![].spacing(2);
+
+                            for line in clean.lines() {
+                                let trimmed = line.trim();
+                                if trimmed.starts_with('>') && !trimmed.starts_with(">>") {
+                                    com_column = com_column.push(
+                                        text(line.to_string())
+                                            .size(12)
+                                            .color(ACCENT_GREEN),
+                                    );
+                                } else if trimmed.starts_with(">>") {
+                                    com_column = com_column.push(
+                                        text(line.to_string())
+                                            .size(12)
+                                            .color(ACCENT),
+                                    );
+                                } else {
+                                    com_column = com_column.push(
+                                        text(line.to_string())
+                                            .size(12)
+                                            .color(TEXT_PRIMARY),
+                                    );
+                                }
+                            }
+
+                            reply_text_col = reply_text_col.push(com_column);
+                        }
+
+                        reply_row = reply_row.push(reply_text_col);
+
+                        let reply_box = container(reply_row)
+                            .padding(8)
+                            .width(Length::Fill)
+                            .style(|_theme| iced::widget::container::Style {
+                                background: Some(BG_INPUT.into()),
+                                border: iced::Border {
+                                    color: BORDER_COLOR,
+                                    width: 1.0,
+                                    radius: 4.0.into(),
+                                },
+                                ..Default::default()
+                            });
+
+                        let indented_reply = row![
+                            Space::new().width(Length::Fixed(24.0)),
+                            reply_box,
+                        ]
+                        .spacing(4)
+                        .width(Length::Fill);
+
+                        card_content = card_content.push(indented_reply);
+                    }
+
+                    let card = container(card_content)
                         .id(thread_card_id(op.no))
                         .padding(12)
                         .width(Length::Fill)
