@@ -1,10 +1,23 @@
-use iced::widget::{button, column, container, row, scrollable, text, text_input, Space};
-use iced::{Alignment, Element, Length};
+use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text, text_input, Id, Space};
+use iced::{Alignment, ContentFit, Element, Length};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::iced_ui::components::thread_view::calculate_thumbnail_size;
+use crate::iced_ui::gif::GifAnimation;
+use crate::iced_ui::media::{resolve_thread_media, resolve_thread_thumbnail};
 use crate::iced_ui::theme::{
     ACCENT, ACCENT_GREEN, BG_BASE, BG_CARD, BG_INPUT, BG_SURFACE, BORDER_COLOR, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY,
 };
 use crate::model::api::post::Post;
+
+pub const CONTAINER_SCROLLABLE_ID: &str = "container_scrollable";
+
+pub fn container_post_card_id(post_no: u64) -> Id {
+    Id::from(format!("container_post_card_{}", post_no))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergedPostItem {
@@ -17,7 +30,14 @@ pub struct MergedPostItem {
 pub enum ContainerMessage {
     FilterChanged(String),
     Refresh,
-    ExpandImage(u64),
+    PostFocused(usize),
+    ToggleExpandMedia(u64),
+    RequestLoadGif(PathBuf),
+    OpenThread {
+        board_code: String,
+        thread_no: u64,
+        post_no: u64,
+    },
 }
 
 pub struct ContainerMergedView;
@@ -29,6 +49,12 @@ impl ContainerMergedView {
         merged_posts: &'a [MergedPostItem],
         search_filter: &'a str,
         is_refreshing: bool,
+        focused_idx: usize,
+        storage_dir: &'a Path,
+        expanded_media: &'a [Vec<u64>],
+        gif_cache: &'a HashMap<PathBuf, GifAnimation>,
+        elapsed: Duration,
+        viewport_height: f32,
     ) -> Element<'a, ContainerMessage> {
         let title_text = text(format!("Container: {}", container_title))
             .size(18)
@@ -98,7 +124,7 @@ impl ContainerMergedView {
                 ..Default::default()
             });
 
-        let mut post_list = column![].spacing(12).padding(12);
+        let mut post_list = column![].spacing(8).padding(8);
 
         if merged_posts.is_empty() {
             post_list = post_list.push(
@@ -116,7 +142,7 @@ impl ContainerMergedView {
             );
         } else {
             let q = search_filter.trim().to_lowercase();
-            for item in merged_posts {
+            for (idx, item) in merged_posts.iter().enumerate() {
                 let p = &item.post;
                 let sub = p.clean_sub().unwrap_or_default();
                 let com = p.clean_com().unwrap_or_default();
@@ -131,9 +157,27 @@ impl ContainerMergedView {
                     continue;
                 }
 
-                let source_badge = text(format!("/{}/#{}", item.board_code, item.thread_no))
-                    .size(12)
-                    .color(ACCENT);
+                let is_focused = idx == focused_idx;
+
+                let source_badge = mouse_area(
+                    container(text(format!("/{}/#{}", item.board_code, item.thread_no)).size(11).color(ACCENT))
+                        .padding([1, 4])
+                        .style(|_theme| iced::widget::container::Style {
+                            background: Some(BG_INPUT.into()),
+                            border: iced::Border {
+                                color: BORDER_COLOR,
+                                width: 1.0,
+                                radius: 3.0.into(),
+                            },
+                            ..Default::default()
+                        }),
+                )
+                .on_press(ContainerMessage::OpenThread {
+                    board_code: item.board_code.clone(),
+                    thread_no: item.thread_no,
+                    post_no: p.no,
+                })
+                .interaction(iced::mouse::Interaction::Pointer);
 
                 let post_no_badge = text(format!("#{}", p.no))
                     .size(13)
@@ -152,7 +196,7 @@ impl ContainerMergedView {
                 .spacing(8)
                 .align_y(Alignment::Center);
 
-                let mut card_content = column![header_row].spacing(8);
+                let mut card_content = column![header_row].spacing(4);
 
                 if !sub.is_empty() {
                     card_content = card_content.push(
@@ -161,6 +205,140 @@ impl ContainerMergedView {
                             .color(TEXT_PRIMARY),
                     );
                 }
+
+                // Render media / thumbnail if the post has a file
+                let media_widget: Option<Element<'a, ContainerMessage>> = if p.has_file() {
+                    let fname = p.clean_filename().unwrap_or_else(|| "file".to_string());
+                    let ext = p.ext.clone().unwrap_or_default();
+                    let dim = format!("{}x{}", p.w.unwrap_or(0), p.h.unwrap_or(0));
+                    let is_video = p.is_video();
+                    let is_expanded = expanded_media.contains(&vec![p.no]);
+
+                    let file_info = text(format!("📁 {}{} ({})", fname, ext, dim))
+                        .size(11)
+                        .color(TEXT_MUTED);
+
+                    card_content = card_content.push(file_info);
+
+                    let (t_w, t_h) = calculate_thumbnail_size(p.tn_w, p.tn_h, p.w, p.h, 175.0);
+
+                    if is_video {
+                        let thumb_content: Element<'a, ContainerMessage> = if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, &item.board_code, item.thread_no, p) {
+                            image(thumb_path)
+                                .width(t_w)
+                                .height(t_h)
+                                .content_fit(ContentFit::Contain)
+                                .into()
+                        } else {
+                            container(text("▶ Video").size(12).color(TEXT_MUTED))
+                                .width(t_w)
+                                .height(t_h)
+                                .center_x(t_w)
+                                .center_y(t_h)
+                                .into()
+                        };
+
+                        let thumb_btn = button(thumb_content)
+                            .on_press(ContainerMessage::ToggleExpandMedia(p.no))
+                            .padding(0)
+                            .style(|_theme, _status| iced::widget::button::Style {
+                                background: None,
+                                border: iced::Border::default(),
+                                ..Default::default()
+                            });
+
+                        let video_tag = container(
+                            text(if p.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".mp4")).unwrap_or(false) {
+                                "▶ MP4"
+                            } else {
+                                "▶ WEBM"
+                            })
+                            .size(11)
+                            .color(TEXT_PRIMARY),
+                        )
+                        .padding([2, 6])
+                        .style(|_theme| iced::widget::container::Style {
+                            background: Some(ACCENT.into()),
+                            border: iced::Border {
+                                radius: 3.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        });
+
+                        Some(column![thumb_btn, video_tag].spacing(4).into())
+                    } else if is_expanded {
+                        let (local_path, _) = resolve_thread_media(storage_dir, &item.board_code, item.thread_no, p);
+                        let available_h = (viewport_height - 110.0).max(200.0);
+                        let (img_w, img_h) = match (p.w, p.h) {
+                            (Some(w), Some(h)) if w > 0 && h > 0 => {
+                                let orig_w = w as f32;
+                                let orig_h = h as f32;
+                                if orig_h > available_h {
+                                    let scale = available_h / orig_h;
+                                    (Length::Fixed((orig_w * scale).round()), Length::Fixed(available_h))
+                                } else {
+                                    (Length::Fixed(orig_w), Length::Fixed(orig_h))
+                                }
+                            }
+                            _ => (Length::Shrink, Length::Fixed(available_h)),
+                        };
+
+                        let is_gif = p.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".gif")).unwrap_or(false);
+                        let exp_widget: Element<'a, ContainerMessage> = if is_gif {
+                            if let Some(anim) = local_path.as_ref().and_then(|path| gif_cache.get(path)) {
+                                let handle = anim.frame_at(elapsed);
+                                image(handle.clone()).width(img_w).height(img_h).content_fit(ContentFit::ScaleDown).into()
+                            } else if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, &item.board_code, item.thread_no, p) {
+                                image(thumb_path).width(img_w).height(img_h).content_fit(ContentFit::ScaleDown).into()
+                            } else {
+                                Space::new().into()
+                            }
+                        } else if let Some(path) = local_path {
+                            image(path).width(img_w).height(img_h).content_fit(ContentFit::ScaleDown).into()
+                        } else if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, &item.board_code, item.thread_no, p) {
+                            image(thumb_path).width(img_w).height(img_h).content_fit(ContentFit::ScaleDown).into()
+                        } else {
+                            Space::new().into()
+                        };
+
+                        let exp_btn = button(exp_widget)
+                            .on_press(ContainerMessage::ToggleExpandMedia(p.no))
+                            .padding(0)
+                            .style(|_theme, _status| iced::widget::button::Style::default());
+
+                        Some(exp_btn.into())
+                    } else if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, &item.board_code, item.thread_no, p) {
+                        let img_widget = image(thumb_path)
+                            .width(t_w)
+                            .height(t_h)
+                            .content_fit(ContentFit::Contain);
+
+                        let thumb_btn = button(img_widget)
+                            .on_press(ContainerMessage::ToggleExpandMedia(p.no))
+                            .padding(0)
+                            .style(|_theme, _status| iced::widget::button::Style {
+                                background: None,
+                                border: iced::Border::default(),
+                                ..Default::default()
+                            });
+
+                        Some(thumb_btn.into())
+                    } else {
+                        Some(
+                            container(text("📷 Loading...").size(11).color(TEXT_MUTED))
+                                .width(t_w)
+                                .height(t_h)
+                                .center_x(t_w)
+                                .center_y(t_h)
+                                .into(),
+                        )
+                    }
+                } else {
+                    None
+                };
+
+                let mut right_col = column![].spacing(6).width(Length::Fill);
 
                 if let Some(com_text) = &p.com {
                     let clean = crate::model::api::clean_html_comment(com_text);
@@ -189,29 +367,42 @@ impl ContainerMergedView {
                         }
                     }
 
-                    card_content = card_content.push(com_column);
+                    right_col = right_col.push(com_column);
+                }
+
+                if let Some(media) = media_widget {
+                    let body_row = row![media, right_col].spacing(8).align_y(Alignment::Start);
+                    card_content = card_content.push(body_row);
+                } else {
+                    card_content = card_content.push(right_col);
                 }
 
                 let card = container(card_content)
-                    .padding(12)
+                    .id(container_post_card_id(p.no))
+                    .padding(8)
                     .width(Length::Fill)
-                    .style(|_theme| iced::widget::container::Style {
+                    .style(move |_theme| iced::widget::container::Style {
                         background: Some(BG_CARD.into()),
                         border: iced::Border {
-                            color: BORDER_COLOR,
-                            width: 1.0,
+                            color: if is_focused { ACCENT } else { BORDER_COLOR },
+                            width: if is_focused { 2.0 } else { 1.0 },
                             radius: 6.0.into(),
                         },
                         ..Default::default()
                     });
 
-                post_list = post_list.push(card);
+                let clickable_card = mouse_area(card)
+                    .on_press(ContainerMessage::PostFocused(idx));
+
+                post_list = post_list.push(clickable_card);
             }
         }
 
         let main_layout = column![
             toolbar_container,
-            scrollable(post_list).height(Length::Fill),
+            scrollable(post_list)
+                .id(Id::new(CONTAINER_SCROLLABLE_ID))
+                .height(Length::Fill),
         ]
         .width(Length::Fill)
         .height(Length::Fill);

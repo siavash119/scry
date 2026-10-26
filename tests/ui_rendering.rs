@@ -1049,7 +1049,7 @@ fn test_jk_scroll_alignment_for_large_posts() {
     let _task_j = app.update(Message::PostBoundsResolved {
         placement: Some(large_placement),
         is_nav_down: true,
-        is_thread: true,
+        scroller_id: iced::widget::Id::new(rschan::iced_ui::components::thread_view::THREAD_SCROLLABLE_ID),
     });
 
     // 2. When scrolling up using 'k' (is_nav_down = false):
@@ -1057,7 +1057,7 @@ fn test_jk_scroll_alignment_for_large_posts() {
     let _task_k = app.update(Message::PostBoundsResolved {
         placement: Some(large_placement),
         is_nav_down: false,
-        is_thread: true,
+        scroller_id: iced::widget::Id::new(rschan::iced_ui::components::thread_view::THREAD_SCROLLABLE_ID),
     });
 }
 
@@ -1571,4 +1571,139 @@ fn test_thumbnail_sizing_and_borderless_rendering() {
     let (w, h) = calculate_thumbnail_size(Some(125), Some(70), Some(1920), Some(1080), 110.0);
     assert_eq!(w, Length::Fixed(110.0));
     assert_eq!(h, Length::Fixed(62.0));
+}
+
+#[test]
+fn test_container_tab_jk_navigation_and_images() {
+    let mut app = create_test_app();
+
+    // 1. Create a container tab
+    let c1 = app.tab_tree.add_container(None, "Merged Threads".to_string());
+    app.tab_tree.select_tab(c1);
+
+    let state = app.tab_states.entry(c1).or_default();
+    state.merged_posts = vec![
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post {
+                no: 100,
+                resto: 0,
+                com: Some("Post 100 with image".to_string()),
+                tim: Some(1700000000),
+                ext: Some(".jpg".to_string()),
+                w: Some(1920),
+                h: Some(1080),
+                tn_w: Some(200),
+                tn_h: Some(113),
+                ..Default::default()
+            },
+            board_code: "g".to_string(),
+            thread_no: 100,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post {
+                no: 101,
+                resto: 100,
+                com: Some("Post 101 text only".to_string()),
+                ..Default::default()
+            },
+            board_code: "g".to_string(),
+            thread_no: 100,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post {
+                no: 200,
+                resto: 0,
+                com: Some("Post 200 from another thread with webm".to_string()),
+                tim: Some(1700000200),
+                ext: Some(".webm".to_string()),
+                w: Some(1280),
+                h: Some(720),
+                tn_w: Some(200),
+                tn_h: Some(113),
+                ..Default::default()
+            },
+            board_code: "v".to_string(),
+            thread_no: 200,
+        },
+    ];
+    state.focused_idx = 0;
+
+    // 2. Render view: confirms container view with images renders cleanly without panic
+    let _ = app.view();
+
+    // 3. Test 'j' navigation (NavigateNext) moves from index 0 -> 1
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+    assert_eq!(app.tab_states[&c1].focused_idx, 1);
+
+    // 4. Test 'j' navigation moves from index 1 -> 2
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+    assert_eq!(app.tab_states[&c1].focused_idx, 2);
+
+    // 5. Test 'k' navigation (NavigatePrev) moves from index 2 -> 1
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrev));
+    assert_eq!(app.tab_states[&c1].focused_idx, 1);
+
+    // 6. Test 'G' navigation (NavigateBottom) moves to last post (index 2)
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateBottom));
+    assert_eq!(app.tab_states[&c1].focused_idx, 2);
+
+    // 7. Test 'g' navigation (NavigateTop) moves to first post (index 0)
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateTop));
+    assert_eq!(app.tab_states[&c1].focused_idx, 0);
+
+    // 8. Test clicking a post card in container selects it
+    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::PostFocused(2)));
+    assert_eq!(app.tab_states[&c1].focused_idx, 2);
+
+    // 9. Test toggling media expansion in container via click
+    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::ToggleExpandMedia(100)));
+    assert!(app.tab_states[&c1].expanded_media.contains(&vec![100]));
+    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::ToggleExpandMedia(100)));
+    assert!(!app.tab_states[&c1].expanded_media.contains(&vec![100]));
+
+    // 10. Test 'e' keybind (ToggleInlineExpand) expands selected post media in container tab
+    app.tab_states.get_mut(&c1).unwrap().focused_idx = 0; // Post 100
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleInlineExpand));
+    assert!(
+        app.tab_states[&c1].expanded_media.contains(&vec![100]),
+        "'e' key must expand selected post media in container tab"
+    );
+    // Pressing 'e' again collapses it
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleInlineExpand));
+    assert!(
+        !app.tab_states[&c1].expanded_media.contains(&vec![100]),
+        "'e' key must collapse expanded post media in container tab"
+    );
+
+    // 11. Test 'E' keybind (ToggleAllInlineExpand) expands all images in container tab
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleAllInlineExpand));
+    assert!(app.tab_states[&c1].expanded_media.contains(&vec![100]));
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleAllInlineExpand));
+    assert!(app.tab_states[&c1].expanded_media.is_empty());
+
+    // 12. Test GIF playback on container tab
+    let gif_post = rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        post: rschan::model::api::post::Post {
+            no: 300,
+            resto: 0,
+            com: Some("Post 300 with animated gif".to_string()),
+            tim: Some(1700000300),
+            ext: Some(".gif".to_string()),
+            w: Some(400),
+            h: Some(300),
+            tn_w: Some(200),
+            tn_h: Some(150),
+            ..Default::default()
+        },
+        board_code: "wsg".to_string(),
+        thread_no: 300,
+    };
+    app.tab_states.get_mut(&c1).unwrap().merged_posts.push(gif_post);
+    app.tab_states.get_mut(&c1).unwrap().expanded_media.push(vec![300]);
+
+    // Check that subscription detects expanded GIF in container tab and creates animation ticker
+    let _sub = app.subscription();
+    // Simulate animation tick
+    let _ = app.update(Message::AnimationTick);
+    let _ = app.view();
 }

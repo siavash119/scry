@@ -67,6 +67,12 @@ impl ContentArea {
                         &tab_state.merged_posts,
                         &tab_state.search_filter,
                         is_refreshing,
+                        tab_state.focused_idx,
+                        storage_dir,
+                        &tab_state.expanded_media,
+                        gif_cache,
+                        elapsed,
+                        tab_state.viewport_height,
                     )
                     .map(Message::Container)
                 }
