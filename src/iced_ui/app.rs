@@ -8,12 +8,13 @@ use crate::iced_ui::components::container_merged_view::{ContainerMessage, Merged
 use crate::iced_ui::components::content::ContentArea;
 use crate::iced_ui::components::navbar::Navbar;
 use crate::iced_ui::components::sidebar::{Sidebar, SidebarMessage};
-use crate::iced_ui::components::thread_view::{post_card_id, ThreadMessage, ThreadViewMode, THREAD_SCROLLABLE_ID};
+use crate::iced_ui::components::thread_view::{post_card_id, post_path_card_id, ThreadMessage, ThreadViewMode, THREAD_SCROLLABLE_ID};
 use crate::iced_ui::operation::{find_bounds, WidgetPlacement};
 use crate::iced_ui::video::VideoPlayer;
 use crate::model::api::client::{list_archived_threads, load_cached_file, load_thread_archive, ChanClient};
 use crate::model::api::endpoint::{parse_target_url, ChanSite, ParsedTarget};
 use crate::model::api::index::IndexPage;
+use crate::model::api::post::QuoteTarget;
 use crate::model::api::{parse_index_page, parse_thread, Thread};
 use crate::model::command::{parse_key_command, AppCommand};
 use crate::model::settings::AppSettings;
@@ -27,7 +28,9 @@ pub struct TabViewState {
     pub merged_posts: Vec<MergedPostItem>,
     pub search_filter: String,
     pub view_mode: ThreadViewMode,
-    pub expanded_media: Vec<u64>,
+    pub expanded_media: Vec<Vec<u64>>,
+    pub nested_quotes: Vec<(Vec<u64>, u64)>,
+    pub pending_target_post: Option<u64>,
     pub focused_idx: usize,
     pub unread_count: usize,
     pub scroll_y: f32,
@@ -45,6 +48,8 @@ impl Default for TabViewState {
             search_filter: String::new(),
             view_mode: ThreadViewMode::All,
             expanded_media: Vec::new(),
+            nested_quotes: Vec::new(),
+            pending_target_post: None,
             focused_idx: 0,
             unread_count: 0,
             scroll_y: 0.0,
@@ -87,7 +92,7 @@ pub enum Message {
         is_nav_down: bool,
         is_thread: bool,
     },
-    CheckMediaExpandedBounds(u64),
+    CheckMediaExpandedBounds(Vec<u64>),
     MediaExpandedBoundsResolved(Option<WidgetPlacement>),
     ScrollSelectedToTopResolved {
         placement: Option<WidgetPlacement>,
@@ -319,7 +324,7 @@ impl IcedApp {
         let has_expanded_gifs = self.tab_states.values().any(|state| {
             if let Some(thread) = &state.thread_data {
                 thread.posts.iter().any(|p| {
-                    state.expanded_media.contains(&p.no)
+                    state.expanded_media.iter().any(|path| path.last() == Some(&p.no))
                         && p.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".gif")).unwrap_or(false)
                 })
             } else {
@@ -551,8 +556,8 @@ impl IcedApp {
                 }
                 Task::none()
             }
-            Message::CheckMediaExpandedBounds(p_no) => {
-                let target_id = post_card_id(p_no);
+            Message::CheckMediaExpandedBounds(path) => {
+                let target_id = post_path_card_id(&path);
                 iced::advanced::widget::operate(find_bounds(target_id.into()))
                     .map(Message::MediaExpandedBoundsResolved)
             }
@@ -969,15 +974,15 @@ impl IcedApp {
                                                         );
                                                     }
 
-                                                    let p_no = p.no;
-                                                    if state.expanded_media.contains(&p_no) {
-                                                        state.expanded_media.retain(|&no| no != p_no);
+                                                    let path = vec![p.no];
+                                                    if state.expanded_media.contains(&path) {
+                                                        state.expanded_media.retain(|no| no != &path);
                                                     } else {
-                                                        state.expanded_media.push(p_no);
+                                                        state.expanded_media.push(path.clone());
                                                         let mut tasks = Vec::new();
                                                         tasks.push(Task::perform(
                                                             async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
-                                                            move |_| Message::CheckMediaExpandedBounds(p_no),
+                                                            move |_| Message::CheckMediaExpandedBounds(path),
                                                         ));
 
                                                         let s_dir = self.settings.storage_directory.clone();
@@ -1050,10 +1055,11 @@ impl IcedApp {
                                     if let Some(thread) = &state.thread_data {
                                         if let Some(p) = thread.posts.get(state.focused_idx) {
                                             if p.has_file() && !p.is_video() {
-                                                if state.expanded_media.contains(&p.no) {
-                                                    state.expanded_media.retain(|&no| no != p.no);
+                                                let path = vec![p.no];
+                                                if state.expanded_media.contains(&path) {
+                                                    state.expanded_media.retain(|no| no != &path);
                                                 } else {
-                                                    state.expanded_media.push(p.no);
+                                                    state.expanded_media.push(path);
                                                     let s_dir = self.settings.storage_directory.clone();
                                                     let post_clone = p.clone();
                                                     return Task::perform(
@@ -1130,15 +1136,15 @@ impl IcedApp {
                                                     );
                                                 }
 
-                                                let p_no = p.no;
-                                                if state.expanded_media.contains(&p_no) {
-                                                    state.expanded_media.retain(|&no| no != p_no);
+                                                let path = vec![p.no];
+                                                if state.expanded_media.contains(&path) {
+                                                    state.expanded_media.retain(|no| no != &path);
                                                 } else {
-                                                    state.expanded_media.push(p_no);
+                                                    state.expanded_media.push(path.clone());
                                                     let mut tasks = Vec::new();
                                                     tasks.push(Task::perform(
                                                         async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
-                                                        move |_| Message::CheckMediaExpandedBounds(p_no),
+                                                        move |_| Message::CheckMediaExpandedBounds(path),
                                                     ));
 
                                                     let s_dir = self.settings.storage_directory.clone();
@@ -1172,7 +1178,7 @@ impl IcedApp {
                                     let t_no = *thread_no;
                                     if let Some(t) = &state.thread_data {
                                         let all_images: Vec<u64> = t.posts.iter().filter(|p| p.has_file() && !p.is_video()).map(|p| p.no).collect();
-                                        let all_already_expanded = !all_images.is_empty() && all_images.iter().all(|no| state.expanded_media.contains(no));
+                                        let all_already_expanded = !all_images.is_empty() && all_images.iter().all(|no| state.expanded_media.contains(&vec![*no]));
                                         let focused_post_no = t.posts.get(state.focused_idx).or_else(|| t.posts.first()).map(|p| p.no);
 
                                         if all_already_expanded {
@@ -1180,7 +1186,7 @@ impl IcedApp {
                                             if let Some(p_no) = focused_post_no {
                                                 return Task::perform(
                                                     async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
-                                                    move |_| Message::CheckMediaExpandedBounds(p_no),
+                                                    move |_| Message::CheckMediaExpandedBounds(vec![p_no]),
                                                 );
                                             }
                                         } else {
@@ -1190,7 +1196,7 @@ impl IcedApp {
                                             for p in &t.posts {
                                                 if p.has_file() {
                                                     if !p.is_video() {
-                                                        to_expand.push(p.no);
+                                                        to_expand.push(vec![p.no]);
                                                     }
                                                     let s_dir = storage_dir.clone();
                                                     let b_code_cloned = b_code.clone();
@@ -1211,7 +1217,7 @@ impl IcedApp {
                                             if let Some(p_no) = focused_post_no {
                                                 tasks.push(Task::perform(
                                                     async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
-                                                    move |_| Message::CheckMediaExpandedBounds(p_no),
+                                                    move |_| Message::CheckMediaExpandedBounds(vec![p_no]),
                                                 ));
                                             }
 
@@ -1379,6 +1385,20 @@ impl IcedApp {
                     let state = self.tab_states.entry(tab_id).or_default();
                     let prev_opt = state.thread_data.as_ref().map(|t| t.posts.len());
                     let new_total = remote_thread.posts.len();
+
+                    if let Some(target_post) = state.pending_target_post.take() {
+                        if let Some(idx) = remote_thread.posts.iter().position(|p| p.no == target_post) {
+                            state.focused_idx = idx;
+                            let target_id = post_card_id(target_post);
+                            state.thread_data = Some(remote_thread);
+                            return iced::advanced::widget::operate(find_bounds(target_id.into()))
+                                .map(|placement| Message::PostBoundsResolved {
+                                    placement,
+                                    is_nav_down: false,
+                                    is_thread: true,
+                                });
+                        }
+                    }
 
                     if let Some(prev) = prev_opt {
                         let new_posts = new_total.saturating_sub(prev);
@@ -1613,7 +1633,8 @@ impl IcedApp {
                     }
                     Task::none()
                 }
-                ThreadMessage::ToggleExpandMedia(p_no) => {
+                ThreadMessage::ToggleExpandMedia(path) => {
+                    let p_no = *path.last().unwrap_or(&0);
                     if let Some(id) = self.tab_tree.active_tab_id {
                         let state = self.tab_states.entry(id).or_default();
                         if let Some(tab) = self.tab_tree.get_active_tab() {
@@ -1639,14 +1660,15 @@ impl IcedApp {
                             }
                         }
 
-                        if state.expanded_media.contains(&p_no) {
-                            state.expanded_media.retain(|&no| no != p_no);
+                        if state.expanded_media.contains(&path) {
+                            state.expanded_media.retain(|no| no != &path);
                         } else {
-                            state.expanded_media.push(p_no);
+                            state.expanded_media.push(path.clone());
                             let mut tasks = Vec::new();
+                            let check_path = path;
                             tasks.push(Task::perform(
                                 async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
-                                move |_| Message::CheckMediaExpandedBounds(p_no),
+                                move |_| Message::CheckMediaExpandedBounds(check_path),
                             ));
 
                             if let Some(tab) = self.tab_tree.get_active_tab() {
@@ -1704,6 +1726,59 @@ impl IcedApp {
                     Task::none()
                 }
                 ThreadMessage::BacklinkClicked(_) => Task::none(),
+                ThreadMessage::QuoteLeftClicked { path, target } => {
+                    match target {
+                        QuoteTarget::Local(quoted_no) => {
+                            if let Some(id) = self.tab_tree.active_tab_id {
+                                let state = self.tab_states.entry(id).or_default();
+                                let pair = (path.clone(), quoted_no);
+                                if state.nested_quotes.contains(&pair) {
+                                    let mut prefix = path;
+                                    prefix.push(quoted_no);
+                                    state.nested_quotes.retain(|(p, q)| !p.starts_with(&prefix) && !(p == &pair.0 && q == &pair.1));
+                                    state.expanded_media.retain(|p| !p.starts_with(&prefix));
+                                } else {
+                                    state.nested_quotes.push(pair);
+                                }
+                            }
+                            Task::none()
+                        }
+                        QuoteTarget::CrossThread { board_code, thread_no, post_no } => {
+                            self.open_cross_thread_tab(board_code, thread_no, post_no)
+                        }
+                        QuoteTarget::CrossBoard(board_code) => {
+                            self.open_cross_board_tab(board_code)
+                        }
+                    }
+                }
+                ThreadMessage::QuoteRightClicked { target } => {
+                    match target {
+                        QuoteTarget::Local(quoted_no) => {
+                            if let Some(id) = self.tab_tree.active_tab_id {
+                                let state = self.tab_states.entry(id).or_default();
+                                if let Some(thread) = &state.thread_data {
+                                    if let Some(idx) = thread.posts.iter().position(|p| p.no == quoted_no) {
+                                        state.focused_idx = idx;
+                                        let target_id = post_card_id(quoted_no);
+                                        return iced::advanced::widget::operate(find_bounds(target_id.into()))
+                                            .map(|placement| Message::PostBoundsResolved {
+                                                placement,
+                                                is_nav_down: false,
+                                                is_thread: true,
+                                            });
+                                    }
+                                }
+                            }
+                            Task::none()
+                        }
+                        QuoteTarget::CrossThread { board_code, thread_no, post_no } => {
+                            self.open_cross_thread_tab(board_code, thread_no, post_no)
+                        }
+                        QuoteTarget::CrossBoard(board_code) => {
+                            self.open_cross_board_tab(board_code)
+                        }
+                    }
+                }
             },
             Message::Container(container_msg) => match container_msg {
                 ContainerMessage::FilterChanged(q) => {
@@ -1773,6 +1848,76 @@ impl IcedApp {
             }
         }
         Task::none()
+    }
+
+    fn open_cross_thread_tab(&mut self, board_code: String, thread_no: u64, post_no: Option<u64>) -> Task<Message> {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        let target_post = post_no.unwrap_or(thread_no);
+
+        // Check if thread tab already exists
+        let existing = self.tab_tree.nodes.iter().find_map(|(tid, node)| match &node.kind {
+            TabKind::Thread { board_code: b, thread_no: t, .. } if b == &clean_board && *t == thread_no => Some(*tid),
+            _ => None,
+        });
+
+        if let Some(existing_tab_id) = existing {
+            self.tab_tree.select_tab(existing_tab_id);
+            let state = self.tab_states.entry(existing_tab_id).or_default();
+            if let Some(thread) = &state.thread_data {
+                if let Some(idx) = thread.posts.iter().position(|p| p.no == target_post) {
+                    state.focused_idx = idx;
+                    let target_id = post_card_id(target_post);
+                    return iced::advanced::widget::operate(find_bounds(target_id.into()))
+                        .map(|placement| Message::PostBoundsResolved {
+                            placement,
+                            is_nav_down: false,
+                            is_thread: true,
+                        });
+                }
+            } else {
+                state.pending_target_post = Some(target_post);
+            }
+            return self.switch_to_active_tab();
+        }
+
+        // Open thread view of other thread as SIBLING tab in tree (same parent as current tab)
+        let sibling_parent_id = self.tab_tree.get_active_tab().and_then(|t| t.parent_id);
+        let title = format!("/{}/ - #{}", clean_board, thread_no);
+        let tab_id = self.tab_tree.add_tab(
+            sibling_parent_id,
+            title,
+            TabKind::thread(clean_board.clone(), thread_no, "".to_string(), "4chan".to_string()),
+        );
+
+        let state = self.tab_states.entry(tab_id).or_default();
+        state.pending_target_post = Some(target_post);
+
+        self.tab_tree.select_tab(tab_id);
+        self.is_refreshing = true;
+        Self::fetch_thread(tab_id, &clean_board, thread_no, self.settings.storage_directory.clone())
+    }
+
+    fn open_cross_board_tab(&mut self, board_code: String) -> Task<Message> {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        let existing = self.tab_tree.nodes.iter().find_map(|(tid, node)| match &node.kind {
+            TabKind::Board { board_code: b, .. } if b == &clean_board => Some(*tid),
+            _ => None,
+        });
+
+        if let Some(existing_tab_id) = existing {
+            self.tab_tree.select_tab(existing_tab_id);
+            return self.switch_to_active_tab();
+        }
+
+        let sibling_parent_id = self.tab_tree.get_active_tab().and_then(|t| t.parent_id);
+        let tab_id = self.tab_tree.add_tab(
+            sibling_parent_id,
+            format!("/{}/ - Board", clean_board),
+            TabKind::board(clean_board.clone(), "4chan".to_string()),
+        );
+        self.tab_tree.select_tab(tab_id);
+        self.is_refreshing = true;
+        Self::fetch_board(tab_id, &clean_board, 1, self.settings.storage_directory.clone())
     }
 
     /// Triggers an explicit manual refresh from the network for the active tab.

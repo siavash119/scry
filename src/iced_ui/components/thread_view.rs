@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use iced::widget::{button, column, container, image, row, scrollable, text, text_input, Space};
+use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text, text_input, Space};
 use iced::{Alignment, ContentFit, Element, Length};
 use crate::iced_ui::gif::GifAnimation;
 use crate::iced_ui::media::{resolve_thread_media, resolve_thread_thumbnail};
@@ -9,7 +9,7 @@ use crate::iced_ui::theme::{
     ACCENT, ACCENT_GREEN, BG_BASE, BG_CARD, BG_INPUT, BG_SURFACE, BORDER_COLOR, DANGER, TEXT_MUTED,
     TEXT_PRIMARY, TEXT_SECONDARY,
 };
-use crate::model::api::post::Post;
+use crate::model::api::post::{parse_quote_target, Post, QuoteTarget};
 use crate::model::api::Thread;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -27,7 +27,7 @@ pub enum ThreadMessage {
     Refresh,
     ToggleAutoUpdate,
     BackToBoard,
-    ToggleExpandMedia(u64),
+    ToggleExpandMedia(Vec<u64>),
     PlayVideo(String),
     StopVideo,
     CloseOverlay,
@@ -36,12 +36,24 @@ pub enum ThreadMessage {
     Scrolled(iced::widget::scrollable::Viewport),
     JumpToNewPosts,
     RequestLoadGif(PathBuf),
+    QuoteLeftClicked {
+        path: Vec<u64>,
+        target: crate::model::api::post::QuoteTarget,
+    },
+    QuoteRightClicked {
+        target: crate::model::api::post::QuoteTarget,
+    },
 }
 
 pub const THREAD_SCROLLABLE_ID: &str = "thread_scrollable";
 
+pub fn post_path_card_id(path: &[u64]) -> iced::widget::Id {
+    let s = format!("post_card_{}", path.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("_"));
+    iced::widget::Id::from(s)
+}
+
 pub fn post_card_id(post_no: u64) -> iced::widget::Id {
-    iced::widget::Id::from(format!("post_card_{}", post_no))
+    post_path_card_id(&[post_no])
 }
 
 pub struct ThreadView;
@@ -56,7 +68,8 @@ impl ThreadView {
         is_refreshing: bool,
         auto_update: bool,
         unread_count: usize,
-        expanded_media: &'a [u64],
+        expanded_media: &'a [Vec<u64>],
+        nested_quotes: &'a [(Vec<u64>, u64)],
         storage_dir: &'a Path,
         focused_idx: usize,
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
@@ -253,7 +266,7 @@ impl ThreadView {
                     }
 
                     let is_focused = idx == focused_idx;
-                    let is_expanded = expanded_media.contains(&post.no);
+                    let is_expanded = expanded_media.contains(&vec![post.no]);
                     let card = Self::view_single_post(
                         board_code,
                         thread_no,
@@ -265,6 +278,9 @@ impl ThreadView {
                         gif_cache,
                         elapsed,
                         viewport_height,
+                        thread_data,
+                        nested_quotes,
+                        expanded_media,
                     );
                     post_list = post_list.push(card);
                 }
@@ -312,6 +328,9 @@ impl ThreadView {
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
         viewport_height: f32,
+        thread_data: Option<&'a Thread>,
+        nested_quotes: &'a [(Vec<u64>, u64)],
+        expanded_media: &'a [Vec<u64>],
     ) -> Element<'a, ThreadMessage> {
         let post_no_badge = text(format!("#{}", post.no))
             .size(13)
@@ -389,7 +408,7 @@ impl ThreadView {
             let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
             let ext = post.ext.clone().unwrap_or_default();
             let dim = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
-            let p_no = post.no;
+            let post_path = vec![post.no];
             let is_gif = post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".gif")).unwrap_or(false);
             let is_video = post.is_video();
 
@@ -415,7 +434,7 @@ impl ThreadView {
                 };
 
                 let thumb_btn = button(thumb_content)
-                    .on_press(ThreadMessage::ToggleExpandMedia(p_no))
+                    .on_press(ThreadMessage::ToggleExpandMedia(post_path.clone()))
                     .padding(2)
                     .style(|_theme, _status| iced::widget::button::Style {
                         background: Some(BG_INPUT.into()),
@@ -476,7 +495,7 @@ impl ThreadView {
                             .content_fit(ContentFit::ScaleDown);
 
                         button(gif_img)
-                            .on_press(ThreadMessage::ToggleExpandMedia(p_no))
+                            .on_press(ThreadMessage::ToggleExpandMedia(post_path.clone()))
                             .padding(0)
                             .style(|_theme, _status| iced::widget::button::Style::default())
                             .into()
@@ -488,7 +507,7 @@ impl ThreadView {
                             .content_fit(ContentFit::ScaleDown);
 
                         button(img_widget)
-                            .on_press(ThreadMessage::ToggleExpandMedia(p_no))
+                            .on_press(ThreadMessage::ToggleExpandMedia(post_path.clone()))
                             .padding(0)
                             .style(|_theme, _status| iced::widget::button::Style::default())
                             .into()
@@ -502,7 +521,7 @@ impl ThreadView {
                         .content_fit(ContentFit::ScaleDown);
 
                     button(full_img)
-                        .on_press(ThreadMessage::ToggleExpandMedia(p_no))
+                        .on_press(ThreadMessage::ToggleExpandMedia(post_path.clone()))
                         .padding(0)
                         .style(|_theme, _status| iced::widget::button::Style::default())
                         .into()
@@ -513,7 +532,7 @@ impl ThreadView {
                         .content_fit(ContentFit::ScaleDown);
 
                     button(img_widget)
-                        .on_press(ThreadMessage::ToggleExpandMedia(p_no))
+                        .on_press(ThreadMessage::ToggleExpandMedia(post_path.clone()))
                         .padding(0)
                         .style(|_theme, _status| iced::widget::button::Style::default())
                         .into()
@@ -527,7 +546,7 @@ impl ThreadView {
                     .content_fit(ContentFit::Contain);
 
                 let thumb_btn = button(img_widget)
-                    .on_press(ThreadMessage::ToggleExpandMedia(p_no))
+                    .on_press(ThreadMessage::ToggleExpandMedia(post_path))
                     .padding(2)
                     .style(|_theme, _status| iced::widget::button::Style {
                         background: Some(BG_INPUT.into()),
@@ -550,35 +569,11 @@ impl ThreadView {
             None
         };
 
-        // Comment body with greentext line-by-line parsing
+        let current_path = vec![post.no];
+
+        // Comment body with clickable quote links and greentext
         let com_element: Option<Element<'a, ThreadMessage>> = if let Some(com) = &post.com {
-            let clean = crate::model::api::clean_html_comment(com);
-            let mut com_column = column![].spacing(2);
-
-            for line in clean.lines() {
-                let trimmed = line.trim();
-                if trimmed.starts_with('>') && !trimmed.starts_with(">>") {
-                    com_column = com_column.push(
-                        text(line.to_string())
-                            .size(13)
-                            .color(ACCENT_GREEN),
-                    );
-                } else if trimmed.starts_with(">>") {
-                    com_column = com_column.push(
-                        text(line.to_string())
-                            .size(13)
-                            .color(ACCENT),
-                    );
-                } else {
-                    com_column = com_column.push(
-                        text(line.to_string())
-                            .size(13)
-                            .color(TEXT_PRIMARY),
-                    );
-                }
-            }
-
-            Some(com_column.into())
+            Some(Self::render_comment_with_clickable_quotes(com, &current_path))
         } else {
             None
         };
@@ -593,6 +588,23 @@ impl ThreadView {
         }
 
         card_content = card_content.push(body_row);
+
+        // Recursively render nested reply posts (only inside the clicked post branch)
+        let nested_elements = Self::render_nested_replies(
+            &current_path,
+            thread_data,
+            nested_quotes,
+            storage_dir,
+            board_code,
+            thread_no,
+            expanded_media,
+            gif_cache,
+            elapsed,
+            viewport_height,
+        );
+        for nested_el in nested_elements {
+            card_content = card_content.push(nested_el);
+        }
 
         let card = container(card_content)
             .id(post_card_id(post.no))
@@ -617,6 +629,285 @@ impl ThreadView {
         clickable_card.into()
     }
 
+    fn render_comment_with_clickable_quotes<'a>(
+        raw_com: &str,
+        current_path: &[u64],
+    ) -> Element<'a, ThreadMessage> {
+        let clean = crate::model::api::clean_html_comment(raw_com);
+        let mut com_column = column![].spacing(2);
+
+        for line in clean.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                com_column = com_column.push(Space::new().height(Length::Fixed(6.0)));
+                continue;
+            }
+
+            let is_greentext = trimmed.starts_with('>') && !trimmed.starts_with(">>");
+            let mut line_row = row![].spacing(4);
+
+            for word in line.split_whitespace() {
+                if let Some(target) = parse_quote_target(word) {
+                    let quote_link = mouse_area(
+                        text(word.to_string())
+                            .size(13)
+                            .color(ACCENT),
+                    )
+                    .on_press(ThreadMessage::QuoteLeftClicked {
+                        path: current_path.to_vec(),
+                        target: target.clone(),
+                    })
+                    .on_right_press(ThreadMessage::QuoteRightClicked {
+                        target,
+                    })
+                    .interaction(iced::mouse::Interaction::Pointer);
+
+                    line_row = line_row.push(quote_link);
+                } else {
+                    let color = if is_greentext {
+                        ACCENT_GREEN
+                    } else {
+                        TEXT_PRIMARY
+                    };
+                    line_row = line_row.push(
+                        text(word.to_string())
+                            .size(13)
+                            .color(color),
+                    );
+                }
+            }
+
+            com_column = com_column.push(line_row.wrap());
+        }
+
+        com_column.into()
+    }
+
+    fn render_nested_replies<'a>(
+        current_path: &[u64],
+        thread_data: Option<&'a Thread>,
+        nested_quotes: &'a [(Vec<u64>, u64)],
+        storage_dir: &'a Path,
+        board_code: &'a str,
+        thread_no: u64,
+        expanded_media: &'a [Vec<u64>],
+        gif_cache: &'a HashMap<PathBuf, GifAnimation>,
+        elapsed: Duration,
+        viewport_height: f32,
+    ) -> Vec<Element<'a, ThreadMessage>> {
+        let mut elements = Vec::new();
+        if current_path.len() > 15 {
+            return elements;
+        }
+
+        for (parent_path, quoted_no) in nested_quotes {
+            if parent_path == current_path {
+                if current_path.contains(quoted_no) {
+                    continue;
+                }
+
+                if let Some(thread) = thread_data {
+                    if let Some(quoted_post) = thread.find_post(*quoted_no) {
+                        let mut child_path = current_path.to_vec();
+                        child_path.push(*quoted_no);
+
+                        let unnest_path = current_path.to_vec();
+                        let unnest_no = *quoted_no;
+                        let unnest_btn = button(text("✕").size(10))
+                            .on_press(ThreadMessage::QuoteLeftClicked {
+                                path: unnest_path,
+                                target: QuoteTarget::Local(unnest_no),
+                            })
+                            .padding([1, 4])
+                            .style(|_theme, _status| iced::widget::button::Style {
+                                background: Some(DANGER.into()),
+                                text_color: TEXT_PRIMARY,
+                                border: iced::Border {
+                                    radius: 3.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            });
+
+                        let nested_header = row![
+                            text(format!("↳ Nested Reply #{}", quoted_post.no)).size(11).color(ACCENT),
+                            text(quoted_post.clean_name()).size(11).color(TEXT_SECONDARY),
+                            if let Some(now) = &quoted_post.now {
+                                text(now).size(10).color(TEXT_MUTED)
+                            } else {
+                                text("").size(10)
+                            },
+                            Space::new().width(Length::Fill),
+                            unnest_btn,
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center);
+
+                        let mut nested_col = column![nested_header].spacing(4).width(Length::Fill);
+
+                        if let Some(sub) = quoted_post.clean_sub() {
+                            nested_col = nested_col.push(text(sub).size(12).color(TEXT_PRIMARY));
+                        }
+                        if let Some(com) = &quoted_post.com {
+                            nested_col = nested_col.push(Self::render_comment_with_clickable_quotes(com, &child_path));
+                        }
+
+                        let mut nested_row = row![].spacing(8).align_y(Alignment::Start);
+                        if quoted_post.has_file() {
+                            let is_expanded = expanded_media.contains(&child_path);
+                            if quoted_post.is_video() {
+                                let thumb_content: Element<'a, ThreadMessage> = if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, quoted_post) {
+                                    image(thumb_path)
+                                        .width(Length::Fixed(60.0))
+                                        .height(Length::Fixed(60.0))
+                                        .content_fit(ContentFit::Contain)
+                                        .into()
+                                } else {
+                                    container(text("▶ Video").size(10).color(TEXT_MUTED))
+                                        .width(Length::Fixed(60.0))
+                                        .height(Length::Fixed(60.0))
+                                        .center_x(Length::Fixed(60.0))
+                                        .center_y(Length::Fixed(60.0))
+                                        .into()
+                                };
+
+                                let thumb_btn = button(thumb_content)
+                                    .on_press(ThreadMessage::ToggleExpandMedia(child_path.clone()))
+                                    .padding(2)
+                                    .style(|_theme, _status| iced::widget::button::Style {
+                                        background: Some(BG_INPUT.into()),
+                                        border: iced::Border {
+                                            color: BORDER_COLOR,
+                                            width: 1.0,
+                                            radius: 3.0.into(),
+                                        },
+                                        ..Default::default()
+                                    });
+
+                                nested_row = nested_row.push(thumb_btn);
+                            } else if is_expanded {
+                                let (local_path, _) = resolve_thread_media(storage_dir, board_code, thread_no, quoted_post);
+                                let available_h = (viewport_height - 110.0).max(200.0);
+                                let (img_w, img_h) = match (quoted_post.w, quoted_post.h) {
+                                    (Some(w), Some(h)) if w > 0 && h > 0 => {
+                                        let orig_w = w as f32;
+                                        let orig_h = h as f32;
+                                        if orig_h > available_h {
+                                            let scale = available_h / orig_h;
+                                            (Length::Fixed((orig_w * scale).round()), Length::Fixed(available_h))
+                                        } else {
+                                            (Length::Fixed(orig_w), Length::Fixed(orig_h))
+                                        }
+                                    }
+                                    _ => (Length::Shrink, Length::Fixed(available_h)),
+                                };
+
+                                let is_gif = quoted_post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".gif")).unwrap_or(false);
+                                let expanded_content: Element<'a, ThreadMessage> = if is_gif {
+                                    if let Some(anim) = local_path.as_ref().and_then(|p| gif_cache.get(p)) {
+                                        let handle = anim.frame_at(elapsed);
+                                        image(handle.clone()).width(img_w).height(img_h).content_fit(ContentFit::ScaleDown).into()
+                                    } else if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, quoted_post) {
+                                        image(thumb_path).width(img_w).height(img_h).content_fit(ContentFit::ScaleDown).into()
+                                    } else {
+                                        Space::new().into()
+                                    }
+                                } else if let Some(p) = local_path {
+                                    image(p).width(img_w).height(img_h).content_fit(ContentFit::ScaleDown).into()
+                                } else if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, quoted_post) {
+                                    image(thumb_path).width(img_w).height(img_h).content_fit(ContentFit::ScaleDown).into()
+                                } else {
+                                    Space::new().into()
+                                };
+
+                                let exp_btn = button(expanded_content)
+                                    .on_press(ThreadMessage::ToggleExpandMedia(child_path.clone()))
+                                    .padding(2)
+                                    .style(|_theme, _status| iced::widget::button::Style {
+                                        background: Some(BG_INPUT.into()),
+                                        border: iced::Border {
+                                            color: ACCENT,
+                                            width: 1.0,
+                                            radius: 4.0.into(),
+                                        },
+                                        ..Default::default()
+                                    });
+
+                                nested_row = nested_row.push(exp_btn);
+                            } else if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, quoted_post) {
+                                let thumb_btn = button(
+                                    image(thumb_path)
+                                        .width(Length::Fixed(60.0))
+                                        .height(Length::Fixed(60.0))
+                                        .content_fit(ContentFit::Contain),
+                                )
+                                .on_press(ThreadMessage::ToggleExpandMedia(child_path.clone()))
+                                .padding(2)
+                                .style(|_theme, _status| iced::widget::button::Style {
+                                    background: Some(BG_INPUT.into()),
+                                    border: iced::Border {
+                                        color: BORDER_COLOR,
+                                        width: 1.0,
+                                        radius: 3.0.into(),
+                                    },
+                                    ..Default::default()
+                                });
+
+                                nested_row = nested_row.push(thumb_btn);
+                            }
+                        }
+                        nested_row = nested_row.push(nested_col);
+
+                        let mut nested_card_col = column![nested_row].spacing(6);
+
+                        // Recursively render deeper nested replies using child_path!
+                        let deeper_children = Self::render_nested_replies(
+                            &child_path,
+                            thread_data,
+                            nested_quotes,
+                            storage_dir,
+                            board_code,
+                            thread_no,
+                            expanded_media,
+                            gif_cache,
+                            elapsed,
+                            viewport_height,
+                        );
+
+                        for child in deeper_children {
+                            nested_card_col = nested_card_col.push(child);
+                        }
+
+                        let nested_card = container(nested_card_col)
+                            .id(post_path_card_id(&child_path))
+                            .padding(8)
+                            .width(Length::Fill)
+                            .style(|_theme| iced::widget::container::Style {
+                                background: Some(BG_INPUT.into()),
+                                border: iced::Border {
+                                    color: ACCENT,
+                                    width: 1.0,
+                                    radius: 4.0.into(),
+                                },
+                                ..Default::default()
+                            });
+
+                        let indented_nested = row![
+                            Space::new().width(Length::Fixed(20.0)),
+                            nested_card,
+                        ]
+                        .spacing(4)
+                        .width(Length::Fill);
+
+                        elements.push(indented_nested.into());
+                    }
+                }
+            }
+        }
+
+        elements
+    }
+
     fn view_gallery_card<'a>(
         board_code: &'a str,
         thread_no: u64,
@@ -630,7 +921,7 @@ impl ThreadView {
                 .height(Length::Fixed(150.0))
                 .content_fit(ContentFit::Contain);
 
-            let action = ThreadMessage::ToggleExpandMedia(p_no);
+            let action = ThreadMessage::ToggleExpandMedia(vec![p_no]);
 
             button(img)
                 .on_press(action)

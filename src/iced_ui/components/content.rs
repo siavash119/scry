@@ -49,6 +49,7 @@ impl ContentArea {
                         auto_update_threads,
                         effective_unread,
                         &tab_state.expanded_media,
+                        &tab_state.nested_quotes,
                         storage_dir,
                         tab_state.focused_idx,
                         gif_cache,

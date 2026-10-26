@@ -799,3 +799,59 @@ fn decode_single_entity(entity: &str) -> Option<String> {
     }
     None
 }
+
+/// Target of a quote reply reference in a comment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QuoteTarget {
+    /// Local post within the same thread: `>>123456`
+    Local(u64),
+    /// Cross-thread post reference: `>>>/board/thread_no` or `>>>/board/thread_no#p12345`
+    CrossThread {
+        board_code: String,
+        thread_no: u64,
+        post_no: Option<u64>,
+    },
+    /// Cross-board reference: `>>>/board/`
+    CrossBoard(String),
+}
+
+/// Parses a potential quote token (such as `>>123456` or `>>>/g/110111460#p110111500`).
+pub fn parse_quote_target(text: &str) -> Option<QuoteTarget> {
+    let s = text.trim();
+    if s.starts_with(">>>/") {
+        let remainder = &s[4..];
+        let trimmed_remainder = remainder.trim_end_matches('/');
+        let parts: Vec<&str> = trimmed_remainder.split('/').collect();
+        if parts.is_empty() || parts[0].is_empty() {
+            return None;
+        }
+        let board = parts[0].to_string();
+        if parts.len() > 1 && !parts[1].is_empty() {
+            let thread_part = parts[1];
+            if let Some((t_str, p_str)) = thread_part.split_once("#p") {
+                if let Ok(t_no) = t_str.parse::<u64>() {
+                    let p_no = p_str.parse::<u64>().ok();
+                    return Some(QuoteTarget::CrossThread {
+                        board_code: board,
+                        thread_no: t_no,
+                        post_no: p_no,
+                    });
+                }
+            } else if let Ok(t_no) = thread_part.parse::<u64>() {
+                return Some(QuoteTarget::CrossThread {
+                    board_code: board,
+                    thread_no: t_no,
+                    post_no: None,
+                });
+            }
+        }
+        return Some(QuoteTarget::CrossBoard(board));
+    } else if s.starts_with(">>") {
+        let remainder = &s[2..];
+        let digits: String = remainder.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(no) = digits.parse::<u64>() {
+            return Some(QuoteTarget::Local(no));
+        }
+    }
+    None
+}
