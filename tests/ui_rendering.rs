@@ -1546,3 +1546,29 @@ fn test_clicking_post_card_selects_it() {
     // 3. Render view confirms selection highlight and card rendering
     let _ = app.view();
 }
+
+#[test]
+fn test_thumbnail_sizing_and_borderless_rendering() {
+    use rschan::iced_ui::components::thread_view::calculate_thumbnail_size;
+    use iced::Length;
+
+    // 1. Landscape 16:9 thumbnail with max size 200px (top-level post)
+    let (w, h) = calculate_thumbnail_size(Some(200), Some(113), Some(1920), Some(1080), 200.0);
+    assert_eq!(w, Length::Fixed(200.0));
+    assert_eq!(h, Length::Fixed(113.0));
+
+    // 2. Portrait 9:16 thumbnail with max size 200px (top-level post)
+    let (w, h) = calculate_thumbnail_size(None, None, Some(1080), Some(1920), 200.0);
+    assert_eq!(w, Length::Fixed(113.0));
+    assert_eq!(h, Length::Fixed(200.0));
+
+    // 3. Square thumbnail with max size 200px
+    let (w, h) = calculate_thumbnail_size(Some(125), Some(125), Some(500), Some(500), 200.0);
+    assert_eq!(w, Length::Fixed(200.0));
+    assert_eq!(h, Length::Fixed(200.0));
+
+    // 4. Nested reply thumbnail with max size 110px
+    let (w, h) = calculate_thumbnail_size(Some(125), Some(70), Some(1920), Some(1080), 110.0);
+    assert_eq!(w, Length::Fixed(110.0));
+    assert_eq!(h, Length::Fixed(62.0));
+}

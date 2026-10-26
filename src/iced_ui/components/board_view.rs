@@ -178,36 +178,24 @@ impl BoardView {
                         );
                     }
 
-                    let mut op_row = row![].spacing(12).align_y(Alignment::Start);
+                    let mut op_row = row![].spacing(8).align_y(Alignment::Start);
 
                     if op.has_file() {
                         if let Some(thumb_path) = resolve_board_thumbnail(storage_dir, board_code, op) {
+                            let (t_w, t_h) = crate::iced_ui::components::thread_view::calculate_thumbnail_size(op.tn_w, op.tn_h, op.w, op.h, 175.0);
                             let img_widget = image(thumb_path)
-                                .width(Length::Fixed(100.0))
-                                .height(Length::Fixed(100.0))
+                                .width(t_w)
+                                .height(t_h)
                                 .content_fit(ContentFit::Contain);
 
-                            op_row = op_row.push(
-                                container(img_widget)
-                                    .width(Length::Fixed(100.0))
-                                    .height(Length::Fixed(100.0))
-                                    .style(|_theme| iced::widget::container::Style {
-                                        background: Some(BG_INPUT.into()),
-                                        border: iced::Border {
-                                            color: BORDER_COLOR,
-                                            width: 1.0,
-                                            radius: 4.0.into(),
-                                        },
-                                        ..Default::default()
-                                    }),
-                            );
+                            op_row = op_row.push(container(img_widget));
                         } else {
                             op_row = op_row.push(
                                 container(text("📷 Loading...").size(11).color(TEXT_MUTED))
-                                    .width(Length::Fixed(100.0))
-                                    .height(Length::Fixed(100.0))
-                                    .center_x(Length::Fixed(100.0))
-                                    .center_y(Length::Fixed(100.0))
+                                    .width(Length::Fixed(175.0))
+                                    .height(Length::Fixed(175.0))
+                                    .center_x(Length::Fixed(175.0))
+                                    .center_y(Length::Fixed(175.0))
                                     .style(|_theme| iced::widget::container::Style {
                                         background: Some(BG_INPUT.into()),
                                         border: iced::Border {
@@ -223,7 +211,7 @@ impl BoardView {
 
                     op_row = op_row.push(text_col);
 
-                    let mut card_content = column![op_row].spacing(10);
+                    let mut card_content = column![op_row].spacing(8);
 
                     // If posts are omitted, show an informational note
                     let omitted_posts = op.omitted_posts.unwrap_or(0);
@@ -243,36 +231,24 @@ impl BoardView {
 
                     // Render nested replies under the OP
                     for reply in thread.replies() {
-                        let mut reply_row = row![].spacing(8).align_y(Alignment::Start);
+                        let mut reply_row = row![].spacing(6).align_y(Alignment::Start);
 
                         if reply.has_file() {
                             if let Some(thumb_path) = resolve_board_thumbnail(storage_dir, board_code, reply) {
+                                let (t_w, t_h) = crate::iced_ui::components::thread_view::calculate_thumbnail_size(reply.tn_w, reply.tn_h, reply.w, reply.h, 90.0);
                                 let img_widget = image(thumb_path)
-                                    .width(Length::Fixed(60.0))
-                                    .height(Length::Fixed(60.0))
+                                    .width(t_w)
+                                    .height(t_h)
                                     .content_fit(ContentFit::Contain);
 
-                                reply_row = reply_row.push(
-                                    container(img_widget)
-                                        .width(Length::Fixed(60.0))
-                                        .height(Length::Fixed(60.0))
-                                        .style(|_theme| iced::widget::container::Style {
-                                            background: Some(BG_INPUT.into()),
-                                            border: iced::Border {
-                                                color: BORDER_COLOR,
-                                                width: 1.0,
-                                                radius: 3.0.into(),
-                                            },
-                                            ..Default::default()
-                                        }),
-                                );
+                                reply_row = reply_row.push(container(img_widget));
                             } else {
                                 reply_row = reply_row.push(
                                     container(text("📷").size(11).color(TEXT_MUTED))
-                                        .width(Length::Fixed(60.0))
-                                        .height(Length::Fixed(60.0))
-                                        .center_x(Length::Fixed(60.0))
-                                        .center_y(Length::Fixed(60.0))
+                                        .width(Length::Fixed(80.0))
+                                        .height(Length::Fixed(80.0))
+                                        .center_x(Length::Fixed(80.0))
+                                        .center_y(Length::Fixed(80.0))
                                         .style(|_theme| iced::widget::container::Style {
                                             background: Some(BG_INPUT.into()),
                                             border: iced::Border {

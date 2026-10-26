@@ -126,6 +126,31 @@ pub fn post_card_id(post_no: u64) -> iced::widget::Id {
     post_path_card_id(&[post_no])
 }
 
+pub fn calculate_thumbnail_size(
+    tn_w: Option<u32>,
+    tn_h: Option<u32>,
+    orig_w: Option<u32>,
+    orig_h: Option<u32>,
+    max_size: f32,
+) -> (Length, Length) {
+    let (w, h) = match (tn_w, tn_h) {
+        (Some(tw), Some(th)) if tw > 0 && th > 0 => (tw, th),
+        _ => match (orig_w, orig_h) {
+            (Some(ow), Some(oh)) if ow > 0 && oh > 0 => (ow, oh),
+            _ => (125, 125),
+        },
+    };
+    let wf = w as f32;
+    let hf = h as f32;
+    if wf >= hf {
+        let scaled_h = (max_size * (hf / wf)).round().max(35.0);
+        (Length::Fixed(max_size), Length::Fixed(scaled_h))
+    } else {
+        let scaled_w = (max_size * (wf / hf)).round().max(35.0);
+        (Length::Fixed(scaled_w), Length::Fixed(max_size))
+    }
+}
+
 pub struct ThreadView;
 
 impl ThreadView {
@@ -470,7 +495,7 @@ impl ThreadView {
             .on_press(ThreadMessage::PostFocused(idx))
             .interaction(iced::mouse::Interaction::Pointer);
 
-        let mut card_content = column![header_clickable].spacing(8);
+        let mut card_content = column![header_clickable].spacing(4);
 
         if let Some(sub) = post.clean_sub() {
             card_content = card_content.push(
@@ -481,7 +506,7 @@ impl ThreadView {
         }
 
         // Build media element (thumbnail or expanded image/gif/video)
-        let media_element: Option<Element<'a, ThreadMessage>> = if post.has_file() {
+        let (file_info_element, media_element): (Option<Element<'a, ThreadMessage>>, Option<Element<'a, ThreadMessage>>) = if post.has_file() {
             let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
             let ext = post.ext.clone().unwrap_or_default();
             let dim = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
@@ -495,31 +520,28 @@ impl ThreadView {
 
             let media_widget: Element<'a, ThreadMessage> = if is_video {
                 // Videos always keep their thumbnail; clicking opens the video directly in native player
+                let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, 200.0);
                 let thumb_content: Element<'a, ThreadMessage> = if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, post) {
                     image(thumb_path)
-                        .width(Length::Fixed(125.0))
-                        .height(Length::Fixed(125.0))
+                        .width(t_w)
+                        .height(t_h)
                         .content_fit(ContentFit::Contain)
                         .into()
                 } else {
                     container(text("▶ Video").size(12).color(TEXT_MUTED))
-                        .width(Length::Fixed(125.0))
-                        .height(Length::Fixed(125.0))
-                        .center_x(Length::Fixed(125.0))
-                        .center_y(Length::Fixed(125.0))
+                        .width(t_w)
+                        .height(t_h)
+                        .center_x(t_w)
+                        .center_y(t_h)
                         .into()
                 };
 
                 let thumb_btn = button(thumb_content)
                     .on_press(ThreadMessage::ToggleExpandMedia(post_path.clone()))
-                    .padding(2)
+                    .padding(0)
                     .style(|_theme, _status| iced::widget::button::Style {
-                        background: Some(BG_INPUT.into()),
-                        border: iced::Border {
-                            color: BORDER_COLOR,
-                            width: 1.0,
-                            radius: 4.0.into(),
-                        },
+                        background: None,
+                        border: iced::Border::default(),
                         ..Default::default()
                     });
 
@@ -617,34 +639,34 @@ impl ThreadView {
                     Space::new().into()
                 }
             } else if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, post) {
+                let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, 200.0);
                 let img_widget = image(thumb_path)
-                    .width(Length::Fixed(125.0))
-                    .height(Length::Fixed(125.0))
+                    .width(t_w)
+                    .height(t_h)
                     .content_fit(ContentFit::Contain);
 
                 let thumb_btn = button(img_widget)
                     .on_press(ThreadMessage::ToggleExpandMedia(post_path))
-                    .padding(2)
+                    .padding(0)
                     .style(|_theme, _status| iced::widget::button::Style {
-                        background: Some(BG_INPUT.into()),
-                        border: iced::Border {
-                            color: BORDER_COLOR,
-                            width: 1.0,
-                            radius: 4.0.into(),
-                        },
+                        background: None,
+                        border: iced::Border::default(),
                         ..Default::default()
                     });
 
-                column![thumb_btn].spacing(4).into()
+                thumb_btn.into()
             } else {
                 Space::new().into()
             };
 
-            let media_col = column![file_info, container(media_widget).align_x(Alignment::Start)].spacing(4);
-            Some(media_col.into())
+            (Some(file_info.into()), Some(media_widget))
         } else {
-            None
+            (None, None)
         };
+
+        if let Some(f_info) = file_info_element {
+            card_content = card_content.push(f_info);
+        }
 
         let current_path = vec![post.no];
 
@@ -726,7 +748,7 @@ impl ThreadView {
         }
 
         // Body row: media on the LEFT, comment & replies on the RIGHT
-        let mut body_row = row![].spacing(16).align_y(Alignment::Start);
+        let mut body_row = row![].spacing(8).align_y(Alignment::Start);
         if let Some(media) = media_element {
             body_row = body_row.push(media);
         }
@@ -754,7 +776,7 @@ impl ThreadView {
 
         let card = container(card_content)
             .id(post_card_id(post.no))
-            .padding(12)
+            .padding(8)
             .width(Length::Fill)
             .style(move |_theme| iced::widget::container::Style {
                 background: Some(BG_CARD.into()),
@@ -948,35 +970,32 @@ impl ThreadView {
                             }
                         }
 
-                        let mut nested_row = row![].spacing(8).align_y(Alignment::Start);
+                        let mut nested_row = row![].spacing(6).align_y(Alignment::Start);
                         if quoted_post.has_file() {
                             let is_expanded = expanded_media.contains(&child_path);
                             if quoted_post.is_video() {
+                                let (t_w, t_h) = calculate_thumbnail_size(quoted_post.tn_w, quoted_post.tn_h, quoted_post.w, quoted_post.h, 110.0);
                                 let thumb_content: Element<'a, ThreadMessage> = if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, quoted_post) {
                                     image(thumb_path)
-                                        .width(Length::Fixed(60.0))
-                                        .height(Length::Fixed(60.0))
+                                        .width(t_w)
+                                        .height(t_h)
                                         .content_fit(ContentFit::Contain)
                                         .into()
                                 } else {
                                     container(text("▶ Video").size(10).color(TEXT_MUTED))
-                                        .width(Length::Fixed(60.0))
-                                        .height(Length::Fixed(60.0))
-                                        .center_x(Length::Fixed(60.0))
-                                        .center_y(Length::Fixed(60.0))
+                                        .width(t_w)
+                                        .height(t_h)
+                                        .center_x(t_w)
+                                        .center_y(t_h)
                                         .into()
                                 };
 
                                 let thumb_btn = button(thumb_content)
                                     .on_press(ThreadMessage::ToggleExpandMedia(child_path.clone()))
-                                    .padding(2)
+                                    .padding(0)
                                     .style(|_theme, _status| iced::widget::button::Style {
-                                        background: Some(BG_INPUT.into()),
-                                        border: iced::Border {
-                                            color: BORDER_COLOR,
-                                            width: 1.0,
-                                            radius: 3.0.into(),
-                                        },
+                                        background: None,
+                                        border: iced::Border::default(),
                                         ..Default::default()
                                     });
 
@@ -1031,21 +1050,18 @@ impl ThreadView {
 
                                 nested_row = nested_row.push(exp_btn);
                             } else if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, quoted_post) {
+                                let (t_w, t_h) = calculate_thumbnail_size(quoted_post.tn_w, quoted_post.tn_h, quoted_post.w, quoted_post.h, 110.0);
                                 let thumb_btn = button(
                                     image(thumb_path)
-                                        .width(Length::Fixed(60.0))
-                                        .height(Length::Fixed(60.0))
+                                        .width(t_w)
+                                        .height(t_h)
                                         .content_fit(ContentFit::Contain),
                                 )
                                 .on_press(ThreadMessage::ToggleExpandMedia(child_path.clone()))
-                                .padding(2)
+                                .padding(0)
                                 .style(|_theme, _status| iced::widget::button::Style {
-                                    background: Some(BG_INPUT.into()),
-                                    border: iced::Border {
-                                        color: BORDER_COLOR,
-                                        width: 1.0,
-                                        radius: 3.0.into(),
-                                    },
+                                    background: None,
+                                    border: iced::Border::default(),
                                     ..Default::default()
                                 });
 
