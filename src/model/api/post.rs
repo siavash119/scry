@@ -678,7 +678,7 @@ pub fn clean_html_comment(raw: &str) -> String {
     for ch in formatted.chars() {
         if ch == '<' {
             in_tag = true;
-        } else if ch == '>' {
+        } else if ch == '>' && in_tag {
             in_tag = false;
         } else if !in_tag {
             out.push(ch);

@@ -35,6 +35,7 @@ impl BoardView {
         is_refreshing: bool,
         storage_dir: &'a Path,
         focused_idx: usize,
+        highlight_matches: Option<&[usize]>,
     ) -> Element<'a, BoardMessage> {
         let title_text = text(format!("/{}/ - Board Index", board_code))
             .size(18)
@@ -119,6 +120,7 @@ impl BoardView {
                     }
 
                     let is_focused = idx == focused_idx;
+                    let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
                     let thread_no = op.no;
                     let tab_title = format!("/{}/ - {}", board_code, op.tab_title(36));
                     let b_code = board_code.to_string();
@@ -145,7 +147,7 @@ impl BoardView {
                         .size(11)
                         .color(TEXT_MUTED);
 
-                    let op_header = row![
+                    let mut op_header = row![
                         text(format!("#{}", op.no)).size(13).color(if is_focused { ACCENT } else { TEXT_MUTED }),
                         text(name).size(13).color(TEXT_SECONDARY),
                         if let Some(now) = &op.now {
@@ -153,12 +155,28 @@ impl BoardView {
                         } else {
                             text("").size(12)
                         },
-                        stats_badge,
-                        Space::new().width(Length::Fill),
-                        open_btn,
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center);
+
+                    if is_matched {
+                        op_header = op_header.push(
+                            container(text("MATCH").size(10).color(iced::Color::BLACK))
+                                .padding([2, 5])
+                                .style(|_theme| iced::widget::container::Style {
+                                    background: Some(crate::iced_ui::theme::MATCH_HIGHLIGHT.into()),
+                                    border: iced::Border {
+                                        radius: 3.0.into(),
+                                        ..Default::default()
+                                    },
+                                    ..Default::default()
+                                }),
+                        );
+                    }
+
+                    op_header = op_header.push(stats_badge);
+                    op_header = op_header.push(Space::new().width(Length::Fill));
+                    op_header = op_header.push(open_btn);
 
                     let mut text_col = column![op_header].spacing(6).width(Length::Fill);
 
@@ -337,8 +355,14 @@ impl BoardView {
                         .style(move |_theme| iced::widget::container::Style {
                             background: Some(BG_CARD.into()),
                             border: iced::Border {
-                                color: if is_focused { ACCENT } else { BORDER_COLOR },
-                                width: if is_focused { 2.0 } else { 1.0 },
+                                color: if is_focused {
+                                    ACCENT
+                                } else if is_matched {
+                                    crate::iced_ui::theme::MATCH_HIGHLIGHT
+                                } else {
+                                    BORDER_COLOR
+                                },
+                                width: if is_focused || is_matched { 2.0 } else { 1.0 },
                                 radius: 6.0.into(),
                             },
                             ..Default::default()

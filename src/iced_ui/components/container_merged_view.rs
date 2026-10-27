@@ -55,6 +55,7 @@ impl ContainerMergedView {
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
         viewport_height: f32,
+        highlight_matches: Option<&[usize]>,
     ) -> Element<'a, ContainerMessage> {
         let title_text = text(format!("Container: {}", container_title))
             .size(18)
@@ -158,6 +159,7 @@ impl ContainerMergedView {
                 }
 
                 let is_focused = idx == focused_idx;
+                let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
 
                 let source_badge = mouse_area(
                     container(text(format!("/{}/#{}", item.board_code, item.thread_no)).size(11).color(ACCENT))
@@ -183,7 +185,7 @@ impl ContainerMergedView {
                     .size(13)
                     .color(TEXT_PRIMARY);
 
-                let header_row = row![
+                let mut header_row = row![
                     source_badge,
                     post_no_badge,
                     text(name).size(13).color(TEXT_SECONDARY),
@@ -195,6 +197,21 @@ impl ContainerMergedView {
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center);
+
+                if is_matched {
+                    header_row = header_row.push(
+                        container(text("MATCH").size(10).color(iced::Color::BLACK))
+                            .padding([2, 5])
+                            .style(|_theme| iced::widget::container::Style {
+                                background: Some(crate::iced_ui::theme::MATCH_HIGHLIGHT.into()),
+                                border: iced::Border {
+                                    radius: 3.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            }),
+                    );
+                }
 
                 let mut card_content = column![header_row].spacing(4);
 
@@ -384,8 +401,14 @@ impl ContainerMergedView {
                     .style(move |_theme| iced::widget::container::Style {
                         background: Some(BG_CARD.into()),
                         border: iced::Border {
-                            color: if is_focused { ACCENT } else { BORDER_COLOR },
-                            width: if is_focused { 2.0 } else { 1.0 },
+                            color: if is_focused {
+                                ACCENT
+                            } else if is_matched {
+                                crate::iced_ui::theme::MATCH_HIGHLIGHT
+                            } else {
+                                BORDER_COLOR
+                            },
+                            width: if is_focused || is_matched { 2.0 } else { 1.0 },
                             radius: 6.0.into(),
                         },
                         ..Default::default()

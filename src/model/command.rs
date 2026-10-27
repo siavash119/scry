@@ -49,6 +49,7 @@ pub enum AppCommand {
     DecreaseFontSize,
     ResetFontSize,
     CloseOverlay,
+    TogglePostNesting,
 }
 
 /// A dispatched command tagged with a monotonic event ID and optional target_tab_id.
@@ -215,6 +216,11 @@ pub fn parse_key_command(
                 Some(AppCommand::ScrollSelectedToBottom)
             }
             _ if !ctrl && !alt && !shift && *code == Code::KeyB => Some(AppCommand::ScrollSelectedToBottom),
+
+            Key::Character(c) if !ctrl && !alt && !shift && (c == "c" || *code == Code::KeyC) => {
+                Some(AppCommand::TogglePostNesting)
+            }
+            _ if !ctrl && !alt && !shift && *code == Code::KeyC => Some(AppCommand::TogglePostNesting),
 
             _ => None,
         }

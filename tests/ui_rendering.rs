@@ -1707,3 +1707,341 @@ fn test_container_tab_jk_navigation_and_images() {
     let _ = app.update(Message::AnimationTick);
     let _ = app.view();
 }
+
+#[test]
+fn test_in_page_bottom_search_bar_flow() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post {
+                no: 100,
+                resto: 0,
+                sub: Some("Rust Programming".to_string()),
+                com: Some("Hello World from post one".to_string()),
+                name: "Anonymous".to_string(),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 101,
+                resto: 100,
+                com: Some("Learning Python today".to_string()),
+                name: "Dev".to_string(),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 102,
+                resto: 100,
+                com: Some("RUST is very fast and safe".to_string()),
+                name: "Ferris".to_string(),
+                ..Default::default()
+            },
+        ],
+    };
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+    state.ensure_comment_contents();
+    state.focused_idx = 0;
+
+    // 1. Initially bottom search bar is closed
+    assert!(!app.is_search_open);
+
+    // 2. Pressing '/' opens bottom search bar and focuses input
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSearch));
+    assert!(app.is_search_open);
+
+    // 3. Typing in search bar does NOT filter posts; searches among visible posts (case-insensitive & regex supported)
+    let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::QueryChanged(
+        "rust".to_string(),
+    )));
+    assert_eq!(app.tab_states[&t1].in_page_search_query, "rust");
+
+    // All 3 posts remain visible in thread view
+    let matches = app.tab_states[&t1].matching_visible_post_indices();
+    assert_eq!(matches, vec![0, 2]); // Post 100 ("Rust Programming") and Post 102 ("RUST is very fast")
+
+    // 4. Test regex support (e.g. `\d+`)
+    let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::QueryChanged(
+        r"post \w+".to_string(),
+    )));
+    let regex_matches = app.tab_states[&t1].matching_visible_post_indices();
+    assert_eq!(regex_matches, vec![0]); // Matches "post one"
+
+    // 5. Back to "rust"
+    let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::QueryChanged(
+        "rust".to_string(),
+    )));
+
+    // 6. Hitting 'Enter' (SearchBarMessage::Submit) navigates to first match relative to currently selected post,
+    // puts focus onto the view (exits search text input), and keeps search bottom bar visible!
+    app.tab_states.get_mut(&t1).unwrap().focused_idx = 0;
+    let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::Submit));
+    assert_eq!(app.tab_states[&t1].focused_idx, 2);
+    assert!(app.is_search_open, "Search bottom bar must remain visible after hitting Enter");
+
+    // Next again wraps around to 0
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::FindNext));
+    assert_eq!(app.tab_states[&t1].focused_idx, 0);
+
+    // Pressing 'N' (FindPrev) goes backward to 2
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::FindPrev));
+    assert_eq!(app.tab_states[&t1].focused_idx, 2);
+
+    // 7. Enable "highlight matches"
+    assert!(!app.tab_states[&t1].in_page_search_highlight);
+    let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::ToggleHighlight));
+    assert!(app.tab_states[&t1].in_page_search_highlight);
+
+    // Set scroll position before closing
+    app.tab_states.get_mut(&t1).unwrap().scroll_y = 150.0;
+    let scroll_before = app.tab_states[&t1].scroll_y;
+
+    // Render view with search bar and match highlights
+    let _ = app.view();
+
+    // 8. Pressing 'esc' hides the bottom bar, removes highlighting of matches, and does NOT change scroll position
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::CloseOverlay));
+    assert!(!app.is_search_open, "Search bar must be hidden on Esc");
+    assert!(
+        !app.tab_states[&t1].in_page_search_highlight,
+        "Match highlighting must be removed on Esc"
+    );
+    assert_eq!(
+        app.tab_states[&t1].scroll_y, scroll_before,
+        "Esc must not change scroll position"
+    );
+
+    // Render view confirms normal clean view without bottom bar and with scroll preserved
+    let _ = app.view();
+    assert_eq!(app.tab_states[&t1].scroll_y, scroll_before);
+}
+
+#[test]
+fn test_search_on_board_view() {
+    let mut app = create_test_app();
+
+    let b1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Board".to_string(),
+        TabKind::board("g".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(b1);
+
+    let index_page = rschan::model::api::index::IndexPage {
+        threads: vec![
+            rschan::model::api::index::PageThread {
+                posts: vec![rschan::model::api::post::Post {
+                    no: 500,
+                    resto: 0,
+                    sub: Some("ThinkPad General".to_string()),
+                    com: Some("Discuss best laptops".to_string()),
+                    name: "Anonymous".to_string(),
+                    ..Default::default()
+                }],
+            },
+            rschan::model::api::index::PageThread {
+                posts: vec![rschan::model::api::post::Post {
+                    no: 600,
+                    resto: 0,
+                    sub: Some("Daily Programming Thread".to_string()),
+                    com: Some("What are you building in Rust?".to_string()),
+                    name: "Dev".to_string(),
+                    ..Default::default()
+                }],
+            },
+            rschan::model::api::index::PageThread {
+                posts: vec![
+                    rschan::model::api::post::Post {
+                        no: 700,
+                        resto: 0,
+                        sub: Some("Linux Desktop Setup".to_string()),
+                        com: Some("Show your rice".to_string()),
+                        name: "Anon".to_string(),
+                        ..Default::default()
+                    },
+                    rschan::model::api::post::Post {
+                        no: 701,
+                        resto: 700,
+                        com: Some("I use a custom thinkpad kernel".to_string()),
+                        name: "Hacker".to_string(),
+                        ..Default::default()
+                    },
+                ],
+            },
+        ],
+    };
+
+    let state = app.tab_states.entry(b1).or_default();
+    state.board_data = Some(index_page);
+    state.focused_idx = 0;
+
+    // 1. Press '/' to open in-page search on board view
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSearch));
+    assert!(app.is_search_open);
+
+    // 2. Type regex query: "thinkpad" (case-insensitive) matches thread 0 (OP sub) and thread 2 (reply com)
+    let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::QueryChanged(
+        "thinkpad".to_string(),
+    )));
+    let matches = app.tab_states[&b1].matching_visible_post_indices();
+    assert_eq!(matches, vec![0, 2], "Search on board view must find matches in OP and replies");
+
+    // 3. Press Enter (Submit) navigates to first match relative to focused_idx 0 -> 2
+    let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::Submit));
+    assert_eq!(app.tab_states[&b1].focused_idx, 2);
+    assert!(app.is_search_open);
+
+    // 4. Press 'n' (FindNext) wraps back to 0
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::FindNext));
+    assert_eq!(app.tab_states[&b1].focused_idx, 0);
+
+    // 5. Press 'N' (FindPrev) navigates back to 2
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::FindPrev));
+    assert_eq!(app.tab_states[&b1].focused_idx, 2);
+
+    // 6. Toggle highlight matches on board view
+    let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::ToggleHighlight));
+    assert!(app.tab_states[&b1].in_page_search_highlight);
+
+    // 7. Render view with search bar and match badges on board view
+    let _ = app.view();
+
+    // 8. Press 'esc' closes search bar and clears highlights
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::CloseOverlay));
+    assert!(!app.is_search_open);
+    assert!(!app.tab_states[&b1].in_page_search_highlight);
+
+    let _ = app.view();
+}
+
+#[test]
+fn test_c_keybind_toggles_nested_replies_and_quotes() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #10".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post {
+                no: 10,
+                resto: 0,
+                com: Some("OP post quoting >>5".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 5,
+                resto: 10,
+                com: Some("Prior post 5".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 20,
+                resto: 10,
+                com: Some(">>10 Reply twenty".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 30,
+                resto: 10,
+                com: Some(">>10 Reply thirty".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+    state.ensure_comment_contents();
+    state.focused_idx = 0; // Post 10 selected
+
+    // 1. Initially no nested posts
+    assert!(app.tab_states[&t1].nested_quotes.is_empty());
+
+    // 2. Press 'c' keybind: nests all replies (20, 30) and quotes (5) for selected post 10 (just 1 level)
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::TogglePostNesting));
+
+    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 20)), "Reply 20 must be nested under 10");
+    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 30)), "Reply 30 must be nested under 10");
+    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 5)), "Quote 5 must be nested under 10");
+    assert_eq!(app.tab_states[&t1].nested_quotes.len(), 3, "Only 1 level of nesting");
+
+    // 3. Render view confirms all nested posts render cleanly
+    let _ = app.view();
+
+    // 4. Press 'c' keybind again: closes all nested posts since some were already nested under post 10
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::TogglePostNesting));
+    assert!(
+        app.tab_states[&t1].nested_quotes.is_empty(),
+        "Pressing 'c' again must close all nested posts under selected post"
+    );
+
+    // Render view confirms clean closure
+    let _ = app.view();
+}
+
+#[test]
+fn test_k_on_top_post_scrolls_to_top_and_j_on_bottom_post_scrolls_to_bottom() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #10".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post {
+                no: 10,
+                resto: 0,
+                com: Some("Top post".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 20,
+                resto: 10,
+                com: Some("Bottom post".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+    state.ensure_comment_contents();
+    state.focused_idx = 0; // Top post selected
+    state.scroll_y = 350.0; // Scrolled down into long post
+
+    // 1. Pressing 'k' on top post when scrolled down resets scroll_y to 0.0 and scrolls to top
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrev));
+    assert_eq!(app.tab_states[&t1].focused_idx, 0);
+    assert_eq!(
+        app.tab_states[&t1].scroll_y, 0.0,
+        "Pressing 'k' on top post must scroll up to the top"
+    );
+
+    // 2. Select bottom post
+    app.tab_states.get_mut(&t1).unwrap().focused_idx = 1;
+    app.tab_states.get_mut(&t1).unwrap().unread_count = 5;
+
+    // 3. Pressing 'j' on bottom post scrolls all the way down and clears unread counter
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+    assert_eq!(app.tab_states[&t1].focused_idx, 1);
+    assert_eq!(
+        app.tab_states[&t1].unread_count, 0,
+        "Pressing 'j' on bottom post must scroll all the way down and mark read"
+    );
+}

@@ -171,6 +171,7 @@ impl ThreadView {
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
         viewport_height: f32,
+        highlight_matches: Option<&[usize]>,
     ) -> Element<'a, ThreadMessage> {
         let back_btn = button(text(format!("← /{}/", board_code)))
             .on_press(ThreadMessage::BackToBoard);
@@ -362,6 +363,7 @@ impl ThreadView {
                     }
 
                     let is_focused = idx == focused_idx;
+                    let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
                     let is_expanded = expanded_media.contains(&vec![post.no]);
                     let card = Self::view_single_post(
                         board_code,
@@ -370,6 +372,7 @@ impl ThreadView {
                         is_expanded,
                         storage_dir,
                         is_focused,
+                        is_matched,
                         idx,
                         gif_cache,
                         elapsed,
@@ -421,6 +424,7 @@ impl ThreadView {
         is_expanded: bool,
         storage_dir: &'a Path,
         is_focused: bool,
+        is_matched: bool,
         idx: usize,
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
@@ -435,6 +439,21 @@ impl ThreadView {
             .color(if is_focused { ACCENT } else { TEXT_PRIMARY });
 
         let mut header_row = row![post_no_badge].spacing(8).align_y(Alignment::Center);
+
+        if is_matched {
+            header_row = header_row.push(
+                container(text("MATCH").size(10).color(iced::Color::BLACK))
+                    .padding([2, 5])
+                    .style(|_theme| iced::widget::container::Style {
+                        background: Some(crate::iced_ui::theme::MATCH_HIGHLIGHT.into()),
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+            );
+        }
 
         if post.is_op() {
             header_row = header_row.push(
@@ -781,8 +800,14 @@ impl ThreadView {
             .style(move |_theme| iced::widget::container::Style {
                 background: Some(BG_CARD.into()),
                 border: iced::Border {
-                    color: if is_focused { ACCENT } else { BORDER_COLOR },
-                    width: if is_focused { 2.0 } else { 1.0 },
+                    color: if is_focused {
+                        ACCENT
+                    } else if is_matched {
+                        crate::iced_ui::theme::MATCH_HIGHLIGHT
+                    } else {
+                        BORDER_COLOR
+                    },
+                    width: if is_focused || is_matched { 2.0 } else { 1.0 },
                     radius: 6.0.into(),
                 },
                 ..Default::default()

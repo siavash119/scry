@@ -22,7 +22,15 @@ impl ContentArea {
         storage_dir: &'a Path,
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
+        is_search_open: bool,
     ) -> Element<'a, Message> {
+        let matches = tab_state.matching_visible_post_indices();
+        let highlight_matches = if tab_state.in_page_search_highlight {
+            Some(matches.as_slice())
+        } else {
+            None
+        };
+
         let content: Element<'a, Message> = match tab_tree.get_active_tab() {
             Some(tab) => match &tab.kind {
                 TabKind::Board { board_code, page, .. } => {
@@ -34,6 +42,7 @@ impl ContentArea {
                         is_refreshing,
                         storage_dir,
                         tab_state.focused_idx,
+                        highlight_matches,
                     )
                     .map(Message::Board)
                 }
@@ -56,6 +65,7 @@ impl ContentArea {
                         gif_cache,
                         elapsed,
                         tab_state.viewport_height,
+                        highlight_matches,
                     )
                     .map(Message::Thread)
                 }
@@ -73,6 +83,7 @@ impl ContentArea {
                         gif_cache,
                         elapsed,
                         tab_state.viewport_height,
+                        highlight_matches,
                     )
                     .map(Message::Container)
                 }
@@ -87,7 +98,27 @@ impl ContentArea {
             None => text("No tab selected").into(),
         };
 
-        Container::new(content)
+        let search_element: Element<'a, Message> = if is_search_open {
+            let current_match_idx = matches.iter().position(|&idx| idx == tab_state.focused_idx);
+            crate::iced_ui::components::search_bar::SearchBar::view(
+                &tab_state.in_page_search_query,
+                matches.len(),
+                current_match_idx,
+                tab_state.in_page_search_highlight,
+            )
+            .map(Message::SearchBar)
+        } else {
+            iced::widget::Space::new().width(0).height(0).into()
+        };
+
+        let main_layout = iced::widget::column![
+            content,
+            search_element,
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        Container::new(main_layout)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(|_theme| iced::widget::container::Style {

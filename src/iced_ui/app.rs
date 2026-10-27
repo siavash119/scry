@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use iced::widget::operation::{scroll_by, scroll_to, snap_to, AbsoluteOffset, RelativeOffset};
+use iced::widget::operation::{focus, scroll_by, scroll_to, snap_to, AbsoluteOffset, RelativeOffset};
 use iced::widget::{column, container, row, Id};
 use iced::{Element, Length, Subscription, Task};
 use crate::iced_ui::components::board_view::{thread_card_id, BoardMessage, BOARD_SCROLLABLE_ID};
 use crate::iced_ui::components::container_merged_view::{
     container_post_card_id, ContainerMessage, MergedPostItem, CONTAINER_SCROLLABLE_ID,
 };
+use crate::iced_ui::components::search_bar::{SearchBarMessage, BOTTOM_SEARCH_INPUT_ID};
 use crate::iced_ui::components::content::ContentArea;
 use crate::iced_ui::components::navbar::Navbar;
 use crate::iced_ui::components::sidebar::{Sidebar, SidebarMessage};
@@ -40,6 +41,8 @@ pub struct TabViewState {
     pub viewport_y: f32,
     pub viewport_height: f32,
     pub content_height: f32,
+    pub in_page_search_query: String,
+    pub in_page_search_highlight: bool,
 }
 
 impl Default for TabViewState {
@@ -60,6 +63,8 @@ impl Default for TabViewState {
             viewport_y: 48.0,
             viewport_height: 700.0,
             content_height: 1000.0,
+            in_page_search_query: String::new(),
+            in_page_search_highlight: false,
         }
     }
 }
@@ -85,6 +90,88 @@ impl TabViewState {
                     }
                 }
             }
+        }
+    }
+
+    pub fn compile_in_page_search(&self) -> Option<regex::Regex> {
+        let q = self.in_page_search_query.trim();
+        if q.is_empty() {
+            return None;
+        }
+        regex::RegexBuilder::new(q)
+            .case_insensitive(true)
+            .build()
+            .or_else(|_| {
+                regex::RegexBuilder::new(&regex::escape(q))
+                    .case_insensitive(true)
+                    .build()
+            })
+            .ok()
+    }
+
+    pub fn matching_visible_post_indices(&self) -> Vec<usize> {
+        let re = match self.compile_in_page_search() {
+            Some(r) => r,
+            None => return Vec::new(),
+        };
+
+        if let Some(thread) = &self.thread_data {
+            (0..thread.posts.len())
+                .filter(|&i| {
+                    let p = &thread.posts[i];
+                    is_post_visible(p, self.view_mode, &self.search_filter)
+                        && (re.is_match(&p.clean_com().unwrap_or_default())
+                            || re.is_match(&p.clean_sub().unwrap_or_default())
+                            || re.is_match(&p.clean_name())
+                            || re.is_match(&p.no.to_string()))
+                })
+                .collect()
+        } else if let Some(index) = &self.board_data {
+            (0..index.threads.len())
+                .filter(|&i| {
+                    let thread = &index.threads[i];
+                    if !is_thread_visible(thread, &self.search_filter) {
+                        return false;
+                    }
+                    if let Some(op) = thread.op() {
+                        if re.is_match(&op.clean_com().unwrap_or_default())
+                            || re.is_match(&op.clean_sub().unwrap_or_default())
+                            || re.is_match(&op.clean_name())
+                            || re.is_match(&op.no.to_string())
+                        {
+                            return true;
+                        }
+                    }
+                    thread.replies().iter().any(|r| {
+                        re.is_match(&r.clean_com().unwrap_or_default())
+                            || re.is_match(&r.clean_sub().unwrap_or_default())
+                            || re.is_match(&r.clean_name())
+                            || re.is_match(&r.no.to_string())
+                    })
+                })
+                .collect()
+        } else if !self.merged_posts.is_empty() {
+            let q_filter = self.search_filter.trim().to_lowercase();
+            (0..self.merged_posts.len())
+                .filter(|&i| {
+                    let p = &self.merged_posts[i].post;
+                    let matches_filter = if q_filter.is_empty() {
+                        true
+                    } else {
+                        p.clean_sub().unwrap_or_default().to_lowercase().contains(&q_filter)
+                            || p.clean_com().unwrap_or_default().to_lowercase().contains(&q_filter)
+                            || p.clean_name().to_lowercase().contains(&q_filter)
+                            || p.no.to_string().contains(&q_filter)
+                    };
+                    matches_filter
+                        && (re.is_match(&p.clean_com().unwrap_or_default())
+                            || re.is_match(&p.clean_sub().unwrap_or_default())
+                            || re.is_match(&p.clean_name())
+                            || re.is_match(&p.no.to_string()))
+                })
+                .collect()
+        } else {
+            Vec::new()
         }
     }
 }
@@ -142,6 +229,7 @@ pub enum Message {
     Board(BoardMessage),
     Thread(ThreadMessage),
     Container(ContainerMessage),
+    SearchBar(SearchBarMessage),
     BoardLoaded {
         tab_id: TabId,
         result: Result<IndexPage, String>,
@@ -757,6 +845,12 @@ impl IcedApp {
                                                         scroller_id: Id::new(THREAD_SCROLLABLE_ID),
                                                     }
                                                 });
+                                            } else {
+                                                state.unread_count = 0;
+                                                if let Some(node) = self.tab_tree.nodes.get_mut(&id) {
+                                                    node.unread_count = 0;
+                                                }
+                                                return snap_to(Id::new(THREAD_SCROLLABLE_ID), RelativeOffset::END);
                                             }
                                         }
                                     }
@@ -776,6 +870,8 @@ impl IcedApp {
                                                         scroller_id: Id::new(BOARD_SCROLLABLE_ID),
                                                     }
                                                 });
+                                            } else {
+                                                return snap_to(Id::new(BOARD_SCROLLABLE_ID), RelativeOffset::END);
                                             }
                                         }
                                     }
@@ -805,6 +901,8 @@ impl IcedApp {
                                                     scroller_id: Id::new(CONTAINER_SCROLLABLE_ID),
                                                 }
                                             });
+                                        } else {
+                                            return snap_to(Id::new(CONTAINER_SCROLLABLE_ID), RelativeOffset::END);
                                         }
                                     }
                                     _ => {}
@@ -833,6 +931,9 @@ impl IcedApp {
                                                         scroller_id: Id::new(THREAD_SCROLLABLE_ID),
                                                     }
                                                 });
+                                            } else {
+                                                state.scroll_y = 0.0;
+                                                return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
                                             }
                                         }
                                     }
@@ -852,6 +953,9 @@ impl IcedApp {
                                                         scroller_id: Id::new(BOARD_SCROLLABLE_ID),
                                                     }
                                                 });
+                                            } else {
+                                                state.scroll_y = 0.0;
+                                                return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
                                             }
                                         }
                                     }
@@ -881,6 +985,9 @@ impl IcedApp {
                                                     scroller_id: Id::new(CONTAINER_SCROLLABLE_ID),
                                                 }
                                             });
+                                        } else {
+                                            state.scroll_y = 0.0;
+                                            return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
                                         }
                                     }
                                     _ => {}
@@ -1538,17 +1645,28 @@ impl IcedApp {
                     }
                     AppCommand::OpenSearch => {
                         self.is_search_open = true;
+                        return focus(Id::new(BOTTOM_SEARCH_INPUT_ID));
+                    }
+                    AppCommand::FindNext => {
+                        return self.navigate_search_match(true);
+                    }
+                    AppCommand::FindPrev => {
+                        return self.navigate_search_match(false);
                     }
                     AppCommand::CloseOverlay => {
+                        let was_search_open = self.is_search_open;
                         self.is_search_open = false;
                         if let Some(player) = &self.video_player {
                             let _ = player.stop();
                         }
                         if let Some(id) = active_id {
                             let state = self.tab_states.entry(id).or_default();
-                            state.expanded_media.clear();
-                            if state.view_mode != ThreadViewMode::All {
-                                state.view_mode = ThreadViewMode::All;
+                            state.in_page_search_highlight = false;
+                            if !was_search_open {
+                                state.expanded_media.clear();
+                                if state.view_mode != ThreadViewMode::All {
+                                    state.view_mode = ThreadViewMode::All;
+                                }
                             }
                         }
                     }
@@ -1562,6 +1680,88 @@ impl IcedApp {
                     }
                     AppCommand::ResetFontSize => {
                         self.settings.post_font_scale = 1.0;
+                    }
+                    AppCommand::TogglePostNesting => {
+                        if let Some(id) = active_id {
+                            let state = self.tab_states.entry(id).or_default();
+                            if let Some(tab) = self.tab_tree.get_active_tab() {
+                                match &tab.kind {
+                                    TabKind::Thread { .. } => {
+                                        if let Some(thread) = &state.thread_data {
+                                            if let Some(post) = thread.posts.get(state.focused_idx) {
+                                                let post_no = post.no;
+                                                let has_nested = state.nested_quotes.iter().any(|(p, _)| p.first() == Some(&post_no));
+
+                                                if has_nested {
+                                                    state.nested_quotes.retain(|(p, _)| p.first() != Some(&post_no));
+                                                    state.expanded_media.retain(|p| p.first() != Some(&post_no));
+                                                    state.comment_contents.retain(|p, _| p.first() != Some(&post_no));
+                                                } else {
+                                                    let mut targets = Vec::new();
+
+                                                    for reply_no in thread.replies_to(post_no) {
+                                                        if reply_no != post_no && thread.find_post(reply_no).is_some() && !targets.contains(&reply_no) {
+                                                            targets.push(reply_no);
+                                                        }
+                                                    }
+
+                                                    for target in post.extract_quote_targets() {
+                                                        if let QuoteTarget::Local(q_no) = target {
+                                                            if q_no != post_no && thread.find_post(q_no).is_some() && !targets.contains(&q_no) {
+                                                                targets.push(q_no);
+                                                            }
+                                                        }
+                                                    }
+
+                                                    for target_no in targets {
+                                                        state.nested_quotes.push((vec![post_no], target_no));
+                                                    }
+                                                    state.ensure_comment_contents();
+                                                }
+                                            }
+                                        }
+                                    }
+                                    TabKind::Container => {
+                                        if let Some(item) = state.merged_posts.get(state.focused_idx) {
+                                            let post_no = item.post.no;
+                                            let has_nested = state.nested_quotes.iter().any(|(p, _)| p.first() == Some(&post_no));
+
+                                            if has_nested {
+                                                state.nested_quotes.retain(|(p, _)| p.first() != Some(&post_no));
+                                                state.expanded_media.retain(|p| p.first() != Some(&post_no));
+                                                state.comment_contents.retain(|p, _| p.first() != Some(&post_no));
+                                            } else {
+                                                let mut targets = Vec::new();
+
+                                                for other in &state.merged_posts {
+                                                    for target in other.post.extract_quote_targets() {
+                                                        if let QuoteTarget::Local(q_no) = target {
+                                                            if q_no == post_no && other.post.no != post_no && !targets.contains(&other.post.no) {
+                                                                targets.push(other.post.no);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                for target in item.post.extract_quote_targets() {
+                                                    if let QuoteTarget::Local(q_no) = target {
+                                                        if q_no != post_no && !targets.contains(&q_no) {
+                                                            targets.push(q_no);
+                                                        }
+                                                    }
+                                                }
+
+                                                for target_no in targets {
+                                                    state.nested_quotes.push((vec![post_no], target_no));
+                                                }
+                                                state.ensure_comment_contents();
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -2142,7 +2342,106 @@ impl IcedApp {
                     self.open_cross_thread_tab(board_code, thread_no, Some(post_no))
                 }
             },
+            Message::SearchBar(search_msg) => match search_msg {
+                SearchBarMessage::QueryChanged(q) => {
+                    if let Some(id) = self.tab_tree.active_tab_id {
+                        self.tab_states.entry(id).or_default().in_page_search_query = q;
+                    }
+                    Task::none()
+                }
+                SearchBarMessage::Next => self.navigate_search_match(true),
+                SearchBarMessage::Prev => self.navigate_search_match(false),
+                SearchBarMessage::Submit => {
+                    let nav_task = self.navigate_search_match(true);
+                    let unfocus_task = iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus());
+                    Task::batch(vec![nav_task, unfocus_task])
+                }
+                SearchBarMessage::ToggleHighlight => {
+                    if let Some(id) = self.tab_tree.active_tab_id {
+                        let state = self.tab_states.entry(id).or_default();
+                        state.in_page_search_highlight = !state.in_page_search_highlight;
+                    }
+                    Task::none()
+                }
+                SearchBarMessage::Close => {
+                    self.is_search_open = false;
+                    if let Some(id) = self.tab_tree.active_tab_id {
+                        self.tab_states.entry(id).or_default().in_page_search_highlight = false;
+                    }
+                    Task::none()
+                }
+            },
         }
+    }
+
+    fn navigate_search_match(&mut self, is_forward: bool) -> Task<Message> {
+        let active_id = match self.tab_tree.active_tab_id {
+            Some(id) => id,
+            None => return Task::none(),
+        };
+        let state = self.tab_states.entry(active_id).or_default();
+        let matches = state.matching_visible_post_indices();
+        if matches.is_empty() {
+            return Task::none();
+        }
+
+        let curr_focused = state.focused_idx;
+        let target_idx = if is_forward {
+            matches.iter().copied().find(|&i| i > curr_focused).unwrap_or(matches[0])
+        } else {
+            matches.iter().copied().rfind(|&i| i < curr_focused).unwrap_or(*matches.last().unwrap())
+        };
+
+        state.focused_idx = target_idx;
+
+        if let Some(tab) = self.tab_tree.get_active_tab() {
+            match &tab.kind {
+                TabKind::Thread { .. } => {
+                    if let Some(thread) = &state.thread_data {
+                        if let Some(p) = thread.posts.get(target_idx) {
+                            let target_id = post_card_id(p.no);
+                            return iced::advanced::widget::operate(find_bounds(target_id.into())).map(move |placement| {
+                                Message::PostBoundsResolved {
+                                    placement,
+                                    is_nav_down: is_forward,
+                                    scroller_id: Id::new(THREAD_SCROLLABLE_ID),
+                                }
+                            });
+                        }
+                    }
+                }
+                TabKind::Container => {
+                    if let Some(item) = state.merged_posts.get(target_idx) {
+                        let target_id = container_post_card_id(item.post.no);
+                        return iced::advanced::widget::operate(find_bounds(target_id.into())).map(move |placement| {
+                            Message::PostBoundsResolved {
+                                placement,
+                                is_nav_down: is_forward,
+                                scroller_id: Id::new(CONTAINER_SCROLLABLE_ID),
+                            }
+                        });
+                    }
+                }
+                TabKind::Board { .. } => {
+                    if let Some(index) = &state.board_data {
+                        if let Some(thread) = index.threads.get(target_idx) {
+                            if let Some(op) = thread.op() {
+                                let target_id = thread_card_id(op.no);
+                                return iced::advanced::widget::operate(find_bounds(target_id.into())).map(move |placement| {
+                                    Message::PostBoundsResolved {
+                                        placement,
+                                        is_nav_down: is_forward,
+                                        scroller_id: Id::new(BOARD_SCROLLABLE_ID),
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Task::none()
     }
 
     /// Switches the active view to display the currently selected tab's content.
@@ -2317,6 +2616,7 @@ impl IcedApp {
             &self.settings.storage_directory,
             &self.gif_cache,
             self.animation_start.elapsed(),
+            self.is_search_open,
         );
 
         let mut main_body = row![].width(Length::Fill).height(Length::Fill);

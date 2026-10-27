@@ -41,3 +41,5 @@ pub const DANGER_HOVER: Color = color!(0xe0, 0x53, 0x53);
 pub const TEXT_PRIMARY: Color = color!(0xf0, 0xf2, 0xf5);
 pub const TEXT_SECONDARY: Color = color!(0x9a, 0xa1, 0xb5);
 pub const TEXT_MUTED: Color = color!(0x67, 0x6d, 0x82);
+
+pub const MATCH_HIGHLIGHT: Color = color!(0xea, 0xa5, 0x26);
