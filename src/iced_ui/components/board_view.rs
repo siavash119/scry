@@ -149,15 +149,19 @@ impl BoardView {
 
                     let mut op_header = row![
                         text(format!("#{}", op.no)).size(13).color(if is_focused { ACCENT } else { TEXT_MUTED }),
-                        text(name).size(13).color(TEXT_SECONDARY),
-                        if let Some(now) = &op.now {
-                            text(now).size(12).color(TEXT_MUTED)
-                        } else {
-                            text("").size(12)
-                        },
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center);
+
+                    if let Some(code) = &op.country {
+                        let flag_widget = crate::iced_ui::components::render_flag_badge(storage_dir, code, op.country_name.as_deref());
+                        op_header = op_header.push(flag_widget);
+                    }
+
+                    op_header = op_header.push(text(name).size(13).color(TEXT_SECONDARY));
+                    if let Some(now) = &op.now {
+                        op_header = op_header.push(text(now).size(12).color(TEXT_MUTED));
+                    }
 
                     if is_matched {
                         op_header = op_header.push(
@@ -282,10 +286,16 @@ impl BoardView {
 
                         let mut reply_header = row![
                             text(format!("↳ #{}", reply.no)).size(11).color(ACCENT),
-                            text(reply.clean_name()).size(11).color(TEXT_SECONDARY),
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center);
+
+                        if let Some(code) = &reply.country {
+                            let flag_widget = crate::iced_ui::components::render_flag_badge(storage_dir, code, reply.country_name.as_deref());
+                            reply_header = reply_header.push(flag_widget);
+                        }
+
+                        reply_header = reply_header.push(text(reply.clean_name()).size(11).color(TEXT_SECONDARY));
 
                         if let Some(now) = &reply.now {
                             reply_header = reply_header.push(text(now).size(10).color(TEXT_MUTED));

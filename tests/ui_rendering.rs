@@ -2361,3 +2361,58 @@ fn test_sidebar_resizable_workflow() {
     // 8. Render view confirms resizable layout mounts cleanly
     let _ = app.view();
 }
+
+#[test]
+fn test_post_country_flags_rendering_and_emoji_conversion() {
+    use rschan::iced_ui::components::country_code_to_emoji;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+
+    // 1. Test ISO country code to Unicode flag emoji conversion
+    assert_eq!(country_code_to_emoji("US"), "🇺🇸");
+    assert_eq!(country_code_to_emoji("JP"), "🇯🇵");
+    assert_eq!(country_code_to_emoji("gb"), "🇬🇧");
+    assert_eq!(country_code_to_emoji("DE"), "🇩🇪");
+    assert_eq!(country_code_to_emoji("FR"), "🇫🇷");
+    assert_eq!(country_code_to_emoji("XX"), "🇽🇽");
+    assert_eq!(country_code_to_emoji("special_troll"), "[special_troll]");
+
+    // 2. Test rendering in thread view
+    let mut app = create_test_app();
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/pol/ - 100".to_string(),
+        TabKind::thread("pol".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = Thread {
+        posts: vec![
+            Post {
+                no: 100,
+                resto: 0,
+                name: "Anonymous".to_string(),
+                country: Some("US".to_string()),
+                country_name: Some("United States".to_string()),
+                com: Some("Thread with country flags".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 101,
+                resto: 100,
+                name: "Anonymous".to_string(),
+                country: Some("JP".to_string()),
+                country_name: Some("Japan".to_string()),
+                com: Some("Konichiwa".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+    state.ensure_comment_contents();
+
+    // Render view confirms country flags render cleanly without error
+    let _ = app.view();
+}

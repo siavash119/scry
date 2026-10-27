@@ -188,15 +188,19 @@ impl ContainerMergedView {
                 let mut header_row = row![
                     source_badge,
                     post_no_badge,
-                    text(name).size(13).color(TEXT_SECONDARY),
-                    if let Some(now) = &p.now {
-                        text(now).size(12).color(TEXT_MUTED)
-                    } else {
-                        text("").size(12)
-                    },
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center);
+
+                if let Some(code) = &p.country {
+                    let flag_widget = crate::iced_ui::components::render_flag_badge(storage_dir, code, p.country_name.as_deref());
+                    header_row = header_row.push(flag_widget);
+                }
+
+                header_row = header_row.push(text(name).size(13).color(TEXT_SECONDARY));
+                if let Some(now) = &p.now {
+                    header_row = header_row.push(text(now).size(12).color(TEXT_MUTED));
+                }
 
                 if is_matched {
                     header_row = header_row.push(

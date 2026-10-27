@@ -500,6 +500,11 @@ impl ThreadView {
             );
         }
 
+        if let Some(code) = &post.country {
+            let flag_widget = crate::iced_ui::components::render_flag_badge(storage_dir, code, post.country_name.as_deref());
+            header_row = header_row.push(flag_widget);
+        }
+
         header_row = header_row.push(text(post.clean_name()).size(13).color(TEXT_SECONDARY));
 
         if let Some(trip) = &post.trip {
@@ -927,19 +932,23 @@ impl ThreadView {
                                 ..Default::default()
                             });
 
-                        let nested_header = row![
+                        let mut nested_header = row![
                             text(format!("↳ Nested Reply #{}", quoted_post.no)).size(11).color(ACCENT),
-                            text(quoted_post.clean_name()).size(11).color(TEXT_SECONDARY),
-                            if let Some(now) = &quoted_post.now {
-                                text(now).size(10).color(TEXT_MUTED)
-                            } else {
-                                text("").size(10)
-                            },
-                            Space::new().width(Length::Fill),
-                            unnest_btn,
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center);
+
+                        if let Some(code) = &quoted_post.country {
+                            let flag_widget = crate::iced_ui::components::render_flag_badge(storage_dir, code, quoted_post.country_name.as_deref());
+                            nested_header = nested_header.push(flag_widget);
+                        }
+
+                        nested_header = nested_header.push(text(quoted_post.clean_name()).size(11).color(TEXT_SECONDARY));
+                        if let Some(now) = &quoted_post.now {
+                            nested_header = nested_header.push(text(now).size(10).color(TEXT_MUTED));
+                        }
+                        nested_header = nested_header.push(Space::new().width(Length::Fill));
+                        nested_header = nested_header.push(unnest_btn);
 
                         let mut nested_col = column![nested_header].spacing(4).width(Length::Fill);
 
