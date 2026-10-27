@@ -1713,6 +1713,7 @@ impl IcedApp {
                                                         }
                                                     }
 
+                                                    targets.sort_unstable();
                                                     for target_no in targets {
                                                         state.nested_quotes.push((vec![post_no], target_no));
                                                     }
@@ -1751,6 +1752,7 @@ impl IcedApp {
                                                     }
                                                 }
 
+                                                targets.sort_unstable();
                                                 for target_no in targets {
                                                     state.nested_quotes.push((vec![post_no], target_no));
                                                 }

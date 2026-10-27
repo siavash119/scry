@@ -264,16 +264,9 @@ impl ThreadView {
             title_text,
             posts_badge,
             images_badge,
-            Space::new().width(Length::Fill),
-            all_btn,
-            images_btn,
-            gallery_btn,
-            refresh_btn,
-            auto_btn,
         ]
         .spacing(8)
-        .align_y(Alignment::Center)
-        .padding(12);
+        .align_y(Alignment::Center);
 
         if unread_count > 0 {
             let unread_badge = button(
@@ -295,7 +288,14 @@ impl ThreadView {
             toolbar = toolbar.push(unread_badge);
         }
 
-        let toolbar_container = container(toolbar)
+        toolbar = toolbar.push(Space::new().width(Length::Fill));
+        toolbar = toolbar.push(all_btn);
+        toolbar = toolbar.push(images_btn);
+        toolbar = toolbar.push(gallery_btn);
+        toolbar = toolbar.push(refresh_btn);
+        toolbar = toolbar.push(auto_btn);
+
+        let toolbar_container = container(toolbar.padding(12))
             .width(Length::Fill)
             .style(|_theme| iced::widget::container::Style {
                 background: Some(BG_SURFACE.into()),
@@ -890,24 +890,32 @@ impl ThreadView {
             return elements;
         }
 
+        let mut child_posts: Vec<u64> = Vec::new();
         for (parent_path, quoted_no) in nested_quotes {
             if parent_path == current_path {
                 if current_path.len() > 12 || current_path.last() == Some(quoted_no) {
                     continue;
                 }
+                if !child_posts.contains(quoted_no) {
+                    child_posts.push(*quoted_no);
+                }
+            }
+        }
+        child_posts.sort_unstable();
 
-                if let Some(thread) = thread_data {
-                    if let Some(quoted_post) = thread.find_post(*quoted_no) {
-                        let mut child_path = current_path.to_vec();
-                        child_path.push(*quoted_no);
+        for quoted_no in child_posts {
+            if let Some(thread) = thread_data {
+                if let Some(quoted_post) = thread.find_post(quoted_no) {
+                    let mut child_path = current_path.to_vec();
+                    child_path.push(quoted_no);
 
-                        let unnest_path = current_path.to_vec();
-                        let unnest_no = *quoted_no;
-                        let unnest_btn = button(text("✕").size(10))
-                            .on_press(ThreadMessage::QuoteLeftClicked {
-                                path: unnest_path,
-                                target: QuoteTarget::Local(unnest_no),
-                            })
+                    let unnest_path = current_path.to_vec();
+                    let unnest_no = quoted_no;
+                    let unnest_btn = button(text("✕").size(10))
+                        .on_press(ThreadMessage::QuoteLeftClicked {
+                            path: unnest_path,
+                            target: QuoteTarget::Local(unnest_no),
+                        })
                             .padding([1, 4])
                             .style(|_theme, _status| iced::widget::button::Style {
                                 background: Some(DANGER.into()),
@@ -1138,7 +1146,6 @@ impl ThreadView {
                         .width(Length::Fill);
 
                         elements.push(indented_nested.into());
-                    }
                 }
             }
         }

@@ -1972,9 +1972,12 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
     // 2. Press 'c' keybind: nests all replies (20, 30) and quotes (5) for selected post 10 (just 1 level)
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::TogglePostNesting));
 
-    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 20)), "Reply 20 must be nested under 10");
-    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 30)), "Reply 30 must be nested under 10");
-    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 5)), "Quote 5 must be nested under 10");
+    // Verify sorted ascending by post number: 5, then 20, then 30!
+    assert_eq!(
+        app.tab_states[&t1].nested_quotes,
+        vec![(vec![10], 5), (vec![10], 20), (vec![10], 30)],
+        "Auto-expanded nested replies and quotes must be sorted by post number"
+    );
     assert_eq!(app.tab_states[&t1].nested_quotes.len(), 3, "Only 1 level of nesting");
 
     // 3. Render view confirms all nested posts render cleanly
