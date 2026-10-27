@@ -2048,3 +2048,70 @@ fn test_k_on_top_post_scrolls_to_top_and_j_on_bottom_post_scrolls_to_bottom() {
         "Pressing 'j' on bottom post must scroll all the way down and mark read"
     );
 }
+
+#[test]
+fn test_arrows_and_page_up_down_scroll_view_not_change_tabs() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #10".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    let _t2 = app.tab_tree.add_tab(
+        None,
+        "/v/ - #20".to_string(),
+        TabKind::thread("v".to_string(), 20, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Initial state: t1 is active, scroll_y is 100.0
+    app.tab_states.entry(t1).or_default().scroll_y = 100.0;
+
+    // 1. Pressing Down Arrow (ScrollViewDown) scrolls view down and does NOT change tabs
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ScrollViewDown));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t1), "Down Arrow must not change tab");
+    assert_eq!(app.tab_states[&t1].scroll_y, 180.0, "Down Arrow must scroll view down");
+
+    // 2. Pressing Up Arrow (ScrollViewUp) scrolls view up and does NOT change tabs
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ScrollViewUp));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t1), "Up Arrow must not change tab");
+    assert_eq!(app.tab_states[&t1].scroll_y, 100.0, "Up Arrow must scroll view up");
+
+    // 3. Pressing Page Down (ScrollViewPageDown) scrolls by page and does NOT change tabs
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ScrollViewPageDown));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t1), "Page Down must not change tab");
+    assert!(app.tab_states[&t1].scroll_y > 100.0, "Page Down must scroll view down");
+
+    // 4. Pressing Page Up (ScrollViewPageUp) scrolls by page up and does NOT change tabs
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ScrollViewPageUp));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t1), "Page Up must not change tab");
+
+    // 5. Verify keyboard parsing: ArrowUp / ArrowDown / PageUp / PageDown parse to scroll commands
+    use iced::keyboard::key::{Code, Named};
+    use iced::keyboard::{Key, Modifiers};
+    use rschan::model::command::{parse_key_command, AppCommand};
+
+    assert_eq!(
+        parse_key_command(&Key::Named(Named::ArrowDown), &Code::ArrowDown, &Modifiers::empty(), false),
+        Some(AppCommand::ScrollViewDown)
+    );
+    assert_eq!(
+        parse_key_command(&Key::Named(Named::ArrowUp), &Code::ArrowUp, &Modifiers::empty(), false),
+        Some(AppCommand::ScrollViewUp)
+    );
+    assert_eq!(
+        parse_key_command(&Key::Named(Named::PageDown), &Code::PageDown, &Modifiers::empty(), false),
+        Some(AppCommand::ScrollViewPageDown)
+    );
+    assert_eq!(
+        parse_key_command(&Key::Named(Named::PageUp), &Code::PageUp, &Modifiers::empty(), false),
+        Some(AppCommand::ScrollViewPageUp)
+    );
+
+    // 6. Ctrl+Tab still cycles tabs
+    assert_eq!(
+        parse_key_command(&Key::Named(Named::Tab), &Code::Tab, &Modifiers::CTRL, false),
+        Some(AppCommand::SelectNextTab)
+    );
+}

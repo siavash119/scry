@@ -1765,6 +1765,30 @@ impl IcedApp {
                             }
                         }
                     }
+                    AppCommand::ScrollViewUp => {
+                        return self.scroll_active_view(-80.0);
+                    }
+                    AppCommand::ScrollViewDown => {
+                        return self.scroll_active_view(80.0);
+                    }
+                    AppCommand::ScrollViewPageUp => {
+                        let page_delta = if let Some(id) = active_id {
+                            let state = self.tab_states.entry(id).or_default();
+                            -(state.viewport_height * 0.85).max(200.0)
+                        } else {
+                            -500.0
+                        };
+                        return self.scroll_active_view(page_delta);
+                    }
+                    AppCommand::ScrollViewPageDown => {
+                        let page_delta = if let Some(id) = active_id {
+                            let state = self.tab_states.entry(id).or_default();
+                            (state.viewport_height * 0.85).max(200.0)
+                        } else {
+                            500.0
+                        };
+                        return self.scroll_active_view(page_delta);
+                    }
                     _ => {}
                 }
                 Task::none()
@@ -2444,6 +2468,27 @@ impl IcedApp {
             }
         }
         Task::none()
+    }
+
+    fn scroll_active_view(&mut self, delta: f32) -> Task<Message> {
+        let active_id = match self.tab_tree.active_tab_id {
+            Some(id) => id,
+            None => return Task::none(),
+        };
+        let scroller_id = if let Some(tab) = self.tab_tree.get_active_tab() {
+            match &tab.kind {
+                TabKind::Thread { .. } => Id::new(THREAD_SCROLLABLE_ID),
+                TabKind::Board { .. } => Id::new(BOARD_SCROLLABLE_ID),
+                TabKind::Container => Id::new(CONTAINER_SCROLLABLE_ID),
+                _ => return Task::none(),
+            }
+        } else {
+            return Task::none();
+        };
+
+        let state = self.tab_states.entry(active_id).or_default();
+        state.scroll_y = (state.scroll_y + delta).max(0.0);
+        scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta })
     }
 
     /// Switches the active view to display the currently selected tab's content.

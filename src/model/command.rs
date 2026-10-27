@@ -50,6 +50,10 @@ pub enum AppCommand {
     ResetFontSize,
     CloseOverlay,
     TogglePostNesting,
+    ScrollViewUp,
+    ScrollViewDown,
+    ScrollViewPageUp,
+    ScrollViewPageDown,
 }
 
 /// A dispatched command tagged with a monotonic event ID and optional target_tab_id.
@@ -149,10 +153,12 @@ pub fn parse_key_command(
         }
 
         match key {
-            // Arrow navigation for tabs in sidebar
+            // Arrow & Page navigation for scrolling the active view
             Key::Named(Named::F2) | _ if *code == Code::F2 => Some(AppCommand::RenameActiveTab),
-            Key::Named(Named::ArrowUp) | _ if *code == Code::ArrowUp => Some(AppCommand::SelectPrevTab),
-            Key::Named(Named::ArrowDown) | _ if *code == Code::ArrowDown => Some(AppCommand::SelectNextTab),
+            Key::Named(Named::ArrowUp) | _ if *code == Code::ArrowUp => Some(AppCommand::ScrollViewUp),
+            Key::Named(Named::ArrowDown) | _ if *code == Code::ArrowDown => Some(AppCommand::ScrollViewDown),
+            Key::Named(Named::PageUp) | _ if *code == Code::PageUp => Some(AppCommand::ScrollViewPageUp),
+            Key::Named(Named::PageDown) | _ if *code == Code::PageDown => Some(AppCommand::ScrollViewPageDown),
             Key::Named(Named::ArrowLeft) | _ if *code == Code::ArrowLeft => Some(AppCommand::CollapseActiveTab),
             Key::Named(Named::ArrowRight) | _ if *code == Code::ArrowRight => Some(AppCommand::ExpandActiveTab),
 
