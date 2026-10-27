@@ -11,7 +11,9 @@ use crate::iced_ui::components::container_merged_view::{
 use crate::iced_ui::components::search_bar::{SearchBarMessage, BOTTOM_SEARCH_INPUT_ID};
 use crate::iced_ui::components::content::ContentArea;
 use crate::iced_ui::components::navbar::Navbar;
-use crate::iced_ui::components::sidebar::{DropPosition, DropTarget, Sidebar, SidebarMessage};
+use crate::iced_ui::components::sidebar::{
+    DropPosition, DropTarget, Sidebar, SidebarMessage, TAB_RENAME_INPUT_ID,
+};
 use crate::iced_ui::components::thread_view::{post_card_id, post_path_card_id, ThreadMessage, ThreadViewMode, THREAD_SCROLLABLE_ID};
 use crate::iced_ui::operation::{find_bounds, WidgetPlacement};
 use crate::iced_ui::video::VideoPlayer;
@@ -193,6 +195,9 @@ pub struct IcedApp {
     pub dragged_tab: Option<TabId>,
     pub drop_target: Option<DropTarget>,
     pub is_resizing_sidebar: bool,
+    pub context_menu_tab: Option<TabId>,
+    pub renaming_tab: Option<TabId>,
+    pub renaming_title: String,
 }
 
 #[derive(Debug, Clone)]
@@ -415,13 +420,16 @@ impl IcedApp {
                 dragged_tab: None,
                 drop_target: None,
                 is_resizing_sidebar: false,
+                context_menu_tab: None,
+                renaming_tab: None,
+                renaming_title: String::new(),
             },
             initial_task,
         )
     }
 
     pub fn title(&self) -> String {
-        String::from("rschan - 4chan Browser (Iced)")
+        String::from("rschan")
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -1685,7 +1693,26 @@ impl IcedApp {
                     AppCommand::FindPrev => {
                         return self.navigate_search_match(false);
                     }
+                    AppCommand::RenameActiveTab => {
+                        if let Some(id) = self.tab_tree.active_tab_id {
+                            if let Some(node) = self.tab_tree.get_node(id) {
+                                self.renaming_tab = Some(id);
+                                self.renaming_title = node.title.clone();
+                                self.context_menu_tab = None;
+                                return focus(Id::new(TAB_RENAME_INPUT_ID));
+                            }
+                        }
+                    }
                     AppCommand::CloseOverlay => {
+                        if self.renaming_tab.is_some() {
+                            self.renaming_tab = None;
+                            self.renaming_title.clear();
+                            return Task::none();
+                        }
+                        if self.context_menu_tab.is_some() {
+                            self.context_menu_tab = None;
+                            return Task::none();
+                        }
                         if self.dragged_tab.is_some() {
                             self.dragged_tab = None;
                             self.drop_target = None;
@@ -1826,7 +1853,6 @@ impl IcedApp {
                         };
                         return self.scroll_active_view(page_delta);
                     }
-                    _ => {}
                 }
                 Task::none()
             }
@@ -1932,27 +1958,88 @@ impl IcedApp {
                     Task::none()
                 }
                 SidebarMessage::MoveTabUp(id) => {
+                    self.context_menu_tab = None;
                     self.tab_tree.move_up(id);
                     let _ = self.tab_tree.save_session();
                     Task::none()
                 }
                 SidebarMessage::MoveTabDown(id) => {
+                    self.context_menu_tab = None;
                     self.tab_tree.move_down(id);
                     let _ = self.tab_tree.save_session();
                     Task::none()
                 }
                 SidebarMessage::IncreaseIndent(id) => {
+                    self.context_menu_tab = None;
                     self.tab_tree.increase_indent(id);
                     let _ = self.tab_tree.save_session();
                     Task::none()
                 }
                 SidebarMessage::DecreaseIndent(id) => {
+                    self.context_menu_tab = None;
                     self.tab_tree.decrease_indent(id);
                     let _ = self.tab_tree.save_session();
                     Task::none()
                 }
+                SidebarMessage::TabContextMenu(id) => {
+                    self.context_menu_tab = if self.context_menu_tab == Some(id) {
+                        None
+                    } else {
+                        Some(id)
+                    };
+                    Task::none()
+                }
+                SidebarMessage::CloseContextMenu => {
+                    self.context_menu_tab = None;
+                    Task::none()
+                }
+                SidebarMessage::CloseTab(id) => {
+                    self.context_menu_tab = None;
+                    let was_active = self.tab_tree.active_tab_id == Some(id);
+                    self.tab_tree.remove_tab(id);
+                    let _ = self.tab_tree.save_session();
+                    if was_active {
+                        if let Some(next_tab) = self.tab_tree.flatten_visible().first() {
+                            let next_id = next_tab.id;
+                            self.tab_tree.select_tab(next_id);
+                            return self.switch_to_active_tab();
+                        }
+                    }
+                    Task::none()
+                }
+                SidebarMessage::StartRename(id) => {
+                    self.context_menu_tab = None;
+                    if let Some(node) = self.tab_tree.get_node(id) {
+                        self.renaming_tab = Some(id);
+                        self.renaming_title = node.title.clone();
+                        return focus(Id::new(TAB_RENAME_INPUT_ID));
+                    }
+                    Task::none()
+                }
+                SidebarMessage::RenameInputChanged(val) => {
+                    self.renaming_title = val;
+                    Task::none()
+                }
+                SidebarMessage::RenameSubmitted => {
+                    if let Some(id) = self.renaming_tab {
+                        let trimmed = self.renaming_title.trim();
+                        if !trimmed.is_empty() {
+                            self.tab_tree.rename_tab(id, trimmed.to_string());
+                            let _ = self.tab_tree.save_session();
+                        }
+                    }
+                    self.renaming_tab = None;
+                    self.renaming_title.clear();
+                    Task::none()
+                }
+                SidebarMessage::CancelRename => {
+                    self.renaming_tab = None;
+                    self.renaming_title.clear();
+                    Task::none()
+                }
             },
             Message::TabSelected(tab_id) => {
+                self.context_menu_tab = None;
                 self.tab_tree.select_tab(tab_id);
                 self.switch_to_active_tab()
             }
@@ -2780,6 +2867,9 @@ impl IcedApp {
                     &self.sidebar_url_input,
                     self.dragged_tab,
                     self.drop_target,
+                    self.context_menu_tab,
+                    self.renaming_tab,
+                    &self.renaming_title,
                     width,
                 )
                 .map(Message::Sidebar),

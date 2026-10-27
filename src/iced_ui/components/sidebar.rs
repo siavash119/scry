@@ -1,9 +1,11 @@
-use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_input, Container, Space};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_input, Container, Id, Space};
 use iced::{Alignment, Element, Length};
 use crate::iced_ui::theme::{
-    ACCENT, BG_CARD, BG_INPUT, BG_SURFACE, BORDER_COLOR, DANGER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    ACCENT, ACCENT_GREEN, BG_CARD, BG_INPUT, BG_SURFACE, BORDER_COLOR, DANGER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::model::tab::{TabId, TabTree};
+
+pub const TAB_RENAME_INPUT_ID: &str = "tab_rename_input";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropPosition {
@@ -34,6 +36,13 @@ pub enum SidebarMessage {
     MoveTabDown(TabId),
     IncreaseIndent(TabId),
     DecreaseIndent(TabId),
+    TabContextMenu(TabId),
+    CloseContextMenu,
+    CloseTab(TabId),
+    StartRename(TabId),
+    RenameInputChanged(String),
+    RenameSubmitted,
+    CancelRename,
 }
 
 pub struct Sidebar;
@@ -44,6 +53,9 @@ impl Sidebar {
         url_input: &'a str,
         dragged_tab: Option<TabId>,
         drop_target: Option<DropTarget>,
+        context_menu_tab: Option<TabId>,
+        renaming_tab: Option<TabId>,
+        renaming_title: &'a str,
         width: f32,
     ) -> Element<'a, SidebarMessage> {
         let input_widget = text_input("Open /board/ or URL...", url_input)
@@ -131,6 +143,7 @@ impl Sidebar {
             let is_drag_root = dragged_tab == Some(id);
             let is_drag_child = dragged_tab.map(|d| tab_tree.is_descendant(d, id)).unwrap_or(false);
             let is_dragging = dragged_tab.is_some();
+            let is_renaming = renaming_tab == Some(id);
 
             let prefix = if tab.is_container {
                 if tab.is_collapsed { "📁 ▶ " } else { "📁 ▼ " }
@@ -251,7 +264,48 @@ impl Sidebar {
                 tab_entry = tab_entry.push(Space::new().width(Length::Fixed((tab.depth as f32) * 12.0)));
             }
 
-            tab_entry = tab_entry.push(tab_btn);
+            if is_renaming {
+                let rename_input = text_input("Tab title...", renaming_title)
+                    .id(Id::new(TAB_RENAME_INPUT_ID))
+                    .on_input(SidebarMessage::RenameInputChanged)
+                    .on_submit(SidebarMessage::RenameSubmitted)
+                    .padding([3, 6])
+                    .size(12)
+                    .width(Length::Fill);
+
+                let save_btn = button(text("✓").size(11).color(ACCENT_GREEN))
+                    .padding([2, 5])
+                    .style(|_theme, _status| iced::widget::button::Style {
+                        background: Some(BG_INPUT.into()),
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .on_press(SidebarMessage::RenameSubmitted);
+
+                let cancel_btn = button(text("✕").size(10).color(DANGER))
+                    .padding([2, 5])
+                    .style(|_theme, _status| iced::widget::button::Style {
+                        background: Some(BG_INPUT.into()),
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .on_press(SidebarMessage::CancelRename);
+
+                let rename_row = row![rename_input, save_btn, cancel_btn]
+                    .spacing(2)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill);
+
+                tab_entry = tab_entry.push(rename_row);
+            } else {
+                tab_entry = tab_entry.push(tab_btn);
+            }
 
             if is_drag_root {
                 let desc_count = tab_tree.count_descendants(id);
@@ -290,37 +344,7 @@ impl Sidebar {
                     ..Default::default()
                 });
                 tab_entry = tab_entry.push(nest_badge);
-            } else if !is_dragging {
-                // Subtle 1-click mouse controls: move up/down, indent, outdent
-                if tab_tree.can_move_up(id) {
-                    let up_btn = button(text("▲").size(8).color(TEXT_MUTED))
-                        .on_press(SidebarMessage::MoveTabUp(id))
-                        .padding([1, 3])
-                        .style(|_theme, _status| iced::widget::button::Style::default());
-                    tab_entry = tab_entry.push(up_btn);
-                }
-                if tab_tree.can_move_down(id) {
-                    let down_btn = button(text("▼").size(8).color(TEXT_MUTED))
-                        .on_press(SidebarMessage::MoveTabDown(id))
-                        .padding([1, 3])
-                        .style(|_theme, _status| iced::widget::button::Style::default());
-                    tab_entry = tab_entry.push(down_btn);
-                }
-                if tab_tree.can_increase_indent(id) {
-                    let in_btn = button(text("⇥").size(9).color(TEXT_MUTED))
-                        .on_press(SidebarMessage::IncreaseIndent(id))
-                        .padding([1, 3])
-                        .style(|_theme, _status| iced::widget::button::Style::default());
-                    tab_entry = tab_entry.push(in_btn);
-                }
-                if tab_tree.can_decrease_indent(id) {
-                    let out_btn = button(text("⇤").size(9).color(TEXT_MUTED))
-                        .on_press(SidebarMessage::DecreaseIndent(id))
-                        .padding([1, 3])
-                        .style(|_theme, _status| iced::widget::button::Style::default());
-                    tab_entry = tab_entry.push(out_btn);
-                }
-
+            } else if !is_dragging && !is_renaming {
                 if tab.total_unread_count > 0 {
                     let badge = container(
                         text(format!("+{}", tab.total_unread_count))
@@ -358,11 +382,213 @@ impl Sidebar {
                     })
                     .on_press(SidebarMessage::Drop)
                     .into()
-            } else {
+            } else if is_renaming {
                 tab_entry.into()
+            } else {
+                mouse_area(tab_entry)
+                    .on_right_press(SidebarMessage::TabContextMenu(id))
+                    .into()
             };
 
             tab_list = tab_list.push(entry_element);
+
+            // Right-click Context Menu
+            if context_menu_tab == Some(id) {
+                let mut menu_items = column![].spacing(2);
+
+                // Rename Tab
+                let rename_btn = button(
+                    row![
+                        text("✏").size(11).color(ACCENT),
+                        text("Rename Tab (F2)").size(11).color(TEXT_PRIMARY),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .style(|_theme, status| iced::widget::button::Style {
+                    background: if matches!(status, iced::widget::button::Status::Hovered) {
+                        Some(BG_INPUT.into())
+                    } else {
+                        None
+                    },
+                    border: iced::Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .on_press(SidebarMessage::StartRename(id));
+                menu_items = menu_items.push(rename_btn);
+
+                // Move Up
+                let can_up = tab_tree.can_move_up(id);
+                let up_btn = button(
+                    row![
+                        text("▲").size(10).color(if can_up { ACCENT } else { TEXT_MUTED }),
+                        text("Move Up").size(11).color(if can_up { TEXT_PRIMARY } else { TEXT_MUTED }),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .style(move |_theme, status| iced::widget::button::Style {
+                    background: if matches!(status, iced::widget::button::Status::Hovered) && can_up {
+                        Some(BG_INPUT.into())
+                    } else {
+                        None
+                    },
+                    border: iced::Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                if can_up {
+                    menu_items = menu_items.push(up_btn.on_press(SidebarMessage::MoveTabUp(id)));
+                } else {
+                    menu_items = menu_items.push(up_btn);
+                }
+
+                // Move Down
+                let can_down = tab_tree.can_move_down(id);
+                let down_btn = button(
+                    row![
+                        text("▼").size(10).color(if can_down { ACCENT } else { TEXT_MUTED }),
+                        text("Move Down").size(11).color(if can_down { TEXT_PRIMARY } else { TEXT_MUTED }),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .style(move |_theme, status| iced::widget::button::Style {
+                    background: if matches!(status, iced::widget::button::Status::Hovered) && can_down {
+                        Some(BG_INPUT.into())
+                    } else {
+                        None
+                    },
+                    border: iced::Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                if can_down {
+                    menu_items = menu_items.push(down_btn.on_press(SidebarMessage::MoveTabDown(id)));
+                } else {
+                    menu_items = menu_items.push(down_btn);
+                }
+
+                // Indent
+                let can_indent = tab_tree.can_increase_indent(id);
+                let indent_btn = button(
+                    row![
+                        text("⇥").size(11).color(if can_indent { ACCENT } else { TEXT_MUTED }),
+                        text("Indent").size(11).color(if can_indent { TEXT_PRIMARY } else { TEXT_MUTED }),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .style(move |_theme, status| iced::widget::button::Style {
+                    background: if matches!(status, iced::widget::button::Status::Hovered) && can_indent {
+                        Some(BG_INPUT.into())
+                    } else {
+                        None
+                    },
+                    border: iced::Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                if can_indent {
+                    menu_items = menu_items.push(indent_btn.on_press(SidebarMessage::IncreaseIndent(id)));
+                } else {
+                    menu_items = menu_items.push(indent_btn);
+                }
+
+                // Outdent
+                let can_outdent = tab_tree.can_decrease_indent(id);
+                let outdent_btn = button(
+                    row![
+                        text("⇤").size(11).color(if can_outdent { ACCENT } else { TEXT_MUTED }),
+                        text("Outdent").size(11).color(if can_outdent { TEXT_PRIMARY } else { TEXT_MUTED }),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .style(move |_theme, status| iced::widget::button::Style {
+                    background: if matches!(status, iced::widget::button::Status::Hovered) && can_outdent {
+                        Some(BG_INPUT.into())
+                    } else {
+                        None
+                    },
+                    border: iced::Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                if can_outdent {
+                    menu_items = menu_items.push(outdent_btn.on_press(SidebarMessage::DecreaseIndent(id)));
+                } else {
+                    menu_items = menu_items.push(outdent_btn);
+                }
+
+                // Close Tab
+                let close_btn = button(
+                    row![
+                        text("✕").size(10).color(DANGER),
+                        text("Close Tab").size(11).color(TEXT_PRIMARY),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .style(|_theme, status| iced::widget::button::Style {
+                    background: if matches!(status, iced::widget::button::Status::Hovered) {
+                        Some(BG_INPUT.into())
+                    } else {
+                        None
+                    },
+                    border: iced::Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .on_press(SidebarMessage::CloseTab(id));
+                menu_items = menu_items.push(close_btn);
+
+                let menu_container = container(menu_items.padding(4))
+                    .width(Length::Fill)
+                    .style(|_theme| iced::widget::container::Style {
+                        background: Some(BG_CARD.into()),
+                        border: iced::Border {
+                            color: ACCENT,
+                            width: 1.0,
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    });
+
+                let mut menu_entry = row![].align_y(Alignment::Center);
+                if tab.depth > 0 {
+                    menu_entry = menu_entry.push(Space::new().width(Length::Fixed((tab.depth as f32) * 12.0 + 16.0)));
+                } else {
+                    menu_entry = menu_entry.push(Space::new().width(Length::Fixed(16.0)));
+                }
+                menu_entry = menu_entry.push(menu_container);
+                tab_list = tab_list.push(menu_entry);
+            }
 
             if is_dragging && !is_drag_root && !is_drag_child && is_target_after {
                 let indicator = mouse_area(

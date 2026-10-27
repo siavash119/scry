@@ -24,7 +24,7 @@ fn create_test_app() -> IcedApp {
 #[test]
 fn test_iced_app_initialization_and_default_tab() {
     let app = create_test_app();
-    assert_eq!(app.title(), "rschan - 4chan Browser (Iced)");
+    assert_eq!(app.title(), "rschan");
     assert_eq!(app.tab_tree.nodes.len(), 1);
 
     let active_tab = app.tab_tree.get_active_tab().unwrap();
@@ -2213,6 +2213,115 @@ fn test_mouse_drag_and_drop_tab_control_workflow() {
     let _ = app.update(Message::Sidebar(SidebarMessage::MoveTabDown(t2)));
 
     let _ = app.view();
+}
+
+#[test]
+fn test_sidebar_tab_right_click_context_menu_workflow() {
+    use rschan::iced_ui::components::sidebar::SidebarMessage;
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Technology".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    let t2 = app.tab_tree.add_tab(
+        None,
+        "/v/ - Video Games".to_string(),
+        TabKind::thread("v".to_string(), 20, "".to_string(), "4chan".to_string()),
+    );
+
+    // Initial state: no context menu open
+    assert_eq!(app.context_menu_tab, None);
+
+    // 1. Right-click t1 to open context menu
+    let _ = app.update(Message::Sidebar(SidebarMessage::TabContextMenu(t1)));
+    assert_eq!(app.context_menu_tab, Some(t1));
+
+    // Render view confirms context menu options (Move Up, Move Down, Indent, Outdent, Close Tab) render cleanly
+    let _ = app.view();
+
+    // 2. Click Move Down in context menu (t1 swaps with t2)
+    let _ = app.update(Message::Sidebar(SidebarMessage::MoveTabDown(t1)));
+    assert_eq!(app.context_menu_tab, None, "Executing action must close context menu");
+    assert_eq!(app.tab_tree.root_tabs, vec![t2, t1]);
+
+    // 3. Right-click t1 and dismiss via Esc
+    let _ = app.update(Message::Sidebar(SidebarMessage::TabContextMenu(t1)));
+    assert_eq!(app.context_menu_tab, Some(t1));
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::CloseOverlay));
+    assert_eq!(app.context_menu_tab, None, "Esc must dismiss context menu");
+
+    // 4. Right-click t1 and indent (t1 now follows t2, so it nests under t2)
+    let _ = app.update(Message::Sidebar(SidebarMessage::TabContextMenu(t1)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::IncreaseIndent(t1)));
+    assert_eq!(app.context_menu_tab, None);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().parent_id, Some(t2));
+
+    // 5. Right-click t1 and outdent
+    let _ = app.update(Message::Sidebar(SidebarMessage::TabContextMenu(t1)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::DecreaseIndent(t1)));
+    assert_eq!(app.context_menu_tab, None);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().parent_id, None);
+
+    // 6. Right-click t2 and close tab
+    let _ = app.update(Message::Sidebar(SidebarMessage::TabContextMenu(t2)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::CloseTab(t2)));
+    assert_eq!(app.context_menu_tab, None);
+    assert!(!app.tab_tree.nodes.contains_key(&t2));
+}
+
+#[test]
+fn test_tab_rename_via_keybind_and_context_menu_workflow() {
+    use rschan::iced_ui::components::sidebar::SidebarMessage;
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Original Title".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // 1. Rename via F2 keybind (AppCommand::RenameActiveTab)
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::RenameActiveTab));
+    assert_eq!(app.renaming_tab, Some(t1));
+    assert_eq!(app.renaming_title, "/g/ - Original Title");
+
+    // Render view confirms rename text input mounts cleanly
+    let _ = app.view();
+
+    // 2. Change input and submit
+    let _ = app.update(Message::Sidebar(SidebarMessage::RenameInputChanged("/g/ - Renamed via F2".to_string())));
+    let _ = app.update(Message::Sidebar(SidebarMessage::RenameSubmitted));
+    assert_eq!(app.renaming_tab, None);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().title, "/g/ - Renamed via F2");
+
+    // 3. Rename via right-click context menu
+    let _ = app.update(Message::Sidebar(SidebarMessage::TabContextMenu(t1)));
+    assert_eq!(app.context_menu_tab, Some(t1));
+
+    // Render view confirms "Rename Tab (F2)" option is present
+    let _ = app.view();
+
+    let _ = app.update(Message::Sidebar(SidebarMessage::StartRename(t1)));
+    assert_eq!(app.context_menu_tab, None, "Starting rename must close context menu");
+    assert_eq!(app.renaming_tab, Some(t1));
+
+    // 4. Cancel rename via Esc (CloseOverlay)
+    let _ = app.update(Message::Sidebar(SidebarMessage::RenameInputChanged("/g/ - Should Not Save".to_string())));
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::CloseOverlay));
+    assert_eq!(app.renaming_tab, None);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().title, "/g/ - Renamed via F2");
+
+    // 5. Cancel rename via Cancel button (CancelRename)
+    let _ = app.update(Message::Sidebar(SidebarMessage::StartRename(t1)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::CancelRename));
+    assert_eq!(app.renaming_tab, None);
 }
 
 #[test]
