@@ -8,8 +8,8 @@ use crate::iced_ui::components::thread_view::calculate_thumbnail_size;
 use crate::iced_ui::gif::GifAnimation;
 use crate::iced_ui::media::{resolve_thread_media, resolve_thread_thumbnail};
 use crate::iced_ui::theme::{
-    ACCENT, ACCENT_GREEN, BG_BASE, BG_CARD, BG_INPUT, BG_SURFACE, BORDER_COLOR, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    ACCENT, ACCENT_GREEN, BG_BASE, BG_CARD, BG_CARD_ALT, BG_INPUT, BG_SURFACE, BORDER_COLOR, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::model::api::post::Post;
 
@@ -406,12 +406,14 @@ impl ContainerMergedView {
                     card_content = card_content.push(right_col);
                 }
 
+                let post_bg = if idx % 2 == 0 { BG_CARD } else { BG_CARD_ALT };
+
                 let card = container(card_content)
                     .id(container_post_card_id(p.no))
                     .padding(8)
                     .width(Length::Fill)
                     .style(move |_theme| iced::widget::container::Style {
-                        background: Some(BG_CARD.into()),
+                        background: Some(post_bg.into()),
                         border: iced::Border {
                             color: if is_focused {
                                 ACCENT

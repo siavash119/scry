@@ -7,8 +7,8 @@ use iced::{Alignment, ContentFit, Element, Length};
 use crate::iced_ui::gif::GifAnimation;
 use crate::iced_ui::media::{resolve_thread_media, resolve_thread_thumbnail};
 use crate::iced_ui::theme::{
-    ACCENT, ACCENT_GREEN, BG_BASE, BG_CARD, BG_INPUT, BG_SURFACE, BORDER_COLOR, DANGER, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
+    ACCENT, ACCENT_GREEN, BG_BASE, BG_CARD, BG_CARD_ALT, BG_INPUT, BG_INPUT_ALT, BG_SURFACE, BORDER_COLOR,
+    DANGER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 use crate::model::api::post::{parse_quote_target, Post, QuoteTarget};
 use crate::model::api::Thread;
@@ -808,12 +808,14 @@ impl ThreadView {
             card_content = card_content.push(nested_el);
         }
 
+        let post_bg = if idx % 2 == 0 { BG_CARD } else { BG_CARD_ALT };
+
         let card = container(card_content)
             .id(post_card_id(post.no))
             .padding(8)
             .width(Length::Fill)
             .style(move |_theme| iced::widget::container::Style {
-                background: Some(BG_CARD.into()),
+                background: Some(post_bg.into()),
                 border: iced::Border {
                     color: if is_focused {
                         ACCENT
@@ -924,7 +926,7 @@ impl ThreadView {
         }
         child_posts.sort_unstable();
 
-        for quoted_no in child_posts {
+        for (child_idx, quoted_no) in child_posts.into_iter().enumerate() {
             if let Some(thread) = thread_data {
                 if let Some(quoted_post) = thread.find_post(quoted_no) {
                     let mut child_path = current_path.to_vec();
@@ -1150,12 +1152,18 @@ impl ThreadView {
                             nested_card_col = nested_card_col.push(child);
                         }
 
+                        let nested_bg = if child_idx % 2 == 0 {
+                            BG_INPUT
+                        } else {
+                            BG_INPUT_ALT
+                        };
+
                         let nested_card = container(nested_card_col)
                             .id(post_path_card_id(&child_path))
                             .padding(8)
                             .width(Length::Fill)
-                            .style(|_theme| iced::widget::container::Style {
-                                background: Some(BG_INPUT.into()),
+                            .style(move |_theme| iced::widget::container::Style {
+                                background: Some(nested_bg.into()),
                                 border: iced::Border {
                                     color: ACCENT,
                                     width: 1.0,

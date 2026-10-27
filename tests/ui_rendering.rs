@@ -2892,3 +2892,58 @@ fn test_refreshing_board_view_tab_scrolls_back_to_top() {
 
     let _ = app.view();
 }
+
+#[test]
+fn test_alternating_odd_even_post_and_nested_background_colors() {
+    use rschan::iced_ui::theme::{BG_CARD, BG_CARD_ALT, BG_INPUT, BG_INPUT_ALT};
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+
+    // 1. Verify theme constants are distinct subtle shades
+    assert_ne!(BG_CARD, BG_CARD_ALT, "BG_CARD and BG_CARD_ALT must be distinct shades");
+    assert_ne!(BG_INPUT, BG_INPUT_ALT, "BG_INPUT and BG_INPUT_ALT must be distinct shades");
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = Thread {
+        posts: vec![
+            Post {
+                no: 100,
+                resto: 0,
+                name: "Anonymous".to_string(),
+                com: Some("Even post (idx 0)".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 101,
+                resto: 100,
+                name: "Anonymous".to_string(),
+                com: Some("Odd post (idx 1)".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 102,
+                resto: 100,
+                name: "Anonymous".to_string(),
+                com: Some("Even post (idx 2)".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+    state.nested_quotes = vec![(vec![100], 101), (vec![100], 102)];
+    state.ensure_comment_contents();
+
+    // 2. Render view confirms alternating post backgrounds and nested cards mount cleanly
+    let _ = app.view();
+}

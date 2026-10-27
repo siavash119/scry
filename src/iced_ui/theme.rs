@@ -24,8 +24,10 @@ pub struct CustomTheme;
 pub const BG_BASE: Color = color!(0x10, 0x12, 0x16);
 pub const BG_SURFACE: Color = color!(0x17, 0x19, 0x22);
 pub const BG_CARD: Color = color!(0x1f, 0x22, 0x2e);
+pub const BG_CARD_ALT: Color = color!(0x1a, 0x1c, 0x27);
 pub const BG_CARD_HOVER: Color = color!(0x27, 0x2a, 0x39);
 pub const BG_INPUT: Color = color!(0x13, 0x14, 0x1c);
+pub const BG_INPUT_ALT: Color = color!(0x17, 0x19, 0x23);
 
 pub const BORDER_COLOR: Color = color!(0x2b, 0x2f, 0x40);
 pub const BORDER_SUBTLE: Color = color!(0x21, 0x25, 0x34);
