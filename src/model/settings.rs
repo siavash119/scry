@@ -10,10 +10,16 @@ pub struct AppSettings {
     pub auto_update_threads: bool,
     #[serde(default = "default_post_font_scale")]
     pub post_font_scale: f32,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: f32,
 }
 
 fn default_post_font_scale() -> f32 {
     1.0
+}
+
+fn default_sidebar_width() -> f32 {
+    250.0
 }
 
 impl Default for AppSettings {
@@ -26,6 +32,7 @@ impl Default for AppSettings {
             auto_archive: true,
             auto_update_threads: true,
             post_font_scale: 1.0,
+            sidebar_width: 250.0,
         }
     }
 }
@@ -90,14 +97,17 @@ mod tests {
 
         let mut settings = AppSettings::default();
         assert_eq!(settings.post_font_scale, 1.0);
+        assert_eq!(settings.sidebar_width, 250.0);
 
-        // Customize post_font_scale to 1.4
+        // Customize post_font_scale to 1.4 and sidebar_width to 320.0
         settings.post_font_scale = 1.4;
+        settings.sidebar_width = 320.0;
         assert!(settings.save_to(&temp_file).is_ok());
 
         // Reload from file
         let reloaded = AppSettings::load_from(&temp_file).expect("Must load settings from file");
         assert_eq!(reloaded.post_font_scale, 1.4);
+        assert_eq!(reloaded.sidebar_width, 320.0);
         assert!(reloaded.auto_update_threads);
 
         // Clean up

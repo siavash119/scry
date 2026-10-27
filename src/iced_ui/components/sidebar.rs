@@ -44,6 +44,7 @@ impl Sidebar {
         url_input: &'a str,
         dragged_tab: Option<TabId>,
         drop_target: Option<DropTarget>,
+        width: f32,
     ) -> Element<'a, SidebarMessage> {
         let input_widget = text_input("Open /board/ or URL...", url_input)
             .on_input(SidebarMessage::UrlInputChanged)
@@ -436,7 +437,7 @@ impl Sidebar {
         .padding(8);
 
         Container::new(content)
-            .width(Length::Fixed(250.0))
+            .width(Length::Fixed(width.max(120.0)))
             .height(Length::Fill)
             .style(|_theme| iced::widget::container::Style {
                 background: Some(BG_SURFACE.into()),

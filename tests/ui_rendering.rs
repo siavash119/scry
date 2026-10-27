@@ -2214,3 +2214,41 @@ fn test_mouse_drag_and_drop_tab_control_workflow() {
 
     let _ = app.view();
 }
+
+#[test]
+fn test_sidebar_resizable_workflow() {
+    let mut app = create_test_app();
+
+    // 1. Initial default width is 250.0
+    assert_eq!(app.settings.sidebar_width, 250.0);
+    assert!(!app.is_resizing_sidebar);
+
+    // 2. Start resizing
+    let _ = app.update(Message::SidebarResizeStarted);
+    assert!(app.is_resizing_sidebar);
+
+    // 3. Drag to resize to 340.0
+    let _ = app.update(Message::SidebarResized(340.0));
+    assert_eq!(app.settings.sidebar_width, 340.0);
+
+    // 4. Clamping minimum width (below 140.0 clamps to 140.0)
+    let _ = app.update(Message::SidebarResized(80.0));
+    assert_eq!(app.settings.sidebar_width, 140.0);
+
+    // 5. Clamping maximum width (above 700.0 clamps to 700.0)
+    let _ = app.update(Message::SidebarResized(850.0));
+    assert_eq!(app.settings.sidebar_width, 700.0);
+
+    // 6. Finish resizing
+    let _ = app.update(Message::SidebarResized(300.0));
+    let _ = app.update(Message::SidebarResizeEnded);
+    assert!(!app.is_resizing_sidebar);
+    assert_eq!(app.settings.sidebar_width, 300.0);
+
+    // 7. Double-click reset to default width (250.0)
+    let _ = app.update(Message::SidebarResizeReset);
+    assert_eq!(app.settings.sidebar_width, 250.0);
+
+    // 8. Render view confirms resizable layout mounts cleanly
+    let _ = app.view();
+}

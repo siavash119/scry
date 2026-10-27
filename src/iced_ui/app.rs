@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use iced::widget::operation::{focus, scroll_by, scroll_to, snap_to, AbsoluteOffset, RelativeOffset};
-use iced::widget::{column, container, row, Id};
+use iced::widget::{column, container, mouse_area, row, Space, Id};
 use iced::{Element, Length, Subscription, Task};
+use crate::iced_ui::theme::{ACCENT, BORDER_COLOR};
 use crate::iced_ui::components::board_view::{thread_card_id, BoardMessage, BOARD_SCROLLABLE_ID};
 use crate::iced_ui::components::container_merged_view::{
     container_post_card_id, ContainerMessage, MergedPostItem, CONTAINER_SCROLLABLE_ID,
@@ -191,6 +192,7 @@ pub struct IcedApp {
     pub animation_start: std::time::Instant,
     pub dragged_tab: Option<TabId>,
     pub drop_target: Option<DropTarget>,
+    pub is_resizing_sidebar: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -201,6 +203,10 @@ pub enum Message {
     RefreshCurrentTab,
     AutoUpdateTick,
     AnimationTick,
+    SidebarResizeStarted,
+    SidebarResized(f32),
+    SidebarResizeEnded,
+    SidebarResizeReset,
     GifLoaded {
         path: PathBuf,
         animation: Result<crate::iced_ui::gif::GifAnimation, String>,
@@ -408,6 +414,7 @@ impl IcedApp {
                 animation_start: std::time::Instant::now(),
                 dragged_tab: None,
                 drop_target: None,
+                is_resizing_sidebar: false,
             },
             initial_task,
         )
@@ -441,6 +448,18 @@ impl IcedApp {
             subs.push(iced::event::listen_with(|event, _status, _window_id| match event {
                 iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
                     Some(Message::Sidebar(SidebarMessage::Drop))
+                }
+                _ => None,
+            }));
+        }
+
+        if self.is_resizing_sidebar {
+            subs.push(iced::event::listen_with(|event, _status, _window_id| match event {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    Some(Message::SidebarResized(position.x))
+                }
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+                    Some(Message::SidebarResizeEnded)
                 }
                 _ => None,
             }));
@@ -1937,6 +1956,26 @@ impl IcedApp {
                 self.tab_tree.select_tab(tab_id);
                 self.switch_to_active_tab()
             }
+            Message::SidebarResizeStarted => {
+                self.is_resizing_sidebar = true;
+                Task::none()
+            }
+            Message::SidebarResized(x) => {
+                if self.is_resizing_sidebar {
+                    self.settings.sidebar_width = x.clamp(140.0, 700.0);
+                }
+                Task::none()
+            }
+            Message::SidebarResizeEnded => {
+                self.is_resizing_sidebar = false;
+                let _ = self.settings.save();
+                Task::none()
+            }
+            Message::SidebarResizeReset => {
+                self.settings.sidebar_width = 250.0;
+                let _ = self.settings.save();
+                Task::none()
+            }
             Message::NavigateBack => Task::none(),
             Message::NavigateForward => Task::none(),
             Message::RefreshCurrentTab => self.manual_refresh_active_tab(),
@@ -2730,7 +2769,21 @@ impl IcedApp {
     pub fn view(&self) -> Element<'_, Message> {
         let navbar = self.navbar.view();
         let sidebar = if self.sidebar_visible {
-            Some(Sidebar::view(&self.tab_tree, &self.sidebar_url_input, self.dragged_tab, self.drop_target).map(Message::Sidebar))
+            let width = if self.settings.sidebar_width < 100.0 {
+                250.0
+            } else {
+                self.settings.sidebar_width
+            };
+            Some(
+                Sidebar::view(
+                    &self.tab_tree,
+                    &self.sidebar_url_input,
+                    self.dragged_tab,
+                    self.drop_target,
+                    width,
+                )
+                .map(Message::Sidebar),
+            )
         } else {
             None
         };
@@ -2755,6 +2808,27 @@ impl IcedApp {
         let mut main_body = row![].width(Length::Fill).height(Length::Fill);
         if let Some(s) = sidebar {
             main_body = main_body.push(s);
+
+            let is_resizing = self.is_resizing_sidebar;
+            let resizer = mouse_area(
+                container(Space::new())
+                    .width(Length::Fixed(5.0))
+                    .height(Length::Fill)
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: if is_resizing {
+                            Some(ACCENT.into())
+                        } else {
+                            Some(BORDER_COLOR.into())
+                        },
+                        ..Default::default()
+                    }),
+            )
+            .interaction(iced::mouse::Interaction::ResizingHorizontally)
+            .on_press(Message::SidebarResizeStarted)
+            .on_release(Message::SidebarResizeEnded)
+            .on_double_click(Message::SidebarResizeReset);
+
+            main_body = main_body.push(resizer);
         }
         main_body = main_body.push(content_area);
 
