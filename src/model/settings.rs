@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use crate::model::command::default_keybinds;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -12,6 +14,8 @@ pub struct AppSettings {
     pub post_font_scale: f32,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f32,
+    #[serde(default = "default_keybinds")]
+    pub keybinds: HashMap<String, Vec<String>>,
 }
 
 fn default_post_font_scale() -> f32 {
@@ -33,6 +37,7 @@ impl Default for AppSettings {
             auto_update_threads: true,
             post_font_scale: 1.0,
             sidebar_width: 250.0,
+            keybinds: default_keybinds(),
         }
     }
 }
@@ -123,5 +128,29 @@ mod tests {
     fn test_settings_load_or_default_when_missing_or_corrupt() {
         let non_existent = PathBuf::from("/non_existent_dir_99999/settings.json");
         assert_eq!(AppSettings::load_from(&non_existent), None);
+    }
+
+    #[test]
+    fn test_settings_save_and_reload_custom_keybinds() {
+        let temp_dir = std::env::temp_dir().join(format!("rschan_test_settings_keys_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let temp_file = temp_dir.join("settings.json");
+
+        let mut settings = AppSettings::default();
+        // Verify defaults populated
+        assert!(!settings.keybinds.is_empty());
+        assert!(settings.keybinds.contains_key("navigate_next"));
+
+        // Customize keybinds with multiple keys for same action
+        settings.keybinds.insert("navigate_next".to_string(), vec!["j".to_string(), "Down".to_string()]);
+        settings.keybinds.insert("open_settings".to_string(), vec!["F1".to_string(), "Ctrl+,".to_string()]);
+        assert!(settings.save_to(&temp_file).is_ok());
+
+        // Reload from file
+        let reloaded = AppSettings::load_from(&temp_file).expect("Must load settings from file");
+        assert_eq!(reloaded.keybinds.get("navigate_next"), Some(&vec!["j".to_string(), "Down".to_string()]));
+        assert_eq!(reloaded.keybinds.get("open_settings"), Some(&vec!["F1".to_string(), "Ctrl+,".to_string()]));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

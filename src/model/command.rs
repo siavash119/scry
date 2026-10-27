@@ -2,9 +2,10 @@ use crate::model::tab::TabId;
 use iced::keyboard::key::{Code, Named};
 use iced::keyboard::{Key, Modifiers};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// High-level application commands triggered by user keybindings or menus.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AppCommand {
     // Tab and Sidebar Management
     SelectNextTab,
@@ -58,6 +59,165 @@ pub enum AppCommand {
     OpenSettings,
 }
 
+impl AppCommand {
+    pub fn all() -> &'static [AppCommand] {
+        &[
+            AppCommand::SelectNextTab,
+            AppCommand::SelectPrevTab,
+            AppCommand::NewTab,
+            AppCommand::NewContainer,
+            AppCommand::CloseActiveTab,
+            AppCommand::ToggleSidebar,
+            AppCommand::MoveTabUp,
+            AppCommand::MoveTabDown,
+            AppCommand::IncreaseIndent,
+            AppCommand::DecreaseIndent,
+            AppCommand::CollapseActiveTab,
+            AppCommand::ExpandActiveTab,
+            AppCommand::RenameActiveTab,
+            AppCommand::NavigateNext,
+            AppCommand::NavigatePrev,
+            AppCommand::NavigateTop,
+            AppCommand::NavigateBottom,
+            AppCommand::ScrollSelectedToTop,
+            AppCommand::ScrollSelectedToBottom,
+            AppCommand::OpenSelected,
+            AppCommand::OpenImageExternal,
+            AppCommand::OpenFileExplorer,
+            AppCommand::ToggleImagesOnly,
+            AppCommand::ToggleGallery,
+            AppCommand::RefreshView,
+            AppCommand::ToggleInlineExpand,
+            AppCommand::ToggleAllInlineExpand,
+            AppCommand::ExpandImage,
+            AppCommand::ToggleVideoPlayback,
+            AppCommand::ToggleVideoMute,
+            AppCommand::NextPage,
+            AppCommand::PrevPage,
+            AppCommand::OpenSearch,
+            AppCommand::FindNext,
+            AppCommand::FindPrev,
+            AppCommand::ToggleAutoUpdate,
+            AppCommand::IncreaseFontSize,
+            AppCommand::DecreaseFontSize,
+            AppCommand::ResetFontSize,
+            AppCommand::CloseOverlay,
+            AppCommand::TogglePostNesting,
+            AppCommand::ScrollViewUp,
+            AppCommand::ScrollViewDown,
+            AppCommand::ScrollViewPageUp,
+            AppCommand::ScrollViewPageDown,
+            AppCommand::FocusUrlInput,
+            AppCommand::OpenSettings,
+        ]
+    }
+
+    pub fn action_name(&self) -> &'static str {
+        match self {
+            AppCommand::SelectNextTab => "select_next_tab",
+            AppCommand::SelectPrevTab => "select_prev_tab",
+            AppCommand::NewTab => "new_tab",
+            AppCommand::NewContainer => "new_container",
+            AppCommand::CloseActiveTab => "close_active_tab",
+            AppCommand::ToggleSidebar => "toggle_sidebar",
+            AppCommand::MoveTabUp => "move_tab_up",
+            AppCommand::MoveTabDown => "move_tab_down",
+            AppCommand::IncreaseIndent => "increase_indent",
+            AppCommand::DecreaseIndent => "decrease_indent",
+            AppCommand::CollapseActiveTab => "collapse_active_tab",
+            AppCommand::ExpandActiveTab => "expand_active_tab",
+            AppCommand::RenameActiveTab => "rename_active_tab",
+            AppCommand::NavigateNext => "navigate_next",
+            AppCommand::NavigatePrev => "navigate_prev",
+            AppCommand::NavigateTop => "navigate_top",
+            AppCommand::NavigateBottom => "navigate_bottom",
+            AppCommand::ScrollSelectedToTop => "scroll_selected_to_top",
+            AppCommand::ScrollSelectedToBottom => "scroll_selected_to_bottom",
+            AppCommand::OpenSelected => "open_selected",
+            AppCommand::OpenImageExternal => "open_image_external",
+            AppCommand::OpenFileExplorer => "open_file_explorer",
+            AppCommand::ToggleImagesOnly => "toggle_images_only",
+            AppCommand::ToggleGallery => "toggle_gallery",
+            AppCommand::RefreshView => "refresh_view",
+            AppCommand::ToggleInlineExpand => "toggle_inline_expand",
+            AppCommand::ToggleAllInlineExpand => "toggle_all_inline_expand",
+            AppCommand::ExpandImage => "expand_image",
+            AppCommand::ToggleVideoPlayback => "toggle_video_playback",
+            AppCommand::ToggleVideoMute => "toggle_video_mute",
+            AppCommand::NextPage => "next_page",
+            AppCommand::PrevPage => "prev_page",
+            AppCommand::OpenSearch => "open_search",
+            AppCommand::FindNext => "find_next",
+            AppCommand::FindPrev => "find_prev",
+            AppCommand::ToggleAutoUpdate => "toggle_auto_update",
+            AppCommand::IncreaseFontSize => "increase_font_size",
+            AppCommand::DecreaseFontSize => "decrease_font_size",
+            AppCommand::ResetFontSize => "reset_font_size",
+            AppCommand::CloseOverlay => "close_overlay",
+            AppCommand::TogglePostNesting => "toggle_post_nesting",
+            AppCommand::ScrollViewUp => "scroll_view_up",
+            AppCommand::ScrollViewDown => "scroll_view_down",
+            AppCommand::ScrollViewPageUp => "scroll_view_page_up",
+            AppCommand::ScrollViewPageDown => "scroll_view_page_down",
+            AppCommand::FocusUrlInput => "focus_url_input",
+            AppCommand::OpenSettings => "open_settings",
+        }
+    }
+
+    pub fn from_action_name(name: &str) -> Option<Self> {
+        match name {
+            "select_next_tab" => Some(AppCommand::SelectNextTab),
+            "select_prev_tab" => Some(AppCommand::SelectPrevTab),
+            "new_tab" => Some(AppCommand::NewTab),
+            "new_container" => Some(AppCommand::NewContainer),
+            "close_active_tab" => Some(AppCommand::CloseActiveTab),
+            "toggle_sidebar" => Some(AppCommand::ToggleSidebar),
+            "move_tab_up" => Some(AppCommand::MoveTabUp),
+            "move_tab_down" => Some(AppCommand::MoveTabDown),
+            "increase_indent" => Some(AppCommand::IncreaseIndent),
+            "decrease_indent" => Some(AppCommand::DecreaseIndent),
+            "collapse_active_tab" => Some(AppCommand::CollapseActiveTab),
+            "expand_active_tab" => Some(AppCommand::ExpandActiveTab),
+            "rename_active_tab" => Some(AppCommand::RenameActiveTab),
+            "navigate_next" => Some(AppCommand::NavigateNext),
+            "navigate_prev" => Some(AppCommand::NavigatePrev),
+            "navigate_top" => Some(AppCommand::NavigateTop),
+            "navigate_bottom" => Some(AppCommand::NavigateBottom),
+            "scroll_selected_to_top" => Some(AppCommand::ScrollSelectedToTop),
+            "scroll_selected_to_bottom" => Some(AppCommand::ScrollSelectedToBottom),
+            "open_selected" => Some(AppCommand::OpenSelected),
+            "open_image_external" => Some(AppCommand::OpenImageExternal),
+            "open_file_explorer" => Some(AppCommand::OpenFileExplorer),
+            "toggle_images_only" => Some(AppCommand::ToggleImagesOnly),
+            "toggle_gallery" => Some(AppCommand::ToggleGallery),
+            "refresh_view" => Some(AppCommand::RefreshView),
+            "toggle_inline_expand" => Some(AppCommand::ToggleInlineExpand),
+            "toggle_all_inline_expand" => Some(AppCommand::ToggleAllInlineExpand),
+            "expand_image" => Some(AppCommand::ExpandImage),
+            "toggle_video_playback" => Some(AppCommand::ToggleVideoPlayback),
+            "toggle_video_mute" => Some(AppCommand::ToggleVideoMute),
+            "next_page" => Some(AppCommand::NextPage),
+            "prev_page" => Some(AppCommand::PrevPage),
+            "open_search" => Some(AppCommand::OpenSearch),
+            "find_next" => Some(AppCommand::FindNext),
+            "find_prev" => Some(AppCommand::FindPrev),
+            "toggle_auto_update" => Some(AppCommand::ToggleAutoUpdate),
+            "increase_font_size" => Some(AppCommand::IncreaseFontSize),
+            "decrease_font_size" => Some(AppCommand::DecreaseFontSize),
+            "reset_font_size" => Some(AppCommand::ResetFontSize),
+            "close_overlay" => Some(AppCommand::CloseOverlay),
+            "toggle_post_nesting" => Some(AppCommand::TogglePostNesting),
+            "scroll_view_up" => Some(AppCommand::ScrollViewUp),
+            "scroll_view_down" => Some(AppCommand::ScrollViewDown),
+            "scroll_view_page_up" => Some(AppCommand::ScrollViewPageUp),
+            "scroll_view_page_down" => Some(AppCommand::ScrollViewPageDown),
+            "focus_url_input" => Some(AppCommand::FocusUrlInput),
+            "open_settings" => Some(AppCommand::OpenSettings),
+            _ => None,
+        }
+    }
+}
+
 /// A dispatched command tagged with a monotonic event ID and optional target_tab_id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandEvent {
@@ -72,171 +232,371 @@ impl CommandEvent {
     }
 }
 
-/// Translates raw keyboard events and modifier states into high-level application commands.
+/// A parsed representation of a key chord combination.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct KeybindChord {
+    pub key: String,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+
+impl KeybindChord {
+    pub fn parse(s: &str) -> Option<Self> {
+        let s_trimmed = s.trim();
+        if s_trimmed.is_empty() {
+            return None;
+        }
+
+        let (mods_part, key_part) = if s_trimmed.ends_with("++") {
+            (&s_trimmed[..s_trimmed.len() - 1], "+")
+        } else if s_trimmed == "+" {
+            ("", "+")
+        } else if let Some(last_plus) = s_trimmed.rfind('+') {
+            (&s_trimmed[..last_plus], &s_trimmed[last_plus + 1..])
+        } else {
+            ("", s_trimmed)
+        };
+
+        let mut ctrl = false;
+        let mut shift = false;
+        let mut alt = false;
+
+        if !mods_part.is_empty() {
+            for m in mods_part.split('+') {
+                match m.trim().to_lowercase().as_str() {
+                    "ctrl" | "control" => ctrl = true,
+                    "shift" => shift = true,
+                    "alt" => alt = true,
+                    _ => {}
+                }
+            }
+        }
+
+        let key_trim = key_part.trim();
+        if key_trim.len() == 1 {
+            let ch = key_trim.chars().next().unwrap();
+            if ch.is_ascii_uppercase() && !shift {
+                shift = true;
+            }
+        }
+
+        let key_lower = key_trim.to_lowercase();
+        let norm_key = match key_lower.as_str() {
+            "esc" | "escape" => "escape",
+            "up" | "arrowup" => "arrowup",
+            "down" | "arrowdown" => "arrowdown",
+            "left" | "arrowleft" => "arrowleft",
+            "right" | "arrowright" => "arrowright",
+            "pageup" | "pgup" => "pageup",
+            "pagedown" | "pgdn" => "pagedown",
+            "space" => "space",
+            "enter" | "return" => "enter",
+            "tab" => "tab",
+            "slash" => "/",
+            other => other,
+        };
+
+        Some(Self {
+            key: norm_key.to_string(),
+            ctrl,
+            shift,
+            alt,
+        })
+    }
+}
+
+/// Returns the complete default keybindings map.
+pub fn default_keybinds() -> HashMap<String, Vec<String>> {
+    let mut m = HashMap::new();
+    m.insert("select_next_tab".to_string(), vec!["Ctrl+Tab".to_string()]);
+    m.insert("select_prev_tab".to_string(), vec!["Ctrl+Shift+Tab".to_string()]);
+    m.insert("new_tab".to_string(), vec!["Ctrl+t".to_string()]);
+    m.insert("new_container".to_string(), vec!["Ctrl+Shift+t".to_string(), "Ctrl+n".to_string()]);
+    m.insert("close_active_tab".to_string(), vec!["Ctrl+w".to_string()]);
+    m.insert("toggle_sidebar".to_string(), vec!["Ctrl+b".to_string()]);
+    m.insert("move_tab_up".to_string(), vec!["Ctrl+Shift+ArrowUp".to_string(), "Alt+ArrowUp".to_string()]);
+    m.insert("move_tab_down".to_string(), vec!["Ctrl+Shift+ArrowDown".to_string(), "Alt+ArrowDown".to_string()]);
+    m.insert("increase_indent".to_string(), vec!["Ctrl+]".to_string(), "Alt+ArrowRight".to_string()]);
+    m.insert("decrease_indent".to_string(), vec!["Ctrl+[".to_string(), "Alt+ArrowLeft".to_string()]);
+    m.insert("collapse_active_tab".to_string(), vec!["ArrowLeft".to_string()]);
+    m.insert("expand_active_tab".to_string(), vec!["ArrowRight".to_string()]);
+    m.insert("rename_active_tab".to_string(), vec!["F2".to_string()]);
+    m.insert("navigate_next".to_string(), vec!["j".to_string()]);
+    m.insert("navigate_prev".to_string(), vec!["k".to_string()]);
+    m.insert("navigate_top".to_string(), vec!["g".to_string()]);
+    m.insert("navigate_bottom".to_string(), vec!["G".to_string(), "Shift+g".to_string()]);
+    m.insert("scroll_selected_to_top".to_string(), vec!["t".to_string()]);
+    m.insert("scroll_selected_to_bottom".to_string(), vec!["b".to_string()]);
+    m.insert("open_selected".to_string(), vec!["o".to_string(), "Enter".to_string()]);
+    m.insert("open_image_external".to_string(), vec!["O".to_string(), "Shift+o".to_string()]);
+    m.insert("open_file_explorer".to_string(), vec!["Ctrl+e".to_string()]);
+    m.insert("toggle_images_only".to_string(), vec!["i".to_string()]);
+    m.insert("toggle_gallery".to_string(), vec!["v".to_string()]);
+    m.insert("refresh_view".to_string(), vec!["r".to_string()]);
+    m.insert("toggle_inline_expand".to_string(), vec!["e".to_string()]);
+    m.insert("toggle_all_inline_expand".to_string(), vec!["E".to_string(), "Shift+e".to_string()]);
+    m.insert("expand_image".to_string(), vec!["x".to_string()]);
+    m.insert("toggle_video_playback".to_string(), vec!["Space".to_string()]);
+    m.insert("toggle_video_mute".to_string(), vec!["m".to_string()]);
+    m.insert("next_page".to_string(), vec![]);
+    m.insert("prev_page".to_string(), vec!["p".to_string()]);
+    m.insert("open_search".to_string(), vec!["/".to_string(), "Ctrl+f".to_string()]);
+    m.insert("find_next".to_string(), vec!["n".to_string()]);
+    m.insert("find_prev".to_string(), vec!["N".to_string(), "Shift+n".to_string()]);
+    m.insert("toggle_auto_update".to_string(), vec!["u".to_string()]);
+    m.insert("increase_font_size".to_string(), vec!["Ctrl+=".to_string(), "Ctrl++".to_string()]);
+    m.insert("decrease_font_size".to_string(), vec!["Ctrl+-".to_string(), "Ctrl+_".to_string()]);
+    m.insert("reset_font_size".to_string(), vec!["Ctrl+0".to_string()]);
+    m.insert("close_overlay".to_string(), vec!["Escape".to_string()]);
+    m.insert("toggle_post_nesting".to_string(), vec!["c".to_string()]);
+    m.insert("scroll_view_up".to_string(), vec!["ArrowUp".to_string()]);
+    m.insert("scroll_view_down".to_string(), vec!["ArrowDown".to_string()]);
+    m.insert("scroll_view_page_up".to_string(), vec!["PageUp".to_string()]);
+    m.insert("scroll_view_page_down".to_string(), vec!["PageDown".to_string()]);
+    m.insert("focus_url_input".to_string(), vec!["Ctrl+l".to_string()]);
+    m.insert("open_settings".to_string(), vec!["Ctrl+,".to_string()]);
+    m
+}
+
+/// Compiles a user-configured keybindings map into a lookup table.
+pub fn compile_keybinds(config: &HashMap<String, Vec<String>>) -> HashMap<KeybindChord, AppCommand> {
+    let mut map = HashMap::new();
+    for (action_name, chords) in config {
+        if let Some(cmd) = AppCommand::from_action_name(action_name) {
+            for chord_str in chords {
+                if let Some(chord) = KeybindChord::parse(chord_str) {
+                    map.insert(chord, cmd);
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Extracts candidate chords from incoming key, code, and modifier states.
+pub fn extract_candidate_chords(key: &Key, code: &Code, modifiers: &Modifiers) -> Vec<KeybindChord> {
+    let ctrl = modifiers.control();
+    let shift = modifiers.shift();
+    let alt = modifiers.alt();
+    let mut candidates = Vec::new();
+
+    let is_tab = *code == Code::Tab
+        || matches!(key, Key::Named(Named::Tab))
+        || matches!(key, Key::Character(s) if s.eq_ignore_ascii_case("tab") || s.eq_ignore_ascii_case("backtab") || s == "ISO_Left_Tab");
+
+    if is_tab {
+        candidates.push(KeybindChord {
+            key: "tab".to_string(),
+            ctrl,
+            shift,
+            alt,
+        });
+        if matches!(key, Key::Character(s) if s.eq_ignore_ascii_case("backtab") || s == "ISO_Left_Tab") {
+            candidates.push(KeybindChord {
+                key: "tab".to_string(),
+                ctrl,
+                shift: true,
+                alt,
+            });
+        }
+    }
+
+    match key {
+        Key::Character(c) => {
+            let ch = c.chars().next().unwrap_or(' ');
+            if ch.is_ascii_uppercase() {
+                candidates.push(KeybindChord {
+                    key: c.to_lowercase(),
+                    ctrl,
+                    shift: true,
+                    alt,
+                });
+            } else {
+                candidates.push(KeybindChord {
+                    key: c.to_lowercase(),
+                    ctrl,
+                    shift,
+                    alt,
+                });
+            }
+
+            if c == "+" || c == "=" {
+                candidates.push(KeybindChord { key: "+".to_string(), ctrl, shift, alt });
+                candidates.push(KeybindChord { key: "=".to_string(), ctrl, shift, alt });
+            }
+            if c == "-" || c == "_" {
+                candidates.push(KeybindChord { key: "-".to_string(), ctrl, shift, alt });
+                candidates.push(KeybindChord { key: "_".to_string(), ctrl, shift, alt });
+            }
+        }
+        Key::Named(Named::Escape) => {
+            candidates.push(KeybindChord { key: "escape".to_string(), ctrl, shift, alt });
+        }
+        Key::Named(Named::Enter) => {
+            candidates.push(KeybindChord { key: "enter".to_string(), ctrl, shift, alt });
+        }
+        Key::Named(Named::Space) => {
+            candidates.push(KeybindChord { key: "space".to_string(), ctrl, shift, alt });
+        }
+        Key::Named(Named::ArrowUp) => {
+            candidates.push(KeybindChord { key: "arrowup".to_string(), ctrl, shift, alt });
+        }
+        Key::Named(Named::ArrowDown) => {
+            candidates.push(KeybindChord { key: "arrowdown".to_string(), ctrl, shift, alt });
+        }
+        Key::Named(Named::ArrowLeft) => {
+            candidates.push(KeybindChord { key: "arrowleft".to_string(), ctrl, shift, alt });
+        }
+        Key::Named(Named::ArrowRight) => {
+            candidates.push(KeybindChord { key: "arrowright".to_string(), ctrl, shift, alt });
+        }
+        Key::Named(Named::PageUp) => {
+            candidates.push(KeybindChord { key: "pageup".to_string(), ctrl, shift, alt });
+        }
+        Key::Named(Named::PageDown) => {
+            candidates.push(KeybindChord { key: "pagedown".to_string(), ctrl, shift, alt });
+        }
+        Key::Named(Named::F2) => {
+            candidates.push(KeybindChord { key: "f2".to_string(), ctrl, shift, alt });
+        }
+        _ => {}
+    }
+
+    let code_key = match code {
+        Code::KeyA => Some("a"),
+        Code::KeyB => Some("b"),
+        Code::KeyC => Some("c"),
+        Code::KeyD => Some("d"),
+        Code::KeyE => Some("e"),
+        Code::KeyF => Some("f"),
+        Code::KeyG => Some("g"),
+        Code::KeyH => Some("h"),
+        Code::KeyI => Some("i"),
+        Code::KeyJ => Some("j"),
+        Code::KeyK => Some("k"),
+        Code::KeyL => Some("l"),
+        Code::KeyM => Some("m"),
+        Code::KeyN => Some("n"),
+        Code::KeyO => Some("o"),
+        Code::KeyP => Some("p"),
+        Code::KeyQ => Some("q"),
+        Code::KeyR => Some("r"),
+        Code::KeyS => Some("s"),
+        Code::KeyT => Some("t"),
+        Code::KeyU => Some("u"),
+        Code::KeyV => Some("v"),
+        Code::KeyW => Some("w"),
+        Code::KeyX => Some("x"),
+        Code::KeyY => Some("y"),
+        Code::KeyZ => Some("z"),
+        Code::Digit0 | Code::Numpad0 => Some("0"),
+        Code::BracketRight => Some("]"),
+        Code::BracketLeft => Some("["),
+        Code::Slash => Some("/"),
+        Code::Comma => Some(","),
+        Code::Tab => Some("tab"),
+        Code::Escape => Some("escape"),
+        Code::Enter => Some("enter"),
+        Code::Space => Some("space"),
+        Code::ArrowUp => Some("arrowup"),
+        Code::ArrowDown => Some("arrowdown"),
+        Code::ArrowLeft => Some("arrowleft"),
+        Code::ArrowRight => Some("arrowright"),
+        Code::PageUp => Some("pageup"),
+        Code::PageDown => Some("pagedown"),
+        Code::F2 => Some("f2"),
+        _ => None,
+    };
+
+    if let Some(ck) = code_key {
+        let code_chord = KeybindChord {
+            key: ck.to_string(),
+            ctrl,
+            shift,
+            alt,
+        };
+        if !candidates.contains(&code_chord) {
+            candidates.push(code_chord);
+        }
+    }
+
+    if *code == Code::Equal || *code == Code::NumpadAdd {
+        candidates.push(KeybindChord { key: "=".to_string(), ctrl, shift, alt });
+        candidates.push(KeybindChord { key: "+".to_string(), ctrl, shift, alt });
+    }
+    if *code == Code::Minus || *code == Code::NumpadSubtract {
+        candidates.push(KeybindChord { key: "-".to_string(), ctrl, shift, alt });
+        candidates.push(KeybindChord { key: "_".to_string(), ctrl, shift, alt });
+    }
+
+    candidates
+}
+
+/// Translates raw keyboard events and modifier states into high-level application commands
+/// using the supplied keybindings configuration.
+pub fn parse_key_command_with_config(
+    key: &Key,
+    code: &Code,
+    modifiers: &Modifiers,
+    is_input_focused: bool,
+    config: &HashMap<String, Vec<String>>,
+) -> Option<AppCommand> {
+    // Escape always closes overlays/modals regardless of focus
+    if matches!(key, Key::Named(Named::Escape)) || *code == Code::Escape {
+        return Some(AppCommand::CloseOverlay);
+    }
+
+    let candidates = extract_candidate_chords(key, code, modifiers);
+
+    // Build effective keybindings by overriding defaults with user configuration per-action
+    let mut effective_config = default_keybinds();
+
+    // Collect all chords explicitly configured by the user
+    let user_chords: Vec<KeybindChord> = config
+        .values()
+        .flat_map(|chords| chords.iter().filter_map(|c| KeybindChord::parse(c)))
+        .collect();
+
+    // Strip any user-configured chords from other default actions to avoid conflicts
+    for (action, chords) in effective_config.iter_mut() {
+        if !config.contains_key(action) {
+            chords.retain(|c| {
+                if let Some(chord) = KeybindChord::parse(c) {
+                    !user_chords.contains(&chord)
+                } else {
+                    true
+                }
+            });
+        }
+    }
+
+    for (action, chords) in config {
+        effective_config.insert(action.clone(), chords.clone());
+    }
+
+    let compiled_map = compile_keybinds(&effective_config);
+
+    for candidate in &candidates {
+        if let Some(&cmd) = compiled_map.get(candidate) {
+            if is_input_focused && !candidate.ctrl && !candidate.alt {
+                continue;
+            }
+            return Some(cmd);
+        }
+    }
+
+    None
+}
+
+/// Translates raw keyboard events and modifier states using default keybindings.
 pub fn parse_key_command(
     key: &Key,
     code: &Code,
     modifiers: &Modifiers,
     is_input_focused: bool,
 ) -> Option<AppCommand> {
-    let ctrl = modifiers.control();
-    let shift = modifiers.shift();
-    let alt = modifiers.alt();
-
-    let is_tab_key = *code == Code::Tab
-        || matches!(key, Key::Named(Named::Tab))
-        || matches!(key, Key::Character(s) if s.eq_ignore_ascii_case("tab") || s.eq_ignore_ascii_case("backtab") || s == "ISO_Left_Tab");
-
-    if ctrl {
-        // Ctrl+Tab / Ctrl+Shift+Tab: Tab cycling
-        if is_tab_key {
-            return if shift {
-                Some(AppCommand::SelectPrevTab)
-            } else {
-                Some(AppCommand::SelectNextTab)
-            };
-        }
-
-        match key {
-            Key::Character(c) if c.eq_ignore_ascii_case("t") => {
-                if shift {
-                    Some(AppCommand::NewContainer)
-                } else {
-                    Some(AppCommand::NewTab)
-                }
-            }
-            Key::Character(c) if c.eq_ignore_ascii_case("n") => Some(AppCommand::NewContainer),
-            Key::Character(c) if c.eq_ignore_ascii_case("w") => Some(AppCommand::CloseActiveTab),
-            Key::Character(c) if c.eq_ignore_ascii_case("b") => Some(AppCommand::ToggleSidebar),
-            Key::Character(c) if c.eq_ignore_ascii_case("l") => Some(AppCommand::FocusUrlInput),
-            Key::Character(c) if c == "," => Some(AppCommand::OpenSettings),
-            Key::Character(c) if c.eq_ignore_ascii_case("f") => Some(AppCommand::OpenSearch),
-            Key::Character(c) if c.eq_ignore_ascii_case("e") => Some(AppCommand::OpenFileExplorer),
-            Key::Character(c) if c == "=" || c == "+" => Some(AppCommand::IncreaseFontSize),
-            Key::Character(c) if c == "-" || c == "_" => Some(AppCommand::DecreaseFontSize),
-            Key::Character(c) if c == "0" => Some(AppCommand::ResetFontSize),
-            Key::Character(c) if c == "]" => Some(AppCommand::IncreaseIndent),
-            Key::Character(c) if c == "[" => Some(AppCommand::DecreaseIndent),
-            Key::Named(Named::ArrowRight) => Some(AppCommand::IncreaseIndent),
-            Key::Named(Named::ArrowLeft) => Some(AppCommand::DecreaseIndent),
-            Key::Named(Named::ArrowUp) if shift => Some(AppCommand::MoveTabUp),
-            Key::Named(Named::ArrowDown) if shift => Some(AppCommand::MoveTabDown),
-            _ => match code {
-                Code::Comma => Some(AppCommand::OpenSettings),
-                Code::KeyL => Some(AppCommand::FocusUrlInput),
-                Code::KeyE => Some(AppCommand::OpenFileExplorer),
-                Code::Equal | Code::NumpadAdd => Some(AppCommand::IncreaseFontSize),
-                Code::Minus | Code::NumpadSubtract => Some(AppCommand::DecreaseFontSize),
-                Code::Digit0 | Code::Numpad0 => Some(AppCommand::ResetFontSize),
-                Code::BracketRight => Some(AppCommand::IncreaseIndent),
-                Code::BracketLeft => Some(AppCommand::DecreaseIndent),
-                _ => None,
-            },
-        }
-    } else if alt {
-        match key {
-            Key::Named(Named::ArrowUp) => Some(AppCommand::MoveTabUp),
-            Key::Named(Named::ArrowDown) => Some(AppCommand::MoveTabDown),
-            Key::Named(Named::ArrowRight) => Some(AppCommand::IncreaseIndent),
-            Key::Named(Named::ArrowLeft) => Some(AppCommand::DecreaseIndent),
-            _ => match code {
-                Code::ArrowRight => Some(AppCommand::IncreaseIndent),
-                Code::ArrowLeft => Some(AppCommand::DecreaseIndent),
-                Code::ArrowUp => Some(AppCommand::MoveTabUp),
-                Code::ArrowDown => Some(AppCommand::MoveTabDown),
-                _ => None,
-            },
-        }
-    } else {
-        // Global overlay dismissal works even in inputs
-        if matches!(key, Key::Named(Named::Escape)) || *code == Code::Escape {
-            return Some(AppCommand::CloseOverlay);
-        }
-
-        // Single-key navigation shortcuts are ignored while typing inside text fields
-        if is_input_focused {
-            return None;
-        }
-
-        match key {
-            // Arrow & Page navigation for scrolling the active view
-            Key::Named(Named::F2) | _ if *code == Code::F2 => Some(AppCommand::RenameActiveTab),
-            Key::Named(Named::ArrowUp) | _ if *code == Code::ArrowUp => Some(AppCommand::ScrollViewUp),
-            Key::Named(Named::ArrowDown) | _ if *code == Code::ArrowDown => Some(AppCommand::ScrollViewDown),
-            Key::Named(Named::PageUp) | _ if *code == Code::PageUp => Some(AppCommand::ScrollViewPageUp),
-            Key::Named(Named::PageDown) | _ if *code == Code::PageDown => Some(AppCommand::ScrollViewPageDown),
-            Key::Named(Named::ArrowLeft) | _ if *code == Code::ArrowLeft => Some(AppCommand::CollapseActiveTab),
-            Key::Named(Named::ArrowRight) | _ if *code == Code::ArrowRight => Some(AppCommand::ExpandActiveTab),
-
-            // Vim navigation for posts & threads
-            Key::Character(c) if c == "j" || c == "J" => Some(AppCommand::NavigateNext),
-            Key::Character(c) if c == "k" || c == "K" => Some(AppCommand::NavigatePrev),
-            Key::Character(c) if c == "g" && !shift => Some(AppCommand::NavigateTop),
-            Key::Character(c) if c == "G" || (shift && c == "g") => Some(AppCommand::NavigateBottom),
-            _ if *code == Code::KeyJ => Some(AppCommand::NavigateNext),
-            _ if *code == Code::KeyK => Some(AppCommand::NavigatePrev),
-            _ if *code == Code::KeyG && shift => Some(AppCommand::NavigateBottom),
-            _ if *code == Code::KeyG && !shift => Some(AppCommand::NavigateTop),
-
-            Key::Character(c) if c == "O" || (shift && (c.eq_ignore_ascii_case("o") || *code == Code::KeyO)) => {
-                Some(AppCommand::OpenImageExternal)
-            }
-            _ if shift && *code == Code::KeyO => Some(AppCommand::OpenImageExternal),
-            Key::Character(c) if !shift && (c == "o" || *code == Code::KeyO) => Some(AppCommand::OpenSelected),
-            _ if !shift && *code == Code::KeyO => Some(AppCommand::OpenSelected),
-            Key::Named(Named::Enter) | _ if *code == Code::Enter => Some(AppCommand::OpenSelected),
-            Key::Character(c) if c.eq_ignore_ascii_case("i") || *code == Code::KeyI => Some(AppCommand::ToggleImagesOnly),
-            Key::Character(c) if c.eq_ignore_ascii_case("v") || *code == Code::KeyV => Some(AppCommand::ToggleGallery),
-            Key::Character(c) if c.eq_ignore_ascii_case("r") || *code == Code::KeyR => Some(AppCommand::RefreshView),
-            Key::Character(c)
-                if !ctrl && !alt && (c == "E" || (shift && (c.eq_ignore_ascii_case("e") || *code == Code::KeyE))) =>
-            {
-                Some(AppCommand::ToggleAllInlineExpand)
-            }
-            _ if !ctrl && !alt && shift && *code == Code::KeyE => Some(AppCommand::ToggleAllInlineExpand),
-            Key::Character(c) if !ctrl && !alt && !shift && (c == "e" || *code == Code::KeyE) => {
-                Some(AppCommand::ToggleInlineExpand)
-            }
-            _ if !ctrl && !alt && !shift && *code == Code::KeyE => Some(AppCommand::ToggleInlineExpand),
-            Key::Character(c) if c.eq_ignore_ascii_case("x") || *code == Code::KeyX => Some(AppCommand::ExpandImage),
-            Key::Character(c) if c == " " || *code == Code::Space => Some(AppCommand::ToggleVideoPlayback),
-            Key::Character(c) if c.eq_ignore_ascii_case("m") || *code == Code::KeyM => Some(AppCommand::ToggleVideoMute),
-            Key::Character(c) if (c == "/" || *code == Code::Slash) && !ctrl && !alt => Some(AppCommand::OpenSearch),
-            _ if !ctrl && !alt && *code == Code::Slash => Some(AppCommand::OpenSearch),
-            Key::Character(c)
-                if (c == "N" || (shift && c.eq_ignore_ascii_case("n")))
-                    || (shift && *code == Code::KeyN) =>
-            {
-                Some(AppCommand::FindPrev)
-            }
-            Key::Character(c) if !shift && !ctrl && !alt && (c == "n" || *code == Code::KeyN) => {
-                Some(AppCommand::FindNext)
-            }
-            _ if shift && !ctrl && !alt && *code == Code::KeyN => Some(AppCommand::FindPrev),
-            _ if !shift && !ctrl && !alt && *code == Code::KeyN => Some(AppCommand::FindNext),
-            Key::Character(c) if c.eq_ignore_ascii_case("p") => Some(AppCommand::PrevPage),
-            Key::Character(c) if !ctrl && !alt && (c.eq_ignore_ascii_case("u") || *code == Code::KeyU) => {
-                Some(AppCommand::ToggleAutoUpdate)
-            }
-            _ if !shift && !ctrl && !alt && *code == Code::KeyU => Some(AppCommand::ToggleAutoUpdate),
-
-            Key::Character(c) if !ctrl && !alt && !shift && (c == "t" || *code == Code::KeyT) => {
-                Some(AppCommand::ScrollSelectedToTop)
-            }
-            _ if !ctrl && !alt && !shift && *code == Code::KeyT => Some(AppCommand::ScrollSelectedToTop),
-            Key::Character(c) if !ctrl && !alt && !shift && (c == "b" || *code == Code::KeyB) => {
-                Some(AppCommand::ScrollSelectedToBottom)
-            }
-            _ if !ctrl && !alt && !shift && *code == Code::KeyB => Some(AppCommand::ScrollSelectedToBottom),
-
-            Key::Character(c) if !ctrl && !alt && !shift && (c == "c" || *code == Code::KeyC) => {
-                Some(AppCommand::TogglePostNesting)
-            }
-            _ if !ctrl && !alt && !shift && *code == Code::KeyC => Some(AppCommand::TogglePostNesting),
-
-            _ => None,
-        }
-    }
+    parse_key_command_with_config(key, code, modifiers, is_input_focused, &default_keybinds())
 }
 
 #[cfg(test)]
@@ -562,6 +922,92 @@ mod tests {
         assert_eq!(
             parse_key_command(&n_key, &code_n, &shift_mod, false),
             Some(AppCommand::FindPrev)
+        );
+    }
+
+    #[test]
+    fn test_keybind_chord_parsing() {
+        assert_eq!(
+            KeybindChord::parse("Ctrl+Tab"),
+            Some(KeybindChord { key: "tab".to_string(), ctrl: true, shift: false, alt: false })
+        );
+        assert_eq!(
+            KeybindChord::parse("Ctrl+Shift+Tab"),
+            Some(KeybindChord { key: "tab".to_string(), ctrl: true, shift: true, alt: false })
+        );
+        assert_eq!(
+            KeybindChord::parse("j"),
+            Some(KeybindChord { key: "j".to_string(), ctrl: false, shift: false, alt: false })
+        );
+        assert_eq!(
+            KeybindChord::parse("G"),
+            Some(KeybindChord { key: "g".to_string(), ctrl: false, shift: true, alt: false })
+        );
+        assert_eq!(
+            KeybindChord::parse("Shift+g"),
+            Some(KeybindChord { key: "g".to_string(), ctrl: false, shift: true, alt: false })
+        );
+        assert_eq!(
+            KeybindChord::parse("Ctrl++"),
+            Some(KeybindChord { key: "+".to_string(), ctrl: true, shift: false, alt: false })
+        );
+        assert_eq!(
+            KeybindChord::parse("Down"),
+            Some(KeybindChord { key: "arrowdown".to_string(), ctrl: false, shift: false, alt: false })
+        );
+    }
+
+    #[test]
+    fn test_user_configurable_keybinds_and_multi_keybind_per_action() {
+        let mut custom_config = HashMap::new();
+        // Multiple keybinds for the same action: "j", "Down", and "PageDown" all navigate next
+        custom_config.insert("navigate_next".to_string(), vec!["j".to_string(), "Down".to_string(), "PageDown".to_string()]);
+        // Multiple keybinds for CloseActiveTab: "Ctrl+w" and "Ctrl+q"
+        custom_config.insert("close_active_tab".to_string(), vec!["Ctrl+w".to_string(), "Ctrl+q".to_string()]);
+
+        let empty_mod = Modifiers::empty();
+
+        // 1. "j" triggers NavigateNext
+        let j_key = Key::Character("j".into());
+        assert_eq!(
+            parse_key_command_with_config(&j_key, &Code::KeyJ, &empty_mod, false, &custom_config),
+            Some(AppCommand::NavigateNext)
+        );
+
+        // 2. "Down" (ArrowDown) ALSO triggers NavigateNext
+        let down_key = Key::Named(Named::ArrowDown);
+        assert_eq!(
+            parse_key_command_with_config(&down_key, &Code::ArrowDown, &empty_mod, false, &custom_config),
+            Some(AppCommand::NavigateNext)
+        );
+
+        // 3. "PageDown" ALSO triggers NavigateNext
+        let pgdn_key = Key::Named(Named::PageDown);
+        assert_eq!(
+            parse_key_command_with_config(&pgdn_key, &Code::PageDown, &empty_mod, false, &custom_config),
+            Some(AppCommand::NavigateNext)
+        );
+
+        // 4. "Ctrl+q" triggers CloseActiveTab
+        let q_key = Key::Character("q".into());
+        assert_eq!(
+            parse_key_command_with_config(&q_key, &Code::KeyQ, &Modifiers::CTRL, false, &custom_config),
+            Some(AppCommand::CloseActiveTab)
+        );
+
+        // 5. Changing an action's keybinding completely disables the old default key:
+        // Rebinding navigate_next to ONLY "Ctrl+j" must mean 'j' no longer navigates next
+        let mut rebind_config = HashMap::new();
+        rebind_config.insert("navigate_next".to_string(), vec!["Ctrl+j".to_string()]);
+        assert_eq!(
+            parse_key_command_with_config(&j_key, &Code::KeyJ, &empty_mod, false, &rebind_config),
+            None,
+            "Old default key 'j' must NOT trigger navigate_next when rebound"
+        );
+        assert_eq!(
+            parse_key_command_with_config(&j_key, &Code::KeyJ, &Modifiers::CTRL, false, &rebind_config),
+            Some(AppCommand::NavigateNext),
+            "New keybinding 'Ctrl+j' must trigger navigate_next"
         );
     }
 }

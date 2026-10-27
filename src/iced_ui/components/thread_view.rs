@@ -230,7 +230,7 @@ impl ThreadView {
                 ..Default::default()
             });
 
-        let images_btn = button(text("📷 Images (i)"))
+        let images_btn = button(text("📷 Images"))
             .on_press(ThreadMessage::ViewModeChanged(ThreadViewMode::ImagesOnly))
             .style(move |_theme, _status| iced::widget::button::Style {
                 background: if view_mode == ThreadViewMode::ImagesOnly { Some(ACCENT.into()) } else { None },
@@ -242,7 +242,7 @@ impl ThreadView {
                 ..Default::default()
             });
 
-        let gallery_btn = button(text("🖼 Gallery (v)"))
+        let gallery_btn = button(text("🖼 Gallery"))
             .on_press(ThreadMessage::ViewModeChanged(ThreadViewMode::Gallery))
             .style(move |_theme, _status| iced::widget::button::Style {
                 background: if view_mode == ThreadViewMode::Gallery { Some(ACCENT.into()) } else { None },
@@ -254,7 +254,7 @@ impl ThreadView {
                 ..Default::default()
             });
 
-        let refresh_btn = button(text(if is_refreshing { "🔄 Refreshing..." } else { "🔄 Refresh (r)" }))
+        let refresh_btn = button(text(if is_refreshing { "🔄 Refreshing..." } else { "🔄 Refresh" }))
             .on_press(ThreadMessage::Refresh);
 
         let auto_btn = button(text(if auto_update { "⏱ Auto (30s): ON" } else { "⏱ Auto (30s): OFF" }))

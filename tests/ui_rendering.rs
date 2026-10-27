@@ -2947,3 +2947,135 @@ fn test_alternating_odd_even_post_and_nested_background_colors() {
     // 2. Render view confirms alternating post backgrounds and nested cards mount cleanly
     let _ = app.view();
 }
+
+#[test]
+fn test_ui_settings_modal_keybind_updates_in_app() {
+    use iced::keyboard::key::{Code, Named};
+    use iced::keyboard::{Key, Modifiers};
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Thread 100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = Thread {
+        posts: vec![
+            Post { no: 100, resto: 0, ..Default::default() },
+            Post { no: 101, resto: 100, ..Default::default() },
+            Post { no: 102, resto: 100, ..Default::default() },
+        ],
+    };
+
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+    state.focused_idx = 0;
+
+    // 1. Open settings modal and render view
+    let _ = app.update(Message::OpenSettings);
+    assert!(app.is_settings_open);
+    let _ = app.view();
+
+    // 2. Typing commas works without being stripped in input state
+    let _ = app.update(Message::UpdateActionKeybinds {
+        action: "navigate_next".to_string(),
+        keys_str: "Ctrl+j,".to_string(),
+    });
+    assert_eq!(
+        app.settings_keybind_inputs.get("navigate_next").map(|s| s.as_str()),
+        Some("Ctrl+j,"),
+        "Comma in progress must not be stripped from UI text input"
+    );
+
+    // 3. User finishes typing "Ctrl+j, Down":
+    let _ = app.update(Message::UpdateActionKeybinds {
+        action: "navigate_next".to_string(),
+        keys_str: "Ctrl+j, Down".to_string(),
+    });
+    assert_eq!(
+        app.settings.keybinds.get("navigate_next"),
+        Some(&vec!["Ctrl+j".to_string(), "Down".to_string()])
+    );
+
+    // Close settings modal
+    let _ = app.update(Message::CloseSettings);
+    assert!(!app.is_settings_open);
+
+    // 4. Default key 'j' must NOT work anymore because navigate_next was rebound to "Ctrl+j, Down"
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("j".into()),
+        code: Code::KeyJ,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    assert_eq!(app.tab_states[&t1].focused_idx, 0, "Old default 'j' must NOT navigate next when rebound");
+
+    // 5. New keybind 'Ctrl+j' works and navigates to post 1
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("j".into()),
+        code: Code::KeyJ,
+        modifiers: Modifiers::CTRL,
+        is_input_focused: false,
+    });
+    assert_eq!(app.tab_states[&t1].focused_idx, 1, "'Ctrl+j' must trigger navigate_next");
+
+    // 6. Second keybind "Down" ALSO works and navigates to post 2
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Named(Named::ArrowDown),
+        code: Code::ArrowDown,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    assert_eq!(app.tab_states[&t1].focused_idx, 2, "Second keybind 'Down' must ALSO trigger navigate_next");
+
+    // 7. Reset keybinds to defaults restores 'j'
+    let _ = app.update(Message::ResetKeybindsToDefault);
+    assert_eq!(
+        app.settings.keybinds.get("navigate_next"),
+        Some(&vec!["j".to_string()])
+    );
+
+    // 8. Custom keybindings for images only and gallery mode in thread view
+    let _ = app.update(Message::UpdateActionKeybinds {
+        action: "toggle_images_only".to_string(),
+        keys_str: "Ctrl+i, y".to_string(),
+    });
+    let _ = app.update(Message::UpdateActionKeybinds {
+        action: "toggle_gallery".to_string(),
+        keys_str: "Ctrl+g, g".to_string(),
+    });
+
+    // Pressing 'y' toggles images only mode
+    assert_eq!(app.tab_states[&t1].view_mode, rschan::iced_ui::components::thread_view::ThreadViewMode::All);
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("y".into()),
+        code: Code::KeyY,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    assert_eq!(app.tab_states[&t1].view_mode, rschan::iced_ui::components::thread_view::ThreadViewMode::ImagesOnly);
+
+    // Pressing 'Ctrl+g' toggles gallery mode
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("g".into()),
+        code: Code::KeyG,
+        modifiers: Modifiers::CTRL,
+        is_input_focused: false,
+    });
+    assert_eq!(app.tab_states[&t1].view_mode, rschan::iced_ui::components::thread_view::ThreadViewMode::Gallery);
+
+    // Old default 'i' must NOT toggle images only when rebound
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("i".into()),
+        code: Code::KeyI,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    assert_eq!(app.tab_states[&t1].view_mode, rschan::iced_ui::components::thread_view::ThreadViewMode::Gallery);
+}

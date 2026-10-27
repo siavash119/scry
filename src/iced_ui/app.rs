@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use iced::widget::operation::{focus, scroll_by, scroll_to, snap_to, AbsoluteOffset, RelativeOffset};
-use iced::widget::{button, column, container, mouse_area, row, stack, text, text_input, Space, Id};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, stack, text, text_input, Space, Id};
 use iced::{Element, Length, Subscription, Task};
 use crate::iced_ui::theme::{
     ACCENT, ACCENT_GREEN, BG_CARD, BG_INPUT, BG_SURFACE, BORDER_COLOR, TEXT_MUTED, TEXT_PRIMARY,
@@ -25,7 +25,7 @@ use crate::model::api::endpoint::{parse_target_url, ChanSite, ParsedTarget};
 use crate::model::api::index::IndexPage;
 use crate::model::api::post::QuoteTarget;
 use crate::model::api::{parse_index_page, parse_thread, Thread};
-use crate::model::command::{parse_key_command, AppCommand};
+use crate::model::command::{parse_key_command_with_config, AppCommand};
 use crate::model::settings::AppSettings;
 use crate::model::tab::{TabId, TabKind, TabTree};
 
@@ -204,6 +204,7 @@ pub struct IcedApp {
     pub is_settings_open: bool,
     pub settings_storage_input: String,
     pub settings_status_message: Option<String>,
+    pub settings_keybind_inputs: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -225,6 +226,8 @@ pub enum Message {
     IncreaseFontSize,
     DecreaseFontSize,
     ResetFontSize,
+    ResetKeybindsToDefault,
+    UpdateActionKeybinds { action: String, keys_str: String },
     SidebarResizeStarted,
     SidebarResized(f32),
     SidebarResizeEnded,
@@ -253,6 +256,12 @@ pub enum Message {
         board_code: String,
         thread_no: u64,
         result: Result<Thread, String>,
+    },
+    KeyPressed {
+        key: iced::keyboard::Key,
+        code: iced::keyboard::key::Code,
+        modifiers: iced::keyboard::Modifiers,
+        is_input_focused: bool,
     },
     CommandTriggered(AppCommand),
     Sidebar(SidebarMessage),
@@ -444,6 +453,7 @@ impl IcedApp {
                 is_settings_open: false,
                 settings_storage_input: initial_storage_input,
                 settings_status_message: None,
+                settings_keybind_inputs: HashMap::new(),
             },
             initial_task,
         )
@@ -466,7 +476,12 @@ impl IcedApp {
                     iced::keyboard::key::Physical::Code(c) => c,
                     _ => iced::keyboard::key::Code::F24,
                 };
-                parse_key_command(&key, &code, &modifiers, is_input_focused).map(Message::CommandTriggered)
+                Some(Message::KeyPressed {
+                    key,
+                    code,
+                    modifiers,
+                    is_input_focused,
+                })
             }
             _ => None,
         });
@@ -810,6 +825,23 @@ impl IcedApp {
                     if delta.abs() > 0.5 {
                         return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta });
                     }
+                }
+                Task::none()
+            }
+            Message::KeyPressed {
+                key,
+                code,
+                modifiers,
+                is_input_focused,
+            } => {
+                if let Some(cmd) = parse_key_command_with_config(
+                    &key,
+                    &code,
+                    &modifiers,
+                    is_input_focused,
+                    &self.settings.keybinds,
+                ) {
+                    return self.update(Message::CommandTriggered(cmd));
                 }
                 Task::none()
             }
@@ -2143,6 +2175,10 @@ impl IcedApp {
                 self.is_settings_open = true;
                 self.settings_storage_input = self.settings.storage_directory.to_string_lossy().to_string();
                 self.settings_status_message = None;
+                self.settings_keybind_inputs.clear();
+                for (action, chords) in &self.settings.keybinds {
+                    self.settings_keybind_inputs.insert(action.clone(), chords.join(", "));
+                }
                 Task::none()
             }
             Message::CloseSettings => {
@@ -2203,6 +2239,38 @@ impl IcedApp {
             }
             Message::ResetFontSize => {
                 self.settings.post_font_scale = 1.0;
+                let _ = self.settings.save();
+                Task::none()
+            }
+            Message::ResetKeybindsToDefault => {
+                self.settings.keybinds = crate::model::command::default_keybinds();
+                self.settings_keybind_inputs.clear();
+                for (action, chords) in &self.settings.keybinds {
+                    self.settings_keybind_inputs.insert(action.clone(), chords.join(", "));
+                }
+                let _ = self.settings.save();
+                self.settings_status_message = Some("✓ Keybindings reset to defaults".to_string());
+                Task::none()
+            }
+            Message::UpdateActionKeybinds { action, keys_str } => {
+                self.settings_keybind_inputs.insert(action.clone(), keys_str.clone());
+
+                let keys: Vec<String> = keys_str
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+
+                for (other_action, other_keys) in self.settings.keybinds.iter_mut() {
+                    if other_action != &action {
+                        other_keys.retain(|k| {
+                            let other_chord = crate::model::command::KeybindChord::parse(k);
+                            !keys.iter().any(|new_k| crate::model::command::KeybindChord::parse(new_k) == other_chord)
+                        });
+                    }
+                }
+
+                self.settings.keybinds.insert(action, keys);
                 let _ = self.settings.save();
                 Task::none()
             }
@@ -3337,6 +3405,105 @@ impl IcedApp {
         ]
         .spacing(6);
 
+        // Section: Keybindings
+        let keybinds_header = text("KEYBINDINGS").size(11).color(ACCENT);
+        let keybinds_desc = text("Configure custom keybindings. Separate multiple keys with commas (e.g. 'j, Down').")
+            .size(11)
+            .color(TEXT_MUTED);
+
+        let reset_keys_btn = button(
+            row![text("↺").size(11), text("Reset Keybindings to Default").size(11)]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+        )
+        .padding([4, 8])
+        .style(|_theme, _status| iced::widget::button::Style {
+            background: Some(BG_CARD.into()),
+            text_color: TEXT_MUTED,
+            border: iced::Border {
+                color: BORDER_COLOR,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(Message::ResetKeybindsToDefault);
+
+        let mut keybinds_col = column![
+            keybinds_header,
+            keybinds_desc,
+            reset_keys_btn,
+        ]
+        .spacing(6);
+
+        let action_items = [
+            ("navigate_next", "Navigate Next Post"),
+            ("navigate_prev", "Navigate Prev Post"),
+            ("open_selected", "Open Selected"),
+            ("toggle_images_only", "Toggle Images Only Mode"),
+            ("toggle_gallery", "Toggle Gallery Mode"),
+            ("toggle_inline_expand", "Expand Selected Media"),
+            ("toggle_all_inline_expand", "Expand All Media"),
+            ("toggle_video_playback", "Play / Pause Video"),
+            ("toggle_video_mute", "Toggle Video Mute"),
+            ("toggle_post_nesting", "Toggle Post Nesting"),
+            ("open_image_external", "Open Image External"),
+            ("scroll_selected_to_top", "Scroll Selected to Top"),
+            ("scroll_selected_to_bottom", "Scroll Selected to Bottom"),
+            ("refresh_view", "Refresh View"),
+            ("toggle_auto_update", "Toggle Auto-Update"),
+            ("close_active_tab", "Close Active Tab"),
+            ("new_tab", "New Tab"),
+            ("new_container", "New Container Tab"),
+            ("toggle_sidebar", "Toggle Sidebar"),
+            ("open_search", "Open Search"),
+            ("scroll_view_up", "Scroll View Up"),
+            ("scroll_view_down", "Scroll View Down"),
+            ("rename_active_tab", "Rename Tab"),
+            ("focus_url_input", "Focus URL Input"),
+            ("open_settings", "Open Settings"),
+        ];
+
+        for (action, label) in action_items {
+            let current_keys = self.settings_keybind_inputs
+                .get(action)
+                .cloned()
+                .unwrap_or_else(|| {
+                    self.settings.keybinds.get(action).map(|v| v.join(", ")).unwrap_or_default()
+                });
+            let action_cloned = action.to_string();
+            let key_input = text_input("Keys...", &current_keys)
+                .on_input(move |val| Message::UpdateActionKeybinds {
+                    action: action_cloned.clone(),
+                    keys_str: val,
+                })
+                .padding([2, 6])
+                .size(11)
+                .width(Length::Fixed(190.0));
+
+            let action_row = row![
+                text(label).size(11).color(TEXT_PRIMARY),
+                Space::new().width(Length::Fill),
+                key_input,
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center);
+
+            keybinds_col = keybinds_col.push(action_row);
+        }
+
+        let modal_body = column![
+            storage_col,
+            Space::new().height(Length::Fixed(6.0)),
+            prefs_col,
+            Space::new().height(Length::Fixed(6.0)),
+            keybinds_col,
+        ]
+        .spacing(8);
+
+        let scrollable_body = scrollable(modal_body)
+            .height(Length::Fixed(440.0));
+
         let close_btn = button(text("Done").size(13).color(TEXT_PRIMARY))
             .padding([6, 16])
             .style(|_theme, _status| iced::widget::button::Style {
@@ -3354,16 +3521,14 @@ impl IcedApp {
         let modal_content = column![
             title_row,
             Space::new().height(Length::Fixed(4.0)),
-            storage_col,
+            scrollable_body,
             Space::new().height(Length::Fixed(6.0)),
-            prefs_col,
-            Space::new().height(Length::Fixed(8.0)),
             footer,
         ]
         .spacing(8);
 
         let modal_card = container(modal_content)
-            .width(Length::Fixed(560.0))
+            .width(Length::Fixed(580.0))
             .padding(20)
             .style(|_theme| iced::widget::container::Style {
                 background: Some(BG_SURFACE.into()),
