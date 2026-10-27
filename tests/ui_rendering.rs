@@ -3145,3 +3145,79 @@ fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn test_toggle_images_only_navigation_and_scroll_preservation() {
+    use rschan::iced_ui::components::thread_view::{ThreadMessage, ThreadViewMode};
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::command::AppCommand;
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Thread 100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = Thread {
+        posts: vec![
+            Post {
+                no: 100,
+                resto: 0,
+                tim: Some(100),
+                ext: Some(".jpg".to_string()),
+                ..Default::default()
+            }, // Image post 0
+            Post { no: 101, resto: 100, ..Default::default() }, // Text-only post 1
+            Post { no: 102, resto: 100, ..Default::default() }, // Text-only post 2
+            Post {
+                no: 103,
+                resto: 100,
+                tim: Some(103),
+                ext: Some(".png".to_string()),
+                ..Default::default()
+            }, // Image post 3
+            Post { no: 104, resto: 100, ..Default::default() }, // Text-only post 4
+        ],
+    };
+
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+    // User is reading down the thread on text-only post 1
+    state.focused_idx = 1;
+    state.view_mode = ThreadViewMode::All;
+
+    let _ = app.view();
+
+    // 1. Toggling ON Images Only via command (or 'i' keybind):
+    // Must advance focused_idx to the next image post (Post 3, idx 3) and ensure it in view
+    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleImagesOnly));
+    assert_eq!(app.tab_states[&t1].view_mode, ThreadViewMode::ImagesOnly);
+    assert_eq!(app.tab_states[&t1].focused_idx, 3, "Must select next image post (idx 3) when toggling ON");
+
+    let _ = app.view();
+
+    // 2. Toggling OFF Images Only via command:
+    // Must KEEP currently selected post (idx 3) and keep it in view
+    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleImagesOnly));
+    assert_eq!(app.tab_states[&t1].view_mode, ThreadViewMode::All);
+    assert_eq!(app.tab_states[&t1].focused_idx, 3, "Must keep currently selected post (idx 3) when toggling OFF");
+
+    let _ = app.view();
+
+    // 3. Same behavior via ThreadMessage::ViewModeChanged:
+    // User moves to text-only post 2
+    app.tab_states.get_mut(&t1).unwrap().focused_idx = 2;
+    let _ = app.update(Message::Thread(ThreadMessage::ViewModeChanged(ThreadViewMode::ImagesOnly)));
+    assert_eq!(app.tab_states[&t1].view_mode, ThreadViewMode::ImagesOnly);
+    assert_eq!(app.tab_states[&t1].focused_idx, 3, "Must advance to next image post (idx 3) on ViewModeChanged");
+
+    // Switching back to All via ThreadMessage::ViewModeChanged keeps post 3
+    let _ = app.update(Message::Thread(ThreadMessage::ViewModeChanged(ThreadViewMode::All)));
+    assert_eq!(app.tab_states[&t1].view_mode, ThreadViewMode::All);
+    assert_eq!(app.tab_states[&t1].focused_idx, 3, "Must keep currently selected post on ViewModeChanged back to All");
+}

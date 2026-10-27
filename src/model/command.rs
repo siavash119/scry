@@ -294,6 +294,8 @@ impl KeybindChord {
             "enter" | "return" => "enter",
             "tab" => "tab",
             "slash" => "/",
+            "]" | "bracketright" => "]",
+            "[" | "bracketleft" => "[",
             other => other,
         };
 
@@ -315,12 +317,46 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("new_container".to_string(), vec!["Ctrl+Shift+t".to_string(), "Ctrl+n".to_string()]);
     m.insert("close_active_tab".to_string(), vec!["Ctrl+w".to_string()]);
     m.insert("toggle_sidebar".to_string(), vec!["Ctrl+b".to_string()]);
-    m.insert("move_tab_up".to_string(), vec!["Ctrl+Shift+ArrowUp".to_string(), "Alt+ArrowUp".to_string()]);
-    m.insert("move_tab_down".to_string(), vec!["Ctrl+Shift+ArrowDown".to_string(), "Alt+ArrowDown".to_string()]);
-    m.insert("increase_indent".to_string(), vec!["Ctrl+]".to_string(), "Alt+ArrowRight".to_string()]);
-    m.insert("decrease_indent".to_string(), vec!["Ctrl+[".to_string(), "Alt+ArrowLeft".to_string()]);
-    m.insert("collapse_active_tab".to_string(), vec!["ArrowLeft".to_string()]);
-    m.insert("expand_active_tab".to_string(), vec!["ArrowRight".to_string()]);
+    m.insert(
+        "move_tab_up".to_string(),
+        vec![
+            "Ctrl+Shift+ArrowUp".to_string(),
+            "Ctrl+Shift+Up".to_string(),
+            "Alt+ArrowUp".to_string(),
+            "Alt+Up".to_string(),
+        ],
+    );
+    m.insert(
+        "move_tab_down".to_string(),
+        vec![
+            "Ctrl+Shift+ArrowDown".to_string(),
+            "Ctrl+Shift+Down".to_string(),
+            "Alt+ArrowDown".to_string(),
+            "Alt+Down".to_string(),
+        ],
+    );
+    m.insert(
+        "increase_indent".to_string(),
+        vec![
+            "Ctrl+]".to_string(),
+            "Ctrl+ArrowRight".to_string(),
+            "Ctrl+Right".to_string(),
+            "Alt+ArrowRight".to_string(),
+            "Alt+Right".to_string(),
+        ],
+    );
+    m.insert(
+        "decrease_indent".to_string(),
+        vec![
+            "Ctrl+[".to_string(),
+            "Ctrl+ArrowLeft".to_string(),
+            "Ctrl+Left".to_string(),
+            "Alt+ArrowLeft".to_string(),
+            "Alt+Left".to_string(),
+        ],
+    );
+    m.insert("collapse_active_tab".to_string(), vec!["ArrowLeft".to_string(), "Left".to_string()]);
+    m.insert("expand_active_tab".to_string(), vec!["ArrowRight".to_string(), "Right".to_string()]);
     m.insert("rename_active_tab".to_string(), vec!["F2".to_string()]);
     m.insert("navigate_next".to_string(), vec!["j".to_string()]);
     m.insert("navigate_prev".to_string(), vec!["k".to_string()]);
@@ -429,6 +465,12 @@ pub fn extract_candidate_chords(key: &Key, code: &Code, modifiers: &Modifiers) -
                 candidates.push(KeybindChord { key: "-".to_string(), ctrl, shift, alt });
                 candidates.push(KeybindChord { key: "_".to_string(), ctrl, shift, alt });
             }
+            if c == "]" || c == "\u{1d}" {
+                candidates.push(KeybindChord { key: "]".to_string(), ctrl, shift, alt });
+            }
+            if c == "[" || c == "\u{1b}" {
+                candidates.push(KeybindChord { key: "[".to_string(), ctrl, shift, alt });
+            }
         }
         Key::Named(Named::Escape) => {
             candidates.push(KeybindChord { key: "escape".to_string(), ctrl, shift, alt });
@@ -441,15 +483,19 @@ pub fn extract_candidate_chords(key: &Key, code: &Code, modifiers: &Modifiers) -
         }
         Key::Named(Named::ArrowUp) => {
             candidates.push(KeybindChord { key: "arrowup".to_string(), ctrl, shift, alt });
+            candidates.push(KeybindChord { key: "up".to_string(), ctrl, shift, alt });
         }
         Key::Named(Named::ArrowDown) => {
             candidates.push(KeybindChord { key: "arrowdown".to_string(), ctrl, shift, alt });
+            candidates.push(KeybindChord { key: "down".to_string(), ctrl, shift, alt });
         }
         Key::Named(Named::ArrowLeft) => {
             candidates.push(KeybindChord { key: "arrowleft".to_string(), ctrl, shift, alt });
+            candidates.push(KeybindChord { key: "left".to_string(), ctrl, shift, alt });
         }
         Key::Named(Named::ArrowRight) => {
             candidates.push(KeybindChord { key: "arrowright".to_string(), ctrl, shift, alt });
+            candidates.push(KeybindChord { key: "right".to_string(), ctrl, shift, alt });
         }
         Key::Named(Named::PageUp) => {
             candidates.push(KeybindChord { key: "pageup".to_string(), ctrl, shift, alt });
@@ -528,6 +574,28 @@ pub fn extract_candidate_chords(key: &Key, code: &Code, modifiers: &Modifiers) -
     if *code == Code::Minus || *code == Code::NumpadSubtract {
         candidates.push(KeybindChord { key: "-".to_string(), ctrl, shift, alt });
         candidates.push(KeybindChord { key: "_".to_string(), ctrl, shift, alt });
+    }
+    if *code == Code::BracketRight {
+        candidates.push(KeybindChord { key: "]".to_string(), ctrl, shift, alt });
+    }
+    if *code == Code::BracketLeft {
+        candidates.push(KeybindChord { key: "[".to_string(), ctrl, shift, alt });
+    }
+    if *code == Code::ArrowRight {
+        candidates.push(KeybindChord { key: "arrowright".to_string(), ctrl, shift, alt });
+        candidates.push(KeybindChord { key: "right".to_string(), ctrl, shift, alt });
+    }
+    if *code == Code::ArrowLeft {
+        candidates.push(KeybindChord { key: "arrowleft".to_string(), ctrl, shift, alt });
+        candidates.push(KeybindChord { key: "left".to_string(), ctrl, shift, alt });
+    }
+    if *code == Code::ArrowUp {
+        candidates.push(KeybindChord { key: "arrowup".to_string(), ctrl, shift, alt });
+        candidates.push(KeybindChord { key: "up".to_string(), ctrl, shift, alt });
+    }
+    if *code == Code::ArrowDown {
+        candidates.push(KeybindChord { key: "arrowdown".to_string(), ctrl, shift, alt });
+        candidates.push(KeybindChord { key: "down".to_string(), ctrl, shift, alt });
     }
 
     candidates
@@ -1008,6 +1076,43 @@ mod tests {
             parse_key_command_with_config(&j_key, &Code::KeyJ, &Modifiers::CTRL, false, &rebind_config),
             Some(AppCommand::NavigateNext),
             "New keybinding 'Ctrl+j' must trigger navigate_next"
+        );
+    }
+
+    #[test]
+    fn test_parse_indent_and_outdent_keybinds() {
+        // 1. Ctrl+] and Ctrl+[
+        let bracket_right = Key::Character("]".into());
+        let bracket_left = Key::Character("[".into());
+        assert_eq!(
+            parse_key_command(&bracket_right, &Code::BracketRight, &Modifiers::CTRL, false),
+            Some(AppCommand::IncreaseIndent)
+        );
+        assert_eq!(
+            parse_key_command(&bracket_left, &Code::BracketLeft, &Modifiers::CTRL, false),
+            Some(AppCommand::DecreaseIndent)
+        );
+
+        // 2. Ctrl+Right and Ctrl+Left
+        let arrow_right = Key::Named(Named::ArrowRight);
+        let arrow_left = Key::Named(Named::ArrowLeft);
+        assert_eq!(
+            parse_key_command(&arrow_right, &Code::ArrowRight, &Modifiers::CTRL, false),
+            Some(AppCommand::IncreaseIndent)
+        );
+        assert_eq!(
+            parse_key_command(&arrow_left, &Code::ArrowLeft, &Modifiers::CTRL, false),
+            Some(AppCommand::DecreaseIndent)
+        );
+
+        // 3. Alt+Right and Alt+Left
+        assert_eq!(
+            parse_key_command(&arrow_right, &Code::ArrowRight, &Modifiers::ALT, false),
+            Some(AppCommand::IncreaseIndent)
+        );
+        assert_eq!(
+            parse_key_command(&arrow_left, &Code::ArrowLeft, &Modifiers::ALT, false),
+            Some(AppCommand::DecreaseIndent)
         );
     }
 }

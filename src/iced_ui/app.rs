@@ -1469,18 +1469,40 @@ impl IcedApp {
                     AppCommand::ToggleImagesOnly => {
                         if let Some(id) = active_id {
                             let state = self.tab_states.entry(id).or_default();
-                            state.view_mode = match state.view_mode {
-                                ThreadViewMode::ImagesOnly => ThreadViewMode::All,
-                                _ => ThreadViewMode::ImagesOnly,
+                            let is_toggling_on = state.view_mode != ThreadViewMode::ImagesOnly;
+                            state.view_mode = if is_toggling_on {
+                                ThreadViewMode::ImagesOnly
+                            } else {
+                                ThreadViewMode::All
                             };
+
                             if let Some(thread) = &state.thread_data {
-                                if !is_post_visible(&thread.posts.get(state.focused_idx).cloned().unwrap_or_default(), state.view_mode, &state.search_filter) {
-                                    if let Some(first_vis) = (state.focused_idx..thread.posts.len())
-                                        .chain(0..state.focused_idx)
-                                        .find(|&i| is_post_visible(&thread.posts[i], state.view_mode, &state.search_filter))
-                                    {
-                                        state.focused_idx = first_vis;
+                                if !thread.posts.is_empty() {
+                                    if is_toggling_on {
+                                        // 1. When toggling ON images only: select next image post if current is not an image post
+                                        if !is_post_visible(
+                                            &thread.posts.get(state.focused_idx).cloned().unwrap_or_default(),
+                                            ThreadViewMode::ImagesOnly,
+                                            &state.search_filter,
+                                        ) {
+                                            if let Some(next_img) = (state.focused_idx..thread.posts.len())
+                                                .chain(0..state.focused_idx)
+                                                .find(|&i| is_post_visible(&thread.posts[i], ThreadViewMode::ImagesOnly, &state.search_filter))
+                                            {
+                                                state.focused_idx = next_img;
+                                            }
+                                        }
                                     }
+                                    // 2. In both cases (toggling on or off), ensure the selected post stays in view
+                                    let post_no = thread.posts[state.focused_idx.min(thread.posts.len() - 1)].no;
+                                    let target_id = post_card_id(post_no);
+                                    return iced::advanced::widget::operate(find_bounds(target_id.into())).map(|placement| {
+                                        Message::PostBoundsResolved {
+                                            placement,
+                                            is_nav_down: true,
+                                            scroller_id: Id::new(THREAD_SCROLLABLE_ID),
+                                        }
+                                    });
                                 }
                             }
                         }
@@ -2471,15 +2493,33 @@ impl IcedApp {
                 ThreadMessage::ViewModeChanged(mode) => {
                     if let Some(id) = self.tab_tree.active_tab_id {
                         let state = self.tab_states.entry(id).or_default();
+                        let is_toggling_on_images_only = mode == ThreadViewMode::ImagesOnly;
                         state.view_mode = mode;
                         if let Some(thread) = &state.thread_data {
-                            if !is_post_visible(&thread.posts.get(state.focused_idx).cloned().unwrap_or_default(), state.view_mode, &state.search_filter) {
-                                if let Some(first_vis) = (state.focused_idx..thread.posts.len())
-                                    .chain(0..state.focused_idx)
-                                    .find(|&i| is_post_visible(&thread.posts[i], state.view_mode, &state.search_filter))
-                                {
-                                    state.focused_idx = first_vis;
+                            if !thread.posts.is_empty() {
+                                if is_toggling_on_images_only {
+                                    if !is_post_visible(
+                                        &thread.posts.get(state.focused_idx).cloned().unwrap_or_default(),
+                                        ThreadViewMode::ImagesOnly,
+                                        &state.search_filter,
+                                    ) {
+                                        if let Some(first_vis) = (state.focused_idx..thread.posts.len())
+                                            .chain(0..state.focused_idx)
+                                            .find(|&i| is_post_visible(&thread.posts[i], ThreadViewMode::ImagesOnly, &state.search_filter))
+                                        {
+                                            state.focused_idx = first_vis;
+                                        }
+                                    }
                                 }
+                                let post_no = thread.posts[state.focused_idx.min(thread.posts.len() - 1)].no;
+                                let target_id = post_card_id(post_no);
+                                return iced::advanced::widget::operate(find_bounds(target_id.into())).map(|placement| {
+                                    Message::PostBoundsResolved {
+                                        placement,
+                                        is_nav_down: true,
+                                        scroller_id: Id::new(THREAD_SCROLLABLE_ID),
+                                    }
+                                });
                             }
                         }
                     }
@@ -3446,6 +3486,12 @@ impl IcedApp {
         .spacing(6);
 
         let action_items = [
+            ("increase_indent", "Indent Tab (Make Child)"),
+            ("decrease_indent", "Outdent Tab (Promote)"),
+            ("move_tab_up", "Move Tab Up"),
+            ("move_tab_down", "Move Tab Down"),
+            ("collapse_active_tab", "Collapse Active Tab"),
+            ("expand_active_tab", "Expand Active Tab"),
             ("navigate_next", "Navigate Next Post"),
             ("navigate_prev", "Navigate Prev Post"),
             ("open_selected", "Open Selected"),
