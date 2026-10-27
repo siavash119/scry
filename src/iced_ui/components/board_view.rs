@@ -62,7 +62,14 @@ impl BoardView {
             .padding(6)
             .width(Length::Fixed(240.0));
 
-        let prev_btn = button(text("◀ Prev")).on_press(BoardMessage::PrevPage);
+        let prev_btn = if page > 1 {
+            button(text("◀ Prev")).on_press(BoardMessage::PrevPage)
+        } else {
+            button(text("◀ Prev")).style(|_theme, _status| iced::widget::button::Style {
+                text_color: TEXT_MUTED,
+                ..Default::default()
+            })
+        };
         let next_btn = button(text("Next ▶")).on_press(BoardMessage::NextPage);
         let refresh_btn = button(text(if is_refreshing { "🔄 Refreshing..." } else { "🔄 Refresh" }))
             .on_press(BoardMessage::Refresh);

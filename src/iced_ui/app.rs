@@ -12,7 +12,7 @@ use crate::iced_ui::components::search_bar::{SearchBarMessage, BOTTOM_SEARCH_INP
 use crate::iced_ui::components::content::ContentArea;
 use crate::iced_ui::components::navbar::Navbar;
 use crate::iced_ui::components::sidebar::{
-    DropPosition, DropTarget, Sidebar, SidebarMessage, TAB_RENAME_INPUT_ID,
+    DropPosition, DropTarget, Sidebar, SidebarMessage, SIDEBAR_URL_INPUT_ID, TAB_RENAME_INPUT_ID,
 };
 use crate::iced_ui::components::thread_view::{post_card_id, post_path_card_id, ThreadMessage, ThreadViewMode, THREAD_SCROLLABLE_ID};
 use crate::iced_ui::operation::{find_bounds, WidgetPlacement};
@@ -1645,13 +1645,18 @@ impl IcedApp {
                     }
                     AppCommand::NextPage => {
                         if let Some(tab) = self.tab_tree.get_active_tab() {
-                            if let TabKind::Board { board_code, page, .. } = &tab.kind {
+                            if let TabKind::Board { board_code, page, site } = &tab.kind {
                                 let next_page = *page + 1;
                                 let b = board_code.clone();
+                                let s = site.clone();
                                 if let Some(active_id) = self.tab_tree.active_tab_id {
                                     self.tab_tree.rename_tab(active_id, format!("/{}/ - Page {}", b, next_page));
                                     if let Some(node) = self.tab_tree.get_node_mut(active_id) {
-                                        node.kind = TabKind::board(b.clone(), "4chan".to_string());
+                                        node.kind = TabKind::Board {
+                                            board_code: b.clone(),
+                                            page: next_page,
+                                            site: s,
+                                        };
                                     }
                                     self.tab_states.entry(active_id).or_default().focused_idx = 0;
                                 }
@@ -1664,14 +1669,24 @@ impl IcedApp {
                     }
                     AppCommand::PrevPage => {
                         if let Some(tab) = self.tab_tree.get_active_tab() {
-                            if let TabKind::Board { board_code, page, .. } = &tab.kind {
+                            if let TabKind::Board { board_code, page, site } = &tab.kind {
                                 if *page > 1 {
                                     let prev_page = *page - 1;
                                     let b = board_code.clone();
+                                    let s = site.clone();
                                     if let Some(active_id) = self.tab_tree.active_tab_id {
-                                        self.tab_tree.rename_tab(active_id, format!("/{}/ - Page {}", b, prev_page));
+                                        let title = if prev_page == 1 {
+                                            format!("/{}/ - Index", b)
+                                        } else {
+                                            format!("/{}/ - Page {}", b, prev_page)
+                                        };
+                                        self.tab_tree.rename_tab(active_id, title);
                                         if let Some(node) = self.tab_tree.get_node_mut(active_id) {
-                                            node.kind = TabKind::board(b.clone(), "4chan".to_string());
+                                            node.kind = TabKind::Board {
+                                                board_code: b.clone(),
+                                                page: prev_page,
+                                                site: s,
+                                            };
                                         }
                                         self.tab_states.entry(active_id).or_default().focused_idx = 0;
                                     }
@@ -1702,6 +1717,10 @@ impl IcedApp {
                                 return focus(Id::new(TAB_RENAME_INPUT_ID));
                             }
                         }
+                    }
+                    AppCommand::FocusUrlInput => {
+                        self.sidebar_visible = true;
+                        return focus(Id::new(SIDEBAR_URL_INPUT_ID));
                     }
                     AppCommand::CloseOverlay => {
                         if self.renaming_tab.is_some() {
@@ -2180,13 +2199,18 @@ impl IcedApp {
                 }
                 BoardMessage::NextPage => {
                     if let Some(tab) = self.tab_tree.get_active_tab() {
-                        if let TabKind::Board { board_code, page, .. } = &tab.kind {
+                        if let TabKind::Board { board_code, page, site } = &tab.kind {
                             let next_page = *page + 1;
                             let b = board_code.clone();
+                            let s = site.clone();
                             if let Some(active_id) = self.tab_tree.active_tab_id {
                                 self.tab_tree.rename_tab(active_id, format!("/{}/ - Page {}", b, next_page));
                                 if let Some(node) = self.tab_tree.get_node_mut(active_id) {
-                                    node.kind = TabKind::board(b.clone(), "4chan".to_string());
+                                    node.kind = TabKind::Board {
+                                        board_code: b.clone(),
+                                        page: next_page,
+                                        site: s,
+                                    };
                                 }
                                 self.tab_states.entry(active_id).or_default().focused_idx = 0;
                                 self.is_refreshing = true;
@@ -2198,14 +2222,24 @@ impl IcedApp {
                 }
                 BoardMessage::PrevPage => {
                     if let Some(tab) = self.tab_tree.get_active_tab() {
-                        if let TabKind::Board { board_code, page, .. } = &tab.kind {
+                        if let TabKind::Board { board_code, page, site } = &tab.kind {
                             if *page > 1 {
                                 let prev_page = *page - 1;
                                 let b = board_code.clone();
+                                let s = site.clone();
                                 if let Some(active_id) = self.tab_tree.active_tab_id {
-                                    self.tab_tree.rename_tab(active_id, format!("/{}/ - Page {}", b, prev_page));
+                                    let title = if prev_page == 1 {
+                                        format!("/{}/ - Index", b)
+                                    } else {
+                                        format!("/{}/ - Page {}", b, prev_page)
+                                    };
+                                    self.tab_tree.rename_tab(active_id, title);
                                     if let Some(node) = self.tab_tree.get_node_mut(active_id) {
-                                        node.kind = TabKind::board(b.clone(), "4chan".to_string());
+                                        node.kind = TabKind::Board {
+                                            board_code: b.clone(),
+                                            page: prev_page,
+                                            site: s,
+                                        };
                                     }
                                     self.tab_states.entry(active_id).or_default().focused_idx = 0;
                                     self.is_refreshing = true;

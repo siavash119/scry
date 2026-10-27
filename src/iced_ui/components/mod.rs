@@ -9,7 +9,7 @@ pub mod search_bar;
 use std::path::Path;
 use iced::widget::{container, image, text, tooltip};
 use iced::{Element, Length};
-use crate::iced_ui::theme::{ACCENT, BG_CARD, BG_INPUT, BORDER_COLOR, TEXT_PRIMARY};
+use crate::iced_ui::theme::{ACCENT, BG_CARD, TEXT_PRIMARY};
 use crate::model::api::client::{country_flag_path, is_real_media_file, spawn_background_flag_download};
 
 /// Converts a 2-letter ISO country code into its Unicode flag emoji representation (e.g. "US" -> "🇺🇸").
@@ -54,18 +54,6 @@ pub fn render_flag_badge<'a, Message: 'a>(
             .into()
     };
 
-    let flag_badge = container(flag_content)
-        .padding([1, 3])
-        .style(|_theme| iced::widget::container::Style {
-            background: Some(BG_INPUT.into()),
-            border: iced::Border {
-                color: BORDER_COLOR,
-                width: 1.0,
-                radius: 3.0.into(),
-            },
-            ..Default::default()
-        });
-
     let tooltip_content = container(text(label).size(11).color(TEXT_PRIMARY))
         .padding([3, 6])
         .style(|_theme| iced::widget::container::Style {
@@ -78,7 +66,7 @@ pub fn render_flag_badge<'a, Message: 'a>(
             ..Default::default()
         });
 
-    tooltip(flag_badge, tooltip_content, tooltip::Position::Top)
+    tooltip(flag_content, tooltip_content, tooltip::Position::Top)
         .gap(4.0)
         .into()
 }

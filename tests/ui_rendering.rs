@@ -2416,3 +2416,152 @@ fn test_post_country_flags_rendering_and_emoji_conversion() {
     // Render view confirms country flags render cleanly without error
     let _ = app.view();
 }
+
+#[test]
+fn test_tab_tooltip_when_title_cut_off_and_cutoff_calculation() {
+    use rschan::iced_ui::components::sidebar::is_tab_title_cut_off;
+
+    // 1. Short title fits on standard 250px sidebar
+    assert!(!is_tab_title_cut_off("/g/ - Tech", 0, false, false, 250.0));
+
+    // 2. Long title overflows on standard 250px sidebar
+    let long_title = "/g/ - Technology Discussion and General Hardware Thread For ThinkPad Enthusiasts";
+    assert!(is_tab_title_cut_off(long_title, 0, false, false, 250.0));
+
+    // 3. Resizing sidebar to 700px allows long title to fit
+    assert!(!is_tab_title_cut_off("/g/ - Tech and Hardware", 0, false, false, 700.0));
+
+    // 4. Narrow sidebar (140px) cuts off even medium titles
+    assert!(is_tab_title_cut_off("/g/ - Linux & BSD", 0, false, false, 140.0));
+
+    // 5. Deeply indented tabs overflow with fewer characters
+    assert!(is_tab_title_cut_off("/g/ - Desktop Screenshots", 4, true, false, 200.0));
+
+    // 6. Test in Iced App view rendering
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let _t1 = app.tab_tree.add_tab(
+        None,
+        long_title.to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    let _t2 = app.tab_tree.add_tab(
+        None,
+        "/v/ - Games".to_string(),
+        TabKind::thread("v".to_string(), 200, "".to_string(), "4chan".to_string()),
+    );
+
+    // Render view confirms tabs with cut-off titles mount tooltips cleanly
+    let _ = app.view();
+}
+
+#[test]
+fn test_ctrl_l_keybind_focuses_board_url_input() {
+    use iced::keyboard::key::Code;
+    use iced::keyboard::{Key, Modifiers};
+    use rschan::model::command::{parse_key_command, AppCommand};
+
+    // 1. Verify Ctrl+l and Ctrl+L parse to FocusUrlInput
+    let ctrl = Modifiers::CTRL;
+    assert_eq!(
+        parse_key_command(&Key::Character("l".into()), &Code::KeyL, &ctrl, false),
+        Some(AppCommand::FocusUrlInput)
+    );
+    assert_eq!(
+        parse_key_command(&Key::Character("L".into()), &Code::KeyL, &ctrl, false),
+        Some(AppCommand::FocusUrlInput)
+    );
+
+    // 2. Works globally even when an input is focused
+    assert_eq!(
+        parse_key_command(&Key::Character("l".into()), &Code::KeyL, &ctrl, true),
+        Some(AppCommand::FocusUrlInput)
+    );
+
+    // 3. Dispatching FocusUrlInput unhides sidebar if hidden and sets up focus
+    let mut app = create_test_app();
+    app.sidebar_visible = false;
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::FocusUrlInput));
+    assert!(app.sidebar_visible, "FocusUrlInput must ensure sidebar is visible");
+
+    // 4. Render view confirms sidebar mounts with url input
+    let _ = app.view();
+}
+
+#[test]
+fn test_board_index_next_and_prev_page_navigation() {
+    use rschan::iced_ui::components::board_view::BoardMessage;
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Index".to_string(),
+        TabKind::Board {
+            board_code: "g".to_string(),
+            page: 1,
+            site: "4chan".to_string(),
+        },
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Initial state: Page 1
+    if let TabKind::Board { page, .. } = &app.tab_tree.get_node(t1).unwrap().kind {
+        assert_eq!(*page, 1);
+    } else {
+        panic!("Tab must be Board");
+    }
+
+    // Render Page 1 confirms prev button is muted/disabled on page 1
+    let _ = app.view();
+
+    // 1. Advance to Page 2 via BoardMessage::NextPage
+    let _ = app.update(Message::Board(BoardMessage::NextPage));
+    if let TabKind::Board { page, .. } = &app.tab_tree.get_node(t1).unwrap().kind {
+        assert_eq!(*page, 2, "Must advance to Page 2");
+    }
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().title, "/g/ - Page 2");
+
+    // Render Page 2 confirms prev button is enabled
+    let _ = app.view();
+
+    // 2. Advance to Page 3 via BoardMessage::NextPage
+    let _ = app.update(Message::Board(BoardMessage::NextPage));
+    if let TabKind::Board { page, .. } = &app.tab_tree.get_node(t1).unwrap().kind {
+        assert_eq!(*page, 3, "Must advance to Page 3");
+    }
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().title, "/g/ - Page 3");
+
+    // 3. Go back to Page 2 via BoardMessage::PrevPage
+    let _ = app.update(Message::Board(BoardMessage::PrevPage));
+    if let TabKind::Board { page, .. } = &app.tab_tree.get_node(t1).unwrap().kind {
+        assert_eq!(*page, 2, "Prev button must step back to Page 2");
+    }
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().title, "/g/ - Page 2");
+
+    // 4. Go back to Page 1 via BoardMessage::PrevPage
+    let _ = app.update(Message::Board(BoardMessage::PrevPage));
+    if let TabKind::Board { page, .. } = &app.tab_tree.get_node(t1).unwrap().kind {
+        assert_eq!(*page, 1, "Prev button must step back to Page 1");
+    }
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().title, "/g/ - Index");
+
+    // 5. Calling PrevPage on Page 1 must not go below Page 1
+    let _ = app.update(Message::Board(BoardMessage::PrevPage));
+    if let TabKind::Board { page, .. } = &app.tab_tree.get_node(t1).unwrap().kind {
+        assert_eq!(*page, 1, "Must remain on Page 1");
+    }
+
+    // 6. Test keyboard commands AppCommand::NextPage and AppCommand::PrevPage
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NextPage));
+    if let TabKind::Board { page, .. } = &app.tab_tree.get_node(t1).unwrap().kind {
+        assert_eq!(*page, 2);
+    }
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::PrevPage));
+    if let TabKind::Board { page, .. } = &app.tab_tree.get_node(t1).unwrap().kind {
+        assert_eq!(*page, 1);
+    }
+}

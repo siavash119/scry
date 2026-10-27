@@ -1,4 +1,7 @@
-use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_input, Container, Id, Space};
+use iced::widget::{
+    button, column, container, mouse_area, row, scrollable, text, text_input, tooltip, Container, Id,
+    Space,
+};
 use iced::{Alignment, Element, Length};
 use crate::iced_ui::theme::{
     ACCENT, ACCENT_GREEN, BG_CARD, BG_INPUT, BG_SURFACE, BORDER_COLOR, DANGER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
@@ -6,6 +9,24 @@ use crate::iced_ui::theme::{
 use crate::model::tab::{TabId, TabTree};
 
 pub const TAB_RENAME_INPUT_ID: &str = "tab_rename_input";
+pub const SIDEBAR_URL_INPUT_ID: &str = "sidebar_url_input";
+
+/// Determines if a tab's title is cut off given the sidebar width, indentation depth, and unread badge.
+pub fn is_tab_title_cut_off(
+    title: &str,
+    depth: usize,
+    has_prefix: bool,
+    has_unread: bool,
+    sidebar_width: f32,
+) -> bool {
+    let overhead = 54.0
+        + (depth as f32 * 12.0)
+        + (if has_unread { 34.0 } else { 0.0 })
+        + (if has_prefix { 20.0 } else { 0.0 });
+    let available_width = (sidebar_width - overhead).max(20.0);
+    let max_visible_chars = (available_width / 7.2) as usize;
+    title.chars().count() > max_visible_chars
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropPosition {
@@ -59,6 +80,7 @@ impl Sidebar {
         width: f32,
     ) -> Element<'a, SidebarMessage> {
         let input_widget = text_input("Open /board/ or URL...", url_input)
+            .id(Id::new(SIDEBAR_URL_INPUT_ID))
             .on_input(SidebarMessage::UrlInputChanged)
             .on_submit(SidebarMessage::UrlSubmitted)
             .padding([5, 8])
@@ -190,6 +212,7 @@ impl Sidebar {
             let tab_btn = button(
                 text(label)
                     .size(13)
+                    .wrapping(iced::widget::text::Wrapping::None)
                     .color(if is_active {
                         TEXT_PRIMARY
                     } else if is_drag_child {
@@ -264,6 +287,14 @@ impl Sidebar {
                 tab_entry = tab_entry.push(Space::new().width(Length::Fixed((tab.depth as f32) * 12.0)));
             }
 
+            let is_cut_off = is_tab_title_cut_off(
+                &tab.title,
+                tab.depth,
+                !prefix.is_empty(),
+                tab.total_unread_count > 0,
+                width,
+            );
+
             if is_renaming {
                 let rename_input = text_input("Tab title...", renaming_title)
                     .id(Id::new(TAB_RENAME_INPUT_ID))
@@ -303,6 +334,25 @@ impl Sidebar {
                     .width(Length::Fill);
 
                 tab_entry = tab_entry.push(rename_row);
+            } else if is_cut_off && !is_dragging {
+                let tooltip_box = container(
+                    text(tab.title.clone())
+                        .size(11)
+                        .color(TEXT_PRIMARY),
+                )
+                .padding([4, 8])
+                .style(|_theme| iced::widget::container::Style {
+                    background: Some(BG_CARD.into()),
+                    border: iced::Border {
+                        color: ACCENT,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                });
+
+                let tab_with_tooltip = tooltip(tab_btn, tooltip_box, tooltip::Position::Top).gap(4.0);
+                tab_entry = tab_entry.push(tab_with_tooltip);
             } else {
                 tab_entry = tab_entry.push(tab_btn);
             }
