@@ -10,7 +10,7 @@ use crate::iced_ui::components::container_merged_view::{
 use crate::iced_ui::components::search_bar::{SearchBarMessage, BOTTOM_SEARCH_INPUT_ID};
 use crate::iced_ui::components::content::ContentArea;
 use crate::iced_ui::components::navbar::Navbar;
-use crate::iced_ui::components::sidebar::{Sidebar, SidebarMessage};
+use crate::iced_ui::components::sidebar::{DropPosition, DropTarget, Sidebar, SidebarMessage};
 use crate::iced_ui::components::thread_view::{post_card_id, post_path_card_id, ThreadMessage, ThreadViewMode, THREAD_SCROLLABLE_ID};
 use crate::iced_ui::operation::{find_bounds, WidgetPlacement};
 use crate::iced_ui::video::VideoPlayer;
@@ -189,6 +189,8 @@ pub struct IcedApp {
     pub video_player: Option<VideoPlayer>,
     pub gif_cache: HashMap<PathBuf, crate::iced_ui::gif::GifAnimation>,
     pub animation_start: std::time::Instant,
+    pub dragged_tab: Option<TabId>,
+    pub drop_target: Option<DropTarget>,
 }
 
 #[derive(Debug, Clone)]
@@ -404,6 +406,8 @@ impl IcedApp {
                 video_player,
                 gif_cache: HashMap::new(),
                 animation_start: std::time::Instant::now(),
+                dragged_tab: None,
+                drop_target: None,
             },
             initial_task,
         )
@@ -432,6 +436,15 @@ impl IcedApp {
         });
 
         let mut subs = vec![keyboard_sub];
+
+        if self.dragged_tab.is_some() {
+            subs.push(iced::event::listen_with(|event, _status, _window_id| match event {
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+                    Some(Message::Sidebar(SidebarMessage::Drop))
+                }
+                _ => None,
+            }));
+        }
 
         if self.settings.auto_update_threads {
             subs.push(iced::time::every(std::time::Duration::from_secs(30)).map(|_| Message::AutoUpdateTick));
@@ -1654,6 +1667,11 @@ impl IcedApp {
                         return self.navigate_search_match(false);
                     }
                     AppCommand::CloseOverlay => {
+                        if self.dragged_tab.is_some() {
+                            self.dragged_tab = None;
+                            self.drop_target = None;
+                            return Task::none();
+                        }
                         let was_search_open = self.is_search_open;
                         self.is_search_open = false;
                         if let Some(player) = &self.video_player {
@@ -1844,6 +1862,74 @@ impl IcedApp {
                         self.is_refreshing = true;
                         return Self::fetch_thread(tab_id, &first.board, first.thread_no, self.settings.storage_directory.clone());
                     }
+                    Task::none()
+                }
+                SidebarMessage::DragStarted(id) => {
+                    self.dragged_tab = Some(id);
+                    self.drop_target = None;
+                    Task::none()
+                }
+                SidebarMessage::DragOver(target) => {
+                    if let Some(dragged_id) = self.dragged_tab {
+                        if target.position == DropPosition::RootEnd
+                            || (dragged_id != target.target_id && !self.tab_tree.is_descendant(dragged_id, target.target_id))
+                        {
+                            self.drop_target = Some(target);
+                        }
+                    }
+                    Task::none()
+                }
+                SidebarMessage::DragLeave => {
+                    self.drop_target = None;
+                    Task::none()
+                }
+                SidebarMessage::Drop => {
+                    if let Some(dragged_id) = self.dragged_tab {
+                        if let Some(drop_target) = self.drop_target {
+                            match drop_target.position {
+                                DropPosition::Before => {
+                                    self.tab_tree.drop_before(dragged_id, drop_target.target_id);
+                                }
+                                DropPosition::Into => {
+                                    self.tab_tree.drop_into(dragged_id, drop_target.target_id);
+                                }
+                                DropPosition::After => {
+                                    self.tab_tree.drop_after(dragged_id, drop_target.target_id);
+                                }
+                                DropPosition::RootEnd => {
+                                    self.tab_tree.move_to_root_end(dragged_id);
+                                }
+                            }
+                            let _ = self.tab_tree.save_session();
+                        }
+                    }
+                    self.dragged_tab = None;
+                    self.drop_target = None;
+                    Task::none()
+                }
+                SidebarMessage::CancelDrag => {
+                    self.dragged_tab = None;
+                    self.drop_target = None;
+                    Task::none()
+                }
+                SidebarMessage::MoveTabUp(id) => {
+                    self.tab_tree.move_up(id);
+                    let _ = self.tab_tree.save_session();
+                    Task::none()
+                }
+                SidebarMessage::MoveTabDown(id) => {
+                    self.tab_tree.move_down(id);
+                    let _ = self.tab_tree.save_session();
+                    Task::none()
+                }
+                SidebarMessage::IncreaseIndent(id) => {
+                    self.tab_tree.increase_indent(id);
+                    let _ = self.tab_tree.save_session();
+                    Task::none()
+                }
+                SidebarMessage::DecreaseIndent(id) => {
+                    self.tab_tree.decrease_indent(id);
+                    let _ = self.tab_tree.save_session();
                     Task::none()
                 }
             },
@@ -2644,7 +2730,7 @@ impl IcedApp {
     pub fn view(&self) -> Element<'_, Message> {
         let navbar = self.navbar.view();
         let sidebar = if self.sidebar_visible {
-            Some(Sidebar::view(&self.tab_tree, &self.sidebar_url_input).map(Message::Sidebar))
+            Some(Sidebar::view(&self.tab_tree, &self.sidebar_url_input, self.dragged_tab, self.drop_target).map(Message::Sidebar))
         } else {
             None
         };

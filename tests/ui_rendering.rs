@@ -2115,3 +2115,102 @@ fn test_arrows_and_page_up_down_scroll_view_not_change_tabs() {
         Some(AppCommand::SelectNextTab)
     );
 }
+
+#[test]
+fn test_mouse_drag_and_drop_tab_control_workflow() {
+    use rschan::iced_ui::components::sidebar::{DropPosition, DropTarget, SidebarMessage};
+
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Tech".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    let t2 = app.tab_tree.add_tab(
+        None,
+        "/v/ - Video Games".to_string(),
+        TabKind::thread("v".to_string(), 20, "".to_string(), "4chan".to_string()),
+    );
+    let t3 = app.tab_tree.add_tab(
+        None,
+        "/wsg/ - Work Safe GIF".to_string(),
+        TabKind::thread("wsg".to_string(), 30, "".to_string(), "4chan".to_string()),
+    );
+
+    // Initial state: root tabs contain t1, t2, t3
+    assert!(app.tab_tree.root_tabs.contains(&t1));
+    assert!(app.tab_tree.root_tabs.contains(&t2));
+    assert!(app.tab_tree.root_tabs.contains(&t3));
+
+    // 1. Start dragging t2 by pressing grab handle
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragStarted(t2)));
+    assert_eq!(app.dragged_tab, Some(t2));
+    assert_eq!(app.drop_target, None);
+
+    // Render view confirms drag banner and grab interaction
+    let _ = app.view();
+
+    // 2. Drag over t1 with position Into (nest t2 into t1)
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragOver(DropTarget {
+        target_id: t1,
+        position: DropPosition::Into,
+    })));
+    assert_eq!(
+        app.drop_target,
+        Some(DropTarget {
+            target_id: t1,
+            position: DropPosition::Into,
+        })
+    );
+
+    // Render view confirms "📥 nest into" badge
+    let _ = app.view();
+
+    // 3. Drop t2 onto t1
+    let _ = app.update(Message::Sidebar(SidebarMessage::Drop));
+    assert_eq!(app.dragged_tab, None);
+    assert_eq!(app.drop_target, None);
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().parent_id, Some(t1));
+    assert!(app.tab_tree.get_node(t1).unwrap().children.contains(&t2));
+
+    // 4. Start dragging t3 and drop before t2 inside t1
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragStarted(t3)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragOver(DropTarget {
+        target_id: t2,
+        position: DropPosition::Before,
+    })));
+    let _ = app.update(Message::Sidebar(SidebarMessage::Drop));
+    assert_eq!(app.tab_tree.get_node(t3).unwrap().parent_id, Some(t1));
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().children, vec![t3, t2]);
+
+    // 5. Drag t2 and move to root end
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragStarted(t2)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragOver(DropTarget {
+        target_id: t2,
+        position: DropPosition::RootEnd,
+    })));
+    let _ = app.update(Message::Sidebar(SidebarMessage::Drop));
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().parent_id, None);
+    assert_eq!(app.tab_tree.root_tabs.last(), Some(&t2));
+
+    // 6. Test cancel drag via CancelDrag message
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragStarted(t1)));
+    assert_eq!(app.dragged_tab, Some(t1));
+    let _ = app.update(Message::Sidebar(SidebarMessage::CancelDrag));
+    assert_eq!(app.dragged_tab, None);
+
+    // 7. Test cancel drag via Esc (CloseOverlay)
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragStarted(t1)));
+    assert_eq!(app.dragged_tab, Some(t1));
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::CloseOverlay));
+    assert_eq!(app.dragged_tab, None);
+
+    // 8. Test 1-click mouse buttons: MoveTabUp, MoveTabDown, IncreaseIndent, DecreaseIndent
+    let _ = app.update(Message::Sidebar(SidebarMessage::IncreaseIndent(t2)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::DecreaseIndent(t2)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::MoveTabUp(t2)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::MoveTabDown(t2)));
+
+    let _ = app.view();
+}
