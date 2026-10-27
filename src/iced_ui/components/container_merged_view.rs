@@ -56,7 +56,13 @@ impl ContainerMergedView {
         elapsed: Duration,
         viewport_height: f32,
         highlight_matches: Option<&[usize]>,
+        font_scale: f32,
     ) -> Element<'a, ContainerMessage> {
+        let scale = font_scale.clamp(0.5, 3.0);
+        let s_body = (13.0 * scale).round();
+        let s_sub = (15.0 * scale).round();
+        let s_meta = (12.0 * scale).round();
+
         let title_text = text(format!("Container: {}", container_title))
             .size(18)
             .color(TEXT_PRIMARY);
@@ -182,7 +188,7 @@ impl ContainerMergedView {
                 .interaction(iced::mouse::Interaction::Pointer);
 
                 let post_no_badge = text(format!("#{}", p.no))
-                    .size(13)
+                    .size(s_body)
                     .color(TEXT_PRIMARY);
 
                 let mut header_row = row![
@@ -197,9 +203,9 @@ impl ContainerMergedView {
                     header_row = header_row.push(flag_widget);
                 }
 
-                header_row = header_row.push(text(name).size(13).color(TEXT_SECONDARY));
+                header_row = header_row.push(text(name).size(s_body).color(TEXT_SECONDARY));
                 if let Some(now) = &p.now {
-                    header_row = header_row.push(text(now).size(12).color(TEXT_MUTED));
+                    header_row = header_row.push(text(now).size(s_meta).color(TEXT_MUTED));
                 }
 
                 if is_matched {
@@ -217,15 +223,7 @@ impl ContainerMergedView {
                     );
                 }
 
-                let mut card_content = column![header_row].spacing(4);
-
-                if !sub.is_empty() {
-                    card_content = card_content.push(
-                        text(sub)
-                            .size(15)
-                            .color(TEXT_PRIMARY),
-                    );
-                }
+                let mut top_header_col = column![header_row].spacing(1);
 
                 // Render media / thumbnail if the post has a file
                 let media_widget: Option<Element<'a, ContainerMessage>> = if p.has_file() {
@@ -239,7 +237,7 @@ impl ContainerMergedView {
                         .size(11)
                         .color(TEXT_MUTED);
 
-                    card_content = card_content.push(file_info);
+                    top_header_col = top_header_col.push(file_info);
 
                     let (t_w, t_h) = calculate_thumbnail_size(p.tn_w, p.tn_h, p.w, p.h, 175.0);
 
@@ -359,7 +357,15 @@ impl ContainerMergedView {
                     None
                 };
 
-                let mut right_col = column![].spacing(6).width(Length::Fill);
+                let mut right_col = column![].spacing(4).width(Length::Fill);
+
+                if !sub.is_empty() {
+                    right_col = right_col.push(
+                        text(sub)
+                            .size(s_sub)
+                            .color(TEXT_PRIMARY),
+                    );
+                }
 
                 if let Some(com_text) = &p.com {
                     let clean = crate::model::api::clean_html_comment(com_text);
@@ -370,19 +376,19 @@ impl ContainerMergedView {
                         if trimmed.starts_with('>') && !trimmed.starts_with(">>") {
                             com_column = com_column.push(
                                 text(line.to_string())
-                                    .size(13)
+                                    .size(s_body)
                                     .color(ACCENT_GREEN),
                             );
                         } else if trimmed.starts_with(">>") {
                             com_column = com_column.push(
                                 text(line.to_string())
-                                    .size(13)
+                                    .size(s_body)
                                     .color(ACCENT),
                             );
                         } else {
                             com_column = com_column.push(
                                 text(line.to_string())
-                                    .size(13)
+                                    .size(s_body)
                                     .color(TEXT_PRIMARY),
                             );
                         }
@@ -390,6 +396,8 @@ impl ContainerMergedView {
 
                     right_col = right_col.push(com_column);
                 }
+
+                let mut card_content = column![top_header_col].spacing(6);
 
                 if let Some(media) = media_widget {
                     let body_row = row![media, right_col].spacing(8).align_y(Alignment::Start);

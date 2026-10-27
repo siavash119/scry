@@ -76,6 +76,11 @@ impl AppSettings {
         let path = Self::settings_file_path();
         Self::load_from(&path).unwrap_or_default()
     }
+
+    /// Returns the default storage directory: `~/.rschan/archives` (or `.rschan_data`).
+    pub fn default_storage_dir() -> PathBuf {
+        dirs_storage_dir()
+    }
 }
 
 fn dirs_storage_dir() -> PathBuf {

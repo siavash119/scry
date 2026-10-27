@@ -21,11 +21,32 @@ impl Navbar {
 
         let nav_controls = row![back_btn, forward_btn, refresh_btn].spacing(4);
 
+        let settings_btn = button(
+            row![text("⚙").size(13), text("Settings").size(12)]
+                .spacing(4)
+                .align_y(iced::Alignment::Center),
+        )
+        .padding([4, 8])
+        .style(|_theme, _status| iced::widget::button::Style {
+            background: Some(crate::iced_ui::theme::BG_CARD.into()),
+            border: iced::Border {
+                color: BORDER_COLOR,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            text_color: TEXT_PRIMARY,
+            ..Default::default()
+        })
+        .on_press(Message::OpenSettings);
+
         let content = row![
             nav_controls,
             text("rschan").size(16),
+            iced::widget::Space::new().width(Length::Fill),
+            settings_btn,
         ]
         .spacing(12)
+        .align_y(iced::Alignment::Center)
         .padding(8);
 
         Container::new(content)

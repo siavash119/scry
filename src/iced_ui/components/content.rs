@@ -19,6 +19,7 @@ impl ContentArea {
         tab_state: &'a TabViewState,
         is_refreshing: bool,
         auto_update_threads: bool,
+        font_scale: f32,
         storage_dir: &'a Path,
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
@@ -43,6 +44,7 @@ impl ContentArea {
                         storage_dir,
                         tab_state.focused_idx,
                         highlight_matches,
+                        font_scale,
                     )
                     .map(Message::Board)
                 }
@@ -66,6 +68,7 @@ impl ContentArea {
                         elapsed,
                         tab_state.viewport_height,
                         highlight_matches,
+                        font_scale,
                     )
                     .map(Message::Thread)
                 }
@@ -84,6 +87,7 @@ impl ContentArea {
                         elapsed,
                         tab_state.viewport_height,
                         highlight_matches,
+                        font_scale,
                     )
                     .map(Message::Container)
                 }

@@ -172,6 +172,7 @@ impl ThreadView {
         elapsed: Duration,
         viewport_height: f32,
         highlight_matches: Option<&[usize]>,
+        font_scale: f32,
     ) -> Element<'a, ThreadMessage> {
         let back_btn = button(text(format!("← /{}/", board_code)))
             .on_press(ThreadMessage::BackToBoard);
@@ -381,6 +382,7 @@ impl ThreadView {
                         nested_quotes,
                         expanded_media,
                         comment_contents,
+                        font_scale,
                     );
                     post_list = post_list.push(card);
                 }
@@ -433,9 +435,15 @@ impl ThreadView {
         nested_quotes: &'a [(Vec<u64>, u64)],
         expanded_media: &'a [Vec<u64>],
         comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
+        font_scale: f32,
     ) -> Element<'a, ThreadMessage> {
+        let scale = font_scale.clamp(0.5, 3.0);
+        let s_body = (13.0 * scale).round();
+        let s_sub = (15.0 * scale).round();
+        let s_meta = (12.0 * scale).round();
+
         let post_no_badge = text(format!("#{}", post.no))
-            .size(13)
+            .size(s_body)
             .color(if is_focused { ACCENT } else { TEXT_PRIMARY });
 
         let mut header_row = row![post_no_badge].spacing(8).align_y(Alignment::Center);
@@ -505,29 +513,21 @@ impl ThreadView {
             header_row = header_row.push(flag_widget);
         }
 
-        header_row = header_row.push(text(post.clean_name()).size(13).color(TEXT_SECONDARY));
+        header_row = header_row.push(text(post.clean_name()).size(s_body).color(TEXT_SECONDARY));
 
         if let Some(trip) = &post.trip {
-            header_row = header_row.push(text(trip).size(13).color(ACCENT_GREEN));
+            header_row = header_row.push(text(trip).size(s_body).color(ACCENT_GREEN));
         }
 
         if let Some(now) = &post.now {
-            header_row = header_row.push(text(now).size(12).color(TEXT_MUTED));
+            header_row = header_row.push(text(now).size(s_meta).color(TEXT_MUTED));
         }
 
         let header_clickable = mouse_area(header_row)
             .on_press(ThreadMessage::PostFocused(idx))
             .interaction(iced::mouse::Interaction::Pointer);
 
-        let mut card_content = column![header_clickable].spacing(4);
-
-        if let Some(sub) = post.clean_sub() {
-            card_content = card_content.push(
-                text(sub)
-                    .size(15)
-                    .color(TEXT_PRIMARY),
-            );
-        }
+        let mut top_header_col = column![header_clickable].spacing(1);
 
         // Build media element (thumbnail or expanded image/gif/video)
         let (file_info_element, media_element): (Option<Element<'a, ThreadMessage>>, Option<Element<'a, ThreadMessage>>) = if post.has_file() {
@@ -689,8 +689,10 @@ impl ThreadView {
         };
 
         if let Some(f_info) = file_info_element {
-            card_content = card_content.push(f_info);
+            top_header_col = top_header_col.push(f_info);
         }
+
+        let mut card_content = column![top_header_col].spacing(6);
 
         let current_path = vec![post.no];
 
@@ -743,7 +745,7 @@ impl ThreadView {
                 let post_no = post.no;
                 let path_cloned = current_path.clone();
                 let editor = text_editor(content)
-                    .size(13)
+                    .size(s_body)
                     .padding(0)
                     .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
                     .style(|_theme, _status| iced::widget::text_editor::Style {
@@ -757,13 +759,20 @@ impl ThreadView {
 
                 Some(editor.into())
             } else {
-                Some(Self::render_comment_with_clickable_quotes(com, &current_path))
+                Some(Self::render_comment_with_clickable_quotes(com, &current_path, font_scale))
             }
         } else {
             None
         };
 
-        let mut right_col = column![].spacing(6).width(Length::Fill);
+        let mut right_col = column![].spacing(4).width(Length::Fill);
+        if let Some(sub) = post.clean_sub() {
+            right_col = right_col.push(
+                text(sub)
+                    .size(s_sub)
+                    .color(TEXT_PRIMARY),
+            );
+        }
         if let Some(r_btns) = reply_buttons {
             right_col = right_col.push(r_btns);
         }
@@ -793,6 +802,7 @@ impl ThreadView {
             elapsed,
             viewport_height,
             comment_contents,
+            font_scale,
         );
         for nested_el in nested_elements {
             card_content = card_content.push(nested_el);
@@ -826,7 +836,10 @@ impl ThreadView {
     fn render_comment_with_clickable_quotes<'a>(
         raw_com: &str,
         current_path: &[u64],
+        font_scale: f32,
     ) -> Element<'a, ThreadMessage> {
+        let scale = font_scale.clamp(0.5, 3.0);
+        let s_body = (13.0 * scale).round();
         let clean = crate::model::api::clean_html_comment(raw_com);
         let mut com_column = column![].spacing(2);
 
@@ -844,7 +857,7 @@ impl ThreadView {
                 if let Some(target) = parse_quote_target(word) {
                     let quote_link = mouse_area(
                         text(word.to_string())
-                            .size(13)
+                            .size(s_body)
                             .color(ACCENT),
                     )
                     .on_press(ThreadMessage::QuoteLeftClicked {
@@ -865,7 +878,7 @@ impl ThreadView {
                     };
                     line_row = line_row.push(
                         text(word.to_string())
-                            .size(13)
+                            .size(s_body)
                             .color(color),
                     );
                 }
@@ -889,7 +902,10 @@ impl ThreadView {
         elapsed: Duration,
         viewport_height: f32,
         comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
+        font_scale: f32,
     ) -> Vec<Element<'a, ThreadMessage>> {
+        let scale = font_scale.clamp(0.5, 3.0);
+        let s_nested = (12.0 * scale).round();
         let mut elements = Vec::new();
         if current_path.len() > 15 {
             return elements;
@@ -933,7 +949,7 @@ impl ThreadView {
                             });
 
                         let mut nested_header = row![
-                            text(format!("↳ Nested Reply #{}", quoted_post.no)).size(11).color(ACCENT),
+                            text(format!("↳ Nested Reply #{}", quoted_post.no)).size((11.0 * scale).round()).color(ACCENT),
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center);
@@ -943,9 +959,9 @@ impl ThreadView {
                             nested_header = nested_header.push(flag_widget);
                         }
 
-                        nested_header = nested_header.push(text(quoted_post.clean_name()).size(11).color(TEXT_SECONDARY));
+                        nested_header = nested_header.push(text(quoted_post.clean_name()).size((11.0 * scale).round()).color(TEXT_SECONDARY));
                         if let Some(now) = &quoted_post.now {
-                            nested_header = nested_header.push(text(now).size(10).color(TEXT_MUTED));
+                            nested_header = nested_header.push(text(now).size((10.0 * scale).round()).color(TEXT_MUTED));
                         }
                         nested_header = nested_header.push(Space::new().width(Length::Fill));
                         nested_header = nested_header.push(unnest_btn);
@@ -953,7 +969,7 @@ impl ThreadView {
                         let mut nested_col = column![nested_header].spacing(4).width(Length::Fill);
 
                         if let Some(sub) = quoted_post.clean_sub() {
-                            nested_col = nested_col.push(text(sub).size(12).color(TEXT_PRIMARY));
+                            nested_col = nested_col.push(text(sub).size(s_nested).color(TEXT_PRIMARY));
                         }
 
                         // Replies to this nested post
@@ -994,7 +1010,7 @@ impl ThreadView {
                                 let post_no = quoted_post.no;
                                 let path_cloned = child_path.clone();
                                 let editor = text_editor(content)
-                                    .size(12)
+                                    .size(s_nested)
                                     .padding(0)
                                     .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
                                     .style(|_theme, _status| iced::widget::text_editor::Style {
@@ -1008,7 +1024,7 @@ impl ThreadView {
 
                                 nested_col = nested_col.push(editor);
                             } else {
-                                nested_col = nested_col.push(Self::render_comment_with_clickable_quotes(com, &child_path));
+                                nested_col = nested_col.push(Self::render_comment_with_clickable_quotes(com, &child_path, font_scale));
                             }
                         }
 
@@ -1127,6 +1143,7 @@ impl ThreadView {
                             elapsed,
                             viewport_height,
                             comment_contents,
+                            font_scale,
                         );
 
                         for child in deeper_children {

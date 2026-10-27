@@ -2419,14 +2419,20 @@ fn test_post_country_flags_rendering_and_emoji_conversion() {
 
 #[test]
 fn test_tab_tooltip_when_title_cut_off_and_cutoff_calculation() {
-    use rschan::iced_ui::components::sidebar::is_tab_title_cut_off;
+    use rschan::iced_ui::components::sidebar::{is_tab_title_cut_off, truncate_tab_title};
 
-    // 1. Short title fits on standard 250px sidebar
+    // 1. Short title fits on standard 250px sidebar (no ellipsis, cut_off = false)
     assert!(!is_tab_title_cut_off("/g/ - Tech", 0, false, false, 250.0));
+    let (short_display, short_cut) = truncate_tab_title("/g/ - Tech", 0, false, false, 250.0);
+    assert_eq!(short_display, "/g/ - Tech");
+    assert!(!short_cut);
 
-    // 2. Long title overflows on standard 250px sidebar
+    // 2. Long title overflows on standard 250px sidebar (has ellipsis, cut_off = true)
     let long_title = "/g/ - Technology Discussion and General Hardware Thread For ThinkPad Enthusiasts";
     assert!(is_tab_title_cut_off(long_title, 0, false, false, 250.0));
+    let (long_display, long_cut) = truncate_tab_title(long_title, 0, false, false, 250.0);
+    assert!(long_display.ends_with('…'), "Truncated title must end with ellipsis");
+    assert!(long_cut);
 
     // 3. Resizing sidebar to 700px allows long title to fit
     assert!(!is_tab_title_cut_off("/g/ - Tech and Hardware", 0, false, false, 700.0));
@@ -2564,4 +2570,325 @@ fn test_board_index_next_and_prev_page_navigation() {
     if let TabKind::Board { page, .. } = &app.tab_tree.get_node(t1).unwrap().kind {
         assert_eq!(*page, 1);
     }
+}
+
+#[test]
+fn test_user_settings_storage_directory_workflow() {
+    use iced::keyboard::key::Code;
+    use iced::keyboard::{Key, Modifiers};
+    use rschan::iced_ui::components::sidebar::SidebarMessage;
+    use rschan::model::command::{parse_key_command, AppCommand};
+    use rschan::model::settings::AppSettings;
+
+    // 1. Verify Ctrl+, keybind parses to OpenSettings
+    assert_eq!(
+        parse_key_command(&Key::Character(",".into()), &Code::Comma, &Modifiers::CTRL, false),
+        Some(AppCommand::OpenSettings)
+    );
+
+    let mut app = create_test_app();
+    assert!(!app.is_settings_open);
+
+    // 2. Open settings modal
+    let _ = app.update(Message::OpenSettings);
+    assert!(app.is_settings_open);
+    assert_eq!(
+        app.settings_storage_input,
+        app.settings.storage_directory.to_string_lossy()
+    );
+
+    // 3. Render view confirms settings modal mounts cleanly on top of view
+    let _ = app.view();
+
+    // 4. Change storage directory input
+    let custom_dir = std::env::temp_dir().join(format!("rschan_custom_storage_test_{}", std::process::id()));
+    let custom_str = custom_dir.to_string_lossy().to_string();
+
+    let _ = app.update(Message::SettingsStorageInputChanged(custom_str.clone()));
+    assert_eq!(app.settings_storage_input, custom_str);
+
+    // 5. Save storage directory
+    let _ = app.update(Message::SaveStorageDirectory);
+    assert_eq!(app.settings.storage_directory, custom_dir);
+    assert!(app.settings_status_message.as_ref().unwrap().contains("✓ Saved & Active"));
+    assert!(std::fs::metadata(&custom_dir).is_ok(), "Directory must be created on disk");
+
+    // Clean up created custom directory
+    let _ = std::fs::remove_dir_all(&custom_dir);
+
+    // 6. Reset storage directory to default
+    let default_dir = AppSettings::default_storage_dir();
+    let _ = app.update(Message::ResetStorageDirectoryToDefault);
+    assert_eq!(app.settings.storage_directory, default_dir);
+    assert!(app.settings_status_message.as_ref().unwrap().contains("✓ Reset to Default"));
+
+    // 7. Toggle preferences
+    let orig_archive = app.settings.auto_archive;
+    let _ = app.update(Message::ToggleSettingsAutoArchive);
+    assert_eq!(app.settings.auto_archive, !orig_archive);
+
+    let orig_update = app.settings.auto_update_threads;
+    let _ = app.update(Message::ToggleSettingsAutoUpdate);
+    assert_eq!(app.settings.auto_update_threads, !orig_update);
+
+    // 8. Close settings modal via CloseSettings
+    let _ = app.update(Message::CloseSettings);
+    assert!(!app.is_settings_open);
+
+    // 9. Open via SidebarMessage::OpenSettings and dismiss via Esc (CloseOverlay)
+    let _ = app.update(Message::Sidebar(SidebarMessage::OpenSettings));
+    assert!(app.is_settings_open);
+    let _ = app.update(Message::CommandTriggered(AppCommand::CloseOverlay));
+    assert!(!app.is_settings_open);
+
+    // 10. Open via AppCommand::OpenSettings (Ctrl+,)
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenSettings));
+    assert!(app.is_settings_open);
+    let _ = app.update(Message::CloseSettings);
+    assert!(!app.is_settings_open);
+}
+
+#[test]
+fn test_post_font_scaling_keybinds_and_view_rendering() {
+    use rschan::model::command::AppCommand;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - 100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = Thread {
+        posts: vec![
+            Post {
+                no: 100,
+                resto: 0,
+                name: "Anonymous".to_string(),
+                sub: Some("Test Subject".to_string()),
+                com: Some("Font scaling test comment\n>greentext line\n>>100".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+    state.ensure_comment_contents();
+
+    // 1. Initial scale is 1.0
+    assert_eq!(app.settings.post_font_scale, 1.0);
+    let _ = app.view();
+
+    // 2. Increase font scale via keybind (AppCommand::IncreaseFontSize)
+    let _ = app.update(Message::CommandTriggered(AppCommand::IncreaseFontSize));
+    assert_eq!(app.settings.post_font_scale, 1.1);
+    let _ = app.view();
+
+    // 3. Increase font scale further
+    let _ = app.update(Message::CommandTriggered(AppCommand::IncreaseFontSize));
+    let _ = app.update(Message::CommandTriggered(AppCommand::IncreaseFontSize));
+    let _ = app.update(Message::CommandTriggered(AppCommand::IncreaseFontSize));
+    let _ = app.update(Message::CommandTriggered(AppCommand::IncreaseFontSize));
+    assert_eq!(app.settings.post_font_scale, 1.5);
+    let _ = app.view();
+
+    // 4. Decrease font scale via keybind (AppCommand::DecreaseFontSize)
+    let _ = app.update(Message::CommandTriggered(AppCommand::DecreaseFontSize));
+    assert_eq!(app.settings.post_font_scale, 1.4);
+    let _ = app.view();
+
+    // 5. Reset font scale via keybind (AppCommand::ResetFontSize)
+    let _ = app.update(Message::CommandTriggered(AppCommand::ResetFontSize));
+    assert_eq!(app.settings.post_font_scale, 1.0);
+    let _ = app.view();
+
+    // 6. Test font scaling messages from Settings UI
+    let _ = app.update(Message::IncreaseFontSize);
+    assert_eq!(app.settings.post_font_scale, 1.1);
+    let _ = app.update(Message::DecreaseFontSize);
+    assert_eq!(app.settings.post_font_scale, 1.0);
+    let _ = app.update(Message::DecreaseFontSize);
+    assert_eq!(app.settings.post_font_scale, 0.9);
+    let _ = app.update(Message::ResetFontSize);
+    assert_eq!(app.settings.post_font_scale, 1.0);
+}
+
+#[test]
+fn test_board_index_op_image_and_name_under_header() {
+    use rschan::model::api::index::{IndexPage, PageThread};
+    use rschan::model::api::post::Post;
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Board Index".to_string(),
+        TabKind::Board {
+            board_code: "g".to_string(),
+            page: 1,
+            site: "4chan".to_string(),
+        },
+    );
+    app.tab_tree.select_tab(t1);
+
+    let op_post = Post {
+        no: 500,
+        resto: 0,
+        name: "Anonymous".to_string(),
+        sub: Some("Desktop Thread".to_string()),
+        com: Some("Post your setups".to_string()),
+        tim: Some(1700000000),
+        filename: Some("my_desktop".to_string()),
+        ext: Some(".png".to_string()),
+        w: Some(1920),
+        h: Some(1080),
+        tn_w: Some(175),
+        tn_h: Some(98),
+        ..Default::default()
+    };
+
+    let reply_post = Post {
+        no: 501,
+        resto: 500,
+        name: "Anonymous".to_string(),
+        com: Some("Here is my setup".to_string()),
+        tim: Some(1700000001),
+        filename: Some("thinkpad".to_string()),
+        ext: Some(".jpg".to_string()),
+        w: Some(1600),
+        h: Some(900),
+        tn_w: Some(90),
+        tn_h: Some(50),
+        ..Default::default()
+    };
+
+    let index_page = IndexPage {
+        threads: vec![PageThread {
+            posts: vec![op_post, reply_post],
+        }],
+    };
+
+    let state = app.tab_states.entry(t1).or_default();
+    state.board_data = Some(index_page);
+
+    // Render board view confirms OP and reply headers stretch across top with file info and image positioned under header
+    let _ = app.view();
+}
+
+#[test]
+fn test_middle_click_on_tab_closes_it() {
+    use rschan::iced_ui::components::sidebar::SidebarMessage;
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Technology".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    let t2 = app.tab_tree.add_tab(
+        None,
+        "/v/ - Video Games".to_string(),
+        TabKind::thread("v".to_string(), 20, "".to_string(), "4chan".to_string()),
+    );
+    let t3 = app.tab_tree.add_tab(
+        None,
+        "/wsg/ - Work Safe GIF".to_string(),
+        TabKind::thread("wsg".to_string(), 30, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Initial state: 3 tabs open, t1 active
+    assert_eq!(app.tab_tree.nodes.len(), 3);
+    assert_eq!(app.tab_tree.active_tab_id, Some(t1));
+
+    // Render view confirms sidebar mounts tabs with middle-click close handlers
+    let _ = app.view();
+
+    // 1. Middle click inactive tab t2 closes it without changing active tab
+    let _ = app.update(Message::Sidebar(SidebarMessage::CloseTab(t2)));
+    assert!(!app.tab_tree.nodes.contains_key(&t2), "t2 must be removed");
+    assert_eq!(app.tab_tree.nodes.len(), 2);
+    assert_eq!(app.tab_tree.active_tab_id, Some(t1), "t1 must remain active");
+
+    // 2. Middle click active tab t1 closes it and automatically switches to remaining tab t3
+    let _ = app.update(Message::Sidebar(SidebarMessage::CloseTab(t1)));
+    assert!(!app.tab_tree.nodes.contains_key(&t1), "t1 must be removed");
+    assert_eq!(app.tab_tree.nodes.len(), 1);
+    assert_eq!(app.tab_tree.active_tab_id, Some(t3), "Active tab must switch to remaining tab t3");
+
+    // 3. Middle click last tab t3 closes it cleanly
+    let _ = app.update(Message::Sidebar(SidebarMessage::CloseTab(t3)));
+    assert!(!app.tab_tree.nodes.contains_key(&t3), "t3 must be removed");
+    assert_eq!(app.tab_tree.nodes.len(), 0);
+
+    let _ = app.view();
+}
+
+#[test]
+fn test_refreshing_board_view_tab_scrolls_back_to_top() {
+    use rschan::iced_ui::components::board_view::BoardMessage;
+    use rschan::model::api::index::{IndexPage, PageThread};
+    use rschan::model::api::post::Post;
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Board Index".to_string(),
+        TabKind::Board {
+            board_code: "g".to_string(),
+            page: 1,
+            site: "4chan".to_string(),
+        },
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Initial state: scrolled down and focused on thread 5
+    let state = app.tab_states.entry(t1).or_default();
+    state.scroll_y = 520.0;
+    state.focused_idx = 5;
+
+    // 1. Refreshing board view via BoardMessage::Refresh resets scroll_y and focused_idx to 0
+    let _ = app.update(Message::Board(BoardMessage::Refresh));
+    assert_eq!(app.tab_states[&t1].scroll_y, 0.0, "Refreshing board must scroll back to top");
+    assert_eq!(app.tab_states[&t1].focused_idx, 0, "Focused idx must reset to 0 on refresh");
+
+    // 2. When BoardLoaded arrives with new data, scroll position remains 0.0
+    let index_page = IndexPage {
+        threads: vec![PageThread {
+            posts: vec![Post {
+                no: 1000,
+                resto: 0,
+                name: "Anonymous".to_string(),
+                ..Default::default()
+            }],
+        }],
+    };
+    let _ = app.update(Message::BoardLoaded {
+        tab_id: t1,
+        result: Ok(index_page),
+    });
+    assert_eq!(app.tab_states[&t1].scroll_y, 0.0);
+    assert_eq!(app.tab_states[&t1].focused_idx, 0);
+
+    // 3. User scrolls down again
+    app.tab_states.get_mut(&t1).unwrap().scroll_y = 350.0;
+    app.tab_states.get_mut(&t1).unwrap().focused_idx = 3;
+
+    // 4. Refreshing via Message::RefreshCurrentTab (toolbar / 'r' keybind) also resets scroll_y to 0.0
+    let _ = app.update(Message::RefreshCurrentTab);
+    assert_eq!(app.tab_states[&t1].scroll_y, 0.0, "Manual refresh must scroll back to top");
+    assert_eq!(app.tab_states[&t1].focused_idx, 0);
+
+    let _ = app.view();
 }

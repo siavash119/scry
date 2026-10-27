@@ -1,9 +1,12 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use iced::widget::operation::{focus, scroll_by, scroll_to, snap_to, AbsoluteOffset, RelativeOffset};
-use iced::widget::{column, container, mouse_area, row, Space, Id};
+use iced::widget::{button, column, container, mouse_area, row, stack, text, text_input, Space, Id};
 use iced::{Element, Length, Subscription, Task};
-use crate::iced_ui::theme::{ACCENT, BORDER_COLOR};
+use crate::iced_ui::theme::{
+    ACCENT, ACCENT_GREEN, BG_CARD, BG_INPUT, BG_SURFACE, BORDER_COLOR, TEXT_MUTED, TEXT_PRIMARY,
+    TEXT_SECONDARY,
+};
 use crate::iced_ui::components::board_view::{thread_card_id, BoardMessage, BOARD_SCROLLABLE_ID};
 use crate::iced_ui::components::container_merged_view::{
     container_post_card_id, ContainerMessage, MergedPostItem, CONTAINER_SCROLLABLE_ID,
@@ -198,6 +201,9 @@ pub struct IcedApp {
     pub context_menu_tab: Option<TabId>,
     pub renaming_tab: Option<TabId>,
     pub renaming_title: String,
+    pub is_settings_open: bool,
+    pub settings_storage_input: String,
+    pub settings_status_message: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -208,6 +214,17 @@ pub enum Message {
     RefreshCurrentTab,
     AutoUpdateTick,
     AnimationTick,
+    OpenSettings,
+    CloseSettings,
+    SettingsStorageInputChanged(String),
+    SaveStorageDirectory,
+    ResetStorageDirectoryToDefault,
+    OpenStorageDirectoryInFileManager,
+    ToggleSettingsAutoArchive,
+    ToggleSettingsAutoUpdate,
+    IncreaseFontSize,
+    DecreaseFontSize,
+    ResetFontSize,
     SidebarResizeStarted,
     SidebarResized(f32),
     SidebarResizeEnded,
@@ -390,6 +407,7 @@ impl IcedApp {
         let settings = AppSettings::load_or_default();
         let video_player = VideoPlayer::new().ok();
         let storage_dir = settings.storage_directory.clone();
+        let initial_storage_input = storage_dir.to_string_lossy().to_string();
 
         let initial_task = if let Some(tab) = tab_tree.get_active_tab() {
             let tab_id = tab.id;
@@ -423,6 +441,9 @@ impl IcedApp {
                 context_menu_tab: None,
                 renaming_tab: None,
                 renaming_title: String::new(),
+                is_settings_open: false,
+                settings_storage_input: initial_storage_input,
+                settings_status_message: None,
             },
             initial_task,
         )
@@ -1658,11 +1679,15 @@ impl IcedApp {
                                             site: s,
                                         };
                                     }
-                                    self.tab_states.entry(active_id).or_default().focused_idx = 0;
+                                    let state = self.tab_states.entry(active_id).or_default();
+                                    state.focused_idx = 0;
+                                    state.scroll_y = 0.0;
                                 }
                                 self.is_refreshing = true;
                                 if let Some(t_id) = self.tab_tree.active_tab_id {
-                                    return Self::fetch_board(t_id, &b, next_page, self.settings.storage_directory.clone());
+                                    let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                    let fetch_task = Self::fetch_board(t_id, &b, next_page, self.settings.storage_directory.clone());
+                                    return Task::batch(vec![scroll_task, fetch_task]);
                                 }
                             }
                         }
@@ -1688,11 +1713,15 @@ impl IcedApp {
                                                 site: s,
                                             };
                                         }
-                                        self.tab_states.entry(active_id).or_default().focused_idx = 0;
+                                        let state = self.tab_states.entry(active_id).or_default();
+                                        state.focused_idx = 0;
+                                        state.scroll_y = 0.0;
                                     }
                                     self.is_refreshing = true;
                                     if let Some(t_id) = self.tab_tree.active_tab_id {
-                                        return Self::fetch_board(t_id, &b, prev_page, self.settings.storage_directory.clone());
+                                        let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                        let fetch_task = Self::fetch_board(t_id, &b, prev_page, self.settings.storage_directory.clone());
+                                        return Task::batch(vec![scroll_task, fetch_task]);
                                     }
                                 }
                             }
@@ -1722,7 +1751,18 @@ impl IcedApp {
                         self.sidebar_visible = true;
                         return focus(Id::new(SIDEBAR_URL_INPUT_ID));
                     }
+                    AppCommand::OpenSettings => {
+                        self.is_settings_open = true;
+                        self.settings_storage_input = self.settings.storage_directory.to_string_lossy().to_string();
+                        self.settings_status_message = None;
+                        return Task::none();
+                    }
                     AppCommand::CloseOverlay => {
+                        if self.is_settings_open {
+                            self.is_settings_open = false;
+                            self.settings_status_message = None;
+                            return Task::none();
+                        }
                         if self.renaming_tab.is_some() {
                             self.renaming_tab = None;
                             self.renaming_title.clear();
@@ -1756,13 +1796,16 @@ impl IcedApp {
                     AppCommand::IncreaseFontSize => {
                         let cur = self.settings.post_font_scale;
                         self.settings.post_font_scale = ((cur + 0.1).min(2.5) * 10.0).round() / 10.0;
+                        let _ = self.settings.save();
                     }
                     AppCommand::DecreaseFontSize => {
                         let cur = self.settings.post_font_scale;
                         self.settings.post_font_scale = ((cur - 0.1).max(0.6) * 10.0).round() / 10.0;
+                        let _ = self.settings.save();
                     }
                     AppCommand::ResetFontSize => {
                         self.settings.post_font_scale = 1.0;
+                        let _ = self.settings.save();
                     }
                     AppCommand::TogglePostNesting => {
                         if let Some(id) = active_id {
@@ -1928,6 +1971,12 @@ impl IcedApp {
                     }
                     Task::none()
                 }
+                SidebarMessage::OpenSettings => {
+                    self.is_settings_open = true;
+                    self.settings_storage_input = self.settings.storage_directory.to_string_lossy().to_string();
+                    self.settings_status_message = None;
+                    Task::none()
+                }
                 SidebarMessage::DragStarted(id) => {
                     self.dragged_tab = Some(id);
                     self.drop_target = None;
@@ -2014,6 +2063,14 @@ impl IcedApp {
                 }
                 SidebarMessage::CloseTab(id) => {
                     self.context_menu_tab = None;
+                    if self.renaming_tab == Some(id) {
+                        self.renaming_tab = None;
+                        self.renaming_title.clear();
+                    }
+                    if self.dragged_tab == Some(id) {
+                        self.dragged_tab = None;
+                        self.drop_target = None;
+                    }
                     let was_active = self.tab_tree.active_tab_id == Some(id);
                     self.tab_tree.remove_tab(id);
                     let _ = self.tab_tree.save_session();
@@ -2082,13 +2139,84 @@ impl IcedApp {
                 let _ = self.settings.save();
                 Task::none()
             }
+            Message::OpenSettings => {
+                self.is_settings_open = true;
+                self.settings_storage_input = self.settings.storage_directory.to_string_lossy().to_string();
+                self.settings_status_message = None;
+                Task::none()
+            }
+            Message::CloseSettings => {
+                self.is_settings_open = false;
+                self.settings_status_message = None;
+                Task::none()
+            }
+            Message::SettingsStorageInputChanged(val) => {
+                self.settings_storage_input = val;
+                Task::none()
+            }
+            Message::SaveStorageDirectory => {
+                let trimmed = self.settings_storage_input.trim();
+                if !trimmed.is_empty() {
+                    let new_dir = PathBuf::from(trimmed);
+                    let _ = std::fs::create_dir_all(&new_dir);
+                    self.settings.storage_directory = new_dir.clone();
+                    let _ = self.settings.save();
+                    self.settings_status_message = Some(format!("✓ Saved & Active: {}", new_dir.display()));
+                }
+                Task::none()
+            }
+            Message::ResetStorageDirectoryToDefault => {
+                let default_dir = AppSettings::default_storage_dir();
+                self.settings_storage_input = default_dir.to_string_lossy().to_string();
+                let _ = std::fs::create_dir_all(&default_dir);
+                self.settings.storage_directory = default_dir.clone();
+                let _ = self.settings.save();
+                self.settings_status_message = Some(format!("✓ Reset to Default: {}", default_dir.display()));
+                Task::none()
+            }
+            Message::OpenStorageDirectoryInFileManager => {
+                let _ = std::fs::create_dir_all(&self.settings.storage_directory);
+                let _ = crate::iced_ui::video::open_native_player(&self.settings.storage_directory.to_string_lossy());
+                Task::none()
+            }
+            Message::ToggleSettingsAutoArchive => {
+                self.settings.auto_archive = !self.settings.auto_archive;
+                let _ = self.settings.save();
+                Task::none()
+            }
+            Message::ToggleSettingsAutoUpdate => {
+                self.settings.auto_update_threads = !self.settings.auto_update_threads;
+                let _ = self.settings.save();
+                Task::none()
+            }
+            Message::IncreaseFontSize => {
+                let cur = self.settings.post_font_scale;
+                self.settings.post_font_scale = ((cur + 0.1).min(2.5) * 10.0).round() / 10.0;
+                let _ = self.settings.save();
+                Task::none()
+            }
+            Message::DecreaseFontSize => {
+                let cur = self.settings.post_font_scale;
+                self.settings.post_font_scale = ((cur - 0.1).max(0.6) * 10.0).round() / 10.0;
+                let _ = self.settings.save();
+                Task::none()
+            }
+            Message::ResetFontSize => {
+                self.settings.post_font_scale = 1.0;
+                let _ = self.settings.save();
+                Task::none()
+            }
             Message::NavigateBack => Task::none(),
             Message::NavigateForward => Task::none(),
             Message::RefreshCurrentTab => self.manual_refresh_active_tab(),
             Message::BoardLoaded { tab_id, result } => {
                 self.is_refreshing = false;
                 if let Ok(data) = result {
-                    self.tab_states.entry(tab_id).or_default().board_data = Some(data);
+                    let state = self.tab_states.entry(tab_id).or_default();
+                    state.board_data = Some(data);
+                    state.scroll_y = 0.0;
+                    state.focused_idx = 0;
+                    return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
                 }
                 Task::none()
             }
@@ -2212,9 +2340,13 @@ impl IcedApp {
                                         site: s,
                                     };
                                 }
-                                self.tab_states.entry(active_id).or_default().focused_idx = 0;
+                                let state = self.tab_states.entry(active_id).or_default();
+                                state.focused_idx = 0;
+                                state.scroll_y = 0.0;
                                 self.is_refreshing = true;
-                                return Self::fetch_board(active_id, &b, next_page, self.settings.storage_directory.clone());
+                                let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                let fetch_task = Self::fetch_board(active_id, &b, next_page, self.settings.storage_directory.clone());
+                                return Task::batch(vec![scroll_task, fetch_task]);
                             }
                         }
                     }
@@ -2241,9 +2373,13 @@ impl IcedApp {
                                             site: s,
                                         };
                                     }
-                                    self.tab_states.entry(active_id).or_default().focused_idx = 0;
+                                    let state = self.tab_states.entry(active_id).or_default();
+                                    state.focused_idx = 0;
+                                    state.scroll_y = 0.0;
                                     self.is_refreshing = true;
-                                    return Self::fetch_board(active_id, &b, prev_page, self.settings.storage_directory.clone());
+                                    let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                    let fetch_task = Self::fetch_board(active_id, &b, prev_page, self.settings.storage_directory.clone());
+                                    return Task::batch(vec![scroll_task, fetch_task]);
                                 }
                             }
                         }
@@ -2871,7 +3007,12 @@ impl IcedApp {
             match &tab.kind {
                 TabKind::Board { board_code, page, .. } => {
                     self.is_refreshing = true;
-                    return Self::fetch_board(tab_id, board_code, *page, storage_dir);
+                    let state = self.tab_states.entry(tab_id).or_default();
+                    state.scroll_y = 0.0;
+                    state.focused_idx = 0;
+                    let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                    let fetch_task = Self::fetch_board(tab_id, board_code, *page, storage_dir);
+                    return Task::batch(vec![scroll_task, fetch_task]);
                 }
                 TabKind::Thread { board_code, thread_no, .. } => {
                     self.is_refreshing = true;
@@ -2923,6 +3064,7 @@ impl IcedApp {
             active_state,
             self.is_refreshing,
             self.settings.auto_update_threads,
+            self.settings.post_font_scale,
             &self.settings.storage_directory,
             &self.gif_cache,
             self.animation_start.elapsed(),
@@ -2963,9 +3105,285 @@ impl IcedApp {
         .width(Length::Fill)
         .height(Length::Fill);
 
-        container(layout)
+        let base_layout = container(layout)
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+        if self.is_settings_open {
+            stack![base_layout, self.view_settings_modal()]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            base_layout.into()
+        }
+    }
+
+    fn view_settings_modal(&self) -> Element<'_, Message> {
+        let title_row = row![
+            text("⚙ Application Settings").size(18).color(TEXT_PRIMARY),
+            Space::new().width(Length::Fill),
+            button(text("✕").size(14).color(TEXT_MUTED))
+                .padding([2, 6])
+                .style(|_theme, _status| iced::widget::button::Style::default())
+                .on_press(Message::CloseSettings),
+        ]
+        .align_y(iced::Alignment::Center);
+
+        // Section: Storage Directory
+        let storage_header = text("STORAGE DIRECTORY").size(11).color(ACCENT);
+        let storage_desc = text(
+            "Directory where all viewed boards, thread archives, and media are saved and loaded locally.",
+        )
+        .size(12)
+        .color(TEXT_MUTED);
+
+        let path_input = text_input("Enter storage directory path...", &self.settings_storage_input)
+            .on_input(Message::SettingsStorageInputChanged)
+            .on_submit(Message::SaveStorageDirectory)
+            .padding([6, 10])
+            .size(13)
+            .width(Length::Fill);
+
+        let save_btn = button(
+            row![text("💾").size(12), text("Save & Apply").size(12)]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+        )
+        .padding([6, 12])
+        .style(|_theme, _status| iced::widget::button::Style {
+            background: Some(ACCENT.into()),
+            text_color: TEXT_PRIMARY,
+            border: iced::Border {
+                radius: 4.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .on_press(Message::SaveStorageDirectory);
+
+        let open_btn = button(
+            row![text("📂").size(12), text("Open in File Manager").size(12)]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+        )
+        .padding([6, 10])
+        .style(|_theme, _status| iced::widget::button::Style {
+            background: Some(BG_CARD.into()),
+            text_color: TEXT_PRIMARY,
+            border: iced::Border {
+                color: BORDER_COLOR,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(Message::OpenStorageDirectoryInFileManager);
+
+        let reset_btn = button(
+            row![text("↺").size(12), text("Reset Default").size(12)]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+        )
+        .padding([6, 10])
+        .style(|_theme, _status| iced::widget::button::Style {
+            background: Some(BG_CARD.into()),
+            text_color: TEXT_MUTED,
+            border: iced::Border {
+                color: BORDER_COLOR,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(Message::ResetStorageDirectoryToDefault);
+
+        let actions_row = row![save_btn, open_btn, reset_btn]
+            .spacing(6)
+            .align_y(iced::Alignment::Center);
+
+        let active_info = text(format!("Currently active: {}", self.settings.storage_directory.display()))
+            .size(11)
+            .color(TEXT_MUTED);
+
+        let mut storage_col = column![
+            storage_header,
+            storage_desc,
+            path_input,
+            actions_row,
+            active_info,
+        ]
+        .spacing(8);
+
+        if let Some(msg) = &self.settings_status_message {
+            let status_badge = container(text(msg).size(12).color(ACCENT_GREEN))
+                .padding([4, 8])
+                .style(|_theme| iced::widget::container::Style {
+                    background: Some(BG_INPUT.into()),
+                    border: iced::Border {
+                        color: ACCENT_GREEN,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                });
+            storage_col = storage_col.push(status_badge);
+        }
+
+        // Section: General Preferences
+        let prefs_header = text("GENERAL PREFERENCES").size(11).color(ACCENT);
+
+        let archive_btn = button(
+            text(if self.settings.auto_archive {
+                "✓ Auto-Archive Viewed Threads (Enabled)"
+            } else {
+                "○ Auto-Archive Viewed Threads (Disabled)"
+            })
+            .size(12),
+        )
+        .padding([4, 8])
+        .style(|_theme, _status| iced::widget::button::Style {
+            background: Some(BG_CARD.into()),
+            text_color: TEXT_PRIMARY,
+            border: iced::Border {
+                color: BORDER_COLOR,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(Message::ToggleSettingsAutoArchive);
+
+        let update_btn = button(
+            text(if self.settings.auto_update_threads {
+                "✓ Auto-Update Threads (Enabled)"
+            } else {
+                "○ Auto-Update Threads (Disabled)"
+            })
+            .size(12),
+        )
+        .padding([4, 8])
+        .style(|_theme, _status| iced::widget::button::Style {
+            background: Some(BG_CARD.into()),
+            text_color: TEXT_PRIMARY,
+            border: iced::Border {
+                color: BORDER_COLOR,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(Message::ToggleSettingsAutoUpdate);
+
+        let font_label = text(format!("Post Font Scale: {:.1}x", self.settings.post_font_scale))
+            .size(12)
+            .color(TEXT_SECONDARY);
+
+        let dec_font_btn = button(text("－").size(11))
+            .padding([2, 8])
+            .style(|_theme, _status| iced::widget::button::Style {
+                background: Some(BG_CARD.into()),
+                text_color: TEXT_PRIMARY,
+                border: iced::Border {
+                    color: BORDER_COLOR,
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                ..Default::default()
+            })
+            .on_press(Message::DecreaseFontSize);
+
+        let inc_font_btn = button(text("＋").size(11))
+            .padding([2, 8])
+            .style(|_theme, _status| iced::widget::button::Style {
+                background: Some(BG_CARD.into()),
+                text_color: TEXT_PRIMARY,
+                border: iced::Border {
+                    color: BORDER_COLOR,
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                ..Default::default()
+            })
+            .on_press(Message::IncreaseFontSize);
+
+        let reset_font_btn = button(text("Reset").size(11))
+            .padding([2, 8])
+            .style(|_theme, _status| iced::widget::button::Style {
+                background: Some(BG_CARD.into()),
+                text_color: TEXT_MUTED,
+                border: iced::Border {
+                    color: BORDER_COLOR,
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                ..Default::default()
+            })
+            .on_press(Message::ResetFontSize);
+
+        let font_row = row![
+            font_label,
+            dec_font_btn,
+            inc_font_btn,
+            reset_font_btn,
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
+
+        let prefs_col = column![
+            prefs_header,
+            row![archive_btn, update_btn].spacing(6),
+            font_row,
+        ]
+        .spacing(6);
+
+        let close_btn = button(text("Done").size(13).color(TEXT_PRIMARY))
+            .padding([6, 16])
+            .style(|_theme, _status| iced::widget::button::Style {
+                background: Some(ACCENT.into()),
+                border: iced::Border {
+                    radius: 4.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .on_press(Message::CloseSettings);
+
+        let footer = row![Space::new().width(Length::Fill), close_btn];
+
+        let modal_content = column![
+            title_row,
+            Space::new().height(Length::Fixed(4.0)),
+            storage_col,
+            Space::new().height(Length::Fixed(6.0)),
+            prefs_col,
+            Space::new().height(Length::Fixed(8.0)),
+            footer,
+        ]
+        .spacing(8);
+
+        let modal_card = container(modal_content)
+            .width(Length::Fixed(560.0))
+            .padding(20)
+            .style(|_theme| iced::widget::container::Style {
+                background: Some(BG_SURFACE.into()),
+                border: iced::Border {
+                    color: ACCENT,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            });
+
+        container(modal_card)
             .width(Length::Fill)
             .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(|_theme| iced::widget::container::Style {
+                background: Some(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.75).into()),
+                ..Default::default()
+            })
             .into()
     }
 }

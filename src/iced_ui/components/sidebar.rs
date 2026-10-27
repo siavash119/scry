@@ -11,6 +11,31 @@ use crate::model::tab::{TabId, TabTree};
 pub const TAB_RENAME_INPUT_ID: &str = "tab_rename_input";
 pub const SIDEBAR_URL_INPUT_ID: &str = "sidebar_url_input";
 
+/// Formats a tab's display title, truncating with an ellipsis ('…') if it exceeds available sidebar width.
+pub fn truncate_tab_title(
+    title: &str,
+    depth: usize,
+    has_prefix: bool,
+    has_unread: bool,
+    sidebar_width: f32,
+) -> (String, bool) {
+    let overhead = 54.0
+        + (depth as f32 * 12.0)
+        + (if has_unread { 34.0 } else { 0.0 })
+        + (if has_prefix { 20.0 } else { 0.0 });
+    let available_width = (sidebar_width - overhead).max(20.0);
+    let max_visible_chars = (available_width / 7.2) as usize;
+
+    let char_count = title.chars().count();
+    if char_count > max_visible_chars && max_visible_chars > 3 {
+        let keep_chars = max_visible_chars.saturating_sub(1);
+        let truncated: String = title.chars().take(keep_chars).collect();
+        (format!("{}…", truncated.trim_end()), true)
+    } else {
+        (title.to_string(), false)
+    }
+}
+
 /// Determines if a tab's title is cut off given the sidebar width, indentation depth, and unread badge.
 pub fn is_tab_title_cut_off(
     title: &str,
@@ -19,13 +44,7 @@ pub fn is_tab_title_cut_off(
     has_unread: bool,
     sidebar_width: f32,
 ) -> bool {
-    let overhead = 54.0
-        + (depth as f32 * 12.0)
-        + (if has_unread { 34.0 } else { 0.0 })
-        + (if has_prefix { 20.0 } else { 0.0 });
-    let available_width = (sidebar_width - overhead).max(20.0);
-    let max_visible_chars = (available_width / 7.2) as usize;
-    title.chars().count() > max_visible_chars
+    truncate_tab_title(title, depth, has_prefix, has_unread, sidebar_width).1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +67,7 @@ pub enum SidebarMessage {
     UrlInputChanged(String),
     UrlSubmitted,
     OpenArchives,
+    OpenSettings,
     DragStarted(TabId),
     DragOver(DropTarget),
     DragLeave,
@@ -104,9 +124,9 @@ impl Sidebar {
             .spacing(4)
             .align_y(Alignment::Center);
 
-        let archives_btn = button(text("📁 Local Archives").size(11))
+        let archives_btn = button(text("📁 Archives").size(11))
             .on_press(SidebarMessage::OpenArchives)
-            .width(Length::Fill)
+            .width(Length::FillPortion(1))
             .padding([4, 6])
             .style(|_theme, _status| iced::widget::button::Style {
                 background: Some(BG_CARD.into()),
@@ -118,6 +138,25 @@ impl Sidebar {
                 },
                 ..Default::default()
             });
+
+        let settings_btn = button(text("⚙ Settings").size(11))
+            .on_press(SidebarMessage::OpenSettings)
+            .width(Length::FillPortion(1))
+            .padding([4, 6])
+            .style(|_theme, _status| iced::widget::button::Style {
+                background: Some(BG_CARD.into()),
+                text_color: TEXT_SECONDARY,
+                border: iced::Border {
+                    color: BORDER_COLOR,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            });
+
+        let top_actions = row![archives_btn, settings_btn]
+            .spacing(4)
+            .width(Length::Fill);
 
         let mut tab_list = column![].spacing(3);
 
@@ -177,7 +216,15 @@ impl Sidebar {
                 ""
             };
 
-            let label = format!("{}{}", prefix, tab.title);
+            let (display_title, is_cut_off) = truncate_tab_title(
+                &tab.title,
+                tab.depth,
+                !prefix.is_empty(),
+                tab.total_unread_count > 0,
+                width,
+            );
+
+            let label = format!("{}{}", prefix, display_title);
 
             let is_target_before = drop_target == Some(DropTarget { target_id: id, position: DropPosition::Before });
             let is_target_into = drop_target == Some(DropTarget { target_id: id, position: DropPosition::Into });
@@ -286,14 +333,6 @@ impl Sidebar {
             if tab.depth > 0 {
                 tab_entry = tab_entry.push(Space::new().width(Length::Fixed((tab.depth as f32) * 12.0)));
             }
-
-            let is_cut_off = is_tab_title_cut_off(
-                &tab.title,
-                tab.depth,
-                !prefix.is_empty(),
-                tab.total_unread_count > 0,
-                width,
-            );
 
             if is_renaming {
                 let rename_input = text_input("Tab title...", renaming_title)
@@ -437,6 +476,7 @@ impl Sidebar {
             } else {
                 mouse_area(tab_entry)
                     .on_right_press(SidebarMessage::TabContextMenu(id))
+                    .on_middle_press(SidebarMessage::CloseTab(id))
                     .into()
             };
 
@@ -704,7 +744,7 @@ impl Sidebar {
         let content = column![
             text("OPEN URL OR BOARD").size(10).color(TEXT_MUTED),
             nav_box,
-            archives_btn,
+            top_actions,
             Space::new().height(Length::Fixed(6.0)),
             text("TABS").size(10).color(TEXT_MUTED),
             scrollable(tab_list),

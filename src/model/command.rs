@@ -55,6 +55,7 @@ pub enum AppCommand {
     ScrollViewPageUp,
     ScrollViewPageDown,
     FocusUrlInput,
+    OpenSettings,
 }
 
 /// A dispatched command tagged with a monotonic event ID and optional target_tab_id.
@@ -108,6 +109,7 @@ pub fn parse_key_command(
             Key::Character(c) if c.eq_ignore_ascii_case("w") => Some(AppCommand::CloseActiveTab),
             Key::Character(c) if c.eq_ignore_ascii_case("b") => Some(AppCommand::ToggleSidebar),
             Key::Character(c) if c.eq_ignore_ascii_case("l") => Some(AppCommand::FocusUrlInput),
+            Key::Character(c) if c == "," => Some(AppCommand::OpenSettings),
             Key::Character(c) if c.eq_ignore_ascii_case("f") => Some(AppCommand::OpenSearch),
             Key::Character(c) if c.eq_ignore_ascii_case("e") => Some(AppCommand::OpenFileExplorer),
             Key::Character(c) if c == "=" || c == "+" => Some(AppCommand::IncreaseFontSize),
@@ -120,6 +122,7 @@ pub fn parse_key_command(
             Key::Named(Named::ArrowUp) if shift => Some(AppCommand::MoveTabUp),
             Key::Named(Named::ArrowDown) if shift => Some(AppCommand::MoveTabDown),
             _ => match code {
+                Code::Comma => Some(AppCommand::OpenSettings),
                 Code::KeyL => Some(AppCommand::FocusUrlInput),
                 Code::KeyE => Some(AppCommand::OpenFileExplorer),
                 Code::Equal | Code::NumpadAdd => Some(AppCommand::IncreaseFontSize),
