@@ -4,7 +4,26 @@ use super::{
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
+
+static ACTIVE_DOWNLOAD_COUNT: AtomicUsize = AtomicUsize::new(0);
+static MEDIA_UPDATED: AtomicBool = AtomicBool::new(false);
+
+/// Checks if there are active background downloads or newly completed media ready for UI refresh.
+pub fn has_active_media_downloads() -> bool {
+    ACTIVE_DOWNLOAD_COUNT.load(Ordering::Acquire) > 0 || MEDIA_UPDATED.load(Ordering::Acquire)
+}
+
+/// Signals that a background download has written a media file to disk.
+pub fn mark_media_updated() {
+    MEDIA_UPDATED.store(true, Ordering::Release);
+}
+
+/// Resets the media updated notification flag and returns the previous state.
+pub fn take_media_updated() -> bool {
+    MEDIA_UPDATED.swap(false, Ordering::AcqRel)
+}
 
 pub const FIXTURE_INDEX_PAGE: &str = include_str!("../../../tests/fixtures/index_page.json");
 pub const FIXTURE_THREAD: &str = include_str!("../../../tests/fixtures/thread.json");
@@ -703,6 +722,7 @@ impl ChanClient {
         let posts = thread.posts.clone();
         let b = clean_board;
 
+        ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(async move {
             let thumb_dir = thread_thumbnails_dir(&dir, &b, thread_no);
             let thread_dir = thread_archive_dir(&dir, &b, thread_no);
@@ -733,6 +753,7 @@ impl ChanClient {
                     }
                 }
             }
+            ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
         });
     }
 
@@ -752,6 +773,7 @@ impl ChanClient {
         let index_threads = index.threads.clone();
         let b = clean_board;
 
+        ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(async move {
             for thread in index_threads {
                 let Some(op) = thread.op() else { continue; };
@@ -787,6 +809,7 @@ impl ChanClient {
                     }
                 }
             }
+            ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
         });
     }
 
@@ -845,6 +868,7 @@ impl ChanClient {
                 .map_err(|e| ApiError::InvalidFormat(format!("Storage write error: {}", e)))?;
             std::fs::rename(&temp_dest, &dest)
                 .map_err(|e| ApiError::InvalidFormat(format!("Atomic rename error: {}", e)))?;
+            mark_media_updated();
             Ok(dest)
         } else {
             let _ = std::fs::remove_file(&temp_dest);
@@ -990,6 +1014,7 @@ impl ChanClient {
                 .map_err(|e| ApiError::InvalidFormat(format!("Storage write error: {}", e)))?;
             std::fs::rename(&temp_dest, &dest)
                 .map_err(|e| ApiError::InvalidFormat(format!("Atomic rename error: {}", e)))?;
+            mark_media_updated();
             Ok(dest)
         } else {
             let _ = std::fs::remove_file(&temp_dest);
@@ -1572,6 +1597,7 @@ pub fn spawn_background_media_download(board: &str, filename: &str, file_path: &
         if !downloading.insert(path.clone()) {
             return; // Already downloading in background
         }
+        ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
     }
 
     let board = board.to_string();
@@ -1590,6 +1616,7 @@ pub fn spawn_background_media_download(board: &str, filename: &str, file_path: &
                 if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
                     dl.remove(&path);
                 }
+                ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
                 return;
             }
         };
@@ -1615,12 +1642,14 @@ pub fn spawn_background_media_download(board: &str, filename: &str, file_path: &
             }
             if std::fs::write(&temp_path, &bytes).is_ok() {
                 let _ = std::fs::rename(&temp_path, &path);
+                mark_media_updated();
             }
         }
 
         if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
             dl.remove(&path);
         }
+        ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
     });
 }
 
@@ -1646,6 +1675,7 @@ pub fn spawn_background_flag_download(code: &str, file_path: &Path) {
         if !downloading.insert(path.clone()) {
             return; // Already downloading in background
         }
+        ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
     }
 
     let code = code.to_string();
@@ -1662,6 +1692,7 @@ pub fn spawn_background_flag_download(code: &str, file_path: &Path) {
                 if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
                     dl.remove(&path);
                 }
+                ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
                 return;
             }
         };
@@ -1704,12 +1735,14 @@ pub fn spawn_background_flag_download(code: &str, file_path: &Path) {
             }
             if std::fs::write(&temp_path, &bytes).is_ok() {
                 let _ = std::fs::rename(&temp_path, &path);
+                mark_media_updated();
             }
         }
 
         if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
             dl.remove(&path);
         }
+        ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
     });
 }
 

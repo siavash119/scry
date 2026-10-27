@@ -215,6 +215,7 @@ pub enum Message {
     RefreshCurrentTab,
     AutoUpdateTick,
     AnimationTick,
+    MediaDownloadTick,
     OpenSettings,
     CloseSettings,
     SettingsStorageInputChanged(String),
@@ -534,6 +535,10 @@ impl IcedApp {
             subs.push(iced::time::every(std::time::Duration::from_millis(40)).map(|_| Message::AnimationTick));
         }
 
+        if crate::model::api::client::has_active_media_downloads() {
+            subs.push(iced::time::every(std::time::Duration::from_millis(100)).map(|_| Message::MediaDownloadTick));
+        }
+
         Subscription::batch(subs)
     }
 
@@ -625,6 +630,10 @@ impl IcedApp {
                 Task::batch(tasks)
             }
             Message::AnimationTick => Task::none(),
+            Message::MediaDownloadTick => {
+                let _ = crate::model::api::client::take_media_updated();
+                Task::none()
+            },
             Message::GifLoaded { path, animation } => {
                 if let Ok(anim) = animation {
                     self.gif_cache.insert(path, anim);

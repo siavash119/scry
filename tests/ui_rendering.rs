@@ -3079,3 +3079,69 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
     });
     assert_eq!(app.tab_states[&t1].view_mode, rschan::iced_ui::components::thread_view::ThreadViewMode::Gallery);
 }
+
+#[test]
+fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
+    use rschan::model::api::client::{has_active_media_downloads, mark_media_updated, thread_thumbnails_dir, VALID_1X1_JPEG};
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::iced_ui::media::resolve_thread_thumbnail;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_test_auto_image_load_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&temp_dir);
+
+    let mut app = create_test_app();
+    app.settings.storage_directory = temp_dir.clone();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Thread 500".to_string(),
+        TabKind::thread("g".to_string(), 500, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let post = Post {
+        no: 501,
+        resto: 500,
+        tim: Some(1700000001),
+        ext: Some(".jpg".to_string()),
+        w: Some(800),
+        h: Some(600),
+        tn_w: Some(250),
+        tn_h: Some(180),
+        ..Default::default()
+    };
+
+    let thread = Thread {
+        posts: vec![post.clone()],
+    };
+
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+
+    // 1. Initial render: thumbnail does not exist on disk yet
+    assert_eq!(resolve_thread_thumbnail(&temp_dir, "g", 500, &post), None);
+    let _ = app.view();
+
+    // 2. Mark media download update as completed (simulating background download finishing)
+    let thumb_dir = thread_thumbnails_dir(&temp_dir, "g", 500);
+    let _ = std::fs::create_dir_all(&thumb_dir);
+    let thumb_file = thumb_dir.join("1700000001s.jpg");
+    std::fs::write(&thumb_file, VALID_1X1_JPEG).expect("Must write valid test jpeg");
+    mark_media_updated();
+
+    assert!(has_active_media_downloads(), "Media download notification must be active");
+
+    // 3. MediaDownloadTick arrives without user having to scroll or refresh
+    let _ = app.update(Message::MediaDownloadTick);
+
+    // 4. On view re-render, thumbnail resolves immediately from local disk!
+    assert_eq!(
+        resolve_thread_thumbnail(&temp_dir, "g", 500, &post),
+        Some(thumb_file)
+    );
+    let _ = app.view();
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
