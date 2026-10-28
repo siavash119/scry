@@ -222,6 +222,7 @@ impl ThreadView {
             .view();
 
         let search_input = text_input("Search posts, comments, authors, or #numbers...", search_filter)
+            .id(iced::widget::Id::new(crate::iced_ui::components::toolbar::FILTER_POSTS_INPUT_ID))
             .on_input(ThreadMessage::FilterChanged)
             .padding(8)
             .width(Length::Fill);

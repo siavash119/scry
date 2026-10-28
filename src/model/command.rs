@@ -56,6 +56,7 @@ pub enum AppCommand {
     ScrollViewPageUp,
     ScrollViewPageDown,
     FocusUrlInput,
+    FocusFilterInput,
     OpenSettings,
 }
 
@@ -108,6 +109,7 @@ impl AppCommand {
             AppCommand::ScrollViewPageUp,
             AppCommand::ScrollViewPageDown,
             AppCommand::FocusUrlInput,
+            AppCommand::FocusFilterInput,
             AppCommand::OpenSettings,
         ]
     }
@@ -160,6 +162,7 @@ impl AppCommand {
             AppCommand::ScrollViewPageUp => "scroll_view_page_up",
             AppCommand::ScrollViewPageDown => "scroll_view_page_down",
             AppCommand::FocusUrlInput => "focus_url_input",
+            AppCommand::FocusFilterInput => "focus_filter_input",
             AppCommand::OpenSettings => "open_settings",
         }
     }
@@ -212,6 +215,7 @@ impl AppCommand {
             "scroll_view_page_up" => Some(AppCommand::ScrollViewPageUp),
             "scroll_view_page_down" => Some(AppCommand::ScrollViewPageDown),
             "focus_url_input" => Some(AppCommand::FocusUrlInput),
+            "focus_filter_input" => Some(AppCommand::FocusFilterInput),
             "open_settings" => Some(AppCommand::OpenSettings),
             _ => None,
         }
@@ -377,7 +381,8 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("toggle_video_mute".to_string(), vec!["m".to_string()]);
     m.insert("next_page".to_string(), vec![]);
     m.insert("prev_page".to_string(), vec!["p".to_string()]);
-    m.insert("open_search".to_string(), vec!["/".to_string(), "Ctrl+f".to_string()]);
+    m.insert("open_search".to_string(), vec!["/".to_string()]);
+    m.insert("focus_filter_input".to_string(), vec!["Ctrl+f".to_string()]);
     m.insert("find_next".to_string(), vec!["n".to_string()]);
     m.insert("find_prev".to_string(), vec!["N".to_string(), "Shift+n".to_string()]);
     m.insert("toggle_auto_update".to_string(), vec!["u".to_string()]);
@@ -961,16 +966,16 @@ mod tests {
             None
         );
 
-        // 2. Ctrl+f opens search even if an input was focused
+        // 2. Ctrl+f focuses filter posts input even if an input was focused
         let f_key = Key::Character("f".into());
         let code_f = Code::KeyF;
         assert_eq!(
             parse_key_command(&f_key, &code_f, &ctrl_mod, false),
-            Some(AppCommand::OpenSearch)
+            Some(AppCommand::FocusFilterInput)
         );
         assert_eq!(
             parse_key_command(&f_key, &code_f, &ctrl_mod, true),
-            Some(AppCommand::OpenSearch)
+            Some(AppCommand::FocusFilterInput)
         );
 
         // 3. 'n' goes to next search result

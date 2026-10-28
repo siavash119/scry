@@ -143,14 +143,14 @@ fn test_keyboard_command_shortcuts_all_functional() {
     let empty_mod = Modifiers::empty();
     let ctrl_mod = Modifiers::CTRL;
 
-    // Search keybinds
+    // Search and filter keybinds
     assert_eq!(
         parse_key_command(&Key::Character("/".into()), &Code::Slash, &empty_mod, false),
         Some(AppCommand::OpenSearch)
     );
     assert_eq!(
         parse_key_command(&Key::Character("f".into()), &Code::KeyF, &ctrl_mod, false),
-        Some(AppCommand::OpenSearch)
+        Some(AppCommand::FocusFilterInput)
     );
 
     // Vim navigation
@@ -210,6 +210,11 @@ fn test_keyboard_commands_dispatch_in_iced_app() {
     assert_eq!(app.settings.post_font_scale, 1.1);
     let _ = app.update(Message::CommandTriggered(AppCommand::ResetFontSize));
     assert_eq!(app.settings.post_font_scale, 1.0);
+
+    // 5b. Focus filter posts input (Ctrl+f)
+    app.is_search_open = true;
+    let _ = app.update(Message::CommandTriggered(AppCommand::FocusFilterInput));
+    assert!(!app.is_search_open, "Focusing filter posts input must close in-page search bar");
 
     // 6. Media expansion toggle (e, E)
     let _ = app.update(Message::Thread(ThreadMessage::ToggleExpandMedia(vec![999])));

@@ -1851,6 +1851,10 @@ impl IcedApp {
                         self.sidebar_visible = true;
                         return focus(Id::new(SIDEBAR_URL_INPUT_ID));
                     }
+                    AppCommand::FocusFilterInput => {
+                        self.is_search_open = false;
+                        return focus(Id::new(crate::iced_ui::components::toolbar::FILTER_POSTS_INPUT_ID));
+                    }
                     AppCommand::OpenSettings => {
                         self.is_settings_open = true;
                         self.settings_storage_input = self.settings.storage_directory.to_string_lossy().to_string();
@@ -3827,6 +3831,7 @@ impl IcedApp {
             ("scroll_view_down", "Scroll View Down"),
             ("rename_active_tab", "Rename Tab"),
             ("focus_url_input", "Focus URL Input"),
+            ("focus_filter_input", "Focus Filter Posts Input"),
             ("open_settings", "Open Settings"),
         ];
 

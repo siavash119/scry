@@ -58,7 +58,8 @@
    - Global and local Vim-style keyboard navigation covering 47 application actions.
 
 8. **[IN PROGRESS] In-Page Search & Regex Filtering**
-   - Bottom in-page search bar (`/` or `Ctrl+f`) with next/prev navigation (`n`/`N`) and match highlighting.
+   - Bottom in-page search bar (`/`) with next/prev navigation (`n`/`N`) and match highlighting.
+   - Filter posts input focus (`Ctrl+f`) across board, thread, and container views.
    - Persistent regex post filters across post fields (name, tripcode, subject, comment, flag, image hash/size).
 
 9. **[UPCOMING] Posting & Captcha Integration**
@@ -221,7 +222,7 @@
   - Tab Management: Cycle next/prev tab (`Ctrl+Tab`, `Ctrl+Shift+Tab`), New tab (`Ctrl+t`), New container (`Ctrl+Shift+t`, `Ctrl+n`), Close tab (`Ctrl+w`), Toggle sidebar (`Ctrl+b`).
   - Tab Hierarchy: Indent (`Ctrl+]`, `Ctrl+Right`, `Alt+Right`), Outdent (`Ctrl+[`, `Ctrl+Left`, `Alt+Left`), Move tab up/down (`Ctrl+Shift+Up`/`Down`, `Alt+Up`/`Down`).
   - Tree State: Collapse branch (`ArrowLeft`), Expand branch (`ArrowRight`), Rename tab (`F2`).
-  - App Overlays: Open in-page search (`/`, `Ctrl+f`), Search next/prev (`n`/`N`), Open settings (`Ctrl+,`), Focus URL bar (`Ctrl+l`), Close overlay (`Escape`).
+  - App Overlays: Open in-page search (`/`), Focus filter posts input (`Ctrl+f`), Search next/prev (`n`/`N`), Open settings (`Ctrl+,`), Focus URL bar (`Ctrl+l`), Close overlay (`Escape`).
   - View Toggles: Toggle images only (`i`), Toggle gallery (`v`), Toggle post nesting (`c`), Toggle auto-update (`u`), Video mute (`m`), Play/pause (`Space`).
   - Font Sizing: Increase font (`Ctrl+=`, `Ctrl++`), Decrease font (`Ctrl+-`), Reset font (`Ctrl+0`).
 
@@ -236,12 +237,14 @@
 - **Auto-Persistence:** All settings changes immediately serialize to `~/.rschan/settings.json`.
 
 ### 11. In-Page Search & Post Filtering
-- **Bottom Search Overlay (`/` or `Ctrl+f`):**
+- **Bottom Search Overlay (`/`):**
   - Non-intrusive floating search bar at the bottom of the screen.
   - Real-time regex query matching across post numbers, author names, subjects, and comment text.
   - Match Navigation: Jump to next match (`n`, `Enter`) and previous match (`N`, `Shift+n`).
   - Match Highlighting: Highlights card borders and displays yellow `MATCH` badges.
   - Overlay Dismissal: `Escape` closes the search bar and clears highlights.
+- **Filter Posts Input (`Ctrl+f`):**
+  - Instantly focuses the filter posts/threads input at the top of board, thread, and container views.
 - **Persistent Regex Post Filters:**
   - Filter posts based on regex patterns across: Thread Number, Author Name, Tripcode, Subject, Image Hash, Image Size, Filename, Comment Content, and Country Flag.
   - "Only OP" filter flag per rule.

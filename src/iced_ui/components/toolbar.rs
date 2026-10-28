@@ -23,6 +23,8 @@ pub fn toolbar_pill<'a, Message: 'a>(label: impl Into<String>, palette: &AppPale
     .into()
 }
 
+pub const FILTER_POSTS_INPUT_ID: &str = "filter_posts_input";
+
 /// Standard toolbar search text input.
 pub fn toolbar_search_input<'a, Message: 'a + Clone>(
     placeholder: &'a str,
@@ -30,6 +32,7 @@ pub fn toolbar_search_input<'a, Message: 'a + Clone>(
     on_change: impl Fn(String) -> Message + 'a,
 ) -> Element<'a, Message> {
     text_input(placeholder, value)
+        .id(iced::widget::Id::new(FILTER_POSTS_INPUT_ID))
         .on_input(on_change)
         .padding(6)
         .width(Length::Fixed(240.0))
