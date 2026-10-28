@@ -46,6 +46,7 @@ pub struct TabViewState {
     pub scroll_y: f32,
     pub viewport_y: f32,
     pub viewport_height: f32,
+    pub viewport_width: f32,
     pub content_height: f32,
     pub in_page_search_query: String,
     pub in_page_search_highlight: bool,
@@ -68,6 +69,7 @@ impl Default for TabViewState {
             scroll_y: 0.0,
             viewport_y: 48.0,
             viewport_height: 700.0,
+            viewport_width: 900.0,
             content_height: 1000.0,
             in_page_search_query: String::new(),
             in_page_search_highlight: false,
@@ -1883,8 +1885,8 @@ impl IcedApp {
 
                                                 if has_nested {
                                                     state.nested_quotes.retain(|(p, _)| p.first() != Some(&post_no));
-                                                    state.expanded_media.retain(|p| p.first() != Some(&post_no));
-                                                    state.comment_contents.retain(|p, _| p.first() != Some(&post_no));
+                                                    state.expanded_media.retain(|p| p == &vec![post_no] || p.first() != Some(&post_no));
+                                                    state.comment_contents.retain(|p, _| p == &vec![post_no] || p.first() != Some(&post_no));
                                                 } else {
                                                     let mut targets = Vec::new();
 
@@ -1918,8 +1920,8 @@ impl IcedApp {
 
                                             if has_nested {
                                                 state.nested_quotes.retain(|(p, _)| p.first() != Some(&post_no));
-                                                state.expanded_media.retain(|p| p.first() != Some(&post_no));
-                                                state.comment_contents.retain(|p, _| p.first() != Some(&post_no));
+                                                state.expanded_media.retain(|p| p == &vec![post_no] || p.first() != Some(&post_no));
+                                                state.comment_contents.retain(|p, _| p == &vec![post_no] || p.first() != Some(&post_no));
                                             } else {
                                                 let mut targets = Vec::new();
 
@@ -2420,6 +2422,7 @@ impl IcedApp {
                         state.scroll_y = viewport.absolute_offset().y;
                         state.viewport_y = viewport.bounds().y;
                         state.viewport_height = viewport.bounds().height;
+                        state.viewport_width = viewport.bounds().width;
                         state.content_height = viewport.content_bounds().height;
                     }
                     Task::none()
@@ -2563,6 +2566,7 @@ impl IcedApp {
                         state.scroll_y = viewport.absolute_offset().y;
                         state.viewport_y = viewport.bounds().y;
                         state.viewport_height = viewport.bounds().height;
+                        state.viewport_width = viewport.bounds().width;
                         state.content_height = viewport.content_bounds().height;
 
                         if state.content_height > 0.0

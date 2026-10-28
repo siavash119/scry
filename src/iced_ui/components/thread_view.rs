@@ -151,6 +151,30 @@ pub fn calculate_thumbnail_size(
     }
 }
 
+/// Calculates the exact fitted width and height for an expanded image, constraining
+/// both to available width and available height while maintaining exact aspect ratio.
+/// This prevents empty vertical letterbox padding when an ultrawide or tall image expands.
+pub fn calculate_expanded_image_size(
+    orig_w: Option<u32>,
+    orig_h: Option<u32>,
+    max_w: f32,
+    max_h: f32,
+) -> (Length, Length) {
+    let (w, h) = match (orig_w, orig_h) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => (w as f32, h as f32),
+        _ => return (Length::Shrink, Length::Fixed(max_h.max(100.0))),
+    };
+
+    let scale_w = (max_w / w).max(0.0);
+    let scale_h = (max_h / h).max(0.0);
+    let scale = scale_w.min(scale_h).min(1.0);
+
+    let final_w = (w * scale).round().max(1.0);
+    let final_h = (h * scale).round().max(1.0);
+
+    (Length::Fixed(final_w), Length::Fixed(final_h))
+}
+
 pub struct ThreadView;
 
 impl ThreadView {
@@ -171,6 +195,7 @@ impl ThreadView {
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
         viewport_height: f32,
+        viewport_width: f32,
         highlight_matches: Option<&[usize]>,
         font_scale: f32,
     ) -> Element<'a, ThreadMessage> {
@@ -378,6 +403,7 @@ impl ThreadView {
                         gif_cache,
                         elapsed,
                         viewport_height,
+                        viewport_width,
                         thread_data,
                         nested_quotes,
                         expanded_media,
@@ -431,6 +457,7 @@ impl ThreadView {
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
         viewport_height: f32,
+        viewport_width: f32,
         thread_data: Option<&'a Thread>,
         nested_quotes: &'a [(Vec<u64>, u64)],
         expanded_media: &'a [Vec<u64>],
@@ -529,6 +556,15 @@ impl ThreadView {
 
         let mut top_header_col = column![header_clickable].spacing(1);
 
+        let available_w = (viewport_width - 48.0).max(200.0);
+        let available_h = (viewport_height - 110.0).max(200.0);
+        let (img_w, img_h) = calculate_expanded_image_size(post.w, post.h, available_w, available_h);
+        let expanded_pixel_w = match img_w {
+            Length::Fixed(w) => w,
+            _ => 0.0,
+        };
+        let should_push_down = is_expanded && (expanded_pixel_w > available_w * 0.55 || (available_w - expanded_pixel_w - 8.0) < 300.0);
+
         // Build media element (thumbnail or expanded image/gif/video)
         let (file_info_element, media_element): (Option<Element<'a, ThreadMessage>>, Option<Element<'a, ThreadMessage>>) = if post.has_file() {
             let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
@@ -592,22 +628,6 @@ impl ThreadView {
             } else if is_expanded {
                 // Only download/resolve full-size media when the image is expanded
                 let (local_path, _remote_url) = resolve_thread_media(storage_dir, board_code, thread_no, post);
-                let available_h = (viewport_height - 110.0).max(200.0);
-                let (img_w, img_h) = match (post.w, post.h) {
-                    (Some(w), Some(h)) if w > 0 && h > 0 => {
-                        let orig_w = w as f32;
-                        let orig_h = h as f32;
-                        if orig_h > available_h {
-                            // Fit height only if it would be larger than the current view
-                            let scale = available_h / orig_h;
-                            (Length::Fixed((orig_w * scale).round()), Length::Fixed(available_h))
-                        } else {
-                            // Does not exceed view: do not expand past 100%
-                            (Length::Fixed(orig_w), Length::Fixed(orig_h))
-                        }
-                    }
-                    _ => (Length::Shrink, Length::Fixed(available_h)),
-                };
 
                 if is_gif {
                     if let Some(anim) = local_path.as_ref().and_then(|p| gif_cache.get(p)) {
@@ -734,7 +754,7 @@ impl ThreadView {
 
                 r_row = r_row.push(reply_btn);
             }
-            Some(r_row.into())
+            Some(r_row.wrap().vertical_spacing(4).into())
         } else {
             None
         };
@@ -780,14 +800,18 @@ impl ThreadView {
             right_col = right_col.push(com);
         }
 
-        // Body row: media on the LEFT, comment & replies on the RIGHT
-        let mut body_row = row![].spacing(8).align_y(Alignment::Start);
+        // Body: only push down text content if necessary (when expanded image is wide or text would be cramped)
         if let Some(media) = media_element {
-            body_row = body_row.push(media);
+            if should_push_down {
+                card_content = card_content.push(media);
+                card_content = card_content.push(right_col);
+            } else {
+                let body_row = row![media, right_col].spacing(8).align_y(Alignment::Start);
+                card_content = card_content.push(body_row);
+            }
+        } else {
+            card_content = card_content.push(right_col);
         }
-        body_row = body_row.push(right_col);
-
-        card_content = card_content.push(body_row);
 
         // Recursively render nested reply posts (only inside the clicked post branch)
         let nested_elements = Self::render_nested_replies(
@@ -801,6 +825,7 @@ impl ThreadView {
             gif_cache,
             elapsed,
             viewport_height,
+            viewport_width,
             comment_contents,
             font_scale,
         );
@@ -903,6 +928,7 @@ impl ThreadView {
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
         viewport_height: f32,
+        viewport_width: f32,
         comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
         font_scale: f32,
     ) -> Vec<Element<'a, ThreadMessage>> {
@@ -1004,7 +1030,7 @@ impl ThreadView {
 
                                 r_row = r_row.push(btn);
                             }
-                            nested_col = nested_col.push(r_row);
+                            nested_col = nested_col.push(r_row.wrap().vertical_spacing(3));
                         }
 
                         if let Some(com) = &quoted_post.com {
@@ -1030,9 +1056,10 @@ impl ThreadView {
                             }
                         }
 
-                        let mut nested_row = row![].spacing(6).align_y(Alignment::Start);
+                        let mut nested_media_element: Option<Element<'a, ThreadMessage>> = None;
+                        let is_expanded = quoted_post.has_file() && expanded_media.contains(&child_path);
+
                         if quoted_post.has_file() {
-                            let is_expanded = expanded_media.contains(&child_path);
                             if quoted_post.is_video() {
                                 let (t_w, t_h) = calculate_thumbnail_size(quoted_post.tn_w, quoted_post.tn_h, quoted_post.w, quoted_post.h, 110.0);
                                 let thumb_content: Element<'a, ThreadMessage> = if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, quoted_post) {
@@ -1059,23 +1086,13 @@ impl ThreadView {
                                         ..Default::default()
                                     });
 
-                                nested_row = nested_row.push(thumb_btn);
+                                nested_media_element = Some(thumb_btn.into());
                             } else if is_expanded {
                                 let (local_path, _) = resolve_thread_media(storage_dir, board_code, thread_no, quoted_post);
+                                let indent_offset = (child_path.len() as f32 * 20.0) + 48.0;
+                                let nested_available_w = (viewport_width - indent_offset).max(200.0);
                                 let available_h = (viewport_height - 110.0).max(200.0);
-                                let (img_w, img_h) = match (quoted_post.w, quoted_post.h) {
-                                    (Some(w), Some(h)) if w > 0 && h > 0 => {
-                                        let orig_w = w as f32;
-                                        let orig_h = h as f32;
-                                        if orig_h > available_h {
-                                            let scale = available_h / orig_h;
-                                            (Length::Fixed((orig_w * scale).round()), Length::Fixed(available_h))
-                                        } else {
-                                            (Length::Fixed(orig_w), Length::Fixed(orig_h))
-                                        }
-                                    }
-                                    _ => (Length::Shrink, Length::Fixed(available_h)),
-                                };
+                                let (img_w, img_h) = calculate_expanded_image_size(quoted_post.w, quoted_post.h, nested_available_w, available_h);
 
                                 let is_gif = quoted_post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".gif")).unwrap_or(false);
                                 let expanded_content: Element<'a, ThreadMessage> = if is_gif {
@@ -1108,7 +1125,7 @@ impl ThreadView {
                                         ..Default::default()
                                     });
 
-                                nested_row = nested_row.push(exp_btn);
+                                nested_media_element = Some(exp_btn.into());
                             } else if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, quoted_post) {
                                 let (t_w, t_h) = calculate_thumbnail_size(quoted_post.tn_w, quoted_post.tn_h, quoted_post.w, quoted_post.h, 110.0);
                                 let thumb_btn = button(
@@ -1125,12 +1142,32 @@ impl ThreadView {
                                     ..Default::default()
                                 });
 
-                                nested_row = nested_row.push(thumb_btn);
+                                nested_media_element = Some(thumb_btn.into());
                             }
                         }
-                        nested_row = nested_row.push(nested_col);
 
-                        let mut nested_card_col = column![nested_row].spacing(6);
+                        let mut nested_card_col = column![].spacing(6);
+                        if let Some(media) = nested_media_element {
+                            let indent_offset = (child_path.len() as f32 * 20.0) + 48.0;
+                            let nested_available_w = (viewport_width - indent_offset).max(200.0);
+                            let available_h = (viewport_height - 110.0).max(200.0);
+                            let (img_w, _) = calculate_expanded_image_size(quoted_post.w, quoted_post.h, nested_available_w, available_h);
+                            let exp_pixel_w = match img_w {
+                                Length::Fixed(w) => w,
+                                _ => 0.0,
+                            };
+                            let should_push_down = is_expanded && (exp_pixel_w > nested_available_w * 0.55 || (nested_available_w - exp_pixel_w - 6.0) < 250.0);
+
+                            if should_push_down {
+                                nested_card_col = nested_card_col.push(media);
+                                nested_card_col = nested_card_col.push(nested_col);
+                            } else {
+                                let nested_row = row![media, nested_col].spacing(6).align_y(Alignment::Start);
+                                nested_card_col = nested_card_col.push(nested_row);
+                            }
+                        } else {
+                            nested_card_col = nested_card_col.push(nested_col);
+                        }
 
                         // Recursively render deeper nested replies using child_path!
                         let deeper_children = Self::render_nested_replies(
@@ -1144,6 +1181,7 @@ impl ThreadView {
                             gif_cache,
                             elapsed,
                             viewport_height,
+                            viewport_width,
                             comment_contents,
                             font_scale,
                         );

@@ -67,6 +67,7 @@ impl ContentArea {
                         gif_cache,
                         elapsed,
                         tab_state.viewport_height,
+                        tab_state.viewport_width,
                         highlight_matches,
                         font_scale,
                     )
@@ -86,6 +87,7 @@ impl ContentArea {
                         gif_cache,
                         elapsed,
                         tab_state.viewport_height,
+                        tab_state.viewport_width,
                         highlight_matches,
                         font_scale,
                     )

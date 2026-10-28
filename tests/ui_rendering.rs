@@ -1966,8 +1966,10 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
     state.ensure_comment_contents();
     state.focused_idx = 0; // Post 10 selected
 
-    // 1. Initially no nested posts
+    // 1. Initially no nested posts; expand post 10's image
     assert!(app.tab_states[&t1].nested_quotes.is_empty());
+    app.tab_states.get_mut(&t1).unwrap().expanded_media.push(vec![10]);
+    assert!(app.tab_states[&t1].expanded_media.contains(&vec![10]));
 
     // 2. Press 'c' keybind: nests all replies (20, 30) and quotes (5) for selected post 10 (just 1 level)
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::TogglePostNesting));
@@ -1979,6 +1981,7 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
         "Auto-expanded nested replies and quotes must be sorted by post number"
     );
     assert_eq!(app.tab_states[&t1].nested_quotes.len(), 3, "Only 1 level of nesting");
+    assert!(app.tab_states[&t1].expanded_media.contains(&vec![10]), "Image must remain expanded when nesting");
 
     // 3. Render view confirms all nested posts render cleanly
     let _ = app.view();
@@ -1989,8 +1992,12 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
         app.tab_states[&t1].nested_quotes.is_empty(),
         "Pressing 'c' again must close all nested posts under selected post"
     );
+    assert!(
+        app.tab_states[&t1].expanded_media.contains(&vec![10]),
+        "Unnesting all quotes/replies must NOT un-expand image"
+    );
 
-    // Render view confirms clean closure
+    // Render view confirms clean closure with image still expanded
     let _ = app.view();
 }
 
@@ -3220,4 +3227,153 @@ fn test_toggle_images_only_navigation_and_scroll_preservation() {
     let _ = app.update(Message::Thread(ThreadMessage::ViewModeChanged(ThreadViewMode::All)));
     assert_eq!(app.tab_states[&t1].view_mode, ThreadViewMode::All);
     assert_eq!(app.tab_states[&t1].focused_idx, 3, "Must keep currently selected post on ViewModeChanged back to All");
+}
+
+#[test]
+fn test_expanded_image_pushes_text_under_image() {
+    use rschan::model::api::client::{thread_archive_dir, VALID_1X1_JPEG};
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_test_exp_text_under_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&temp_dir);
+
+    let mut app = create_test_app();
+    app.settings.storage_directory = temp_dir.clone();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Thread 800".to_string(),
+        TabKind::thread("g".to_string(), 800, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let media_dir = thread_archive_dir(&temp_dir, "g", 800);
+    let _ = std::fs::create_dir_all(&media_dir);
+    let orig_file = media_dir.join("1700000001.jpg");
+    std::fs::write(&orig_file, VALID_1X1_JPEG).expect("Must write test image");
+
+    let post = Post {
+        no: 800,
+        resto: 0,
+        tim: Some(1700000001),
+        ext: Some(".jpg".to_string()),
+        w: Some(1920),
+        h: Some(1080),
+        tn_w: Some(250),
+        tn_h: Some(180),
+        com: Some("This is a long post comment that should be pushed under the expanded image.".to_string()),
+        ..Default::default()
+    };
+
+    let thread = Thread {
+        posts: vec![post],
+    };
+
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+    state.ensure_comment_contents();
+
+    // 1. Initial state: unexpanded thumbnail
+    let _ = app.view();
+
+    // 2. Expand wide image (1920x1080): width exceeds 55% of card, so text is pushed down under image
+    app.tab_states.get_mut(&t1).unwrap().expanded_media.push(vec![800]);
+    let _ = app.view();
+
+    // 3. Compact / narrow image (300x300): leaves plenty of room (>300px), so text stays side-by-side
+    let compact_post = Post {
+        no: 801,
+        resto: 800,
+        tim: Some(1700000002),
+        ext: Some(".jpg".to_string()),
+        w: Some(300),
+        h: Some(300),
+        tn_w: Some(125),
+        tn_h: Some(125),
+        com: Some("Compact image comment: does not push text down.".to_string()),
+        ..Default::default()
+    };
+    let compact_file = media_dir.join("1700000002.jpg");
+    std::fs::write(&compact_file, VALID_1X1_JPEG).expect("Must write compact image");
+    app.tab_states.get_mut(&t1).unwrap().thread_data.as_mut().unwrap().posts.push(compact_post);
+    app.tab_states.get_mut(&t1).unwrap().ensure_comment_contents();
+    app.tab_states.get_mut(&t1).unwrap().expanded_media.push(vec![801]);
+    let _ = app.view();
+
+    // 4. Collapse images back to thumbnails
+    app.tab_states.get_mut(&t1).unwrap().expanded_media.clear();
+    let _ = app.view();
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_expanded_image_size_calculation_prevents_excess_padding() {
+    use rschan::iced_ui::components::thread_view::calculate_expanded_image_size;
+    use iced::Length;
+
+    // Post 110180370 in /g/ thread 110180341 is an ultrawide 2560x1080 image
+    let orig_w = Some(2560);
+    let orig_h = Some(1080);
+
+    let max_w = 950.0;
+    let max_h = 690.0;
+
+    let (w, h) = calculate_expanded_image_size(orig_w, orig_h, max_w, max_h);
+
+    // Height must be proportional to scaled width (401.0px instead of unconstrained 690.0px)
+    assert_eq!(w, Length::Fixed(950.0));
+    assert_eq!(h, Length::Fixed(401.0));
+
+    // A tall image (e.g. 800x2400) is constrained by height:
+    let (tw, th) = calculate_expanded_image_size(Some(800), Some(2400), 950.0, 690.0);
+    assert_eq!(th, Length::Fixed(690.0));
+    assert_eq!(tw, Length::Fixed(230.0));
+}
+
+#[test]
+fn test_post_with_many_replies_wraps_cleanly() {
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Popular Thread".to_string(),
+        TabKind::thread("g".to_string(), 1000, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Create OP post 1000 and 40 replies quoting >>1000
+    let mut posts = vec![Post {
+        no: 1000,
+        resto: 0,
+        com: Some("OP post with many replies".to_string()),
+        ..Default::default()
+    }];
+
+    for reply_no in 1001..=1040 {
+        posts.push(Post {
+            no: reply_no,
+            resto: 1000,
+            com: Some(format!(">>1000 Reply number {}", reply_no)),
+            ..Default::default()
+        });
+    }
+
+    let thread = Thread { posts };
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+    state.ensure_comment_contents();
+
+    // Verify 40 replies are collected for OP post 1000
+    let replies = app.tab_states[&t1].thread_data.as_ref().unwrap().replies_to(1000);
+    assert_eq!(replies.len(), 40);
+
+    // Render view confirms all 40 replies mount cleanly inside the wrapping row
+    let _ = app.view();
 }

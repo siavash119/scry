@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::iced_ui::components::thread_view::calculate_thumbnail_size;
+use crate::iced_ui::components::thread_view::{calculate_expanded_image_size, calculate_thumbnail_size};
 use crate::iced_ui::gif::GifAnimation;
 use crate::iced_ui::media::{resolve_thread_media, resolve_thread_thumbnail};
 use crate::iced_ui::theme::{
@@ -55,6 +55,7 @@ impl ContainerMergedView {
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
         viewport_height: f32,
+        viewport_width: f32,
         highlight_matches: Option<&[usize]>,
         font_scale: f32,
     ) -> Element<'a, ContainerMessage> {
@@ -225,13 +226,22 @@ impl ContainerMergedView {
 
                 let mut top_header_col = column![header_row].spacing(1);
 
+                let is_expanded = p.has_file() && expanded_media.contains(&vec![p.no]);
+                let available_w = (viewport_width - 48.0).max(200.0);
+                let available_h = (viewport_height - 110.0).max(200.0);
+                let (img_w, img_h) = calculate_expanded_image_size(p.w, p.h, available_w, available_h);
+                let exp_pixel_w = match img_w {
+                    Length::Fixed(w) => w,
+                    _ => 0.0,
+                };
+                let should_push_down = is_expanded && (exp_pixel_w > available_w * 0.55 || (available_w - exp_pixel_w - 8.0) < 300.0);
+
                 // Render media / thumbnail if the post has a file
                 let media_widget: Option<Element<'a, ContainerMessage>> = if p.has_file() {
                     let fname = p.clean_filename().unwrap_or_else(|| "file".to_string());
                     let ext = p.ext.clone().unwrap_or_default();
                     let dim = format!("{}x{}", p.w.unwrap_or(0), p.h.unwrap_or(0));
                     let is_video = p.is_video();
-                    let is_expanded = expanded_media.contains(&vec![p.no]);
 
                     let file_info = text(format!("📁 {}{} ({})", fname, ext, dim))
                         .size(11)
@@ -288,20 +298,6 @@ impl ContainerMergedView {
                         Some(column![thumb_btn, video_tag].spacing(4).into())
                     } else if is_expanded {
                         let (local_path, _) = resolve_thread_media(storage_dir, &item.board_code, item.thread_no, p);
-                        let available_h = (viewport_height - 110.0).max(200.0);
-                        let (img_w, img_h) = match (p.w, p.h) {
-                            (Some(w), Some(h)) if w > 0 && h > 0 => {
-                                let orig_w = w as f32;
-                                let orig_h = h as f32;
-                                if orig_h > available_h {
-                                    let scale = available_h / orig_h;
-                                    (Length::Fixed((orig_w * scale).round()), Length::Fixed(available_h))
-                                } else {
-                                    (Length::Fixed(orig_w), Length::Fixed(orig_h))
-                                }
-                            }
-                            _ => (Length::Shrink, Length::Fixed(available_h)),
-                        };
 
                         let is_gif = p.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".gif")).unwrap_or(false);
                         let exp_widget: Element<'a, ContainerMessage> = if is_gif {
@@ -400,8 +396,13 @@ impl ContainerMergedView {
                 let mut card_content = column![top_header_col].spacing(6);
 
                 if let Some(media) = media_widget {
-                    let body_row = row![media, right_col].spacing(8).align_y(Alignment::Start);
-                    card_content = card_content.push(body_row);
+                    if should_push_down {
+                        card_content = card_content.push(media);
+                        card_content = card_content.push(right_col);
+                    } else {
+                        let body_row = row![media, right_col].spacing(8).align_y(Alignment::Start);
+                        card_content = card_content.push(body_row);
+                    }
                 } else {
                     card_content = card_content.push(right_col);
                 }
