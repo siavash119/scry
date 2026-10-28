@@ -5,6 +5,9 @@ pub mod board_view;
 pub mod thread_view;
 pub mod container_merged_view;
 pub mod search_bar;
+pub mod post_card;
+pub mod rich_comment;
+pub mod toolbar;
 
 use std::path::Path;
 use iced::widget::{container, image, text, tooltip};

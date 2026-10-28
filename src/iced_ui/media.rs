@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use iced::Length;
 use crate::model::api::client::{
     board_index_thumbnails_dir, spawn_background_media_download, thread_archive_dir,
     thread_thumbnails_dir, year_month_from_timestamp,
@@ -111,3 +112,54 @@ pub fn resolve_board_thumbnail(
         None
     }
 }
+
+/// Calculates the display dimensions for a post thumbnail constrained to max_size.
+pub fn calculate_thumbnail_size(
+    tn_w: Option<u32>,
+    tn_h: Option<u32>,
+    orig_w: Option<u32>,
+    orig_h: Option<u32>,
+    max_size: f32,
+) -> (Length, Length) {
+    let (w, h) = match (tn_w, tn_h) {
+        (Some(tw), Some(th)) if tw > 0 && th > 0 => (tw, th),
+        _ => match (orig_w, orig_h) {
+            (Some(ow), Some(oh)) if ow > 0 && oh > 0 => (ow, oh),
+            _ => (125, 125),
+        },
+    };
+    let wf = w as f32;
+    let hf = h as f32;
+    if wf >= hf {
+        let scaled_h = (max_size * (hf / wf)).round().max(35.0);
+        (Length::Fixed(max_size), Length::Fixed(scaled_h))
+    } else {
+        let scaled_w = (max_size * (wf / hf)).round().max(35.0);
+        (Length::Fixed(scaled_w), Length::Fixed(max_size))
+    }
+}
+
+/// Calculates the exact fitted width and height for an expanded image, constraining
+/// both to available width and available height while maintaining exact aspect ratio.
+/// This prevents empty vertical letterbox padding when an ultrawide or tall image expands.
+pub fn calculate_expanded_image_size(
+    orig_w: Option<u32>,
+    orig_h: Option<u32>,
+    max_w: f32,
+    max_h: f32,
+) -> (Length, Length) {
+    let (w, h) = match (orig_w, orig_h) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => (w as f32, h as f32),
+        _ => return (Length::Shrink, Length::Fixed(max_h.max(100.0))),
+    };
+
+    let scale_w = (max_w / w).max(0.0);
+    let scale_h = (max_h / h).max(0.0);
+    let scale = scale_w.min(scale_h).min(1.0);
+
+    let final_w = (w * scale).round().max(1.0);
+    let final_h = (h * scale).round().max(1.0);
+
+    (Length::Fixed(final_w), Length::Fixed(final_h))
+}
+

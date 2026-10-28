@@ -3377,3 +3377,88 @@ fn test_post_with_many_replies_wraps_cleanly() {
     // Render view confirms all 40 replies mount cleanly inside the wrapping row
     let _ = app.view();
 }
+
+#[test]
+fn test_refactored_toolbar_builder() {
+    use rschan::iced_ui::components::toolbar::Toolbar;
+
+    #[derive(Debug, Clone)]
+    #[allow(dead_code)]
+    enum TestMsg {
+        Filter(String),
+        Refresh,
+    }
+
+    let toolbar: iced::Element<TestMsg> = Toolbar::new()
+        .title("Test Board")
+        .push_pill("Page 1")
+        .push_pill("10 posts")
+        .search("Search...", "", TestMsg::Filter)
+        .refresh(false, TestMsg::Refresh)
+        .view();
+
+    // Verify it constructs an Element without panic
+    let _ = toolbar;
+}
+
+#[test]
+fn test_refactored_post_card_builder() {
+    use rschan::iced_ui::components::post_card::PostCard;
+    use rschan::iced_ui::components::rich_comment::render_comment_static;
+    use rschan::model::api::post::Post;
+    use std::path::Path;
+
+    #[derive(Debug, Clone)]
+    #[allow(dead_code)]
+    enum TestMsg {
+        Focus(usize),
+    }
+
+    let post = Post {
+        no: 12345,
+        resto: 0,
+        sub: Some("Important Subject".to_string()),
+        com: Some(">greentext line\n>>12344 quote line\nnormal text".to_string()),
+        name: "Anonymous".to_string(),
+        now: Some("01/01/26(Wed)12:00:00".to_string()),
+        sticky: Some(1),
+        ..Default::default()
+    };
+
+    let storage_dir = Path::new("/tmp");
+    let card: iced::Element<TestMsg> = PostCard::new(&post, storage_dir, 0)
+        .focused(true)
+        .matched(true)
+        .show_badges(true, true, true)
+        .font_scale(1.2)
+        .comment(Some(render_comment_static(post.com.as_deref().unwrap(), 1.2)))
+        .on_press(TestMsg::Focus(0))
+        .view();
+
+    let _ = card;
+}
+
+#[test]
+fn test_refactored_rich_comment_rendering() {
+    use rschan::iced_ui::components::rich_comment::{render_comment_static, render_comment_with_clickable_quotes, QuoteAction};
+
+    #[derive(Debug, Clone)]
+    #[allow(dead_code)]
+    enum TestMsg {
+        Quote(QuoteAction),
+    }
+
+    let raw_com = ">greentext\n>>5554321\nHello world &gt;&gt; test";
+
+    let static_com: iced::Element<TestMsg> = render_comment_static(raw_com, 1.0);
+    let _ = static_com;
+
+    let interactive_com: iced::Element<TestMsg> = render_comment_with_clickable_quotes(
+        raw_com,
+        &[123],
+        1.0,
+        TestMsg::Quote,
+    );
+    let _ = interactive_com;
+}
+

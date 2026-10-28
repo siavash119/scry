@@ -1,0 +1,188 @@
+use iced::advanced::text::highlighter::{self, Highlighter};
+use iced::widget::{column, mouse_area, row, text, Space};
+use iced::{Element, Length};
+use crate::iced_ui::theme::{ACCENT, ACCENT_GREEN, TEXT_PRIMARY};
+use crate::model::api::post::{parse_quote_target, QuoteTarget};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChanHighlight {
+    Greentext,
+    Quote,
+}
+
+pub struct ChanHighlighter {
+    current_line: usize,
+}
+
+impl Highlighter for ChanHighlighter {
+    type Settings = ();
+    type Highlight = ChanHighlight;
+    type Iterator<'a> = std::vec::IntoIter<(std::ops::Range<usize>, Self::Highlight)>;
+
+    fn new(_settings: &Self::Settings) -> Self {
+        Self { current_line: 0 }
+    }
+
+    fn update(&mut self, _new_settings: &Self::Settings) {}
+
+    fn change_line(&mut self, line: usize) {
+        self.current_line = line;
+    }
+
+    fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
+        self.current_line += 1;
+        let trimmed = line.trim();
+        let mut ranges = Vec::new();
+
+        if trimmed.starts_with('>') && !trimmed.starts_with(">>") {
+            ranges.push((0..line.len(), ChanHighlight::Greentext));
+        } else {
+            let mut start_idx = 0;
+            while let Some(rel_idx) = line[start_idx..].find(">>") {
+                let quote_start = start_idx + rel_idx;
+                let rest = &line[quote_start..];
+                let len = rest
+                    .chars()
+                    .take_while(|c| *c == '>' || *c == '/' || c.is_ascii_alphanumeric() || *c == '#')
+                    .count();
+                ranges.push((quote_start..quote_start + len, ChanHighlight::Quote));
+                start_idx = quote_start + len.max(2);
+            }
+        }
+
+        ranges.into_iter()
+    }
+
+    fn current_line(&self) -> usize {
+        self.current_line
+    }
+}
+
+pub fn chan_highlighter_format(
+    highlight: &ChanHighlight,
+    _theme: &iced::Theme,
+) -> highlighter::Format<iced::Font> {
+    match highlight {
+        ChanHighlight::Greentext => highlighter::Format {
+            color: Some(ACCENT_GREEN),
+            font: None,
+        },
+        ChanHighlight::Quote => highlighter::Format {
+            color: Some(ACCENT),
+            font: None,
+        },
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuoteAction {
+    LeftClicked {
+        path: Vec<u64>,
+        target: QuoteTarget,
+    },
+    RightClicked {
+        target: QuoteTarget,
+    },
+}
+
+/// Renders HTML-decoded comment text with syntax coloring (greentext in green, quotes in blue)
+/// and interactive mouse areas for quote backlinks (left click to expand, right click to jump).
+pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
+    raw_com: &str,
+    current_path: &[u64],
+    font_scale: f32,
+    map_action: impl Fn(QuoteAction) -> Message + 'a + Copy,
+) -> Element<'a, Message> {
+    let scale = font_scale.clamp(0.5, 3.0);
+    let s_body = (13.0 * scale).round();
+    let clean = crate::model::api::clean_html_comment(raw_com);
+    let mut com_column = column![].spacing(2);
+
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            com_column = com_column.push(Space::new().height(Length::Fixed(6.0)));
+            continue;
+        }
+
+        let is_greentext = trimmed.starts_with('>') && !trimmed.starts_with(">>");
+        let mut line_row = row![].spacing(4);
+
+        for word in line.split_whitespace() {
+            if let Some(target) = parse_quote_target(word) {
+                let quote_link = mouse_area(
+                    text(word.to_string())
+                        .size(s_body)
+                        .color(ACCENT),
+                )
+                .on_press(map_action(QuoteAction::LeftClicked {
+                    path: current_path.to_vec(),
+                    target: target.clone(),
+                }))
+                .on_right_press(map_action(QuoteAction::RightClicked {
+                    target,
+                }))
+                .interaction(iced::mouse::Interaction::Pointer);
+
+                line_row = line_row.push(quote_link);
+            } else {
+                let color = if is_greentext {
+                    ACCENT_GREEN
+                } else {
+                    TEXT_PRIMARY
+                };
+                line_row = line_row.push(
+                    text(word.to_string())
+                        .size(s_body)
+                        .color(color),
+                );
+            }
+        }
+
+        com_column = com_column.push(line_row.wrap());
+    }
+
+    com_column.into()
+}
+
+/// Renders formatted comment text without interactive quote click actions.
+/// Useful for board index previews or static contexts where quote nesting is not supported.
+pub fn render_comment_static<'a, Message: 'a>(
+    raw_com: &str,
+    font_scale: f32,
+) -> Element<'a, Message> {
+    let scale = font_scale.clamp(0.5, 3.0);
+    let s_body = (13.0 * scale).round();
+    let clean = crate::model::api::clean_html_comment(raw_com);
+    let mut com_column = column![].spacing(2);
+
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            com_column = com_column.push(Space::new().height(Length::Fixed(4.0)));
+            continue;
+        }
+
+        if trimmed.starts_with('>') && !trimmed.starts_with(">>") {
+            com_column = com_column.push(
+                text(line.to_string())
+                    .size(s_body)
+                    .color(ACCENT_GREEN),
+            );
+        } else if trimmed.starts_with(">>") {
+            com_column = com_column.push(
+                text(line.to_string())
+                    .size(s_body)
+                    .color(ACCENT),
+            );
+        } else {
+            com_column = com_column.push(
+                text(line.to_string())
+                    .size(s_body)
+                    .color(TEXT_PRIMARY),
+            );
+        }
+    }
+
+    com_column.into()
+}
