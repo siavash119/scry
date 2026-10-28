@@ -17,6 +17,7 @@ use crate::model::api::post::Post;
 
 /// Builds media display widgets (thumbnail, expanded image/gif/video, file info line)
 /// for a post in a thread or merged container view.
+#[allow(clippy::too_many_arguments)]
 pub fn build_thread_post_media<'a, Message: 'a + Clone>(
     storage_dir: &'a Path,
     board_code: &'a str,
@@ -496,15 +497,14 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
 
         let mut right_col = column![].spacing(4).width(Length::Fill);
 
-        if let Some(sub) = self.post.clean_sub() {
-            if !sub.is_empty() {
+        if let Some(sub) = self.post.clean_sub()
+            && !sub.is_empty() {
                 right_col = right_col.push(
                     text(sub)
                         .size(s_sub)
                         .color(TEXT_PRIMARY),
                 );
             }
-        }
 
         if let Some(r_row) = self.replies_row {
             right_col = right_col.push(r_row);
@@ -530,7 +530,7 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             card_content = card_content.push(child);
         }
 
-        let bg = self.background_override.unwrap_or(if self.idx % 2 == 0 {
+        let bg = self.background_override.unwrap_or(if self.idx.is_multiple_of(2) {
             BG_CARD
         } else {
             BG_CARD_ALT
