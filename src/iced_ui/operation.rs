@@ -37,15 +37,14 @@ pub fn find_bounds(target: Id) -> impl Operation<Option<WidgetPlacement>> {
                 return;
             }
 
-            if id == Some(&self.target) {
-                if let Some((translation, viewport_bounds)) = self.current_scrollable {
+            if id == Some(&self.target)
+                && let Some((translation, viewport_bounds)) = self.current_scrollable {
                     let card_screen_bounds = bounds - translation;
                     self.placement = Some(WidgetPlacement {
                         card_screen_bounds,
                         viewport_screen_bounds: viewport_bounds,
                     });
                 }
-            }
         }
 
         fn finish(&self) -> operation::Outcome<Option<WidgetPlacement>> {

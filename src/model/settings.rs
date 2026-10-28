@@ -44,16 +44,14 @@ impl Default for AppSettings {
 
 /// Resolves the user's home directory across Unix (HOME) and Windows (USERPROFILE).
 pub fn get_user_home_dir() -> Option<PathBuf> {
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.trim().is_empty() {
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty() {
             return Some(PathBuf::from(home));
         }
-    }
-    if let Ok(userprofile) = std::env::var("USERPROFILE") {
-        if !userprofile.trim().is_empty() {
+    if let Ok(userprofile) = std::env::var("USERPROFILE")
+        && !userprofile.trim().is_empty() {
             return Some(PathBuf::from(userprofile));
         }
-    }
     None
 }
 

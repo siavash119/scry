@@ -1240,8 +1240,8 @@ pub fn list_archived_threads(base_dir: &Path) -> Vec<ArchivedThreadSummary> {
             let content_opt = std::fs::read_to_string(&thread_json)
                 .or_else(|_| std::fs::read_to_string(&alt_json));
 
-            if let Ok(content) = content_opt {
-                if let Ok(thread) = super::parse_thread(&content) {
+            if let Ok(content) = content_opt
+                && let Ok(thread) = super::parse_thread(&content) {
                     let title = thread
                         .op()
                         .and_then(|op| op.clean_sub().or_else(|| op.clean_com()))
@@ -1256,11 +1256,10 @@ pub fn list_archived_threads(base_dir: &Path) -> Vec<ArchivedThreadSummary> {
                         image_count,
                     });
                 }
-            }
         }
     }
 
-    summaries.sort_by(|a, b| b.thread_no.cmp(&a.thread_no));
+    summaries.sort_by_key(|a| std::cmp::Reverse(a.thread_no));
     summaries
 }
 

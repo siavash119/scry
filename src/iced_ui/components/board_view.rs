@@ -27,6 +27,7 @@ pub fn thread_card_id(thread_no: u64) -> iced::widget::Id {
 pub struct BoardView;
 
 impl BoardView {
+    #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
         board_code: &'a str,
         page: usize,

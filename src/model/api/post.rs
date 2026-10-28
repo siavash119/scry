@@ -188,11 +188,10 @@ impl Post {
         let mut targets = Vec::new();
         if let Some(clean) = self.clean_com() {
             for word in clean.split_whitespace() {
-                if let Some(target) = parse_quote_target(word) {
-                    if !targets.contains(&target) {
+                if let Some(target) = parse_quote_target(word)
+                    && !targets.contains(&target) {
                         targets.push(target);
                     }
-                }
             }
         }
         targets
@@ -662,8 +661,7 @@ pub fn quote_target_at_col(line: &str, col: usize) -> Option<QuoteTarget> {
 /// Parses a potential quote token (such as `>>123456` or `>>>/g/110111460#p110111500`).
 pub fn parse_quote_target(text: &str) -> Option<QuoteTarget> {
     let s = text.trim();
-    if s.starts_with(">>>/") {
-        let remainder = &s[4..];
+    if let Some(remainder) = s.strip_prefix(">>>/") {
         let trimmed_remainder = remainder.trim_end_matches('/');
         let parts: Vec<&str> = trimmed_remainder.split('/').collect();
         if parts.is_empty() || parts[0].is_empty() {
@@ -690,8 +688,7 @@ pub fn parse_quote_target(text: &str) -> Option<QuoteTarget> {
             }
         }
         return Some(QuoteTarget::CrossBoard(board));
-    } else if s.starts_with(">>") {
-        let remainder = &s[2..];
+    } else if let Some(remainder) = s.strip_prefix(">>") {
         let digits: String = remainder.chars().take_while(|c| c.is_ascii_digit()).collect();
         if let Ok(no) = digits.parse::<u64>() {
             return Some(QuoteTarget::Local(no));

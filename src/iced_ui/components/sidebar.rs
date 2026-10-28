@@ -89,6 +89,7 @@ pub enum SidebarMessage {
 pub struct Sidebar;
 
 impl Sidebar {
+    #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
         tab_tree: &'a TabTree,
         url_input: &'a str,
@@ -288,13 +289,7 @@ impl Sidebar {
                     None
                 };
 
-                let border = if is_drag_root {
-                    iced::Border {
-                        color: ACCENT,
-                        width: 2.0,
-                        radius: 4.0.into(),
-                    }
-                } else if is_target_into {
+                let border = if is_drag_root || is_target_into {
                     iced::Border {
                         color: ACCENT,
                         width: 2.0,
@@ -433,8 +428,8 @@ impl Sidebar {
                     ..Default::default()
                 });
                 tab_entry = tab_entry.push(nest_badge);
-            } else if !is_dragging && !is_renaming {
-                if tab.total_unread_count > 0 {
+            } else if !is_dragging && !is_renaming
+                && tab.total_unread_count > 0 {
                     let badge = container(
                         text(format!("+{}", tab.total_unread_count))
                             .size(10)
@@ -451,7 +446,6 @@ impl Sidebar {
                     });
                     tab_entry = tab_entry.push(badge);
                 }
-            }
 
             let entry_element: Element<'a, SidebarMessage> = if is_dragging && !is_drag_root && !is_drag_child {
                 mouse_area(tab_entry)

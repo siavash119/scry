@@ -64,3 +64,9 @@ impl Navbar {
             .into()
     }
 }
+
+impl Default for Navbar {
+    fn default() -> Self {
+        Self::new()
+    }
+}

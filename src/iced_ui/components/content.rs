@@ -14,6 +14,7 @@ use crate::model::tab::{TabKind, TabTree};
 pub struct ContentArea;
 
 impl ContentArea {
+    #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
         tab_tree: &'a TabTree,
         tab_state: &'a TabViewState,

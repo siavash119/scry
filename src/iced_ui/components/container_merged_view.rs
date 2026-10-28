@@ -43,6 +43,7 @@ pub enum ContainerMessage {
 pub struct ContainerMergedView;
 
 impl ContainerMergedView {
+    #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
         container_title: &'a str,
         child_thread_count: usize,

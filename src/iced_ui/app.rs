@@ -90,13 +90,12 @@ impl TabViewState {
             for (parent_path, quoted_no) in &self.nested_quotes {
                 let mut child_path = parent_path.clone();
                 child_path.push(*quoted_no);
-                if let Some(post) = thread.find_post(*quoted_no) {
-                    if let Some(clean) = post.clean_com() {
+                if let Some(post) = thread.find_post(*quoted_no)
+                    && let Some(clean) = post.clean_com() {
                         self.comment_contents
                             .entry(child_path)
                             .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
                     }
-                }
             }
         }
     }
@@ -141,15 +140,14 @@ impl TabViewState {
                     if !is_thread_visible(thread, &self.search_filter) {
                         return false;
                     }
-                    if let Some(op) = thread.op() {
-                        if re.is_match(&op.clean_com().unwrap_or_default())
+                    if let Some(op) = thread.op()
+                        && (re.is_match(&op.clean_com().unwrap_or_default())
                             || re.is_match(&op.clean_sub().unwrap_or_default())
                             || re.is_match(&op.clean_name())
-                            || re.is_match(&op.no.to_string())
+                            || re.is_match(&op.no.to_string()))
                         {
                             return true;
                         }
-                    }
                     thread.replies().iter().any(|r| {
                         re.is_match(&r.clean_com().unwrap_or_default())
                             || re.is_match(&r.clean_sub().unwrap_or_default())
@@ -680,15 +678,12 @@ impl IcedApp {
                 Task::none()
             }
             Message::OriginalMediaDownloaded { result, .. } => {
-                if let Ok(path) = result {
-                    if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("gif")).unwrap_or(false) {
-                        if !self.gif_cache.contains_key(&path) {
-                            if let Ok(anim) = crate::iced_ui::gif::GifAnimation::load_from_file(&path) {
+                if let Ok(path) = result
+                    && path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("gif")).unwrap_or(false)
+                        && !self.gif_cache.contains_key(&path)
+                            && let Ok(anim) = crate::iced_ui::gif::GifAnimation::load_from_file(&path) {
                                 self.gif_cache.insert(path, anim);
                             }
-                        }
-                    }
-                }
                 Task::none()
             }
             Message::PostBoundsResolved { placement, is_nav_down, scroller_id } => {
@@ -775,7 +770,7 @@ impl IcedApp {
                 } else {
                     post_path_card_id(&path)
                 };
-                iced::advanced::widget::operate(find_bounds(target_id.into()))
+                iced::advanced::widget::operate(find_bounds(target_id))
                     .map(Message::MediaExpandedBoundsResolved)
             }
             Message::MediaExpandedBoundsResolved(placement) => {
@@ -942,7 +937,7 @@ impl IcedApp {
                                                 }
                                                 let post_no = thread.posts[curr_idx].no;
                                                 let target_id = post_card_id(post_no);
-                                                return iced::advanced::widget::operate(find_bounds(target_id.into())).map(|placement| {
+                                                return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                                     Message::PostBoundsResolved {
                                                         placement,
                                                         is_nav_down: true,
@@ -967,7 +962,7 @@ impl IcedApp {
                                                 state.focused_idx = curr_idx;
                                                 let thread_no = index.threads[curr_idx].op().map(|o| o.no).unwrap_or(0);
                                                 let target_id = thread_card_id(thread_no);
-                                                return iced::advanced::widget::operate(find_bounds(target_id.into())).map(|placement| {
+                                                return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                                     Message::PostBoundsResolved {
                                                         placement,
                                                         is_nav_down: true,
@@ -998,7 +993,7 @@ impl IcedApp {
                                             state.focused_idx = curr_idx;
                                             let post_no = posts[curr_idx].post.no;
                                             let target_id = container_post_card_id(post_no);
-                                            return iced::advanced::widget::operate(find_bounds(target_id.into())).map(|placement| {
+                                            return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                                 Message::PostBoundsResolved {
                                                     placement,
                                                     is_nav_down: true,
@@ -1028,7 +1023,7 @@ impl IcedApp {
                                                 state.focused_idx = curr_idx;
                                                 let post_no = thread.posts[curr_idx].no;
                                                 let target_id = post_card_id(post_no);
-                                                return iced::advanced::widget::operate(find_bounds(target_id.into())).map(|placement| {
+                                                return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                                     Message::PostBoundsResolved {
                                                         placement,
                                                         is_nav_down: false,
@@ -1050,7 +1045,7 @@ impl IcedApp {
                                                 state.focused_idx = curr_idx;
                                                 let thread_no = index.threads[curr_idx].op().map(|o| o.no).unwrap_or(0);
                                                 let target_id = thread_card_id(thread_no);
-                                                return iced::advanced::widget::operate(find_bounds(target_id.into())).map(|placement| {
+                                                return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                                     Message::PostBoundsResolved {
                                                         placement,
                                                         is_nav_down: false,
@@ -1082,7 +1077,7 @@ impl IcedApp {
                                             state.focused_idx = curr_idx;
                                             let post_no = posts[curr_idx].post.no;
                                             let target_id = container_post_card_id(post_no);
-                                            return iced::advanced::widget::operate(find_bounds(target_id.into())).map(|placement| {
+                                            return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                                 Message::PostBoundsResolved {
                                                     placement,
                                                     is_nav_down: false,
@@ -1106,19 +1101,17 @@ impl IcedApp {
                             if let Some(tab) = self.tab_tree.get_active_tab() {
                                 match &tab.kind {
                                     TabKind::Thread { .. } => {
-                                        if let Some(thread) = &state.thread_data {
-                                            if let Some(first_idx) = (0..thread.posts.len()).find(|&i| is_post_visible(&thread.posts[i], state.view_mode, &state.search_filter)) {
+                                        if let Some(thread) = &state.thread_data
+                                            && let Some(first_idx) = (0..thread.posts.len()).find(|&i| is_post_visible(&thread.posts[i], state.view_mode, &state.search_filter)) {
                                                 state.focused_idx = first_idx;
                                             }
-                                        }
                                         return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
                                     }
                                     TabKind::Board { .. } => {
-                                        if let Some(index) = &state.board_data {
-                                            if let Some(first_idx) = (0..index.threads.len()).find(|&i| is_thread_visible(&index.threads[i], &state.search_filter)) {
+                                        if let Some(index) = &state.board_data
+                                            && let Some(first_idx) = (0..index.threads.len()).find(|&i| is_thread_visible(&index.threads[i], &state.search_filter)) {
                                                 state.focused_idx = first_idx;
                                             }
-                                        }
                                         return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
                                     }
                                     TabKind::Container => {
@@ -1181,35 +1174,32 @@ impl IcedApp {
                             if let Some(tab) = self.tab_tree.get_active_tab() {
                                 match &tab.kind {
                                     TabKind::Thread { .. } => {
-                                        if let Some(thread) = &state.thread_data {
-                                            if let Some(post) = thread.posts.get(state.focused_idx).or_else(|| thread.posts.first()) {
+                                        if let Some(thread) = &state.thread_data
+                                            && let Some(post) = thread.posts.get(state.focused_idx).or_else(|| thread.posts.first()) {
                                                 let target_id = post_card_id(post.no);
-                                                return iced::advanced::widget::operate(find_bounds(target_id.into()))
+                                                return iced::advanced::widget::operate(find_bounds(target_id))
                                                     .map(|placement| Message::ScrollSelectedToTopResolved {
                                                         placement,
                                                         scroller_id: Id::new(THREAD_SCROLLABLE_ID),
                                                     });
                                             }
-                                        }
                                     }
                                     TabKind::Board { .. } => {
-                                        if let Some(index) = &state.board_data {
-                                            if let Some(thread) = index.threads.get(state.focused_idx) {
-                                                if let Some(op) = thread.op() {
+                                        if let Some(index) = &state.board_data
+                                            && let Some(thread) = index.threads.get(state.focused_idx)
+                                                && let Some(op) = thread.op() {
                                                     let target_id = thread_card_id(op.no);
-                                                    return iced::advanced::widget::operate(find_bounds(target_id.into()))
+                                                    return iced::advanced::widget::operate(find_bounds(target_id))
                                                         .map(|placement| Message::ScrollSelectedToTopResolved {
                                                             placement,
                                                             scroller_id: Id::new(BOARD_SCROLLABLE_ID),
                                                         });
                                                 }
-                                            }
-                                        }
                                     }
                                     TabKind::Container => {
                                         if let Some(item) = state.merged_posts.get(state.focused_idx) {
                                             let target_id = container_post_card_id(item.post.no);
-                                            return iced::advanced::widget::operate(find_bounds(target_id.into()))
+                                            return iced::advanced::widget::operate(find_bounds(target_id))
                                                 .map(|placement| Message::ScrollSelectedToTopResolved {
                                                     placement,
                                                     scroller_id: Id::new(CONTAINER_SCROLLABLE_ID),
@@ -1227,35 +1217,32 @@ impl IcedApp {
                             if let Some(tab) = self.tab_tree.get_active_tab() {
                                 match &tab.kind {
                                     TabKind::Thread { .. } => {
-                                        if let Some(thread) = &state.thread_data {
-                                            if let Some(post) = thread.posts.get(state.focused_idx).or_else(|| thread.posts.first()) {
+                                        if let Some(thread) = &state.thread_data
+                                            && let Some(post) = thread.posts.get(state.focused_idx).or_else(|| thread.posts.first()) {
                                                 let target_id = post_card_id(post.no);
-                                                return iced::advanced::widget::operate(find_bounds(target_id.into()))
+                                                return iced::advanced::widget::operate(find_bounds(target_id))
                                                     .map(|placement| Message::ScrollSelectedToBottomResolved {
                                                         placement,
                                                         scroller_id: Id::new(THREAD_SCROLLABLE_ID),
                                                     });
                                             }
-                                        }
                                     }
                                     TabKind::Board { .. } => {
-                                        if let Some(index) = &state.board_data {
-                                            if let Some(thread) = index.threads.get(state.focused_idx) {
-                                                if let Some(op) = thread.op() {
+                                        if let Some(index) = &state.board_data
+                                            && let Some(thread) = index.threads.get(state.focused_idx)
+                                                && let Some(op) = thread.op() {
                                                     let target_id = thread_card_id(op.no);
-                                                    return iced::advanced::widget::operate(find_bounds(target_id.into()))
+                                                    return iced::advanced::widget::operate(find_bounds(target_id))
                                                         .map(|placement| Message::ScrollSelectedToBottomResolved {
                                                             placement,
                                                             scroller_id: Id::new(BOARD_SCROLLABLE_ID),
                                                         });
                                                 }
-                                            }
-                                        }
                                     }
                                     TabKind::Container => {
                                         if let Some(item) = state.merged_posts.get(state.focused_idx) {
                                             let target_id = container_post_card_id(item.post.no);
-                                            return iced::advanced::widget::operate(find_bounds(target_id.into()))
+                                            return iced::advanced::widget::operate(find_bounds(target_id))
                                                 .map(|placement| Message::ScrollSelectedToBottomResolved {
                                                     placement,
                                                     scroller_id: Id::new(CONTAINER_SCROLLABLE_ID),
@@ -1268,15 +1255,15 @@ impl IcedApp {
                         }
                     }
                     AppCommand::OpenSelected => {
-                        if let Some(id) = active_id {
-                            if let Some(tab) = self.tab_tree.get_active_tab() {
+                        if let Some(id) = active_id
+                            && let Some(tab) = self.tab_tree.get_active_tab() {
                                 match &tab.kind {
                                     TabKind::Board { board_code, .. } | TabKind::Catalog { board_code, .. } => {
                                         let b_code = board_code.clone();
                                         let state = self.tab_states.entry(id).or_default();
-                                        if let Some(index) = &state.board_data {
-                                            if let Some(thread) = index.threads.get(state.focused_idx) {
-                                                if let Some(op) = thread.op().or_else(|| thread.posts.first()) {
+                                        if let Some(index) = &state.board_data
+                                            && let Some(thread) = index.threads.get(state.focused_idx)
+                                                && let Some(op) = thread.op().or_else(|| thread.posts.first()) {
                                                     let thread_no = op.no;
                                                     let title = format!("/{}/ - {}", b_code, op.tab_title(36));
 
@@ -1302,16 +1289,14 @@ impl IcedApp {
                                                         return Self::fetch_thread(new_tab_id, &b_code, thread_no, self.settings.storage_directory.clone());
                                                     }
                                                 }
-                                            }
-                                        }
                                     }
                                     TabKind::Thread { board_code, thread_no, .. } => {
                                         let b_code = board_code.clone();
                                         let t_no = *thread_no;
                                         let state = self.tab_states.entry(id).or_default();
-                                        if let Some(t) = &state.thread_data {
-                                            if let Some(p) = t.posts.get(state.focused_idx).or_else(|| t.posts.first()) {
-                                                if p.has_file() {
+                                        if let Some(t) = &state.thread_data
+                                            && let Some(p) = t.posts.get(state.focused_idx).or_else(|| t.posts.first())
+                                                && p.has_file() {
                                                     if p.is_video() {
                                                         let s_dir = self.settings.storage_directory.clone();
                                                         let b_code_cloned = b_code.clone();
@@ -1352,8 +1337,6 @@ impl IcedApp {
                                                         return Task::batch(tasks);
                                                     }
                                                 }
-                                            }
-                                        }
                                     }
                                     TabKind::Container => {
                                         let state = self.tab_states.entry(id).or_default();
@@ -1367,18 +1350,17 @@ impl IcedApp {
                                     _ => {}
                                 }
                             }
-                        }
                     }
                     AppCommand::OpenImageExternal => {
-                        if let Some(id) = active_id {
-                            if let Some(tab) = self.tab_tree.get_active_tab() {
-                                if let TabKind::Thread { board_code, thread_no, .. } = &tab.kind {
+                        if let Some(id) = active_id
+                            && let Some(tab) = self.tab_tree.get_active_tab()
+                                && let TabKind::Thread { board_code, thread_no, .. } = &tab.kind {
                                     let b_code = board_code.clone();
                                     let t_no = *thread_no;
                                     let state = self.tab_states.entry(id).or_default();
-                                    if let Some(t) = &state.thread_data {
-                                        if let Some(p) = t.posts.get(state.focused_idx).or_else(|| t.posts.first()) {
-                                            if p.has_file() {
+                                    if let Some(t) = &state.thread_data
+                                        && let Some(p) = t.posts.get(state.focused_idx).or_else(|| t.posts.first())
+                                            && p.has_file() {
                                                 let s_dir = self.settings.storage_directory.clone();
                                                 let post_cloned = p.clone();
                                                 return Task::perform(
@@ -1390,21 +1372,16 @@ impl IcedApp {
                                                     },
                                                 );
                                             }
-                                        }
-                                    }
                                 }
-                            }
-                        }
                     }
                     AppCommand::OpenFileExplorer => {
-                        if let Some(tab) = self.tab_tree.get_active_tab() {
-                            if let TabKind::Thread { board_code, thread_no, .. } = &tab.kind {
+                        if let Some(tab) = self.tab_tree.get_active_tab()
+                            && let TabKind::Thread { board_code, thread_no, .. } = &tab.kind {
                                 let clean_board = board_code.trim_matches('/').to_lowercase();
                                 let dir = crate::model::api::client::thread_archive_dir(&self.settings.storage_directory, &clean_board, *thread_no);
                                 let _ = std::fs::create_dir_all(&dir);
                                 let _ = crate::iced_ui::video::open_native_player(&dir.to_string_lossy());
                             }
-                        }
                     }
                     AppCommand::ExpandImage => {
                         if let Some(id) = active_id {
@@ -1413,9 +1390,9 @@ impl IcedApp {
                                 if let TabKind::Thread { board_code, thread_no, .. } = &tab.kind {
                                     let b_code = board_code.clone();
                                     let t_no = *thread_no;
-                                    if let Some(thread) = &state.thread_data {
-                                        if let Some(p) = thread.posts.get(state.focused_idx) {
-                                            if p.has_file() && !p.is_video() {
+                                    if let Some(thread) = &state.thread_data
+                                        && let Some(p) = thread.posts.get(state.focused_idx)
+                                            && p.has_file() && !p.is_video() {
                                                 let path = vec![p.no];
                                                 if state.expanded_media.contains(&path) {
                                                     state.expanded_media.retain(|no| no != &path);
@@ -1433,11 +1410,9 @@ impl IcedApp {
                                                     );
                                                 }
                                             }
-                                        }
-                                    }
-                                } else if let TabKind::Container = &tab.kind {
-                                    if let Some(item) = state.merged_posts.get(state.focused_idx) {
-                                        if item.post.has_file() && !item.post.is_video() {
+                                } else if let TabKind::Container = &tab.kind
+                                    && let Some(item) = state.merged_posts.get(state.focused_idx)
+                                        && item.post.has_file() && !item.post.is_video() {
                                             let path = vec![item.post.no];
                                             if state.expanded_media.contains(&path) {
                                                 state.expanded_media.retain(|no| no != &path);
@@ -1457,8 +1432,6 @@ impl IcedApp {
                                                 );
                                             }
                                         }
-                                    }
-                                }
                             }
                         }
                     }
@@ -1478,27 +1451,26 @@ impl IcedApp {
                                 ThreadViewMode::All
                             };
 
-                            if let Some(thread) = &state.thread_data {
-                                if !thread.posts.is_empty() {
+                            if let Some(thread) = &state.thread_data
+                                && !thread.posts.is_empty() {
                                     if is_toggling_on {
                                         // 1. When toggling ON images only: select next image post if current is not an image post
                                         if !is_post_visible(
                                             &thread.posts.get(state.focused_idx).cloned().unwrap_or_default(),
                                             ThreadViewMode::ImagesOnly,
                                             &state.search_filter,
-                                        ) {
-                                            if let Some(next_img) = (state.focused_idx..thread.posts.len())
+                                        )
+                                            && let Some(next_img) = (state.focused_idx..thread.posts.len())
                                                 .chain(0..state.focused_idx)
                                                 .find(|&i| is_post_visible(&thread.posts[i], ThreadViewMode::ImagesOnly, &state.search_filter))
                                             {
                                                 state.focused_idx = next_img;
                                             }
-                                        }
                                     }
                                     // 2. In both cases (toggling on or off), ensure the selected post stays in view
                                     let post_no = thread.posts[state.focused_idx.min(thread.posts.len() - 1)].no;
                                     let target_id = post_card_id(post_no);
-                                    return iced::advanced::widget::operate(find_bounds(target_id.into())).map(|placement| {
+                                    return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                         Message::PostBoundsResolved {
                                             placement,
                                             is_nav_down: true,
@@ -1506,7 +1478,6 @@ impl IcedApp {
                                         }
                                     });
                                 }
-                            }
                         }
                     }
                     AppCommand::ToggleGallery => {
@@ -1525,9 +1496,9 @@ impl IcedApp {
                                 if let TabKind::Thread { board_code, thread_no, .. } = &tab.kind {
                                     let b_code = board_code.clone();
                                     let t_no = *thread_no;
-                                    if let Some(t) = &state.thread_data {
-                                        if let Some(p) = t.posts.get(state.focused_idx).or_else(|| t.posts.first()) {
-                                            if p.has_file() {
+                                    if let Some(t) = &state.thread_data
+                                        && let Some(p) = t.posts.get(state.focused_idx).or_else(|| t.posts.first())
+                                            && p.has_file() {
                                                 if p.is_video() {
                                                     let s_dir = self.settings.storage_directory.clone();
                                                     let b_code_cloned = b_code.clone();
@@ -1568,10 +1539,8 @@ impl IcedApp {
                                                     return Task::batch(tasks);
                                                 }
                                             }
-                                        }
-                                    }
-                                } else if let TabKind::Container = &tab.kind {
-                                    if let Some(item) = state.merged_posts.get(state.focused_idx) {
+                                } else if let TabKind::Container = &tab.kind
+                                    && let Some(item) = state.merged_posts.get(state.focused_idx) {
                                         let p = &item.post;
                                         if p.has_file() {
                                             if p.is_video() {
@@ -1617,7 +1586,6 @@ impl IcedApp {
                                             }
                                         }
                                     }
-                                }
                             }
                         }
                     }
@@ -1730,8 +1698,8 @@ impl IcedApp {
                         }
                     }
                     AppCommand::NextPage => {
-                        if let Some(tab) = self.tab_tree.get_active_tab() {
-                            if let TabKind::Board { board_code, page, site } = &tab.kind {
+                        if let Some(tab) = self.tab_tree.get_active_tab()
+                            && let TabKind::Board { board_code, page, site } = &tab.kind {
                                 let next_page = *page + 1;
                                 let b = board_code.clone();
                                 let s = site.clone();
@@ -1755,12 +1723,11 @@ impl IcedApp {
                                     return Task::batch(vec![scroll_task, fetch_task]);
                                 }
                             }
-                        }
                     }
                     AppCommand::PrevPage => {
-                        if let Some(tab) = self.tab_tree.get_active_tab() {
-                            if let TabKind::Board { board_code, page, site } = &tab.kind {
-                                if *page > 1 {
+                        if let Some(tab) = self.tab_tree.get_active_tab()
+                            && let TabKind::Board { board_code, page, site } = &tab.kind
+                                && *page > 1 {
                                     let prev_page = *page - 1;
                                     let b = board_code.clone();
                                     let s = site.clone();
@@ -1789,8 +1756,6 @@ impl IcedApp {
                                         return Task::batch(vec![scroll_task, fetch_task]);
                                     }
                                 }
-                            }
-                        }
                     }
                     AppCommand::OpenSearch => {
                         self.is_search_open = true;
@@ -1803,14 +1768,13 @@ impl IcedApp {
                         return self.navigate_search_match(false);
                     }
                     AppCommand::RenameActiveTab => {
-                        if let Some(id) = self.tab_tree.active_tab_id {
-                            if let Some(node) = self.tab_tree.get_node(id) {
+                        if let Some(id) = self.tab_tree.active_tab_id
+                            && let Some(node) = self.tab_tree.get_node(id) {
                                 self.renaming_tab = Some(id);
                                 self.renaming_title = node.title.clone();
                                 self.context_menu_tab = None;
                                 return focus(Id::new(TAB_RENAME_INPUT_ID));
                             }
-                        }
                     }
                     AppCommand::FocusUrlInput => {
                         self.sidebar_visible = true;
@@ -1878,8 +1842,8 @@ impl IcedApp {
                             if let Some(tab) = self.tab_tree.get_active_tab() {
                                 match &tab.kind {
                                     TabKind::Thread { .. } => {
-                                        if let Some(thread) = &state.thread_data {
-                                            if let Some(post) = thread.posts.get(state.focused_idx) {
+                                        if let Some(thread) = &state.thread_data
+                                            && let Some(post) = thread.posts.get(state.focused_idx) {
                                                 let post_no = post.no;
                                                 let has_nested = state.nested_quotes.iter().any(|(p, _)| p.first() == Some(&post_no));
 
@@ -1897,11 +1861,10 @@ impl IcedApp {
                                                     }
 
                                                     for target in post.extract_quote_targets() {
-                                                        if let QuoteTarget::Local(q_no) = target {
-                                                            if q_no != post_no && thread.find_post(q_no).is_some() && !targets.contains(&q_no) {
+                                                        if let QuoteTarget::Local(q_no) = target
+                                                            && q_no != post_no && thread.find_post(q_no).is_some() && !targets.contains(&q_no) {
                                                                 targets.push(q_no);
                                                             }
-                                                        }
                                                     }
 
                                                     targets.sort_unstable();
@@ -1911,7 +1874,6 @@ impl IcedApp {
                                                     state.ensure_comment_contents();
                                                 }
                                             }
-                                        }
                                     }
                                     TabKind::Container => {
                                         if let Some(item) = state.merged_posts.get(state.focused_idx) {
@@ -1927,20 +1889,18 @@ impl IcedApp {
 
                                                 for other in &state.merged_posts {
                                                     for target in other.post.extract_quote_targets() {
-                                                        if let QuoteTarget::Local(q_no) = target {
-                                                            if q_no == post_no && other.post.no != post_no && !targets.contains(&other.post.no) {
+                                                        if let QuoteTarget::Local(q_no) = target
+                                                            && q_no == post_no && other.post.no != post_no && !targets.contains(&other.post.no) {
                                                                 targets.push(other.post.no);
                                                             }
-                                                        }
                                                     }
                                                 }
 
                                                 for target in item.post.extract_quote_targets() {
-                                                    if let QuoteTarget::Local(q_no) = target {
-                                                        if q_no != post_no && !targets.contains(&q_no) {
+                                                    if let QuoteTarget::Local(q_no) = target
+                                                        && q_no != post_no && !targets.contains(&q_no) {
                                                             targets.push(q_no);
                                                         }
-                                                    }
                                                 }
 
                                                 targets.sort_unstable();
@@ -2048,13 +2008,12 @@ impl IcedApp {
                     Task::none()
                 }
                 SidebarMessage::DragOver(target) => {
-                    if let Some(dragged_id) = self.dragged_tab {
-                        if target.position == DropPosition::RootEnd
-                            || (dragged_id != target.target_id && !self.tab_tree.is_descendant(dragged_id, target.target_id))
+                    if let Some(dragged_id) = self.dragged_tab
+                        && (target.position == DropPosition::RootEnd
+                            || (dragged_id != target.target_id && !self.tab_tree.is_descendant(dragged_id, target.target_id)))
                         {
                             self.drop_target = Some(target);
                         }
-                    }
                     Task::none()
                 }
                 SidebarMessage::DragLeave => {
@@ -2062,8 +2021,8 @@ impl IcedApp {
                     Task::none()
                 }
                 SidebarMessage::Drop => {
-                    if let Some(dragged_id) = self.dragged_tab {
-                        if let Some(drop_target) = self.drop_target {
+                    if let Some(dragged_id) = self.dragged_tab
+                        && let Some(drop_target) = self.drop_target {
                             match drop_target.position {
                                 DropPosition::Before => {
                                     self.tab_tree.drop_before(dragged_id, drop_target.target_id);
@@ -2080,7 +2039,6 @@ impl IcedApp {
                             }
                             let _ = self.tab_tree.save_session();
                         }
-                    }
                     self.dragged_tab = None;
                     self.drop_target = None;
                     Task::none()
@@ -2139,13 +2097,12 @@ impl IcedApp {
                     let was_active = self.tab_tree.active_tab_id == Some(id);
                     self.tab_tree.remove_tab(id);
                     let _ = self.tab_tree.save_session();
-                    if was_active {
-                        if let Some(next_tab) = self.tab_tree.flatten_visible().first() {
+                    if was_active
+                        && let Some(next_tab) = self.tab_tree.flatten_visible().first() {
                             let next_id = next_tab.id;
                             self.tab_tree.select_tab(next_id);
                             return self.switch_to_active_tab();
                         }
-                    }
                     Task::none()
                 }
                 SidebarMessage::StartRename(id) => {
@@ -2328,20 +2285,19 @@ impl IcedApp {
                     let prev_opt = state.thread_data.as_ref().map(|t| t.posts.len());
                     let new_total = remote_thread.posts.len();
 
-                    if let Some(target_post) = state.pending_target_post.take() {
-                        if let Some(idx) = remote_thread.posts.iter().position(|p| p.no == target_post) {
+                    if let Some(target_post) = state.pending_target_post.take()
+                        && let Some(idx) = remote_thread.posts.iter().position(|p| p.no == target_post) {
                             state.focused_idx = idx;
                             let target_id = post_card_id(target_post);
                             state.thread_data = Some(remote_thread);
                             state.ensure_comment_contents();
-                            return iced::advanced::widget::operate(find_bounds(target_id.into()))
+                            return iced::advanced::widget::operate(find_bounds(target_id))
                                 .map(|placement| Message::PostBoundsResolved {
                                     placement,
                                     is_nav_down: false,
                                     scroller_id: Id::new(THREAD_SCROLLABLE_ID),
                                 });
                         }
-                    }
 
                     if let Some(prev) = prev_opt {
                         let new_posts = new_total.saturating_sub(prev);
@@ -2428,8 +2384,8 @@ impl IcedApp {
                     Task::none()
                 }
                 BoardMessage::NextPage => {
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        if let TabKind::Board { board_code, page, site } = &tab.kind {
+                    if let Some(tab) = self.tab_tree.get_active_tab()
+                        && let TabKind::Board { board_code, page, site } = &tab.kind {
                             let next_page = *page + 1;
                             let b = board_code.clone();
                             let s = site.clone();
@@ -2451,13 +2407,12 @@ impl IcedApp {
                                 return Task::batch(vec![scroll_task, fetch_task]);
                             }
                         }
-                    }
                     Task::none()
                 }
                 BoardMessage::PrevPage => {
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        if let TabKind::Board { board_code, page, site } = &tab.kind {
-                            if *page > 1 {
+                    if let Some(tab) = self.tab_tree.get_active_tab()
+                        && let TabKind::Board { board_code, page, site } = &tab.kind
+                            && *page > 1 {
                                 let prev_page = *page - 1;
                                 let b = board_code.clone();
                                 let s = site.clone();
@@ -2484,8 +2439,6 @@ impl IcedApp {
                                     return Task::batch(vec![scroll_task, fetch_task]);
                                 }
                             }
-                        }
-                    }
                     Task::none()
                 }
                 BoardMessage::Refresh => {
@@ -2498,25 +2451,23 @@ impl IcedApp {
                         let state = self.tab_states.entry(id).or_default();
                         let is_toggling_on_images_only = mode == ThreadViewMode::ImagesOnly;
                         state.view_mode = mode;
-                        if let Some(thread) = &state.thread_data {
-                            if !thread.posts.is_empty() {
-                                if is_toggling_on_images_only {
-                                    if !is_post_visible(
+                        if let Some(thread) = &state.thread_data
+                            && !thread.posts.is_empty() {
+                                if is_toggling_on_images_only
+                                    && !is_post_visible(
                                         &thread.posts.get(state.focused_idx).cloned().unwrap_or_default(),
                                         ThreadViewMode::ImagesOnly,
                                         &state.search_filter,
-                                    ) {
-                                        if let Some(first_vis) = (state.focused_idx..thread.posts.len())
+                                    )
+                                        && let Some(first_vis) = (state.focused_idx..thread.posts.len())
                                             .chain(0..state.focused_idx)
                                             .find(|&i| is_post_visible(&thread.posts[i], ThreadViewMode::ImagesOnly, &state.search_filter))
                                         {
                                             state.focused_idx = first_vis;
                                         }
-                                    }
-                                }
                                 let post_no = thread.posts[state.focused_idx.min(thread.posts.len() - 1)].no;
                                 let target_id = post_card_id(post_no);
-                                return iced::advanced::widget::operate(find_bounds(target_id.into())).map(|placement| {
+                                return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                     Message::PostBoundsResolved {
                                         placement,
                                         is_nav_down: true,
@@ -2524,7 +2475,6 @@ impl IcedApp {
                                     }
                                 });
                             }
-                        }
                     }
                     Task::none()
                 }
@@ -2532,16 +2482,14 @@ impl IcedApp {
                     if let Some(id) = self.tab_tree.active_tab_id {
                         let state = self.tab_states.entry(id).or_default();
                         state.search_filter = q;
-                        if let Some(thread) = &state.thread_data {
-                            if !is_post_visible(&thread.posts.get(state.focused_idx).cloned().unwrap_or_default(), state.view_mode, &state.search_filter) {
-                                if let Some(first_vis) = (state.focused_idx..thread.posts.len())
+                        if let Some(thread) = &state.thread_data
+                            && !is_post_visible(&thread.posts.get(state.focused_idx).cloned().unwrap_or_default(), state.view_mode, &state.search_filter)
+                                && let Some(first_vis) = (state.focused_idx..thread.posts.len())
                                     .chain(0..state.focused_idx)
                                     .find(|&i| is_post_visible(&thread.posts[i], state.view_mode, &state.search_filter))
                                 {
                                     state.focused_idx = first_vis;
                                 }
-                            }
-                        }
                     }
                     Task::none()
                 }
@@ -2549,14 +2497,13 @@ impl IcedApp {
                     if let Some(id) = self.tab_tree.active_tab_id {
                         let state = self.tab_states.entry(id).or_default();
                         state.focused_idx = idx;
-                        if let Some(thread) = &state.thread_data {
-                            if idx + 1 >= thread.posts.len() {
+                        if let Some(thread) = &state.thread_data
+                            && idx + 1 >= thread.posts.len() {
                                 state.unread_count = 0;
                                 if let Some(node) = self.tab_tree.nodes.get_mut(&id) {
                                     node.unread_count = 0;
                                 }
                             }
-                        }
                     }
                     Task::none()
                 }
@@ -2605,8 +2552,8 @@ impl IcedApp {
                     Task::none()
                 }
                 ThreadMessage::BackToBoard => {
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        if let TabKind::Thread { board_code, .. } = &tab.kind {
+                    if let Some(tab) = self.tab_tree.get_active_tab()
+                        && let TabKind::Thread { board_code, .. } = &tab.kind {
                             let b = board_code.clone();
                             let tab_id = self.tab_tree.add_tab(
                                 None,
@@ -2617,18 +2564,17 @@ impl IcedApp {
                             self.is_refreshing = true;
                             return Self::fetch_board(tab_id, &b, 1, self.settings.storage_directory.clone());
                         }
-                    }
                     Task::none()
                 }
                 ThreadMessage::ToggleExpandMedia(path) => {
                     let p_no = *path.last().unwrap_or(&0);
                     if let Some(id) = self.tab_tree.active_tab_id {
                         let state = self.tab_states.entry(id).or_default();
-                        if let Some(tab) = self.tab_tree.get_active_tab() {
-                            if let TabKind::Thread { board_code, thread_no, .. } = &tab.kind {
-                                if let Some(thread) = &state.thread_data {
-                                    if let Some(post) = thread.posts.iter().find(|p| p.no == p_no) {
-                                        if post.is_video() {
+                        if let Some(tab) = self.tab_tree.get_active_tab()
+                            && let TabKind::Thread { board_code, thread_no, .. } = &tab.kind
+                                && let Some(thread) = &state.thread_data
+                                    && let Some(post) = thread.posts.iter().find(|p| p.no == p_no)
+                                        && post.is_video() {
                                             let s_dir = self.settings.storage_directory.clone();
                                             let b_code_cloned = board_code.clone();
                                             let t_no = *thread_no;
@@ -2642,10 +2588,6 @@ impl IcedApp {
                                                 },
                                             );
                                         }
-                                    }
-                                }
-                            }
-                        }
 
                         if state.expanded_media.contains(&path) {
                             state.expanded_media.retain(|no| no != &path);
@@ -2658,10 +2600,10 @@ impl IcedApp {
                                 move |_| Message::CheckMediaExpandedBounds(check_path),
                             ));
 
-                            if let Some(tab) = self.tab_tree.get_active_tab() {
-                                if let TabKind::Thread { board_code, thread_no, .. } = &tab.kind {
-                                    if let Some(thread) = &state.thread_data {
-                                        if let Some(post) = thread.posts.iter().find(|p| p.no == p_no).cloned() {
+                            if let Some(tab) = self.tab_tree.get_active_tab()
+                                && let TabKind::Thread { board_code, thread_no, .. } = &tab.kind
+                                    && let Some(thread) = &state.thread_data
+                                        && let Some(post) = thread.posts.iter().find(|p| p.no == p_no).cloned() {
                                             let s_dir = self.settings.storage_directory.clone();
                                             let b_code_cloned = board_code.clone();
                                             let t_no = *thread_no;
@@ -2674,9 +2616,6 @@ impl IcedApp {
                                                 },
                                             ));
                                         }
-                                    }
-                                }
-                            }
                             return Task::batch(tasks);
                         }
                     }
@@ -2745,24 +2684,21 @@ impl IcedApp {
                         iced::widget::text_editor::Action::Click(_) => {
                             if let Some(id) = self.tab_tree.active_tab_id {
                                 let state = self.tab_states.entry(id).or_default();
-                                if let Some(top_no) = path.first() {
-                                    if let Some(thread) = &state.thread_data {
-                                        if let Some(idx) = thread.posts.iter().position(|p| p.no == *top_no) {
+                                if let Some(top_no) = path.first()
+                                    && let Some(thread) = &state.thread_data
+                                        && let Some(idx) = thread.posts.iter().position(|p| p.no == *top_no) {
                                             state.focused_idx = idx;
                                         }
-                                    }
-                                }
                                 if let Some(content) = state.comment_contents.get_mut(&path) {
                                     content.perform(action);
                                     let cursor = content.cursor();
-                                    if let Some(line) = content.line(cursor.position.line) {
-                                        if let Some(target) = crate::model::api::quote_target_at_col(&line.text, cursor.position.column) {
+                                    if let Some(line) = content.line(cursor.position.line)
+                                        && let Some(target) = crate::model::api::quote_target_at_col(&line.text, cursor.position.column) {
                                             return self.update(Message::Thread(ThreadMessage::QuoteLeftClicked {
                                                 path,
                                                 target,
                                             }));
                                         }
-                                    }
                                 }
                             }
                         }
@@ -2790,18 +2726,17 @@ impl IcedApp {
                         QuoteTarget::Local(quoted_no) => {
                             if let Some(id) = self.tab_tree.active_tab_id {
                                 let state = self.tab_states.entry(id).or_default();
-                                if let Some(thread) = &state.thread_data {
-                                    if let Some(idx) = thread.posts.iter().position(|p| p.no == quoted_no) {
+                                if let Some(thread) = &state.thread_data
+                                    && let Some(idx) = thread.posts.iter().position(|p| p.no == quoted_no) {
                                         state.focused_idx = idx;
                                         let target_id = post_card_id(quoted_no);
-                                        return iced::advanced::widget::operate(find_bounds(target_id.into()))
+                                        return iced::advanced::widget::operate(find_bounds(target_id))
                                             .map(|placement| Message::PostBoundsResolved {
                                                 placement,
                                                 is_nav_down: false,
                                                 scroller_id: Id::new(THREAD_SCROLLABLE_ID),
                                             });
                                     }
-                                }
                             }
                             Task::none()
                         }
@@ -2838,8 +2773,8 @@ impl IcedApp {
                             state.expanded_media.retain(|p| p != &path);
                         } else {
                             state.expanded_media.push(path);
-                            if let Some(item) = state.merged_posts.iter().find(|i| i.post.no == post_no) {
-                                if item.post.has_file() && !item.post.is_video() {
+                            if let Some(item) = state.merged_posts.iter().find(|i| i.post.no == post_no)
+                                && item.post.has_file() && !item.post.is_video() {
                                     let s_dir = self.settings.storage_directory.clone();
                                     let b_code = item.board_code.clone();
                                     let t_no = item.thread_no;
@@ -2853,7 +2788,6 @@ impl IcedApp {
                                         },
                                     );
                                 }
-                            }
                         }
                     }
                     Task::none()
@@ -2926,10 +2860,10 @@ impl IcedApp {
         if let Some(tab) = self.tab_tree.get_active_tab() {
             match &tab.kind {
                 TabKind::Thread { .. } => {
-                    if let Some(thread) = &state.thread_data {
-                        if let Some(p) = thread.posts.get(target_idx) {
+                    if let Some(thread) = &state.thread_data
+                        && let Some(p) = thread.posts.get(target_idx) {
                             let target_id = post_card_id(p.no);
-                            return iced::advanced::widget::operate(find_bounds(target_id.into())).map(move |placement| {
+                            return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
                                 Message::PostBoundsResolved {
                                     placement,
                                     is_nav_down: is_forward,
@@ -2937,12 +2871,11 @@ impl IcedApp {
                                 }
                             });
                         }
-                    }
                 }
                 TabKind::Container => {
                     if let Some(item) = state.merged_posts.get(target_idx) {
                         let target_id = container_post_card_id(item.post.no);
-                        return iced::advanced::widget::operate(find_bounds(target_id.into())).map(move |placement| {
+                        return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
                             Message::PostBoundsResolved {
                                 placement,
                                 is_nav_down: is_forward,
@@ -2952,11 +2885,11 @@ impl IcedApp {
                     }
                 }
                 TabKind::Board { .. } => {
-                    if let Some(index) = &state.board_data {
-                        if let Some(thread) = index.threads.get(target_idx) {
-                            if let Some(op) = thread.op() {
+                    if let Some(index) = &state.board_data
+                        && let Some(thread) = index.threads.get(target_idx)
+                            && let Some(op) = thread.op() {
                                 let target_id = thread_card_id(op.no);
-                                return iced::advanced::widget::operate(find_bounds(target_id.into())).map(move |placement| {
+                                return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
                                     Message::PostBoundsResolved {
                                         placement,
                                         is_nav_down: is_forward,
@@ -2964,8 +2897,6 @@ impl IcedApp {
                                     }
                                 });
                             }
-                        }
-                    }
                 }
                 _ => {}
             }
@@ -3008,13 +2939,12 @@ impl IcedApp {
                         self.is_refreshing = false;
                         return Task::none();
                     }
-                    if let Some(cached_text) = load_cached_file(&storage_dir, board_code, &format!("index_page_{}.json", page)) {
-                        if let Ok(index) = parse_index_page(&cached_text) {
+                    if let Some(cached_text) = load_cached_file(&storage_dir, board_code, &format!("index_page_{}.json", page))
+                        && let Ok(index) = parse_index_page(&cached_text) {
                             state.board_data = Some(index);
                             self.is_refreshing = false;
                             return Task::none();
                         }
-                    }
                     self.is_refreshing = true;
                     return Self::fetch_board(tab_id, board_code, *page, storage_dir);
                 }
@@ -3023,14 +2953,13 @@ impl IcedApp {
                         self.is_refreshing = false;
                         return Task::none();
                     }
-                    if let Some(cached_text) = load_thread_archive(&storage_dir, board_code, *thread_no) {
-                        if let Ok(thread) = parse_thread(&cached_text) {
+                    if let Some(cached_text) = load_thread_archive(&storage_dir, board_code, *thread_no)
+                        && let Ok(thread) = parse_thread(&cached_text) {
                             state.thread_data = Some(thread);
                             state.ensure_comment_contents();
                             self.is_refreshing = false;
                             return Task::none();
                         }
-                    }
                     self.is_refreshing = true;
                     return Self::fetch_thread(tab_id, board_code, *thread_no, storage_dir);
                 }
@@ -3067,7 +2996,7 @@ impl IcedApp {
                 if let Some(idx) = thread.posts.iter().position(|p| p.no == target_post) {
                     state.focused_idx = idx;
                     let target_id = post_card_id(target_post);
-                    return iced::advanced::widget::operate(find_bounds(target_id.into()))
+                    return iced::advanced::widget::operate(find_bounds(target_id))
                         .map(|placement| Message::PostBoundsResolved {
                             placement,
                             is_nav_down: false,

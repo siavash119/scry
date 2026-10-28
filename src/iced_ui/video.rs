@@ -50,7 +50,7 @@ pub fn open_native_player(path_or_url: &str) -> Result<(), String> {
 
         if res.is_err() {
             let res_gio = Command::new("gio")
-                .args(&["open", path_or_url])
+                .args(["open", path_or_url])
                 .spawn();
 
             if res_gio.is_err() {

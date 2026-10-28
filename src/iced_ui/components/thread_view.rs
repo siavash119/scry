@@ -178,6 +178,7 @@ pub fn calculate_expanded_image_size(
 pub struct ThreadView;
 
 impl ThreadView {
+    #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
         board_code: &'a str,
         thread_no: u64,
@@ -445,6 +446,7 @@ impl ThreadView {
             .into()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn view_single_post<'a>(
         board_code: &'a str,
         thread_no: u64,
@@ -814,6 +816,7 @@ impl ThreadView {
         }
 
         // Recursively render nested reply posts (only inside the clicked post branch)
+        #[allow(clippy::too_many_arguments)]
         let nested_elements = Self::render_nested_replies(
             &current_path,
             thread_data,
@@ -833,7 +836,7 @@ impl ThreadView {
             card_content = card_content.push(nested_el);
         }
 
-        let post_bg = if idx % 2 == 0 { BG_CARD } else { BG_CARD_ALT };
+        let post_bg = if idx.is_multiple_of(2) { BG_CARD } else { BG_CARD_ALT };
 
         let card = container(card_content)
             .id(post_card_id(post.no))
@@ -917,6 +920,7 @@ impl ThreadView {
         com_column.into()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_nested_replies<'a>(
         current_path: &[u64],
         thread_data: Option<&'a Thread>,
@@ -953,8 +957,8 @@ impl ThreadView {
         child_posts.sort_unstable();
 
         for (child_idx, quoted_no) in child_posts.into_iter().enumerate() {
-            if let Some(thread) = thread_data {
-                if let Some(quoted_post) = thread.find_post(quoted_no) {
+            if let Some(thread) = thread_data
+                && let Some(quoted_post) = thread.find_post(quoted_no) {
                     let mut child_path = current_path.to_vec();
                     child_path.push(quoted_no);
 
@@ -1219,7 +1223,6 @@ impl ThreadView {
 
                         elements.push(indented_nested.into());
                 }
-            }
         }
 
         elements
