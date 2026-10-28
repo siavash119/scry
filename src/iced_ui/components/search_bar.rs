@@ -1,9 +1,7 @@
 use iced::widget::{button, container, row, text, text_input, Id, Space};
 use iced::{Alignment, Element, Length};
 
-use crate::iced_ui::theme::{
-    BG_INPUT, BG_SURFACE, BORDER_COLOR, MATCH_HIGHLIGHT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use crate::iced_ui::theme::AppPalette;
 
 pub const BOTTOM_SEARCH_INPUT_ID: &str = "bottom_search_input";
 
@@ -25,8 +23,10 @@ impl SearchBar {
         match_count: usize,
         current_match_idx: Option<usize>,
         highlight_enabled: bool,
+        palette: &AppPalette,
     ) -> Element<'a, SearchBarMessage> {
-        let icon = text("🔍").size(14).color(TEXT_MUTED);
+        let p = *palette;
+        let icon = text("🔍").size(14).color(p.text_muted);
 
         let input = text_input("Find in page (regex supported)...", query)
             .id(Id::new(BOTTOM_SEARCH_INPUT_ID))
@@ -46,18 +46,18 @@ impl SearchBar {
         };
 
         let indicator = text(indicator_str).size(12).color(if match_count == 0 && !query.trim().is_empty() {
-            crate::iced_ui::theme::DANGER
+            p.danger
         } else {
-            TEXT_SECONDARY
+            p.text_secondary
         });
 
         let prev_btn = button(text("▲").size(11))
             .on_press(SearchBarMessage::Prev)
             .padding([3, 8])
-            .style(|_theme, _status| iced::widget::button::Style {
-                background: Some(BG_INPUT.into()),
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.bg_input.into()),
                 border: iced::Border {
-                    color: BORDER_COLOR,
+                    color: p.border_color,
                     width: 1.0,
                     radius: 3.0.into(),
                 },
@@ -67,10 +67,10 @@ impl SearchBar {
         let next_btn = button(text("▼").size(11))
             .on_press(SearchBarMessage::Next)
             .padding([3, 8])
-            .style(|_theme, _status| iced::widget::button::Style {
-                background: Some(BG_INPUT.into()),
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.bg_input.into()),
                 border: iced::Border {
-                    color: BORDER_COLOR,
+                    color: p.border_color,
                     width: 1.0,
                     radius: 3.0.into(),
                 },
@@ -86,21 +86,21 @@ impl SearchBar {
         let highlight_btn = button(text(highlight_label).size(11).color(if highlight_enabled {
             iced::Color::BLACK
         } else {
-            TEXT_PRIMARY
+            p.text_primary
         }))
         .on_press(SearchBarMessage::ToggleHighlight)
         .padding([3, 8])
         .style(move |_theme, _status| iced::widget::button::Style {
             background: Some(if highlight_enabled {
-                MATCH_HIGHLIGHT.into()
+                p.match_highlight.into()
             } else {
-                BG_INPUT.into()
+                p.bg_input.into()
             }),
             border: iced::Border {
                 color: if highlight_enabled {
-                    MATCH_HIGHLIGHT
+                    p.match_highlight
                 } else {
-                    BORDER_COLOR
+                    p.border_color
                 },
                 width: 1.0,
                 radius: 3.0.into(),
@@ -108,7 +108,7 @@ impl SearchBar {
             ..Default::default()
         });
 
-        let close_btn = button(text("✕").size(12).color(TEXT_MUTED))
+        let close_btn = button(text("✕").size(12).color(p.text_muted))
             .on_press(SearchBarMessage::Close)
             .padding([2, 6])
             .style(|_theme, _status| iced::widget::button::Style {
@@ -133,10 +133,10 @@ impl SearchBar {
 
         container(bar)
             .width(Length::Fill)
-            .style(|_theme| iced::widget::container::Style {
-                background: Some(BG_SURFACE.into()),
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_surface.into()),
                 border: iced::Border {
-                    color: BORDER_COLOR,
+                    color: p.border_color,
                     width: 1.0,
                     radius: 0.0.into(),
                 },

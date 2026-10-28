@@ -8,7 +8,7 @@ use crate::iced_ui::components::post_card::{build_thread_post_media, PostCard};
 use crate::iced_ui::components::rich_comment::render_comment_static;
 use crate::iced_ui::components::toolbar::Toolbar;
 use crate::iced_ui::gif::GifAnimation;
-use crate::iced_ui::theme::{ACCENT, BG_BASE, BG_INPUT, BORDER_COLOR, TEXT_MUTED};
+use crate::iced_ui::theme::AppPalette;
 use crate::model::api::post::Post;
 
 pub const CONTAINER_SCROLLABLE_ID: &str = "container_scrollable";
@@ -57,8 +57,10 @@ impl ContainerMergedView {
         viewport_width: f32,
         highlight_matches: Option<&[usize]>,
         font_scale: f32,
+        palette: &'a AppPalette,
     ) -> Element<'a, ContainerMessage> {
-        let toolbar_container = Toolbar::new()
+        let p = *palette;
+        let toolbar_container = Toolbar::new(palette)
             .title(format!("Container: {}", container_title))
             .push_pill(format!("{} threads", child_thread_count))
             .push_pill(format!("{} merged posts", merged_posts.len()))
@@ -77,7 +79,7 @@ impl ContainerMergedView {
                         "Loading merged child thread posts..."
                     })
                     .size(14)
-                    .color(TEXT_MUTED),
+                    .color(p.text_muted),
                 )
                 .padding(24)
                 .center_x(Length::Fill),
@@ -85,16 +87,16 @@ impl ContainerMergedView {
         } else {
             let q = search_filter.trim().to_lowercase();
             for (idx, item) in merged_posts.iter().enumerate() {
-                let p = &item.post;
-                let sub = p.clean_sub().unwrap_or_default();
-                let com = p.clean_com().unwrap_or_default();
-                let name = p.clean_name();
+                let post = &item.post;
+                let sub = post.clean_sub().unwrap_or_default();
+                let com = post.clean_com().unwrap_or_default();
+                let name = post.clean_name();
 
                 if !q.is_empty()
                     && !sub.to_lowercase().contains(&q)
                     && !com.to_lowercase().contains(&q)
                     && !name.to_lowercase().contains(&q)
-                    && !p.no.to_string().contains(&q)
+                    && !post.no.to_string().contains(&q)
                 {
                     continue;
                 }
@@ -103,12 +105,12 @@ impl ContainerMergedView {
                 let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
 
                 let source_badge = mouse_area(
-                    container(text(format!("/{}/#{}", item.board_code, item.thread_no)).size(11).color(ACCENT))
+                    container(text(format!("/{}/#{}", item.board_code, item.thread_no)).size(11).color(p.accent))
                         .padding([1, 4])
-                        .style(|_theme| iced::widget::container::Style {
-                            background: Some(BG_INPUT.into()),
+                        .style(move |_theme| iced::widget::container::Style {
+                            background: Some(p.bg_input.into()),
                             border: iced::Border {
-                                color: BORDER_COLOR,
+                                color: p.border_color,
                                 width: 1.0,
                                 radius: 3.0.into(),
                             },
@@ -118,30 +120,31 @@ impl ContainerMergedView {
                 .on_press(ContainerMessage::OpenThread {
                     board_code: item.board_code.clone(),
                     thread_no: item.thread_no,
-                    post_no: p.no,
+                    post_no: post.no,
                 })
                 .interaction(iced::mouse::Interaction::Pointer);
 
-                let is_expanded = p.has_file() && expanded_media.contains(&vec![p.no]);
+                let is_expanded = post.has_file() && expanded_media.contains(&vec![post.no]);
 
                 let (file_info, media, should_push_down) = build_thread_post_media(
                     storage_dir,
                     &item.board_code,
                     item.thread_no,
-                    p,
+                    post,
                     is_expanded,
                     gif_cache,
                     elapsed,
                     viewport_width,
                     viewport_height,
                     175.0,
-                    ContainerMessage::ToggleExpandMedia(p.no),
+                    palette,
+                    ContainerMessage::ToggleExpandMedia(post.no),
                 );
 
-                let comment_widget = p.com.as_deref().map(|c| render_comment_static(c, font_scale));
+                let comment_widget = post.com.as_deref().map(|c| render_comment_static(c, font_scale, palette));
 
-                let card = PostCard::new(p, storage_dir, idx)
-                    .id(container_post_card_id(p.no))
+                let card = PostCard::new(post, storage_dir, idx, palette)
+                    .id(container_post_card_id(post.no))
                     .focused(is_focused)
                     .matched(is_matched)
                     .font_scale(font_scale)
@@ -168,8 +171,8 @@ impl ContainerMergedView {
         container(main_layout)
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(|_theme| iced::widget::container::Style {
-                background: Some(BG_BASE.into()),
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_base.into()),
                 ..Default::default()
             })
             .into()

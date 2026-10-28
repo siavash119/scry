@@ -6,9 +6,7 @@ use crate::iced_ui::components::post_card::{build_board_post_media, PostCard};
 use crate::iced_ui::components::rich_comment::render_comment_static;
 use crate::iced_ui::components::toolbar::Toolbar;
 use crate::iced_ui::media::{calculate_thumbnail_size, resolve_board_thumbnail};
-use crate::iced_ui::theme::{
-    ACCENT, BG_BASE, BG_CARD, BG_INPUT, BORDER_COLOR, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use crate::iced_ui::theme::AppPalette;
 use crate::model::api::index::IndexPage;
 use crate::model::api::post::Post;
 
@@ -43,18 +41,20 @@ impl BoardView {
         focused_idx: usize,
         highlight_matches: Option<&[usize]>,
         font_scale: f32,
+        palette: &'a AppPalette,
     ) -> Element<'a, BoardMessage> {
+        let p = *palette;
         let prev_btn = if page > 1 {
             button(text("◀ Prev")).on_press(BoardMessage::PrevPage)
         } else {
-            button(text("◀ Prev")).style(|_theme, _status| iced::widget::button::Style {
-                text_color: TEXT_MUTED,
+            button(text("◀ Prev")).style(move |_theme, _status| iced::widget::button::Style {
+                text_color: p.text_muted,
                 ..Default::default()
             })
         };
         let next_btn = button(text("Next ▶")).on_press(BoardMessage::NextPage);
 
-        let toolbar_container = Toolbar::new()
+        let toolbar_container = Toolbar::new(palette)
             .title(format!("/{}/ - Board Index", board_code))
             .push_pill(format!("Page {}", page))
             .search("Filter threads on page...", search_filter, BoardMessage::FilterChanged)
@@ -102,9 +102,9 @@ impl BoardView {
                             thread_no,
                             title: tab_title,
                         })
-                        .style(|_theme, _status| iced::widget::button::Style {
-                            background: Some(ACCENT.into()),
-                            text_color: TEXT_PRIMARY,
+                        .style(move |_theme, _status| iced::widget::button::Style {
+                            background: Some(p.accent.into()),
+                            text_color: p.text_primary,
                             border: iced::Border {
                                 radius: 4.0.into(),
                                 ..Default::default()
@@ -116,9 +116,9 @@ impl BoardView {
                     let images_count = op.images.unwrap_or(0);
                     let stats_badge = text(format!("💬 {}  🖼 {}", replies_count, images_count))
                         .size(11)
-                        .color(TEXT_MUTED);
+                        .color(p.text_muted);
 
-                    let (file_info, media) = build_board_post_media(storage_dir, board_code, op, font_scale);
+                    let (file_info, media) = build_board_post_media(storage_dir, board_code, op, font_scale, palette);
 
                     let mut extra_children = Vec::new();
 
@@ -134,7 +134,7 @@ impl BoardView {
                         extra_children.push(
                             text(omitted_str)
                                 .size(11)
-                                .color(TEXT_MUTED)
+                                .color(p.text_muted)
                                 .into(),
                         );
                     }
@@ -146,24 +146,25 @@ impl BoardView {
                             board_code,
                             storage_dir,
                             font_scale,
+                            palette,
                         );
                         extra_children.push(indented_reply);
                     }
 
                     let comment_element = if !com.is_empty() {
-                        Some(render_comment_static(&com, font_scale))
+                        Some(render_comment_static(&com, font_scale, palette))
                     } else {
                         None
                     };
 
-                    let mut op_card = PostCard::new(op, storage_dir, idx)
+                    let mut op_card = PostCard::new(op, storage_dir, idx, palette)
                         .id(thread_card_id(op.no))
                         .focused(is_focused)
                         .matched(is_matched)
                         .font_scale(font_scale)
-                        .number_color(if is_focused { ACCENT } else { TEXT_MUTED })
+                        .number_color(if is_focused { p.accent } else { p.text_muted })
                         .padding(12.0)
-                        .background(BG_CARD)
+                        .background(p.bg_card)
                         .push_trailing_header(stats_badge)
                         .push_trailing_header(Space::new().width(Length::Fill))
                         .push_trailing_header(open_btn)
@@ -181,7 +182,7 @@ impl BoardView {
             }
         } else {
             thread_list = thread_list.push(
-                container(text("Loading board index...").size(14).color(TEXT_MUTED))
+                container(text("Loading board index...").size(14).color(p.text_muted))
                     .padding(24)
                     .center_x(Length::Fill),
             );
@@ -200,8 +201,8 @@ impl BoardView {
         container(main_layout)
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(|_theme| iced::widget::container::Style {
-                background: Some(BG_BASE.into()),
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_base.into()),
                 ..Default::default()
             })
             .into()
@@ -213,12 +214,14 @@ impl BoardView {
         board_code: &'a str,
         storage_dir: &'a Path,
         font_scale: f32,
+        palette: &'a AppPalette,
     ) -> Element<'a, BoardMessage> {
+        let p = *palette;
         let scale = font_scale.clamp(0.5, 3.0);
         let s_nested = (11.0 * scale).round();
 
         let mut reply_header = row![
-            text(format!("↳ #{}", reply.no)).size(s_nested).color(ACCENT),
+            text(format!("↳ #{}", reply.no)).size(s_nested).color(p.accent),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
@@ -228,6 +231,7 @@ impl BoardView {
                 storage_dir,
                 code,
                 reply.country_name.as_deref(),
+                palette,
             );
             reply_header = reply_header.push(flag_widget);
         }
@@ -235,14 +239,14 @@ impl BoardView {
         reply_header = reply_header.push(
             text(reply.clean_name())
                 .size(s_nested)
-                .color(TEXT_SECONDARY),
+                .color(p.text_secondary),
         );
 
         if let Some(now) = &reply.now {
             reply_header = reply_header.push(
                 text(now)
                     .size((10.0 * scale).round())
-                    .color(TEXT_MUTED),
+                    .color(p.text_muted),
             );
         }
 
@@ -254,7 +258,7 @@ impl BoardView {
             let dim = format!("{}x{}", reply.w.unwrap_or(0), reply.h.unwrap_or(0));
             let file_info = text(format!("📁 {}{} ({})", fname, ext, dim))
                 .size((10.0 * scale).round())
-                .color(TEXT_MUTED);
+                .color(p.text_muted);
 
             let media_widget: Element<'a, BoardMessage> = if let Some(thumb_path) = resolve_board_thumbnail(storage_dir, board_code, reply) {
                 let (t_w, t_h) = calculate_thumbnail_size(reply.tn_w, reply.tn_h, reply.w, reply.h, 90.0);
@@ -265,15 +269,15 @@ impl BoardView {
 
                 container(img_widget).into()
             } else {
-                container(text("📷").size(11).color(TEXT_MUTED))
+                container(text("📷").size(11).color(p.text_muted))
                     .width(Length::Fixed(80.0))
                     .height(Length::Fixed(80.0))
                     .center_x(Length::Fixed(80.0))
                     .center_y(Length::Fixed(80.0))
-                    .style(|_theme| iced::widget::container::Style {
-                        background: Some(BG_INPUT.into()),
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.bg_input.into()),
                         border: iced::Border {
-                            color: BORDER_COLOR,
+                            color: p.border_color,
                             width: 1.0,
                             radius: 3.0.into(),
                         },
@@ -294,7 +298,7 @@ impl BoardView {
         let mut reply_card_col = column![reply_top_col].spacing(6).width(Length::Fill);
 
         let reply_com_column: Element<'a, BoardMessage> = if let Some(com) = &reply.com {
-            render_comment_static(com, font_scale * 0.85)
+            render_comment_static(com, font_scale * 0.85, palette)
         } else {
             column![].into()
         };
@@ -310,10 +314,10 @@ impl BoardView {
         let reply_box = container(reply_card_col)
             .padding(8)
             .width(Length::Fill)
-            .style(|_theme| iced::widget::container::Style {
-                background: Some(BG_INPUT.into()),
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_input.into()),
                 border: iced::Border {
-                    color: BORDER_COLOR,
+                    color: p.border_color,
                     width: 1.0,
                     radius: 4.0.into(),
                 },

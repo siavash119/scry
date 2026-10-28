@@ -3381,6 +3381,7 @@ fn test_post_with_many_replies_wraps_cleanly() {
 #[test]
 fn test_refactored_toolbar_builder() {
     use rschan::iced_ui::components::toolbar::Toolbar;
+    use rschan::iced_ui::theme::DARK_PALETTE;
 
     #[derive(Debug, Clone)]
     #[allow(dead_code)]
@@ -3389,7 +3390,7 @@ fn test_refactored_toolbar_builder() {
         Refresh,
     }
 
-    let toolbar: iced::Element<TestMsg> = Toolbar::new()
+    let toolbar: iced::Element<TestMsg> = Toolbar::new(&DARK_PALETTE)
         .title("Test Board")
         .push_pill("Page 1")
         .push_pill("10 posts")
@@ -3405,6 +3406,7 @@ fn test_refactored_toolbar_builder() {
 fn test_refactored_post_card_builder() {
     use rschan::iced_ui::components::post_card::PostCard;
     use rschan::iced_ui::components::rich_comment::render_comment_static;
+    use rschan::iced_ui::theme::DARK_PALETTE;
     use rschan::model::api::post::Post;
     use std::path::Path;
 
@@ -3426,12 +3428,12 @@ fn test_refactored_post_card_builder() {
     };
 
     let storage_dir = Path::new("/tmp");
-    let card: iced::Element<TestMsg> = PostCard::new(&post, storage_dir, 0)
+    let card: iced::Element<TestMsg> = PostCard::new(&post, storage_dir, 0, &DARK_PALETTE)
         .focused(true)
         .matched(true)
         .show_badges(true, true, true)
         .font_scale(1.2)
-        .comment(Some(render_comment_static(post.com.as_deref().unwrap(), 1.2)))
+        .comment(Some(render_comment_static(post.com.as_deref().unwrap(), 1.2, &DARK_PALETTE)))
         .on_press(TestMsg::Focus(0))
         .view();
 
@@ -3441,6 +3443,7 @@ fn test_refactored_post_card_builder() {
 #[test]
 fn test_refactored_rich_comment_rendering() {
     use rschan::iced_ui::components::rich_comment::{render_comment_static, render_comment_with_clickable_quotes, QuoteAction};
+    use rschan::iced_ui::theme::DARK_PALETTE;
 
     #[derive(Debug, Clone)]
     #[allow(dead_code)]
@@ -3450,15 +3453,85 @@ fn test_refactored_rich_comment_rendering() {
 
     let raw_com = ">greentext\n>>5554321\nHello world &gt;&gt; test";
 
-    let static_com: iced::Element<TestMsg> = render_comment_static(raw_com, 1.0);
+    let static_com: iced::Element<TestMsg> = render_comment_static(raw_com, 1.0, &DARK_PALETTE);
     let _ = static_com;
 
     let interactive_com: iced::Element<TestMsg> = render_comment_with_clickable_quotes(
         raw_com,
         &[123],
         1.0,
+        &DARK_PALETTE,
         TestMsg::Quote,
     );
     let _ = interactive_com;
 }
+
+#[test]
+fn test_theme_resolution_and_custom_palette() {
+    use rschan::iced_ui::theme::{hex_to_color, color_to_hex, DARK_PALETTE, LIGHT_PALETTE};
+    use rschan::model::settings::{AppSettings, CustomColors};
+
+    // 1. Default settings resolves to DARK_PALETTE
+    let mut settings = AppSettings::default();
+    assert_eq!(settings.theme, "dark");
+    assert_eq!(settings.resolve_palette(), DARK_PALETTE);
+
+    // 2. Setting theme to "light" resolves to LIGHT_PALETTE
+    settings.theme = "light".to_string();
+    assert_eq!(settings.resolve_palette(), LIGHT_PALETTE);
+
+    // 3. Hex parsing helpers
+    let red_color = hex_to_color("#ff0000").expect("Valid hex");
+    assert_eq!(color_to_hex(red_color), "#ff0000");
+
+    // 4. Custom colors resolution
+    settings.theme = "custom".to_string();
+    let mut custom = CustomColors::from_palette(&DARK_PALETTE);
+    custom.bg_base = "#123456".to_string();
+    custom.accent = "#abcdef".to_string();
+    settings.custom_colors = Some(custom);
+
+    let resolved = settings.resolve_palette();
+    assert_eq!(color_to_hex(resolved.bg_base), "#123456");
+    assert_eq!(color_to_hex(resolved.accent), "#abcdef");
+    assert_eq!(resolved.text_primary, DARK_PALETTE.text_primary);
+}
+
+#[test]
+fn test_app_theme_switching_lifecycle() {
+    use rschan::iced_ui::app::{IcedApp, Message};
+    use rschan::iced_ui::theme::{DARK_PALETTE, LIGHT_PALETTE};
+
+    let (mut app, _) = IcedApp::new();
+    assert_eq!(app.active_palette, DARK_PALETTE);
+
+    // Switch to Light
+    let _ = app.update(Message::ThemeSelected("light".to_string()));
+    assert_eq!(app.settings.theme, "light");
+    assert_eq!(app.active_palette, LIGHT_PALETTE);
+
+    // Switch to Custom
+    let _ = app.update(Message::ThemeSelected("custom".to_string()));
+    assert_eq!(app.settings.theme, "custom");
+    assert!(app.settings.custom_colors.is_some());
+
+    // Modify a custom color
+    let _ = app.update(Message::CustomColorInputChanged {
+        field: "bg_base".to_string(),
+        value: "#990000".to_string(),
+    });
+
+    assert_eq!(
+        app.settings.custom_colors.as_ref().unwrap().bg_base,
+        "#990000"
+    );
+    assert_eq!(
+        rschan::iced_ui::theme::color_to_hex(app.active_palette.bg_base),
+        "#990000"
+    );
+
+    // View renders cleanly with custom theme
+    let _ = app.view();
+}
+
 

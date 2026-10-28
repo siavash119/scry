@@ -3,10 +3,6 @@ use std::path::PathBuf;
 use iced::widget::operation::{focus, scroll_by, scroll_to, snap_to, AbsoluteOffset, RelativeOffset};
 use iced::widget::{button, column, container, mouse_area, row, scrollable, stack, text, text_input, Space, Id};
 use iced::{Element, Length, Subscription, Task};
-use crate::iced_ui::theme::{
-    ACCENT, ACCENT_GREEN, BG_CARD, BG_INPUT, BG_SURFACE, BORDER_COLOR, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
-};
 use crate::iced_ui::components::board_view::{thread_card_id, BoardMessage, BOARD_SCROLLABLE_ID};
 use crate::iced_ui::components::container_merged_view::{
     container_post_card_id, ContainerMessage, MergedPostItem, CONTAINER_SCROLLABLE_ID,
@@ -201,6 +197,7 @@ pub struct IcedApp {
     pub context_menu_tab: Option<TabId>,
     pub renaming_tab: Option<TabId>,
     pub renaming_title: String,
+    pub active_palette: crate::iced_ui::theme::AppPalette,
     pub is_settings_open: bool,
     pub settings_storage_input: String,
     pub settings_status_message: Option<String>,
@@ -218,6 +215,9 @@ pub enum Message {
     MediaDownloadTick,
     OpenSettings,
     CloseSettings,
+    ThemeSelected(String),
+    CustomColorInputChanged { field: String, value: String },
+    ResetCustomColors(String),
     SettingsStorageInputChanged(String),
     SaveStorageDirectory,
     ResetStorageDirectoryToDefault,
@@ -415,6 +415,7 @@ impl IcedApp {
 
     pub fn new_with_tree(tab_tree: TabTree) -> (Self, Task<Message>) {
         let settings = AppSettings::load_or_default();
+        let active_palette = settings.resolve_palette();
         let video_player = VideoPlayer::new().ok();
         let storage_dir = settings.storage_directory.clone();
         let initial_storage_input = storage_dir.to_string_lossy().to_string();
@@ -451,6 +452,7 @@ impl IcedApp {
                 context_menu_tab: None,
                 renaming_tab: None,
                 renaming_title: String::new(),
+                active_palette,
                 is_settings_open: false,
                 settings_storage_input: initial_storage_input,
                 settings_status_message: None,
@@ -2176,6 +2178,57 @@ impl IcedApp {
                 self.settings_status_message = None;
                 Task::none()
             }
+            Message::ThemeSelected(theme) => {
+                self.settings.theme = theme;
+                if self.settings.theme == "custom" && self.settings.custom_colors.is_none() {
+                    self.settings.custom_colors = Some(crate::model::settings::CustomColors::from_palette(&self.active_palette));
+                }
+                self.active_palette = self.settings.resolve_palette();
+                let _ = self.settings.save();
+                Task::none()
+            }
+            Message::CustomColorInputChanged { field, value } => {
+                if self.settings.custom_colors.is_none() {
+                    self.settings.custom_colors = Some(crate::model::settings::CustomColors::from_palette(&self.active_palette));
+                }
+                if let Some(colors) = &mut self.settings.custom_colors {
+                    match field.as_str() {
+                        "bg_base" => colors.bg_base = value,
+                        "bg_surface" => colors.bg_surface = value,
+                        "bg_card" => colors.bg_card = value,
+                        "bg_card_alt" => colors.bg_card_alt = value,
+                        "bg_card_hover" => colors.bg_card_hover = value,
+                        "bg_input" => colors.bg_input = value,
+                        "bg_input_alt" => colors.bg_input_alt = value,
+                        "border_color" => colors.border_color = value,
+                        "border_subtle" => colors.border_subtle = value,
+                        "accent" => colors.accent = value,
+                        "accent_hover" => colors.accent_hover = value,
+                        "accent_green" => colors.accent_green = value,
+                        "accent_orange" => colors.accent_orange = value,
+                        "danger" => colors.danger = value,
+                        "danger_hover" => colors.danger_hover = value,
+                        "text_primary" => colors.text_primary = value,
+                        "text_secondary" => colors.text_secondary = value,
+                        "text_muted" => colors.text_muted = value,
+                        "match_highlight" => colors.match_highlight = value,
+                        _ => {}
+                    }
+                }
+                self.active_palette = self.settings.resolve_palette();
+                let _ = self.settings.save();
+                Task::none()
+            }
+            Message::ResetCustomColors(base) => {
+                let palette = match base.to_lowercase().as_str() {
+                    "light" => crate::iced_ui::theme::LIGHT_PALETTE,
+                    _ => crate::iced_ui::theme::DARK_PALETTE,
+                };
+                self.settings.custom_colors = Some(crate::model::settings::CustomColors::from_palette(&palette));
+                self.active_palette = self.settings.resolve_palette();
+                let _ = self.settings.save();
+                Task::none()
+            }
             Message::SettingsStorageInputChanged(val) => {
                 self.settings_storage_input = val;
                 Task::none()
@@ -3079,7 +3132,9 @@ impl IcedApp {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let navbar = self.navbar.view();
+        let palette = &self.active_palette;
+        let p = *palette;
+        let navbar = self.navbar.view(palette);
         let sidebar = if self.sidebar_visible {
             let width = if self.settings.sidebar_width < 100.0 {
                 250.0
@@ -3096,6 +3151,7 @@ impl IcedApp {
                     self.renaming_tab,
                     &self.renaming_title,
                     width,
+                    palette,
                 )
                 .map(Message::Sidebar),
             )
@@ -3119,6 +3175,7 @@ impl IcedApp {
             &self.gif_cache,
             self.animation_start.elapsed(),
             self.is_search_open,
+            palette,
         );
 
         let mut main_body = row![].width(Length::Fill).height(Length::Fill);
@@ -3132,9 +3189,9 @@ impl IcedApp {
                     .height(Length::Fill)
                     .style(move |_theme| iced::widget::container::Style {
                         background: if is_resizing {
-                            Some(ACCENT.into())
+                            Some(p.accent.into())
                         } else {
-                            Some(BORDER_COLOR.into())
+                            Some(p.border_color.into())
                         },
                         ..Default::default()
                     }),
@@ -3157,7 +3214,11 @@ impl IcedApp {
 
         let base_layout = container(layout)
             .width(Length::Fill)
-            .height(Length::Fill);
+            .height(Length::Fill)
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_base.into()),
+                ..Default::default()
+            });
 
         if self.is_settings_open {
             stack![base_layout, self.view_settings_modal()]
@@ -3170,10 +3231,12 @@ impl IcedApp {
     }
 
     fn view_settings_modal(&self) -> Element<'_, Message> {
+        let p = self.active_palette;
+
         let title_row = row![
-            text("⚙ Application Settings").size(18).color(TEXT_PRIMARY),
+            text("⚙ Application Settings").size(18).color(p.text_primary),
             Space::new().width(Length::Fill),
-            button(text("✕").size(14).color(TEXT_MUTED))
+            button(text("✕").size(14).color(p.text_muted))
                 .padding([2, 6])
                 .style(|_theme, _status| iced::widget::button::Style::default())
                 .on_press(Message::CloseSettings),
@@ -3181,12 +3244,12 @@ impl IcedApp {
         .align_y(iced::Alignment::Center);
 
         // Section: Storage Directory
-        let storage_header = text("STORAGE DIRECTORY").size(11).color(ACCENT);
+        let storage_header = text("STORAGE DIRECTORY").size(11).color(p.accent);
         let storage_desc = text(
             "Directory where all viewed boards, thread archives, and media are saved and loaded locally.",
         )
         .size(12)
-        .color(TEXT_MUTED);
+        .color(p.text_muted);
 
         let path_input = text_input("Enter storage directory path...", &self.settings_storage_input)
             .on_input(Message::SettingsStorageInputChanged)
@@ -3201,9 +3264,9 @@ impl IcedApp {
                 .align_y(iced::Alignment::Center),
         )
         .padding([6, 12])
-        .style(|_theme, _status| iced::widget::button::Style {
-            background: Some(ACCENT.into()),
-            text_color: TEXT_PRIMARY,
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.accent.into()),
+            text_color: p.text_primary,
             border: iced::Border {
                 radius: 4.0.into(),
                 ..Default::default()
@@ -3218,11 +3281,11 @@ impl IcedApp {
                 .align_y(iced::Alignment::Center),
         )
         .padding([6, 10])
-        .style(|_theme, _status| iced::widget::button::Style {
-            background: Some(BG_CARD.into()),
-            text_color: TEXT_PRIMARY,
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.bg_card.into()),
+            text_color: p.text_primary,
             border: iced::Border {
-                color: BORDER_COLOR,
+                color: p.border_color,
                 width: 1.0,
                 radius: 4.0.into(),
             },
@@ -3236,11 +3299,11 @@ impl IcedApp {
                 .align_y(iced::Alignment::Center),
         )
         .padding([6, 10])
-        .style(|_theme, _status| iced::widget::button::Style {
-            background: Some(BG_CARD.into()),
-            text_color: TEXT_MUTED,
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.bg_card.into()),
+            text_color: p.text_muted,
             border: iced::Border {
-                color: BORDER_COLOR,
+                color: p.border_color,
                 width: 1.0,
                 radius: 4.0.into(),
             },
@@ -3254,7 +3317,7 @@ impl IcedApp {
 
         let active_info = text(format!("Currently active: {}", self.settings.storage_directory.display()))
             .size(11)
-            .color(TEXT_MUTED);
+            .color(p.text_muted);
 
         let mut storage_col = column![
             storage_header,
@@ -3266,12 +3329,12 @@ impl IcedApp {
         .spacing(8);
 
         if let Some(msg) = &self.settings_status_message {
-            let status_badge = container(text(msg).size(12).color(ACCENT_GREEN))
+            let status_badge = container(text(msg).size(12).color(p.accent_green))
                 .padding([4, 8])
-                .style(|_theme| iced::widget::container::Style {
-                    background: Some(BG_INPUT.into()),
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_input.into()),
                     border: iced::Border {
-                        color: ACCENT_GREEN,
+                        color: p.accent_green,
                         width: 1.0,
                         radius: 4.0.into(),
                     },
@@ -3280,8 +3343,182 @@ impl IcedApp {
             storage_col = storage_col.push(status_badge);
         }
 
+        // Section: Theme & Colors
+        let theme_header = text("THEME & COLORS").size(11).color(p.accent);
+        let theme_desc = text(
+            "Select a preset theme or customize all 19 application colors.",
+        )
+        .size(12)
+        .color(p.text_muted);
+
+        let is_dark = self.settings.theme.eq_ignore_ascii_case("dark");
+        let is_light = self.settings.theme.eq_ignore_ascii_case("light");
+        let is_custom = self.settings.theme.eq_ignore_ascii_case("custom");
+
+        let dark_btn = button(text("🌙 Dark Preset").size(12))
+            .padding([6, 12])
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: if is_dark { Some(p.accent.into()) } else { Some(p.bg_card.into()) },
+                text_color: p.text_primary,
+                border: iced::Border {
+                    color: if is_dark { p.accent } else { p.border_color },
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            })
+            .on_press(Message::ThemeSelected("dark".to_string()));
+
+        let light_btn = button(text("☀️ Light Preset").size(12))
+            .padding([6, 12])
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: if is_light { Some(p.accent.into()) } else { Some(p.bg_card.into()) },
+                text_color: p.text_primary,
+                border: iced::Border {
+                    color: if is_light { p.accent } else { p.border_color },
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            })
+            .on_press(Message::ThemeSelected("light".to_string()));
+
+        let custom_btn = button(text("🎨 Custom Theme").size(12))
+            .padding([6, 12])
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: if is_custom { Some(p.accent.into()) } else { Some(p.bg_card.into()) },
+                text_color: p.text_primary,
+                border: iced::Border {
+                    color: if is_custom { p.accent } else { p.border_color },
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            })
+            .on_press(Message::ThemeSelected("custom".to_string()));
+
+        let theme_buttons = row![dark_btn, light_btn, custom_btn]
+            .spacing(8)
+            .align_y(iced::Alignment::Center);
+
+        let mut theme_col = column![
+            theme_header,
+            theme_desc,
+            theme_buttons,
+        ]
+        .spacing(8);
+
+        if is_custom {
+            let colors = self.settings.custom_colors.clone().unwrap_or_else(|| {
+                crate::model::settings::CustomColors::from_palette(&p)
+            });
+
+            let reset_dark_btn = button(text("↺ Reset to Dark Colors").size(11))
+                .padding([4, 8])
+                .style(move |_theme, _status| iced::widget::button::Style {
+                    background: Some(p.bg_card.into()),
+                    text_color: p.text_secondary,
+                    border: iced::Border {
+                        color: p.border_color,
+                        width: 1.0,
+                        radius: 3.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .on_press(Message::ResetCustomColors("dark".to_string()));
+
+            let reset_light_btn = button(text("↺ Reset to Light Colors").size(11))
+                .padding([4, 8])
+                .style(move |_theme, _status| iced::widget::button::Style {
+                    background: Some(p.bg_card.into()),
+                    text_color: p.text_secondary,
+                    border: iced::Border {
+                        color: p.border_color,
+                        width: 1.0,
+                        radius: 3.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .on_press(Message::ResetCustomColors("light".to_string()));
+
+            let reset_row = row![reset_dark_btn, reset_light_btn].spacing(6);
+
+            let color_fields = [
+                ("bg_base", "Base Background", colors.bg_base),
+                ("bg_surface", "Surface Background", colors.bg_surface),
+                ("bg_card", "Card Background", colors.bg_card),
+                ("bg_card_alt", "Card Alt Background", colors.bg_card_alt),
+                ("bg_card_hover", "Card Hover", colors.bg_card_hover),
+                ("bg_input", "Input Background", colors.bg_input),
+                ("bg_input_alt", "Input Alt Background", colors.bg_input_alt),
+                ("border_color", "Border Color", colors.border_color),
+                ("border_subtle", "Subtle Border", colors.border_subtle),
+                ("accent", "Accent Color", colors.accent),
+                ("accent_hover", "Accent Hover", colors.accent_hover),
+                ("accent_green", "Accent Green", colors.accent_green),
+                ("accent_orange", "Accent Orange", colors.accent_orange),
+                ("danger", "Danger Color", colors.danger),
+                ("danger_hover", "Danger Hover", colors.danger_hover),
+                ("text_primary", "Primary Text", colors.text_primary),
+                ("text_secondary", "Secondary Text", colors.text_secondary),
+                ("text_muted", "Muted Text", colors.text_muted),
+                ("match_highlight", "Search Match Highlight", colors.match_highlight),
+            ];
+
+            let mut custom_items_col = column![reset_row].spacing(6);
+
+            for (field, label, val) in color_fields {
+                let parsed_c = crate::iced_ui::theme::hex_to_color(&val).unwrap_or(p.accent);
+                let swatch = container(Space::new().width(Length::Fixed(18.0)).height(Length::Fixed(18.0)))
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(parsed_c.into()),
+                        border: iced::Border {
+                            color: p.border_color,
+                            width: 1.0,
+                            radius: 3.0.into(),
+                        },
+                        ..Default::default()
+                    });
+
+                let field_str = field.to_string();
+                let input = text_input("#hex", &val)
+                    .on_input(move |v| Message::CustomColorInputChanged {
+                        field: field_str.clone(),
+                        value: v,
+                    })
+                    .padding([3, 6])
+                    .size(11)
+                    .width(Length::Fixed(90.0));
+
+                let item_row = row![
+                    swatch,
+                    text(label).size(11).color(p.text_secondary),
+                    Space::new().width(Length::Fill),
+                    input,
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center);
+
+                custom_items_col = custom_items_col.push(item_row);
+            }
+
+            let custom_container = container(custom_items_col.padding(8))
+                .width(Length::Fill)
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_card.into()),
+                    border: iced::Border {
+                        color: p.border_color,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                });
+
+            theme_col = theme_col.push(custom_container);
+        }
+
         // Section: General Preferences
-        let prefs_header = text("GENERAL PREFERENCES").size(11).color(ACCENT);
+        let prefs_header = text("GENERAL PREFERENCES").size(11).color(p.accent);
 
         let archive_btn = button(
             text(if self.settings.auto_archive {
@@ -3292,11 +3529,11 @@ impl IcedApp {
             .size(12),
         )
         .padding([4, 8])
-        .style(|_theme, _status| iced::widget::button::Style {
-            background: Some(BG_CARD.into()),
-            text_color: TEXT_PRIMARY,
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.bg_card.into()),
+            text_color: p.text_primary,
             border: iced::Border {
-                color: BORDER_COLOR,
+                color: p.border_color,
                 width: 1.0,
                 radius: 4.0.into(),
             },
@@ -3313,11 +3550,11 @@ impl IcedApp {
             .size(12),
         )
         .padding([4, 8])
-        .style(|_theme, _status| iced::widget::button::Style {
-            background: Some(BG_CARD.into()),
-            text_color: TEXT_PRIMARY,
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.bg_card.into()),
+            text_color: p.text_primary,
             border: iced::Border {
-                color: BORDER_COLOR,
+                color: p.border_color,
                 width: 1.0,
                 radius: 4.0.into(),
             },
@@ -3327,15 +3564,15 @@ impl IcedApp {
 
         let font_label = text(format!("Post Font Scale: {:.1}x", self.settings.post_font_scale))
             .size(12)
-            .color(TEXT_SECONDARY);
+            .color(p.text_secondary);
 
         let dec_font_btn = button(text("－").size(11))
             .padding([2, 8])
-            .style(|_theme, _status| iced::widget::button::Style {
-                background: Some(BG_CARD.into()),
-                text_color: TEXT_PRIMARY,
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.bg_card.into()),
+                text_color: p.text_primary,
                 border: iced::Border {
-                    color: BORDER_COLOR,
+                    color: p.border_color,
                     width: 1.0,
                     radius: 3.0.into(),
                 },
@@ -3345,11 +3582,11 @@ impl IcedApp {
 
         let inc_font_btn = button(text("＋").size(11))
             .padding([2, 8])
-            .style(|_theme, _status| iced::widget::button::Style {
-                background: Some(BG_CARD.into()),
-                text_color: TEXT_PRIMARY,
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.bg_card.into()),
+                text_color: p.text_primary,
                 border: iced::Border {
-                    color: BORDER_COLOR,
+                    color: p.border_color,
                     width: 1.0,
                     radius: 3.0.into(),
                 },
@@ -3359,11 +3596,11 @@ impl IcedApp {
 
         let reset_font_btn = button(text("Reset").size(11))
             .padding([2, 8])
-            .style(|_theme, _status| iced::widget::button::Style {
-                background: Some(BG_CARD.into()),
-                text_color: TEXT_MUTED,
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.bg_card.into()),
+                text_color: p.text_muted,
                 border: iced::Border {
-                    color: BORDER_COLOR,
+                    color: p.border_color,
                     width: 1.0,
                     radius: 3.0.into(),
                 },
@@ -3388,10 +3625,10 @@ impl IcedApp {
         .spacing(6);
 
         // Section: Keybindings
-        let keybinds_header = text("KEYBINDINGS").size(11).color(ACCENT);
+        let keybinds_header = text("KEYBINDINGS").size(11).color(p.accent);
         let keybinds_desc = text("Configure custom keybindings. Separate multiple keys with commas (e.g. 'j, Down').")
             .size(11)
-            .color(TEXT_MUTED);
+            .color(p.text_muted);
 
         let reset_keys_btn = button(
             row![text("↺").size(11), text("Reset Keybindings to Default").size(11)]
@@ -3399,11 +3636,11 @@ impl IcedApp {
                 .align_y(iced::Alignment::Center),
         )
         .padding([4, 8])
-        .style(|_theme, _status| iced::widget::button::Style {
-            background: Some(BG_CARD.into()),
-            text_color: TEXT_MUTED,
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.bg_card.into()),
+            text_color: p.text_muted,
             border: iced::Border {
-                color: BORDER_COLOR,
+                color: p.border_color,
                 width: 1.0,
                 radius: 4.0.into(),
             },
@@ -3470,7 +3707,7 @@ impl IcedApp {
                 .width(Length::Fixed(190.0));
 
             let action_row = row![
-                text(label).size(11).color(TEXT_PRIMARY),
+                text(label).size(11).color(p.text_primary),
                 Space::new().width(Length::Fill),
                 key_input,
             ]
@@ -3483,6 +3720,8 @@ impl IcedApp {
         let modal_body = column![
             storage_col,
             Space::new().height(Length::Fixed(6.0)),
+            theme_col,
+            Space::new().height(Length::Fixed(6.0)),
             prefs_col,
             Space::new().height(Length::Fixed(6.0)),
             keybinds_col,
@@ -3492,10 +3731,10 @@ impl IcedApp {
         let scrollable_body = scrollable(modal_body)
             .height(Length::Fixed(440.0));
 
-        let close_btn = button(text("Done").size(13).color(TEXT_PRIMARY))
+        let close_btn = button(text("Done").size(13).color(p.text_primary))
             .padding([6, 16])
-            .style(|_theme, _status| iced::widget::button::Style {
-                background: Some(ACCENT.into()),
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.accent.into()),
                 border: iced::Border {
                     radius: 4.0.into(),
                     ..Default::default()
@@ -3518,10 +3757,10 @@ impl IcedApp {
         let modal_card = container(modal_content)
             .width(Length::Fixed(580.0))
             .padding(20)
-            .style(|_theme| iced::widget::container::Style {
-                background: Some(BG_SURFACE.into()),
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_surface.into()),
                 border: iced::Border {
-                    color: ACCENT,
+                    color: p.accent,
                     width: 1.0,
                     radius: 8.0.into(),
                 },

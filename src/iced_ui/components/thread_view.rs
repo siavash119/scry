@@ -13,10 +13,7 @@ use crate::iced_ui::components::post_card::{build_thread_post_media, PostCard};
 use crate::iced_ui::components::toolbar::Toolbar;
 use crate::iced_ui::gif::GifAnimation;
 use crate::iced_ui::media::resolve_thread_thumbnail;
-use crate::iced_ui::theme::{
-    ACCENT, ACCENT_GREEN, BG_BASE, BG_CARD, BG_INPUT, BG_INPUT_ALT, BG_SURFACE, BORDER_COLOR,
-    DANGER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use crate::iced_ui::theme::AppPalette;
 use crate::model::api::post::{Post, QuoteTarget};
 use crate::model::api::Thread;
 
@@ -75,24 +72,26 @@ pub fn render_reply_backlinks<'a>(
     current_path: &[u64],
     bg_color: iced::Color,
     text_size: f32,
+    palette: &AppPalette,
 ) -> Option<Element<'a, ThreadMessage>> {
     if replies.is_empty() {
         return None;
     }
 
+    let p = *palette;
     let mut r_row = row![
-        text("Replies:").size(text_size).color(TEXT_MUTED)
+        text("Replies:").size(text_size).color(p.text_muted)
     ].spacing(6).align_y(Alignment::Center);
 
     for reply_no in replies {
         let label = format!(">>{}", reply_no);
         let reply_btn = mouse_area(
-            container(text(label).size(text_size).color(ACCENT))
+            container(text(label).size(text_size).color(p.accent))
                 .padding([1, 4])
                 .style(move |_theme| iced::widget::container::Style {
                     background: Some(bg_color.into()),
                     border: iced::Border {
-                        color: BORDER_COLOR,
+                        color: p.border_color,
                         width: 1.0,
                         radius: 3.0.into(),
                     },
@@ -138,7 +137,9 @@ impl ThreadView {
         viewport_width: f32,
         highlight_matches: Option<&[usize]>,
         font_scale: f32,
+        palette: &'a AppPalette,
     ) -> Element<'a, ThreadMessage> {
+        let p = *palette;
         let back_btn = button(text(format!("← /{}/", board_code)))
             .on_press(ThreadMessage::BackToBoard);
 
@@ -150,8 +151,8 @@ impl ThreadView {
         let all_btn = button(text("All Posts"))
             .on_press(ThreadMessage::ViewModeChanged(ThreadViewMode::All))
             .style(move |_theme, _status| iced::widget::button::Style {
-                background: if view_mode == ThreadViewMode::All { Some(ACCENT.into()) } else { None },
-                text_color: TEXT_PRIMARY,
+                background: if view_mode == ThreadViewMode::All { Some(p.accent.into()) } else { None },
+                text_color: p.text_primary,
                 border: iced::Border {
                     radius: 4.0.into(),
                     ..Default::default()
@@ -162,8 +163,8 @@ impl ThreadView {
         let images_btn = button(text("📷 Images"))
             .on_press(ThreadMessage::ViewModeChanged(ThreadViewMode::ImagesOnly))
             .style(move |_theme, _status| iced::widget::button::Style {
-                background: if view_mode == ThreadViewMode::ImagesOnly { Some(ACCENT.into()) } else { None },
-                text_color: TEXT_PRIMARY,
+                background: if view_mode == ThreadViewMode::ImagesOnly { Some(p.accent.into()) } else { None },
+                text_color: p.text_primary,
                 border: iced::Border {
                     radius: 4.0.into(),
                     ..Default::default()
@@ -174,8 +175,8 @@ impl ThreadView {
         let gallery_btn = button(text("🖼 Gallery"))
             .on_press(ThreadMessage::ViewModeChanged(ThreadViewMode::Gallery))
             .style(move |_theme, _status| iced::widget::button::Style {
-                background: if view_mode == ThreadViewMode::Gallery { Some(ACCENT.into()) } else { None },
-                text_color: TEXT_PRIMARY,
+                background: if view_mode == ThreadViewMode::Gallery { Some(p.accent.into()) } else { None },
+                text_color: p.text_primary,
                 border: iced::Border {
                     radius: 4.0.into(),
                     ..Default::default()
@@ -186,7 +187,7 @@ impl ThreadView {
         let auto_btn = button(text(if auto_update { "⏱ Auto (30s): ON" } else { "⏱ Auto (30s): OFF" }))
             .on_press(ThreadMessage::ToggleAutoUpdate);
 
-        let mut toolbar = Toolbar::new()
+        let mut toolbar = Toolbar::new(palette)
             .push_left(back_btn)
             .title(format!("Thread #{}", thread_no))
             .push_pill(format!("{} posts", total_posts))
@@ -196,16 +197,16 @@ impl ThreadView {
             let unread_badge = button(
                 text(format!("▼ +{} new", unread_count))
                     .size(12)
-                    .color(TEXT_PRIMARY),
+                    .color(p.text_primary),
             )
             .padding([4, 8])
-            .style(|_theme, _status| iced::widget::button::Style {
-                background: Some(ACCENT_GREEN.into()),
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.accent_green.into()),
                 border: iced::Border {
                     radius: 4.0.into(),
                     ..Default::default()
                 },
-                text_color: TEXT_PRIMARY,
+                text_color: p.text_primary,
                 ..Default::default()
             })
             .on_press(ThreadMessage::JumpToNewPosts);
@@ -228,10 +229,10 @@ impl ThreadView {
         let search_row = container(search_input)
             .padding([8, 12])
             .width(Length::Fill)
-            .style(|_theme| iced::widget::container::Style {
-                background: Some(BG_SURFACE.into()),
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_surface.into()),
                 border: iced::Border {
-                    color: BORDER_COLOR,
+                    color: p.border_color,
                     width: 1.0,
                     radius: 0.0.into(),
                 },
@@ -246,7 +247,7 @@ impl ThreadView {
                     if !post.has_file() {
                         continue;
                     }
-                    let card = Self::view_gallery_card(board_code, thread_no, post, storage_dir);
+                    let card = Self::view_gallery_card(board_code, thread_no, post, storage_dir, palette);
                     cards.push(card);
                 }
             }
@@ -296,12 +297,13 @@ impl ThreadView {
                         expanded_media,
                         comment_contents,
                         font_scale,
+                        palette,
                     );
                     post_list = post_list.push(card);
                 }
             } else {
                 post_list = post_list.push(
-                    container(text("Loading thread posts...").size(14).color(TEXT_MUTED))
+                    container(text("Loading thread posts...").size(14).color(p.text_muted))
                         .padding(24)
                         .center_x(Length::Fill),
                 );
@@ -325,8 +327,8 @@ impl ThreadView {
         container(main_layout)
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(|_theme| iced::widget::container::Style {
-                background: Some(BG_BASE.into()),
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_base.into()),
                 ..Default::default()
             })
             .into()
@@ -351,7 +353,9 @@ impl ThreadView {
         expanded_media: &'a [Vec<u64>],
         comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
         font_scale: f32,
+        palette: &'a AppPalette,
     ) -> Element<'a, ThreadMessage> {
+        let p = *palette;
         let scale = font_scale.clamp(0.5, 3.0);
         let s_body = (13.0 * scale).round();
         let current_path = vec![post.no];
@@ -367,6 +371,7 @@ impl ThreadView {
             viewport_width,
             viewport_height,
             200.0,
+            palette,
             ThreadMessage::ToggleExpandMedia(current_path.clone()),
         );
 
@@ -375,7 +380,7 @@ impl ThreadView {
         } else {
             Vec::new()
         };
-        let reply_buttons = render_reply_backlinks(replies_to_this, &current_path, BG_INPUT, 11.0);
+        let reply_buttons = render_reply_backlinks(replies_to_this, &current_path, p.bg_input, 11.0, palette);
 
         let com_element: Option<Element<'a, ThreadMessage>> = if let Some(com) = &post.com {
             if let Some(content) = comment_contents.get(&current_path) {
@@ -385,12 +390,12 @@ impl ThreadView {
                     .size(s_body)
                     .padding(0)
                     .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
-                    .style(|_theme, _status| iced::widget::text_editor::Style {
+                    .style(move |_theme, _status| iced::widget::text_editor::Style {
                         background: iced::Background::Color(iced::Color::TRANSPARENT),
                         border: iced::Border::default(),
-                        placeholder: TEXT_MUTED,
-                        value: TEXT_PRIMARY,
-                        selection: ACCENT,
+                        placeholder: p.text_muted,
+                        value: p.text_primary,
+                        selection: p.accent,
                     })
                     .on_action(move |action| ThreadMessage::CommentAction { path: path_cloned.clone(), post_no, action });
 
@@ -400,6 +405,7 @@ impl ThreadView {
                     com,
                     &current_path,
                     font_scale,
+                    palette,
                     |action| match action {
                         QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
                         QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },
@@ -424,9 +430,10 @@ impl ThreadView {
             viewport_width,
             comment_contents,
             font_scale,
+            palette,
         );
 
-        let mut post_card = PostCard::new(post, storage_dir, idx)
+        let mut post_card = PostCard::new(post, storage_dir, idx, palette)
             .id(post_card_id(post.no))
             .focused(is_focused)
             .matched(is_matched)
@@ -460,7 +467,9 @@ impl ThreadView {
         viewport_width: f32,
         comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
         font_scale: f32,
+        palette: &'a AppPalette,
     ) -> Vec<Element<'a, ThreadMessage>> {
+        let p = *palette;
         let scale = font_scale.clamp(0.5, 3.0);
         let s_nested = (12.0 * scale).round();
         let mut elements = Vec::new();
@@ -495,9 +504,9 @@ impl ThreadView {
                             target: QuoteTarget::Local(unnest_no),
                         })
                         .padding([1, 4])
-                        .style(|_theme, _status| iced::widget::button::Style {
-                            background: Some(DANGER.into()),
-                            text_color: TEXT_PRIMARY,
+                        .style(move |_theme, _status| iced::widget::button::Style {
+                            background: Some(p.danger.into()),
+                            text_color: p.text_primary,
                             border: iced::Border {
                                 radius: 3.0.into(),
                                 ..Default::default()
@@ -506,7 +515,7 @@ impl ThreadView {
                         });
 
                     let mut nested_header = row![
-                        text(format!("↳ Nested Reply #{}", quoted_post.no)).size((11.0 * scale).round()).color(ACCENT),
+                        text(format!("↳ Nested Reply #{}", quoted_post.no)).size((11.0 * scale).round()).color(p.accent),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center);
@@ -516,6 +525,7 @@ impl ThreadView {
                             storage_dir,
                             code,
                             quoted_post.country_name.as_deref(),
+                            palette,
                         );
                         nested_header = nested_header.push(flag_widget);
                     }
@@ -523,14 +533,14 @@ impl ThreadView {
                     nested_header = nested_header.push(
                         text(quoted_post.clean_name())
                             .size((11.0 * scale).round())
-                            .color(TEXT_SECONDARY),
+                            .color(p.text_secondary),
                     );
 
                     if let Some(now) = &quoted_post.now {
                         nested_header = nested_header.push(
                             text(now)
                                 .size((10.0 * scale).round())
-                                .color(TEXT_MUTED),
+                                .color(p.text_muted),
                         );
                     }
                     nested_header = nested_header.push(Space::new().width(Length::Fill));
@@ -539,12 +549,12 @@ impl ThreadView {
                     let mut nested_col = column![nested_header].spacing(4).width(Length::Fill);
 
                     if let Some(sub) = quoted_post.clean_sub() {
-                        nested_col = nested_col.push(text(sub).size(s_nested).color(TEXT_PRIMARY));
+                        nested_col = nested_col.push(text(sub).size(s_nested).color(p.text_primary));
                     }
 
                     // Replies to this nested post
                     let nested_replies = thread.replies_to(quoted_post.no);
-                    if let Some(r_row) = render_reply_backlinks(nested_replies, &child_path, BG_CARD, 10.0) {
+                    if let Some(r_row) = render_reply_backlinks(nested_replies, &child_path, p.bg_card, 10.0, palette) {
                         nested_col = nested_col.push(r_row);
                     }
 
@@ -556,12 +566,12 @@ impl ThreadView {
                                 .size(s_nested)
                                 .padding(0)
                                 .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
-                                .style(|_theme, _status| iced::widget::text_editor::Style {
+                                .style(move |_theme, _status| iced::widget::text_editor::Style {
                                     background: iced::Background::Color(iced::Color::TRANSPARENT),
                                     border: iced::Border::default(),
-                                    placeholder: TEXT_MUTED,
-                                    value: TEXT_PRIMARY,
-                                    selection: ACCENT,
+                                    placeholder: p.text_muted,
+                                    value: p.text_primary,
+                                    selection: p.accent,
                                 })
                                 .on_action(move |action| ThreadMessage::CommentAction { path: path_cloned.clone(), post_no, action });
 
@@ -571,6 +581,7 @@ impl ThreadView {
                                 com,
                                 &child_path,
                                 font_scale,
+                                palette,
                                 |action| match action {
                                     QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
                                     QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },
@@ -595,6 +606,7 @@ impl ThreadView {
                         nested_available_w,
                         available_h,
                         110.0,
+                        palette,
                         ThreadMessage::ToggleExpandMedia(child_path.clone()),
                     );
 
@@ -626,6 +638,7 @@ impl ThreadView {
                         viewport_width,
                         comment_contents,
                         font_scale,
+                        palette,
                     );
 
                     for child in deeper_children {
@@ -633,9 +646,9 @@ impl ThreadView {
                     }
 
                     let nested_bg = if child_idx % 2 == 0 {
-                        BG_INPUT
+                        p.bg_input
                     } else {
-                        BG_INPUT_ALT
+                        p.bg_input_alt
                     };
 
                     let nested_card = container(nested_card_col)
@@ -645,7 +658,7 @@ impl ThreadView {
                         .style(move |_theme| iced::widget::container::Style {
                             background: Some(nested_bg.into()),
                             border: iced::Border {
-                                color: ACCENT,
+                                color: p.accent,
                                 width: 1.0,
                                 radius: 4.0.into(),
                             },
@@ -671,7 +684,9 @@ impl ThreadView {
         thread_no: u64,
         post: &'a Post,
         storage_dir: &'a Path,
+        palette: &AppPalette,
     ) -> Element<'a, ThreadMessage> {
+        let p = *palette;
         let p_no = post.no;
         let content: Element<'a, ThreadMessage> = if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, post) {
             let img = image(thumb_path)
@@ -686,7 +701,7 @@ impl ThreadView {
                 .style(|_theme, _status| iced::widget::button::Style::default())
                 .into()
         } else {
-            container(text("📷 Loading...").size(12).color(TEXT_MUTED))
+            container(text("📷 Loading...").size(12).color(p.text_muted))
                 .width(Length::Fixed(150.0))
                 .height(Length::Fixed(150.0))
                 .center_x(Length::Fixed(150.0))
@@ -696,10 +711,10 @@ impl ThreadView {
 
         container(content)
             .padding(6)
-            .style(|_theme| iced::widget::container::Style {
-                background: Some(BG_CARD.into()),
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_card.into()),
                 border: iced::Border {
-                    color: BORDER_COLOR,
+                    color: p.border_color,
                     width: 1.0,
                     radius: 4.0.into(),
                 },

@@ -1,19 +1,20 @@
 use iced::widget::{button, container, row, text, text_input, Space};
 use iced::{Alignment, Element, Length};
-use crate::iced_ui::theme::{BG_INPUT, BG_SURFACE, BORDER_COLOR, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::iced_ui::theme::AppPalette;
 
 /// Standard pill badge used in toolbars (e.g. "Page 1", "50 posts", "12 images").
-pub fn toolbar_pill<'a, Message: 'a>(label: impl Into<String>) -> Element<'a, Message> {
+pub fn toolbar_pill<'a, Message: 'a>(label: impl Into<String>, palette: &AppPalette) -> Element<'a, Message> {
+    let p = *palette;
     container(
         text(label.into())
             .size(12)
-            .color(TEXT_SECONDARY),
+            .color(p.text_secondary),
     )
     .padding([4, 8])
-    .style(|_theme| iced::widget::container::Style {
-        background: Some(BG_INPUT.into()),
+    .style(move |_theme| iced::widget::container::Style {
+        background: Some(p.bg_input.into()),
         border: iced::Border {
-            color: BORDER_COLOR,
+            color: p.border_color,
             width: 1.0,
             radius: 4.0.into(),
         },
@@ -50,13 +51,14 @@ pub fn toolbar_refresh_button<'a, Message: 'a + Clone>(
 }
 
 /// Standard full-width toolbar container wrapping the toolbar row.
-pub fn toolbar_container<'a, Message: 'a>(content: Element<'a, Message>) -> Element<'a, Message> {
+pub fn toolbar_container<'a, Message: 'a>(content: Element<'a, Message>, palette: &AppPalette) -> Element<'a, Message> {
+    let p = *palette;
     container(content)
         .width(Length::Fill)
-        .style(|_theme| iced::widget::container::Style {
-            background: Some(BG_SURFACE.into()),
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(p.bg_surface.into()),
             border: iced::Border {
-                color: BORDER_COLOR,
+                color: p.border_color,
                 width: 1.0,
                 radius: 0.0.into(),
             },
@@ -67,19 +69,15 @@ pub fn toolbar_container<'a, Message: 'a>(content: Element<'a, Message>) -> Elem
 
 /// Builder for constructing uniform view toolbars across BoardView, ContainerView, and ThreadView.
 pub struct Toolbar<'a, Message> {
+    palette: &'a AppPalette,
     left_items: Vec<Element<'a, Message>>,
     right_items: Vec<Element<'a, Message>>,
 }
 
-impl<'a, Message: 'a + Clone> Default for Toolbar<'a, Message> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
-    pub fn new() -> Self {
+    pub fn new(palette: &'a AppPalette) -> Self {
         Self {
+            palette,
             left_items: Vec::new(),
             right_items: Vec::new(),
         }
@@ -88,7 +86,7 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
     pub fn title(mut self, title: impl Into<String>) -> Self {
         let t = text(title.into())
             .size(18)
-            .color(TEXT_PRIMARY);
+            .color(self.palette.text_primary);
         self.left_items.push(t.into());
         self
     }
@@ -99,7 +97,7 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
     }
 
     pub fn push_pill(mut self, label: impl Into<String>) -> Self {
-        self.left_items.push(toolbar_pill(label));
+        self.left_items.push(toolbar_pill(label, self.palette));
         self
     }
 
@@ -136,6 +134,6 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
             row = row.push(item);
         }
 
-        toolbar_container(row.into())
+        toolbar_container(row.into(), self.palette)
     }
 }

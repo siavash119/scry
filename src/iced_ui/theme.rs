@@ -1,47 +1,123 @@
 use iced::color;
 use iced::Color;
 
-pub struct CustomTheme;
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AppPalette {
+    pub bg_base: Color,
+    pub bg_surface: Color,
+    pub bg_card: Color,
+    pub bg_card_alt: Color,
+    pub bg_card_hover: Color,
+    pub bg_input: Color,
+    pub bg_input_alt: Color,
+    pub border_color: Color,
+    pub border_subtle: Color,
+    pub accent: Color,
+    pub accent_hover: Color,
+    pub accent_green: Color,
+    pub accent_orange: Color,
+    pub danger: Color,
+    pub danger_hover: Color,
+    pub text_primary: Color,
+    pub text_secondary: Color,
+    pub text_muted: Color,
+    pub match_highlight: Color,
+}
 
-// Palette definitions matching the original CSS:
-// --bg-base: #101216;
-// --bg-surface: #171922;
-// --bg-card: #1f222e;
-// --bg-card-hover: #272a39;
-// --bg-input: #13141c;
-// --border-color: #2b2f40;
-// --border-subtle: #212534;
-// --accent: #4c72d6;
-// --accent-hover: #5d83e7;
-// --accent-green: #5ea832;
-// --accent-orange: #df7b28;
-// --danger: #cf4343;
-// --danger-hover: #e05353;
-// --text-primary: #f0f2f5;
-// --text-secondary: #9aa1b5;
-// --text-muted: #676d82;
+pub const DARK_PALETTE: AppPalette = AppPalette {
+    bg_base: color!(0x10, 0x12, 0x16),
+    bg_surface: color!(0x17, 0x19, 0x22),
+    bg_card: color!(0x1f, 0x22, 0x2e),
+    bg_card_alt: color!(0x1a, 0x1c, 0x27),
+    bg_card_hover: color!(0x27, 0x2a, 0x39),
+    bg_input: color!(0x13, 0x14, 0x1c),
+    bg_input_alt: color!(0x17, 0x19, 0x23),
+    border_color: color!(0x2b, 0x2f, 0x40),
+    border_subtle: color!(0x21, 0x25, 0x34),
+    accent: color!(0x4c, 0x72, 0xd6),
+    accent_hover: color!(0x5d, 0x83, 0xe7),
+    accent_green: color!(0x5e, 0xa8, 0x32),
+    accent_orange: color!(0xdf, 0x7b, 0x28),
+    danger: color!(0xcf, 0x43, 0x43),
+    danger_hover: color!(0xe0, 0x53, 0x53),
+    text_primary: color!(0xf0, 0xf2, 0xf5),
+    text_secondary: color!(0x9a, 0xa1, 0xb5),
+    text_muted: color!(0x67, 0x6d, 0x82),
+    match_highlight: color!(0xea, 0xa5, 0x26),
+};
 
-pub const BG_BASE: Color = color!(0x10, 0x12, 0x16);
-pub const BG_SURFACE: Color = color!(0x17, 0x19, 0x22);
-pub const BG_CARD: Color = color!(0x1f, 0x22, 0x2e);
-pub const BG_CARD_ALT: Color = color!(0x1a, 0x1c, 0x27);
-pub const BG_CARD_HOVER: Color = color!(0x27, 0x2a, 0x39);
-pub const BG_INPUT: Color = color!(0x13, 0x14, 0x1c);
-pub const BG_INPUT_ALT: Color = color!(0x17, 0x19, 0x23);
+pub const LIGHT_PALETTE: AppPalette = AppPalette {
+    bg_base: color!(0xf5, 0xf6, 0xfa),
+    bg_surface: color!(0xff, 0xff, 0xff),
+    bg_card: color!(0xee, 0xf0, 0xf6),
+    bg_card_alt: color!(0xe4, 0xe7, 0xf0),
+    bg_card_hover: color!(0xdc, 0xe0, 0xeb),
+    bg_input: color!(0xe6, 0xe9, 0xf2),
+    bg_input_alt: color!(0xdc, 0xe0, 0xeb),
+    border_color: color!(0xc8, 0xce, 0xde),
+    border_subtle: color!(0xd8, 0xdd, 0xeb),
+    accent: color!(0x2f, 0x56, 0xb8),
+    accent_hover: color!(0x24, 0x44, 0x96),
+    accent_green: color!(0x38, 0x82, 0x18),
+    accent_orange: color!(0xc9, 0x66, 0x18),
+    danger: color!(0xc2, 0x32, 0x32),
+    danger_hover: color!(0xa8, 0x25, 0x25),
+    text_primary: color!(0x1a, 0x1c, 0x24),
+    text_secondary: color!(0x55, 0x5b, 0x6e),
+    text_muted: color!(0x80, 0x87, 0x9c),
+    match_highlight: color!(0xf0, 0xb0, 0x30),
+};
 
-pub const BORDER_COLOR: Color = color!(0x2b, 0x2f, 0x40);
-pub const BORDER_SUBTLE: Color = color!(0x21, 0x25, 0x34);
+impl Default for AppPalette {
+    fn default() -> Self {
+        DARK_PALETTE
+    }
+}
 
-pub const ACCENT: Color = color!(0x4c, 0x72, 0xd6);
-pub const ACCENT_HOVER: Color = color!(0x5d, 0x83, 0xe7);
-pub const ACCENT_GREEN: Color = color!(0x5e, 0xa8, 0x32);
-pub const ACCENT_ORANGE: Color = color!(0xdf, 0x7b, 0x28);
+/// Parses a hex color string like "#ffffff" or "ffffff" into an `iced::Color`.
+pub fn hex_to_color(hex: &str) -> Option<Color> {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() == 6 {
+        let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
+        Some(Color::from_rgb8(r, g, b))
+    } else if clean.len() == 8 {
+        let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
+        let a = u8::from_str_radix(&clean[6..8], 16).ok()?;
+        Some(Color::from_rgba8(r, g, b, a as f32 / 255.0))
+    } else {
+        None
+    }
+}
 
-pub const DANGER: Color = color!(0xcf, 0x43, 0x43);
-pub const DANGER_HOVER: Color = color!(0xe0, 0x53, 0x53);
+/// Converts an `iced::Color` into a hex string like "#101216".
+pub fn color_to_hex(color: Color) -> String {
+    let r = (color.r * 255.0).round() as u8;
+    let g = (color.g * 255.0).round() as u8;
+    let b = (color.b * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", r, g, b)
+}
 
-pub const TEXT_PRIMARY: Color = color!(0xf0, 0xf2, 0xf5);
-pub const TEXT_SECONDARY: Color = color!(0x9a, 0xa1, 0xb5);
-pub const TEXT_MUTED: Color = color!(0x67, 0x6d, 0x82);
-
-pub const MATCH_HIGHLIGHT: Color = color!(0xea, 0xa5, 0x26);
+// Legacy constants for backwards compatibility during refactoring
+pub const BG_BASE: Color = DARK_PALETTE.bg_base;
+pub const BG_SURFACE: Color = DARK_PALETTE.bg_surface;
+pub const BG_CARD: Color = DARK_PALETTE.bg_card;
+pub const BG_CARD_ALT: Color = DARK_PALETTE.bg_card_alt;
+pub const BG_CARD_HOVER: Color = DARK_PALETTE.bg_card_hover;
+pub const BG_INPUT: Color = DARK_PALETTE.bg_input;
+pub const BG_INPUT_ALT: Color = DARK_PALETTE.bg_input_alt;
+pub const BORDER_COLOR: Color = DARK_PALETTE.border_color;
+pub const BORDER_SUBTLE: Color = DARK_PALETTE.border_subtle;
+pub const ACCENT: Color = DARK_PALETTE.accent;
+pub const ACCENT_HOVER: Color = DARK_PALETTE.accent_hover;
+pub const ACCENT_GREEN: Color = DARK_PALETTE.accent_green;
+pub const ACCENT_ORANGE: Color = DARK_PALETTE.accent_orange;
+pub const DANGER: Color = DARK_PALETTE.danger;
+pub const DANGER_HOVER: Color = DARK_PALETTE.danger_hover;
+pub const TEXT_PRIMARY: Color = DARK_PALETTE.text_primary;
+pub const TEXT_SECONDARY: Color = DARK_PALETTE.text_secondary;
+pub const TEXT_MUTED: Color = DARK_PALETTE.text_muted;
+pub const MATCH_HIGHLIGHT: Color = DARK_PALETTE.match_highlight;

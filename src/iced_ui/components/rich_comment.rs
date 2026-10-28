@@ -1,7 +1,7 @@
 use iced::advanced::text::highlighter::{self, Highlighter};
 use iced::widget::{column, mouse_area, row, text, Space};
 use iced::{Element, Length};
-use crate::iced_ui::theme::{ACCENT, ACCENT_GREEN, TEXT_PRIMARY};
+use crate::iced_ui::theme::{AppPalette, ACCENT, ACCENT_GREEN};
 use crate::model::api::post::{parse_quote_target, QuoteTarget};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +91,7 @@ pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
     raw_com: &str,
     current_path: &[u64],
     font_scale: f32,
+    palette: &AppPalette,
     map_action: impl Fn(QuoteAction) -> Message + 'a + Copy,
 ) -> Element<'a, Message> {
     let scale = font_scale.clamp(0.5, 3.0);
@@ -113,7 +114,7 @@ pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
                 let quote_link = mouse_area(
                     text(word.to_string())
                         .size(s_body)
-                        .color(ACCENT),
+                        .color(palette.accent),
                 )
                 .on_press(map_action(QuoteAction::LeftClicked {
                     path: current_path.to_vec(),
@@ -127,9 +128,9 @@ pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
                 line_row = line_row.push(quote_link);
             } else {
                 let color = if is_greentext {
-                    ACCENT_GREEN
+                    palette.accent_green
                 } else {
-                    TEXT_PRIMARY
+                    palette.text_primary
                 };
                 line_row = line_row.push(
                     text(word.to_string())
@@ -150,6 +151,7 @@ pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
 pub fn render_comment_static<'a, Message: 'a>(
     raw_com: &str,
     font_scale: f32,
+    palette: &AppPalette,
 ) -> Element<'a, Message> {
     let scale = font_scale.clamp(0.5, 3.0);
     let s_body = (13.0 * scale).round();
@@ -167,19 +169,19 @@ pub fn render_comment_static<'a, Message: 'a>(
             com_column = com_column.push(
                 text(line.to_string())
                     .size(s_body)
-                    .color(ACCENT_GREEN),
+                    .color(palette.accent_green),
             );
         } else if trimmed.starts_with(">>") {
             com_column = com_column.push(
                 text(line.to_string())
                     .size(s_body)
-                    .color(ACCENT),
+                    .color(palette.accent),
             );
         } else {
             com_column = com_column.push(
                 text(line.to_string())
                     .size(s_body)
-                    .color(TEXT_PRIMARY),
+                    .color(palette.text_primary),
             );
         }
     }

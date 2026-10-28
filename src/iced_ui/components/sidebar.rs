@@ -3,55 +3,17 @@ use iced::widget::{
     Space,
 };
 use iced::{Alignment, Element, Length};
-use crate::iced_ui::theme::{
-    ACCENT, ACCENT_GREEN, BG_CARD, BG_INPUT, BG_SURFACE, BORDER_COLOR, DANGER, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use crate::iced_ui::theme::AppPalette;
 use crate::model::tab::{TabId, TabTree};
 
-pub const TAB_RENAME_INPUT_ID: &str = "tab_rename_input";
 pub const SIDEBAR_URL_INPUT_ID: &str = "sidebar_url_input";
-
-/// Formats a tab's display title, truncating with an ellipsis ('…') if it exceeds available sidebar width.
-pub fn truncate_tab_title(
-    title: &str,
-    depth: usize,
-    has_prefix: bool,
-    has_unread: bool,
-    sidebar_width: f32,
-) -> (String, bool) {
-    let overhead = 54.0
-        + (depth as f32 * 12.0)
-        + (if has_unread { 34.0 } else { 0.0 })
-        + (if has_prefix { 20.0 } else { 0.0 });
-    let available_width = (sidebar_width - overhead).max(20.0);
-    let max_visible_chars = (available_width / 7.2) as usize;
-
-    let char_count = title.chars().count();
-    if char_count > max_visible_chars && max_visible_chars > 3 {
-        let keep_chars = max_visible_chars.saturating_sub(1);
-        let truncated: String = title.chars().take(keep_chars).collect();
-        (format!("{}…", truncated.trim_end()), true)
-    } else {
-        (title.to_string(), false)
-    }
-}
-
-/// Determines if a tab's title is cut off given the sidebar width, indentation depth, and unread badge.
-pub fn is_tab_title_cut_off(
-    title: &str,
-    depth: usize,
-    has_prefix: bool,
-    has_unread: bool,
-    sidebar_width: f32,
-) -> bool {
-    truncate_tab_title(title, depth, has_prefix, has_unread, sidebar_width).1
-}
+pub const TAB_RENAME_INPUT_ID: &str = "tab_rename_input";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropPosition {
     Before,
-    Into,
     After,
+    Into,
     RootEnd,
 }
 
@@ -64,6 +26,7 @@ pub struct DropTarget {
 #[derive(Debug, Clone)]
 pub enum SidebarMessage {
     TabSelected(TabId),
+    CloseTab(TabId),
     UrlInputChanged(String),
     UrlSubmitted,
     OpenArchives,
@@ -73,20 +36,60 @@ pub enum SidebarMessage {
     DragLeave,
     Drop,
     CancelDrag,
-    MoveTabUp(TabId),
-    MoveTabDown(TabId),
-    IncreaseIndent(TabId),
-    DecreaseIndent(TabId),
     TabContextMenu(TabId),
     CloseContextMenu,
-    CloseTab(TabId),
     StartRename(TabId),
     RenameInputChanged(String),
     RenameSubmitted,
     CancelRename,
+    MoveTabUp(TabId),
+    MoveTabDown(TabId),
+    IncreaseIndent(TabId),
+    DecreaseIndent(TabId),
 }
 
 pub struct Sidebar;
+
+/// Intelligently truncates tab titles when they exceed available sidebar width,
+/// reserving space for tree depth indentation, drag handle, and unread counters.
+pub fn truncate_tab_title(
+    title: &str,
+    depth: usize,
+    has_prefix: bool,
+    has_unread: bool,
+    sidebar_width: f32,
+) -> (String, bool) {
+    let mut overhead = 68.0;
+    overhead += (depth as f32) * 12.0;
+    if has_prefix {
+        overhead += 28.0;
+    }
+    if has_unread {
+        overhead += 36.0;
+    }
+
+    let available_w = (sidebar_width - overhead).max(20.0);
+    let avg_char_w = 7.5;
+    let max_chars = ((available_w / avg_char_w).floor() as usize).max(3);
+
+    let char_count = title.chars().count();
+    if char_count > max_chars {
+        let truncated: String = title.chars().take(max_chars.saturating_sub(1)).collect();
+        (format!("{}…", truncated), true)
+    } else {
+        (title.to_string(), false)
+    }
+}
+
+pub fn is_tab_title_cut_off(
+    title: &str,
+    depth: usize,
+    has_prefix: bool,
+    has_unread: bool,
+    sidebar_width: f32,
+) -> bool {
+    truncate_tab_title(title, depth, has_prefix, has_unread, sidebar_width).1
+}
 
 impl Sidebar {
     #[allow(clippy::too_many_arguments)]
@@ -99,7 +102,9 @@ impl Sidebar {
         renaming_tab: Option<TabId>,
         renaming_title: &'a str,
         width: f32,
+        palette: &'a AppPalette,
     ) -> Element<'a, SidebarMessage> {
+        let p = *palette;
         let input_widget = text_input("Open /board/ or URL...", url_input)
             .id(Id::new(SIDEBAR_URL_INPUT_ID))
             .on_input(SidebarMessage::UrlInputChanged)
@@ -111,9 +116,9 @@ impl Sidebar {
         let go_btn = button(text("→").size(12))
             .on_press(SidebarMessage::UrlSubmitted)
             .padding([4, 8])
-            .style(|_theme, _status| iced::widget::button::Style {
-                background: Some(ACCENT.into()),
-                text_color: TEXT_PRIMARY,
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.accent.into()),
+                text_color: p.text_primary,
                 border: iced::Border {
                     radius: 4.0.into(),
                     ..Default::default()
@@ -129,11 +134,11 @@ impl Sidebar {
             .on_press(SidebarMessage::OpenArchives)
             .width(Length::FillPortion(1))
             .padding([4, 6])
-            .style(|_theme, _status| iced::widget::button::Style {
-                background: Some(BG_CARD.into()),
-                text_color: TEXT_SECONDARY,
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.bg_card.into()),
+                text_color: p.text_secondary,
                 border: iced::Border {
-                    color: BORDER_COLOR,
+                    color: p.border_color,
                     width: 1.0,
                     radius: 4.0.into(),
                 },
@@ -144,11 +149,11 @@ impl Sidebar {
             .on_press(SidebarMessage::OpenSettings)
             .width(Length::FillPortion(1))
             .padding([4, 6])
-            .style(|_theme, _status| iced::widget::button::Style {
-                background: Some(BG_CARD.into()),
-                text_color: TEXT_SECONDARY,
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.bg_card.into()),
+                text_color: p.text_secondary,
                 border: iced::Border {
-                    color: BORDER_COLOR,
+                    color: p.border_color,
                     width: 1.0,
                     radius: 4.0.into(),
                 },
@@ -163,10 +168,10 @@ impl Sidebar {
 
         if let Some(dragged_id) = dragged_tab {
             let dragged_title = tab_tree.get_node(dragged_id).map(|n| n.title.as_str()).unwrap_or("tab");
-            let cancel_btn = button(text("Cancel ✕").size(10).color(TEXT_PRIMARY))
+            let cancel_btn = button(text("Cancel ✕").size(10).color(p.text_primary))
                 .padding([2, 6])
-                .style(|_theme, _status| iced::widget::button::Style {
-                    background: Some(DANGER.into()),
+                .style(move |_theme, _status| iced::widget::button::Style {
+                    background: Some(p.danger.into()),
                     border: iced::Border {
                         radius: 3.0.into(),
                         ..Default::default()
@@ -179,17 +184,17 @@ impl Sidebar {
                 row![
                     text(format!("Moving: {}", dragged_title))
                         .size(11)
-                        .color(ACCENT),
+                        .color(p.accent),
                     Space::new().width(Length::Fill),
                     cancel_btn,
                 ]
                 .align_y(Alignment::Center),
             )
             .padding([4, 6])
-            .style(|_theme| iced::widget::container::Style {
-                background: Some(BG_INPUT.into()),
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_input.into()),
                 border: iced::Border {
-                    color: ACCENT,
+                    color: p.accent,
                     width: 1.0,
                     radius: 4.0.into(),
                 },
@@ -235,18 +240,18 @@ impl Sidebar {
                 let indicator = mouse_area(
                     container(
                         row![
-                            text("───").size(10).color(ACCENT),
-                            text(" ▲ Insert before ").size(10).color(ACCENT),
-                            text("───").size(10).color(ACCENT),
+                            text("───").size(10).color(p.accent),
+                            text(" ▲ Insert before ").size(10).color(p.accent),
+                            text("───").size(10).color(p.accent),
                         ]
                         .align_y(Alignment::Center),
                     )
                     .padding([2, 4])
                     .center_x(Length::Fill)
-                    .style(|_theme| iced::widget::container::Style {
-                        background: Some(BG_CARD.into()),
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.bg_card.into()),
                         border: iced::Border {
-                            color: ACCENT,
+                            color: p.accent,
                             width: 1.0,
                             radius: 3.0.into(),
                         },
@@ -262,11 +267,11 @@ impl Sidebar {
                     .size(13)
                     .wrapping(iced::widget::text::Wrapping::None)
                     .color(if is_active {
-                        TEXT_PRIMARY
+                        p.text_primary
                     } else if is_drag_child {
-                        TEXT_MUTED
+                        p.text_muted
                     } else {
-                        TEXT_SECONDARY
+                        p.text_secondary
                     }),
             )
             .on_press(if is_dragging {
@@ -278,20 +283,20 @@ impl Sidebar {
             .padding([5, 6])
             .style(move |_theme, status| {
                 let bg = if is_drag_root {
-                    Some(BG_INPUT.into())
+                    Some(p.bg_input.into())
                 } else if is_target_into {
-                    Some(BG_CARD.into())
+                    Some(p.bg_card.into())
                 } else if is_active {
-                    Some(ACCENT.into())
+                    Some(p.accent.into())
                 } else if matches!(status, iced::widget::button::Status::Hovered) {
-                    Some(BG_CARD.into())
+                    Some(p.bg_card.into())
                 } else {
                     None
                 };
 
                 let border = if is_drag_root || is_target_into {
                     iced::Border {
-                        color: ACCENT,
+                        color: p.accent,
                         width: 2.0,
                         radius: 4.0.into(),
                     }
@@ -313,7 +318,7 @@ impl Sidebar {
 
             // Ergonomic grab handle on left
             let grab_handle = mouse_area(
-                container(text("⠿").size(13).color(if is_drag_root { ACCENT } else { TEXT_MUTED }))
+                container(text("⠿").size(13).color(if is_drag_root { p.accent } else { p.text_muted }))
                     .padding([2, 2]),
             )
             .interaction(if is_drag_root {
@@ -338,10 +343,10 @@ impl Sidebar {
                     .size(12)
                     .width(Length::Fill);
 
-                let save_btn = button(text("✓").size(11).color(ACCENT_GREEN))
+                let save_btn = button(text("✓").size(11).color(p.accent_green))
                     .padding([2, 5])
-                    .style(|_theme, _status| iced::widget::button::Style {
-                        background: Some(BG_INPUT.into()),
+                    .style(move |_theme, _status| iced::widget::button::Style {
+                        background: Some(p.bg_input.into()),
                         border: iced::Border {
                             radius: 3.0.into(),
                             ..Default::default()
@@ -350,10 +355,10 @@ impl Sidebar {
                     })
                     .on_press(SidebarMessage::RenameSubmitted);
 
-                let cancel_btn = button(text("✕").size(10).color(DANGER))
+                let cancel_btn = button(text("✕").size(10).color(p.danger))
                     .padding([2, 5])
-                    .style(|_theme, _status| iced::widget::button::Style {
-                        background: Some(BG_INPUT.into()),
+                    .style(move |_theme, _status| iced::widget::button::Style {
+                        background: Some(p.bg_input.into()),
                         border: iced::Border {
                             radius: 3.0.into(),
                             ..Default::default()
@@ -372,13 +377,13 @@ impl Sidebar {
                 let tooltip_box = container(
                     text(tab.title.clone())
                         .size(11)
-                        .color(TEXT_PRIMARY),
+                        .color(p.text_primary),
                 )
                 .padding([4, 8])
-                .style(|_theme| iced::widget::container::Style {
-                    background: Some(BG_CARD.into()),
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_card.into()),
                     border: iced::Border {
-                        color: ACCENT,
+                        color: p.accent,
                         width: 1.0,
                         radius: 4.0.into(),
                     },
@@ -400,13 +405,13 @@ impl Sidebar {
                         "moving".to_string()
                     })
                     .size(9)
-                    .color(ACCENT),
+                    .color(p.accent),
                 )
                 .padding([1, 4])
-                .style(|_theme| iced::widget::container::Style {
-                    background: Some(BG_INPUT.into()),
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_input.into()),
                     border: iced::Border {
-                        color: ACCENT,
+                        color: p.accent,
                         width: 1.0,
                         radius: 3.0.into(),
                     },
@@ -415,13 +420,13 @@ impl Sidebar {
                 tab_entry = tab_entry.push(drag_badge);
             } else if is_target_into {
                 let nest_badge = container(
-                    text("📥 nest into").size(9).color(ACCENT),
+                    text("📥 nest into").size(9).color(p.accent),
                 )
                 .padding([1, 4])
-                .style(|_theme| iced::widget::container::Style {
-                    background: Some(BG_INPUT.into()),
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_input.into()),
                     border: iced::Border {
-                        color: ACCENT,
+                        color: p.accent,
                         width: 1.0,
                         radius: 3.0.into(),
                     },
@@ -433,11 +438,11 @@ impl Sidebar {
                     let badge = container(
                         text(format!("+{}", tab.total_unread_count))
                             .size(10)
-                            .color(TEXT_PRIMARY),
+                            .color(p.text_primary),
                     )
                     .padding([2, 5])
-                    .style(|_theme| iced::widget::container::Style {
-                        background: Some(ACCENT.into()),
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.accent.into()),
                         border: iced::Border {
                             radius: 10.0.into(),
                             ..Default::default()
@@ -483,17 +488,17 @@ impl Sidebar {
                 // Rename Tab
                 let rename_btn = button(
                     row![
-                        text("✏").size(11).color(ACCENT),
-                        text("Rename Tab (F2)").size(11).color(TEXT_PRIMARY),
+                        text("✏").size(11).color(p.accent),
+                        text("Rename Tab (F2)").size(11).color(p.text_primary),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
                 )
                 .width(Length::Fill)
                 .padding([4, 8])
-                .style(|_theme, status| iced::widget::button::Style {
+                .style(move |_theme, status| iced::widget::button::Style {
                     background: if matches!(status, iced::widget::button::Status::Hovered) {
-                        Some(BG_INPUT.into())
+                        Some(p.bg_input.into())
                     } else {
                         None
                     },
@@ -510,8 +515,8 @@ impl Sidebar {
                 let can_up = tab_tree.can_move_up(id);
                 let up_btn = button(
                     row![
-                        text("▲").size(10).color(if can_up { ACCENT } else { TEXT_MUTED }),
-                        text("Move Up").size(11).color(if can_up { TEXT_PRIMARY } else { TEXT_MUTED }),
+                        text("▲").size(10).color(if can_up { p.accent } else { p.text_muted }),
+                        text("Move Up").size(11).color(if can_up { p.text_primary } else { p.text_muted }),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -520,7 +525,7 @@ impl Sidebar {
                 .padding([4, 8])
                 .style(move |_theme, status| iced::widget::button::Style {
                     background: if matches!(status, iced::widget::button::Status::Hovered) && can_up {
-                        Some(BG_INPUT.into())
+                        Some(p.bg_input.into())
                     } else {
                         None
                     },
@@ -540,8 +545,8 @@ impl Sidebar {
                 let can_down = tab_tree.can_move_down(id);
                 let down_btn = button(
                     row![
-                        text("▼").size(10).color(if can_down { ACCENT } else { TEXT_MUTED }),
-                        text("Move Down").size(11).color(if can_down { TEXT_PRIMARY } else { TEXT_MUTED }),
+                        text("▼").size(10).color(if can_down { p.accent } else { p.text_muted }),
+                        text("Move Down").size(11).color(if can_down { p.text_primary } else { p.text_muted }),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -550,7 +555,7 @@ impl Sidebar {
                 .padding([4, 8])
                 .style(move |_theme, status| iced::widget::button::Style {
                     background: if matches!(status, iced::widget::button::Status::Hovered) && can_down {
-                        Some(BG_INPUT.into())
+                        Some(p.bg_input.into())
                     } else {
                         None
                     },
@@ -570,8 +575,8 @@ impl Sidebar {
                 let can_indent = tab_tree.can_increase_indent(id);
                 let indent_btn = button(
                     row![
-                        text("⇥").size(11).color(if can_indent { ACCENT } else { TEXT_MUTED }),
-                        text("Indent").size(11).color(if can_indent { TEXT_PRIMARY } else { TEXT_MUTED }),
+                        text("⇥").size(11).color(if can_indent { p.accent } else { p.text_muted }),
+                        text("Indent").size(11).color(if can_indent { p.text_primary } else { p.text_muted }),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -580,7 +585,7 @@ impl Sidebar {
                 .padding([4, 8])
                 .style(move |_theme, status| iced::widget::button::Style {
                     background: if matches!(status, iced::widget::button::Status::Hovered) && can_indent {
-                        Some(BG_INPUT.into())
+                        Some(p.bg_input.into())
                     } else {
                         None
                     },
@@ -600,8 +605,8 @@ impl Sidebar {
                 let can_outdent = tab_tree.can_decrease_indent(id);
                 let outdent_btn = button(
                     row![
-                        text("⇤").size(11).color(if can_outdent { ACCENT } else { TEXT_MUTED }),
-                        text("Outdent").size(11).color(if can_outdent { TEXT_PRIMARY } else { TEXT_MUTED }),
+                        text("⇤").size(11).color(if can_outdent { p.accent } else { p.text_muted }),
+                        text("Outdent").size(11).color(if can_outdent { p.text_primary } else { p.text_muted }),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -610,7 +615,7 @@ impl Sidebar {
                 .padding([4, 8])
                 .style(move |_theme, status| iced::widget::button::Style {
                     background: if matches!(status, iced::widget::button::Status::Hovered) && can_outdent {
-                        Some(BG_INPUT.into())
+                        Some(p.bg_input.into())
                     } else {
                         None
                     },
@@ -629,17 +634,17 @@ impl Sidebar {
                 // Close Tab
                 let close_btn = button(
                     row![
-                        text("✕").size(10).color(DANGER),
-                        text("Close Tab").size(11).color(TEXT_PRIMARY),
+                        text("✕").size(10).color(p.danger),
+                        text("Close Tab").size(11).color(p.text_primary),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
                 )
                 .width(Length::Fill)
                 .padding([4, 8])
-                .style(|_theme, status| iced::widget::button::Style {
+                .style(move |_theme, status| iced::widget::button::Style {
                     background: if matches!(status, iced::widget::button::Status::Hovered) {
-                        Some(BG_INPUT.into())
+                        Some(p.bg_input.into())
                     } else {
                         None
                     },
@@ -654,10 +659,10 @@ impl Sidebar {
 
                 let menu_container = container(menu_items.padding(4))
                     .width(Length::Fill)
-                    .style(|_theme| iced::widget::container::Style {
-                        background: Some(BG_CARD.into()),
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.bg_card.into()),
                         border: iced::Border {
-                            color: ACCENT,
+                            color: p.accent,
                             width: 1.0,
                             radius: 4.0.into(),
                         },
@@ -678,18 +683,18 @@ impl Sidebar {
                 let indicator = mouse_area(
                     container(
                         row![
-                            text("───").size(10).color(ACCENT),
-                            text(" ▼ Insert after ").size(10).color(ACCENT),
-                            text("───").size(10).color(ACCENT),
+                            text("───").size(10).color(p.accent),
+                            text(" ▼ Insert after ").size(10).color(p.accent),
+                            text("───").size(10).color(p.accent),
                         ]
                         .align_y(Alignment::Center),
                     )
                     .padding([2, 4])
                     .center_x(Length::Fill)
-                    .style(|_theme| iced::widget::container::Style {
-                        background: Some(BG_CARD.into()),
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.bg_card.into()),
                         border: iced::Border {
-                            color: ACCENT,
+                            color: p.accent,
                             width: 1.0,
                             radius: 3.0.into(),
                         },
@@ -711,14 +716,14 @@ impl Sidebar {
                         "── Move to end of root tabs ──"
                     })
                     .size(11)
-                    .color(if is_drop_root { ACCENT } else { TEXT_MUTED }),
+                    .color(if is_drop_root { p.accent } else { p.text_muted }),
                 )
                 .padding([6, 10])
                 .center_x(Length::Fill)
                 .style(move |_theme| iced::widget::container::Style {
-                    background: if is_drop_root { Some(BG_CARD.into()) } else { None },
+                    background: if is_drop_root { Some(p.bg_card.into()) } else { None },
                     border: iced::Border {
-                        color: if is_drop_root { ACCENT } else { BORDER_COLOR },
+                        color: if is_drop_root { p.accent } else { p.border_color },
                         width: if is_drop_root { 2.0 } else { 1.0 },
                         radius: 4.0.into(),
                     },
@@ -736,11 +741,11 @@ impl Sidebar {
         }
 
         let content = column![
-            text("OPEN URL OR BOARD").size(10).color(TEXT_MUTED),
+            text("OPEN URL OR BOARD").size(10).color(p.text_muted),
             nav_box,
             top_actions,
             Space::new().height(Length::Fixed(6.0)),
-            text("TABS").size(10).color(TEXT_MUTED),
+            text("TABS").size(10).color(p.text_muted),
             scrollable(tab_list),
         ]
         .spacing(6)
@@ -749,14 +754,14 @@ impl Sidebar {
         Container::new(content)
             .width(Length::Fixed(width.max(120.0)))
             .height(Length::Fill)
-            .style(|_theme| iced::widget::container::Style {
-                background: Some(BG_SURFACE.into()),
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_surface.into()),
                 border: iced::Border {
-                    color: BORDER_COLOR,
+                    color: p.border_color,
                     width: 1.0,
                     radius: 0.0.into(),
                 },
-                text_color: Some(TEXT_PRIMARY),
+                text_color: Some(p.text_primary),
                 ..Default::default()
             })
             .into()

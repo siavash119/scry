@@ -8,7 +8,7 @@ use crate::iced_ui::components::board_view::BoardView;
 use crate::iced_ui::components::container_merged_view::ContainerMergedView;
 use crate::iced_ui::components::thread_view::ThreadView;
 use crate::iced_ui::gif::GifAnimation;
-use crate::iced_ui::theme::{BG_BASE, TEXT_PRIMARY};
+use crate::iced_ui::theme::AppPalette;
 use crate::model::tab::{TabKind, TabTree};
 
 pub struct ContentArea;
@@ -25,7 +25,9 @@ impl ContentArea {
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
         is_search_open: bool,
+        palette: &'a AppPalette,
     ) -> Element<'a, Message> {
+        let p = *palette;
         let matches = tab_state.matching_visible_post_indices();
         let highlight_matches = if tab_state.in_page_search_highlight {
             Some(matches.as_slice())
@@ -46,6 +48,7 @@ impl ContentArea {
                         tab_state.focused_idx,
                         highlight_matches,
                         font_scale,
+                        palette,
                     )
                     .map(Message::Board)
                 }
@@ -71,6 +74,7 @@ impl ContentArea {
                         tab_state.viewport_width,
                         highlight_matches,
                         font_scale,
+                        palette,
                     )
                     .map(Message::Thread)
                 }
@@ -91,18 +95,19 @@ impl ContentArea {
                         tab_state.viewport_width,
                         highlight_matches,
                         font_scale,
+                        palette,
                     )
                     .map(Message::Container)
                 }
                 TabKind::Catalog { board_code, .. } => {
-                    text(format!("Viewing Catalog: /{}/", board_code)).into()
+                    text(format!("Viewing Catalog: /{}/", board_code)).color(p.text_primary).into()
                 }
-                TabKind::Blank => text("Blank Tab").into(),
+                TabKind::Blank => text("Blank Tab").color(p.text_muted).into(),
                 TabKind::Custom { url, title } => {
-                    text(format!("Custom View: {} ({})", title, url)).into()
+                    text(format!("Custom View: {} ({})", title, url)).color(p.text_primary).into()
                 }
             },
-            None => text("No tab selected").into(),
+            None => text("No tab selected").color(p.text_muted).into(),
         };
 
         let search_element: Element<'a, Message> = if is_search_open {
@@ -112,6 +117,7 @@ impl ContentArea {
                 matches.len(),
                 current_match_idx,
                 tab_state.in_page_search_highlight,
+                palette,
             )
             .map(Message::SearchBar)
         } else {
@@ -128,9 +134,9 @@ impl ContentArea {
         Container::new(main_layout)
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(|_theme| iced::widget::container::Style {
-                background: Some(BG_BASE.into()),
-                text_color: Some(TEXT_PRIMARY),
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_base.into()),
+                text_color: Some(p.text_primary),
                 ..Default::default()
             })
             .into()

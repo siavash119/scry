@@ -1,13 +1,96 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use crate::iced_ui::theme::{color_to_hex, hex_to_color, AppPalette, DARK_PALETTE, LIGHT_PALETTE};
 use crate::model::command::default_keybinds;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomColors {
+    pub bg_base: String,
+    pub bg_surface: String,
+    pub bg_card: String,
+    pub bg_card_alt: String,
+    pub bg_card_hover: String,
+    pub bg_input: String,
+    pub bg_input_alt: String,
+    pub border_color: String,
+    pub border_subtle: String,
+    pub accent: String,
+    pub accent_hover: String,
+    pub accent_green: String,
+    pub accent_orange: String,
+    pub danger: String,
+    pub danger_hover: String,
+    pub text_primary: String,
+    pub text_secondary: String,
+    pub text_muted: String,
+    pub match_highlight: String,
+}
+
+impl Default for CustomColors {
+    fn default() -> Self {
+        Self::from_palette(&DARK_PALETTE)
+    }
+}
+
+impl CustomColors {
+    pub fn from_palette(p: &AppPalette) -> Self {
+        Self {
+            bg_base: color_to_hex(p.bg_base),
+            bg_surface: color_to_hex(p.bg_surface),
+            bg_card: color_to_hex(p.bg_card),
+            bg_card_alt: color_to_hex(p.bg_card_alt),
+            bg_card_hover: color_to_hex(p.bg_card_hover),
+            bg_input: color_to_hex(p.bg_input),
+            bg_input_alt: color_to_hex(p.bg_input_alt),
+            border_color: color_to_hex(p.border_color),
+            border_subtle: color_to_hex(p.border_subtle),
+            accent: color_to_hex(p.accent),
+            accent_hover: color_to_hex(p.accent_hover),
+            accent_green: color_to_hex(p.accent_green),
+            accent_orange: color_to_hex(p.accent_orange),
+            danger: color_to_hex(p.danger),
+            danger_hover: color_to_hex(p.danger_hover),
+            text_primary: color_to_hex(p.text_primary),
+            text_secondary: color_to_hex(p.text_secondary),
+            text_muted: color_to_hex(p.text_muted),
+            match_highlight: color_to_hex(p.match_highlight),
+        }
+    }
+
+    pub fn to_palette(&self) -> AppPalette {
+        let def = DARK_PALETTE;
+        AppPalette {
+            bg_base: hex_to_color(&self.bg_base).unwrap_or(def.bg_base),
+            bg_surface: hex_to_color(&self.bg_surface).unwrap_or(def.bg_surface),
+            bg_card: hex_to_color(&self.bg_card).unwrap_or(def.bg_card),
+            bg_card_alt: hex_to_color(&self.bg_card_alt).unwrap_or(def.bg_card_alt),
+            bg_card_hover: hex_to_color(&self.bg_card_hover).unwrap_or(def.bg_card_hover),
+            bg_input: hex_to_color(&self.bg_input).unwrap_or(def.bg_input),
+            bg_input_alt: hex_to_color(&self.bg_input_alt).unwrap_or(def.bg_input_alt),
+            border_color: hex_to_color(&self.border_color).unwrap_or(def.border_color),
+            border_subtle: hex_to_color(&self.border_subtle).unwrap_or(def.border_subtle),
+            accent: hex_to_color(&self.accent).unwrap_or(def.accent),
+            accent_hover: hex_to_color(&self.accent_hover).unwrap_or(def.accent_hover),
+            accent_green: hex_to_color(&self.accent_green).unwrap_or(def.accent_green),
+            accent_orange: hex_to_color(&self.accent_orange).unwrap_or(def.accent_orange),
+            danger: hex_to_color(&self.danger).unwrap_or(def.danger),
+            danger_hover: hex_to_color(&self.danger_hover).unwrap_or(def.danger_hover),
+            text_primary: hex_to_color(&self.text_primary).unwrap_or(def.text_primary),
+            text_secondary: hex_to_color(&self.text_secondary).unwrap_or(def.text_secondary),
+            text_muted: hex_to_color(&self.text_muted).unwrap_or(def.text_muted),
+            match_highlight: hex_to_color(&self.match_highlight).unwrap_or(def.match_highlight),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppSettings {
     pub storage_directory: PathBuf,
     pub api_base_url: String,
     pub theme: String,
+    #[serde(default)]
+    pub custom_colors: Option<CustomColors>,
     pub auto_archive: bool,
     pub auto_update_threads: bool,
     #[serde(default = "default_post_font_scale")]
@@ -33,6 +116,7 @@ impl Default for AppSettings {
             storage_directory,
             api_base_url: "https://a.4cdn.org".to_string(),
             theme: "dark".to_string(),
+            custom_colors: None,
             auto_archive: true,
             auto_update_threads: true,
             post_font_scale: 1.0,
@@ -56,6 +140,15 @@ pub fn get_user_home_dir() -> Option<PathBuf> {
 }
 
 impl AppSettings {
+    /// Resolves the current theme name and custom colors into an active `AppPalette`.
+    pub fn resolve_palette(&self) -> AppPalette {
+        match self.theme.to_lowercase().as_str() {
+            "light" => LIGHT_PALETTE,
+            "custom" => self.custom_colors.as_ref().map(|c| c.to_palette()).unwrap_or(DARK_PALETTE),
+            _ => DARK_PALETTE,
+        }
+    }
+
     /// Default file path for persisting application settings: `~/.rschan/settings.json`.
     pub fn settings_file_path() -> PathBuf {
         if let Some(home) = get_user_home_dir() {

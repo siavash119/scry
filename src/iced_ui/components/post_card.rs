@@ -9,10 +9,7 @@ use crate::iced_ui::media::{
     calculate_expanded_image_size, calculate_thumbnail_size, resolve_board_thumbnail,
     resolve_thread_media, resolve_thread_thumbnail,
 };
-use crate::iced_ui::theme::{
-    ACCENT, ACCENT_GREEN, BG_CARD, BG_CARD_ALT, BG_INPUT, BORDER_COLOR, DANGER, MATCH_HIGHLIGHT,
-    TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
-};
+use crate::iced_ui::theme::AppPalette;
 use crate::model::api::post::Post;
 
 /// Builds media display widgets (thumbnail, expanded image/gif/video, file info line)
@@ -29,6 +26,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
     viewport_width: f32,
     viewport_height: f32,
     max_thumbnail_size: f32,
+    palette: &AppPalette,
     on_toggle_media: Message,
 ) -> (Option<Element<'a, Message>>, Option<Element<'a, Message>>, bool) {
     if !post.has_file() {
@@ -43,7 +41,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
 
     let file_info = text(format!("📁 {}{} ({})", fname, ext, dim))
         .size(11)
-        .color(TEXT_MUTED);
+        .color(palette.text_muted);
 
     let available_w = (viewport_width - 48.0).max(200.0);
     let available_h = (viewport_height - 110.0).max(200.0);
@@ -54,6 +52,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
     };
     let should_push_down = is_expanded && (expanded_pixel_w > available_w * 0.55 || (available_w - expanded_pixel_w - 8.0) < 300.0);
 
+    let p = *palette;
     let media_widget: Element<'a, Message> = if is_video {
         let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, max_thumbnail_size);
         let thumb_content: Element<'a, Message> = if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, post) {
@@ -63,7 +62,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                 .content_fit(ContentFit::Contain)
                 .into()
         } else {
-            container(text("▶ Video").size(12).color(TEXT_MUTED))
+            container(text("▶ Video").size(12).color(p.text_muted))
                 .width(t_w)
                 .height(t_h)
                 .center_x(t_w)
@@ -87,11 +86,11 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                 "▶ WEBM"
             })
             .size(11)
-            .color(TEXT_PRIMARY),
+            .color(p.text_primary),
         )
         .padding([2, 6])
-        .style(|_theme| iced::widget::container::Style {
-            background: Some(ACCENT.into()),
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(p.accent.into()),
             border: iced::Border {
                 radius: 3.0.into(),
                 ..Default::default()
@@ -104,7 +103,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
         let (local_path, _remote_url) = resolve_thread_media(storage_dir, board_code, thread_no, post);
 
         if is_gif {
-            if let Some(anim) = local_path.as_ref().and_then(|p| gif_cache.get(p)) {
+            if let Some(anim) = local_path.as_ref().and_then(|path| gif_cache.get(path)) {
                 let handle = anim.frame_at(elapsed);
                 let gif_img = image(handle.clone())
                     .width(img_w)
@@ -130,8 +129,8 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
             } else {
                 Space::new().into()
             }
-        } else if let Some(p) = local_path {
-            let full_img = image(p)
+        } else if let Some(path) = local_path {
+            let full_img = image(path)
                 .width(img_w)
                 .height(img_h)
                 .content_fit(ContentFit::ScaleDown);
@@ -174,7 +173,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
         thumb_btn.into()
     } else {
         let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, max_thumbnail_size);
-        container(text("📷 Loading...").size(11).color(TEXT_MUTED))
+        container(text("📷 Loading...").size(11).color(p.text_muted))
             .width(t_w)
             .height(t_h)
             .center_x(t_w)
@@ -191,6 +190,7 @@ pub fn build_board_post_media<'a, Message: 'a>(
     board_code: &'a str,
     op: &'a Post,
     font_scale: f32,
+    palette: &AppPalette,
 ) -> (Option<Element<'a, Message>>, Option<Element<'a, Message>>) {
     if !op.has_file() {
         return (None, None);
@@ -202,8 +202,9 @@ pub fn build_board_post_media<'a, Message: 'a>(
     let dim = format!("{}x{}", op.w.unwrap_or(0), op.h.unwrap_or(0));
     let file_info = text(format!("📁 {}{} ({})", fname, ext, dim))
         .size((11.0 * scale).round())
-        .color(TEXT_MUTED);
+        .color(palette.text_muted);
 
+    let p = *palette;
     let media_widget: Element<'a, Message> = if let Some(thumb_path) = resolve_board_thumbnail(storage_dir, board_code, op) {
         let (t_w, t_h) = calculate_thumbnail_size(op.tn_w, op.tn_h, op.w, op.h, 175.0);
         let img_widget = image(thumb_path)
@@ -213,15 +214,15 @@ pub fn build_board_post_media<'a, Message: 'a>(
 
         container(img_widget).into()
     } else {
-        container(text("📷 Loading...").size(11).color(TEXT_MUTED))
+        container(text("📷 Loading...").size(11).color(p.text_muted))
             .width(Length::Fixed(175.0))
             .height(Length::Fixed(175.0))
             .center_x(Length::Fixed(175.0))
             .center_y(Length::Fixed(175.0))
-            .style(|_theme| iced::widget::container::Style {
-                background: Some(BG_INPUT.into()),
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_input.into()),
                 border: iced::Border {
-                    color: BORDER_COLOR,
+                    color: p.border_color,
                     width: 1.0,
                     radius: 4.0.into(),
                 },
@@ -239,6 +240,7 @@ pub struct PostCard<'a, Message> {
     post: &'a Post,
     storage_dir: &'a Path,
     idx: usize,
+    palette: &'a AppPalette,
     card_id: Option<iced::widget::Id>,
     is_focused: bool,
     is_matched: bool,
@@ -262,11 +264,12 @@ pub struct PostCard<'a, Message> {
 }
 
 impl<'a, Message: 'a> PostCard<'a, Message> {
-    pub fn new(post: &'a Post, storage_dir: &'a Path, idx: usize) -> Self {
+    pub fn new(post: &'a Post, storage_dir: &'a Path, idx: usize, palette: &'a AppPalette) -> Self {
         Self {
             post,
             storage_dir,
             idx,
+            palette,
             card_id: None,
             is_focused: false,
             is_matched: false,
@@ -386,6 +389,7 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
         let s_body = (13.0 * scale).round();
         let s_sub = (15.0 * scale).round();
         let s_meta = (12.0 * scale).round();
+        let p = *self.palette;
 
         let mut header_row = row![].spacing(8).align_y(Alignment::Center);
 
@@ -394,9 +398,9 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
         }
 
         let num_color = self.number_color_override.unwrap_or(if self.is_focused {
-            ACCENT
+            p.accent
         } else {
-            TEXT_PRIMARY
+            p.text_primary
         });
 
         let post_num_widget = text(format!("{}{}", self.number_prefix, self.post.no))
@@ -408,8 +412,8 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             header_row = header_row.push(
                 container(text("MATCH").size(10).color(iced::Color::BLACK))
                     .padding([2, 5])
-                    .style(|_theme| iced::widget::container::Style {
-                        background: Some(MATCH_HIGHLIGHT.into()),
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.match_highlight.into()),
                         border: iced::Border {
                             radius: 3.0.into(),
                             ..Default::default()
@@ -421,10 +425,10 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
 
         if self.show_op_badge && self.post.is_op() {
             header_row = header_row.push(
-                container(text("OP").size(11).color(TEXT_PRIMARY))
+                container(text("OP").size(11).color(p.text_primary))
                     .padding([2, 6])
-                    .style(|_theme| iced::widget::container::Style {
-                        background: Some(ACCENT.into()),
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.accent.into()),
                         border: iced::Border {
                             radius: 3.0.into(),
                             ..Default::default()
@@ -436,10 +440,10 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
 
         if self.show_sticky_badge && self.post.is_sticky() {
             header_row = header_row.push(
-                container(text("📌 Sticky").size(11).color(TEXT_PRIMARY))
+                container(text("📌 Sticky").size(11).color(p.text_primary))
                     .padding([2, 6])
-                    .style(|_theme| iced::widget::container::Style {
-                        background: Some(ACCENT_GREEN.into()),
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.accent_green.into()),
                         border: iced::Border {
                             radius: 3.0.into(),
                             ..Default::default()
@@ -451,10 +455,10 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
 
         if self.show_deleted_badge && self.post.is_deleted() {
             header_row = header_row.push(
-                container(text("🗑 Deleted").size(11).color(TEXT_PRIMARY))
+                container(text("🗑 Deleted").size(11).color(p.text_primary))
                     .padding([2, 6])
-                    .style(|_theme| iced::widget::container::Style {
-                        background: Some(DANGER.into()),
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.danger.into()),
                         border: iced::Border {
                             radius: 3.0.into(),
                             ..Default::default()
@@ -469,18 +473,19 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
                 self.storage_dir,
                 code,
                 self.post.country_name.as_deref(),
+                self.palette,
             );
             header_row = header_row.push(flag);
         }
 
-        header_row = header_row.push(text(self.post.clean_name()).size(s_body).color(TEXT_SECONDARY));
+        header_row = header_row.push(text(self.post.clean_name()).size(s_body).color(p.text_secondary));
 
         if let Some(trip) = &self.post.trip {
-            header_row = header_row.push(text(trip).size(s_body).color(ACCENT_GREEN));
+            header_row = header_row.push(text(trip).size(s_body).color(p.accent_green));
         }
 
         if let Some(now) = &self.post.now {
-            header_row = header_row.push(text(now).size(s_meta).color(TEXT_MUTED));
+            header_row = header_row.push(text(now).size(s_meta).color(p.text_muted));
         }
 
         for item in self.trailing_header_items {
@@ -502,7 +507,7 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
                 right_col = right_col.push(
                     text(sub)
                         .size(s_sub)
-                        .color(TEXT_PRIMARY),
+                        .color(p.text_primary),
                 );
             }
 
@@ -530,10 +535,10 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             card_content = card_content.push(child);
         }
 
-        let bg = self.background_override.unwrap_or(if self.idx.is_multiple_of(2) {
-            BG_CARD
+        let bg = self.background_override.unwrap_or(if self.idx % 2 == 0 {
+            p.bg_card
         } else {
-            BG_CARD_ALT
+            p.bg_card_alt
         });
 
         let is_focused = self.is_focused;
@@ -546,11 +551,11 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
                 background: Some(bg.into()),
                 border: iced::Border {
                     color: if is_focused {
-                        ACCENT
+                        p.accent
                     } else if is_matched {
-                        MATCH_HIGHLIGHT
+                        p.match_highlight
                     } else {
-                        BORDER_COLOR
+                        p.border_color
                     },
                     width: if is_focused || is_matched { 2.0 } else { 1.0 },
                     radius: 6.0.into(),

@@ -12,7 +12,7 @@ pub mod toolbar;
 use std::path::Path;
 use iced::widget::{container, image, text, tooltip};
 use iced::{Element, Length};
-use crate::iced_ui::theme::{ACCENT, BG_CARD, TEXT_PRIMARY};
+use crate::iced_ui::theme::AppPalette;
 use crate::model::api::client::{country_flag_path, is_real_media_file, spawn_background_flag_download};
 
 /// Converts a 2-letter ISO country code into its Unicode flag emoji representation (e.g. "US" -> "🇺🇸").
@@ -36,6 +36,7 @@ pub fn render_flag_badge<'a, Message: 'a>(
     storage_dir: &Path,
     country_code: &'a str,
     country_name: Option<&'a str>,
+    palette: &AppPalette,
 ) -> Element<'a, Message> {
     let flag_path = country_flag_path(storage_dir, country_code);
     let has_image = flag_path.exists() && is_real_media_file(&flag_path);
@@ -57,12 +58,13 @@ pub fn render_flag_badge<'a, Message: 'a>(
             .into()
     };
 
-    let tooltip_content = container(text(label).size(11).color(TEXT_PRIMARY))
+    let p = *palette;
+    let tooltip_content = container(text(label).size(11).color(p.text_primary))
         .padding([3, 6])
-        .style(|_theme| iced::widget::container::Style {
-            background: Some(BG_CARD.into()),
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(p.bg_card.into()),
             border: iced::Border {
-                color: ACCENT,
+                color: p.accent,
                 width: 1.0,
                 radius: 4.0.into(),
             },

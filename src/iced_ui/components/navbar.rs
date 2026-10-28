@@ -1,7 +1,7 @@
 use iced::widget::{button, row, text, Container};
 use iced::{Element, Length};
 use crate::iced_ui::app::Message;
-use crate::iced_ui::theme::{BG_SURFACE, BORDER_COLOR, TEXT_PRIMARY};
+use crate::iced_ui::theme::AppPalette;
 
 pub struct Navbar {
     pub url_input: String,
@@ -14,7 +14,8 @@ impl Navbar {
         }
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
+    pub fn view(&self, palette: &AppPalette) -> Element<'_, Message> {
+        let p = *palette;
         let back_btn = button(text("◀")).on_press(Message::NavigateBack);
         let forward_btn = button(text("▶")).on_press(Message::NavigateForward);
         let refresh_btn = button(text("⟳")).on_press(Message::RefreshCurrentTab);
@@ -27,21 +28,21 @@ impl Navbar {
                 .align_y(iced::Alignment::Center),
         )
         .padding([4, 8])
-        .style(|_theme, _status| iced::widget::button::Style {
-            background: Some(crate::iced_ui::theme::BG_CARD.into()),
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.bg_card.into()),
             border: iced::Border {
-                color: BORDER_COLOR,
+                color: p.border_color,
                 width: 1.0,
                 radius: 4.0.into(),
             },
-            text_color: TEXT_PRIMARY,
+            text_color: p.text_primary,
             ..Default::default()
         })
         .on_press(Message::OpenSettings);
 
         let content = row![
             nav_controls,
-            text("rschan").size(16),
+            text("rschan").size(16).color(p.text_primary),
             iced::widget::Space::new().width(Length::Fill),
             settings_btn,
         ]
@@ -51,14 +52,14 @@ impl Navbar {
 
         Container::new(content)
             .width(Length::Fill)
-            .style(|_theme| iced::widget::container::Style {
-                background: Some(BG_SURFACE.into()),
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_surface.into()),
                 border: iced::Border {
-                    color: BORDER_COLOR,
+                    color: p.border_color,
                     width: 1.0,
                     radius: 0.0.into(),
                 },
-                text_color: Some(TEXT_PRIMARY),
+                text_color: Some(p.text_primary),
                 ..Default::default()
             })
             .into()
