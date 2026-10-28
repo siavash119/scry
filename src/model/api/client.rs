@@ -1418,57 +1418,6 @@ pub fn migrate_legacy_archives(base_dir: &Path) {
     }
 }
 
-/// Decodes percent-encoded characters (e.g. `%20` -> ` `).
-fn percent_decode(input: &str) -> String {
-    let mut bytes = Vec::with_capacity(input.len());
-    let mut chars = input.bytes();
-    while let Some(b) = chars.next() {
-        if b == b'%' {
-            let h1 = chars.next();
-            let h2 = chars.next();
-            if let (Some(c1), Some(c2)) = (h1, h2) {
-                let s = [c1, c2];
-                if let Ok(hex_str) = std::str::from_utf8(&s)
-                    && let Ok(byte) = u8::from_str_radix(hex_str, 16)
-                {
-                    bytes.push(byte);
-                    continue;
-                }
-                bytes.push(b'%');
-                bytes.push(c1);
-                bytes.push(c2);
-            } else {
-                bytes.push(b'%');
-                if let Some(c) = h1 {
-                    bytes.push(c);
-                }
-            }
-        } else {
-            bytes.push(b);
-        }
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
-/// Resolves an `archive://` request URI to an absolute filesystem PathBuf.
-pub fn uri_to_archive_path(uri: &str) -> Option<PathBuf> {
-    let stripped = uri
-        .strip_prefix("archive://file")
-        .or_else(|| uri.strip_prefix("archive://localhost"))
-        .or_else(|| uri.strip_prefix("archive://"))?;
-
-    let raw_path = stripped.split('?').next().unwrap_or(stripped);
-    let decoded = percent_decode(raw_path);
-    let mut path_str = decoded.as_str();
-
-    // On Windows, strip leading slash before drive letter (e.g. "/C:/foo" -> "C:/foo")
-    if path_str.len() >= 3 && path_str.starts_with('/') && path_str.as_bytes()[2] == b':' {
-        path_str = &path_str[1..];
-    }
-
-    Some(PathBuf::from(path_str))
-}
-
 /// Returns the standard MIME content-type for a file based on its extension.
 pub fn get_archive_mime_type(path: &Path) -> &'static str {
     let ext = path
