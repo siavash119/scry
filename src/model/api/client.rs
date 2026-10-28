@@ -831,17 +831,7 @@ impl ChanClient {
             return Ok(dest);
         }
 
-        let resolved_url = if media_url.starts_with("archive://") || !media_url.starts_with("http") {
-            let stem = dest.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            let tim_str = stem.strip_suffix('s').unwrap_or(stem);
-            if let Ok(tim) = tim_str.parse::<u64>() {
-                self.site.thumbnail_url(&clean_board, tim)
-            } else {
-                media_url.to_string()
-            }
-        } else {
-            media_url.to_string()
-        };
+        let resolved_url = media_url.to_string();
 
         let temp_dest = thumb_dir.join(format!("{}.part", filename));
 
@@ -894,18 +884,7 @@ impl ChanClient {
             return Ok(dest);
         }
 
-        let resolved_url = if media_url.starts_with("archive://") || !media_url.starts_with("http") {
-            let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("jpg");
-            let clean_ext = if ext.starts_with('.') { ext.to_string() } else { format!(".{}", ext) };
-            let stem = dest.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if let Ok(tim) = stem.parse::<u64>() {
-                self.site.image_url(&clean_board, tim, &clean_ext)
-            } else {
-                media_url.to_string()
-            }
-        } else {
-            media_url.to_string()
-        };
+        let resolved_url = media_url.to_string();
 
         let temp_dest = media_dir.join(format!("{}.part", filename));
         let mut attempts = 0;
@@ -977,17 +956,7 @@ impl ChanClient {
             return Ok(dest);
         }
 
-        let resolved_url = if media_url.starts_with("archive://") || !media_url.starts_with("http") {
-            let stem = dest.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            let tim_str = stem.strip_suffix('s').unwrap_or(stem);
-            if let Ok(tim) = tim_str.parse::<u64>() {
-                self.site.thumbnail_url(&clean_board, tim)
-            } else {
-                media_url.to_string()
-            }
-        } else {
-            media_url.to_string()
-        };
+        let resolved_url = media_url.to_string();
 
         let temp_dest = thumb_dir.join(format!("{}.part", filename));
 
@@ -1040,18 +1009,7 @@ impl ChanClient {
             return Ok(dest);
         }
 
-        let resolved_url = if media_url.starts_with("archive://") || !media_url.starts_with("http") {
-            let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("jpg");
-            let clean_ext = if ext.starts_with('.') { ext.to_string() } else { format!(".{}", ext) };
-            let stem = dest.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if let Ok(tim) = stem.parse::<u64>() {
-                self.site.image_url(&clean_board, tim, &clean_ext)
-            } else {
-                media_url.to_string()
-            }
-        } else {
-            media_url.to_string()
-        };
+        let resolved_url = media_url.to_string();
 
         let temp_dest = thread_dir.join(format!("{}.part", filename));
         let mut attempts = 0;
@@ -1385,12 +1343,6 @@ pub fn country_flag_path(storage_dir: &Path, code: &str) -> PathBuf {
     flags_dir(storage_dir).join(format!("{}.gif", code.to_lowercase()))
 }
 
-/// Returns the `archive://` URL for a local country flag icon.
-pub fn country_flag_archive_url(storage_dir: &Path, code: &str) -> String {
-    let path = country_flag_path(storage_dir, code);
-    path_to_archive_url(&path)
-}
-
 /// Ensures all OP and reply thumbnails and media directories in an index page exist locally:
 /// `{board}/{year-month-of-OP}/index/` and `{board}/{year-month-of-OP}/index/thumbnails/`.
 pub fn ensure_index_archive_media(base_dir: &Path, board: &str, index: &IndexPage) {
@@ -1464,16 +1416,6 @@ pub fn migrate_legacy_archives(base_dir: &Path) {
                 }
             }
         }
-    }
-}
-
-/// Converts a local filesystem path to an `archive://file/...` URL.
-pub fn path_to_archive_url(path: &Path) -> String {
-    let path_str = path.to_string_lossy();
-    if path_str.starts_with('/') {
-        format!("archive://file{}", path_str)
-    } else {
-        format!("archive://file/{}", path_str.replace('\\', "/"))
     }
 }
 
@@ -1744,156 +1686,4 @@ pub fn spawn_background_flag_download(code: &str, file_path: &Path) {
         }
         ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
     });
-}
-
-/// In-process protocol handler for `archive://` scheme.
-pub fn handle_archive_request(
-    request: &http::Request<Vec<u8>>,
-) -> http::Response<std::borrow::Cow<'static, [u8]>> {
-    let method = request.method().as_str().to_string();
-    let uri = request.uri().to_string();
-    println!("[CUSTOM PROTOCOL REQ] {} {}", method, uri);
-
-    let res = handle_archive_request_inner(request, &uri);
-    println!("[CUSTOM PROTOCOL RES] {} {} -> {}", method, uri, res.status());
-    res
-}
-
-fn handle_archive_request_inner(
-    request: &http::Request<Vec<u8>>,
-    uri: &str,
-) -> http::Response<std::borrow::Cow<'static, [u8]>> {
-    use http::{header, Response, StatusCode};
-    use std::borrow::Cow;
-    use std::io::{Read, Seek, SeekFrom};
-
-    let Some(file_path) = uri_to_archive_path(uri) else {
-        return Response::builder()
-            .status(StatusCode::BAD_REQUEST)
-            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-            .body(Cow::Borrowed(b"Bad request URI".as_slice()))
-            .unwrap();
-    };
-
-    let (metadata, file_path) = match std::fs::metadata(&file_path) {
-        Ok(m) if is_real_media_file(&file_path) => (m, file_path),
-        _ => {
-            // 1. Check if this is a country flag icon
-            if let Some(flag_code) = extract_country_flag_code(&file_path) {
-                spawn_background_flag_download(&flag_code, &file_path);
-
-                return Response::builder()
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, "image/gif")
-                    .header(header::CONTENT_LENGTH, VALID_1X1_GIF.len())
-                    .header(header::ACCEPT_RANGES, "bytes")
-                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                    .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
-                    .body(Cow::Borrowed(VALID_1X1_GIF))
-                    .unwrap();
-            } else if let Some((board, fname)) = extract_board_and_media_name(&file_path) {
-                spawn_background_media_download(&board, &fname, &file_path);
-
-                // Immediately return a valid 1x1 image so WebKit decoders never fail and the UI remains 100% fluid
-                let ext = file_path.extension().and_then(|e| e.to_str()).unwrap_or("jpg");
-                let valid_bytes: &'static [u8] = if ext.eq_ignore_ascii_case("png") {
-                    VALID_1X1_PNG
-                } else if ext.eq_ignore_ascii_case("gif") {
-                    VALID_1X1_GIF
-                } else {
-                    VALID_1X1_JPEG
-                };
-                return Response::builder()
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, get_archive_mime_type(&file_path))
-                    .header(header::CONTENT_LENGTH, valid_bytes.len())
-                    .header(header::ACCEPT_RANGES, "bytes")
-                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                    .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
-                    .body(Cow::Borrowed(valid_bytes))
-                    .unwrap();
-            } else if let Ok(m) = std::fs::metadata(&file_path) {
-                (m, file_path)
-            } else {
-                return Response::builder()
-                    .status(StatusCode::NOT_FOUND)
-                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                    .body(Cow::Borrowed(b"File not found".as_slice()))
-                    .unwrap();
-            }
-        }
-    };
-
-    let total_len = metadata.len();
-    let mime = get_archive_mime_type(&file_path);
-
-    // Support Range requests (RFC 7233 / RFC 9110 - essential for HTML5 video playback in WebKit)
-    if let Some(range_val) = request.headers().get(header::RANGE).and_then(|v| v.to_str().ok())
-        && let Some(spec) = range_val.strip_prefix("bytes=")
-    {
-        let (start, end) = if let Some(suffix) = spec.strip_prefix('-') {
-            // Suffix range: bytes=-500 -> last 500 bytes of file
-            let suffix_len: u64 = suffix.parse().unwrap_or(0);
-            let start = total_len.saturating_sub(suffix_len);
-            let end = total_len.saturating_sub(1);
-            (start, end)
-        } else {
-            let mut parts = spec.split('-');
-            let start_str = parts.next().unwrap_or("");
-            let end_str = parts.next().unwrap_or("");
-
-            let start: u64 = start_str.parse().unwrap_or(0);
-            let end: u64 = if end_str.is_empty() {
-                total_len.saturating_sub(1)
-            } else {
-                end_str
-                    .parse()
-                    .unwrap_or(total_len.saturating_sub(1))
-                    .min(total_len.saturating_sub(1))
-            };
-            (start, end)
-        };
-
-        if start <= end && start < total_len {
-            let range_len = (end - start + 1) as usize;
-            if let Ok(mut file) = std::fs::File::open(&file_path)
-                && file.seek(SeekFrom::Start(start)).is_ok()
-            {
-                let mut buf = Vec::with_capacity(range_len.min(8 * 1024 * 1024));
-                if file.take(range_len as u64).read_to_end(&mut buf).is_ok() && !buf.is_empty() {
-                    let actual_end = start + buf.len() as u64 - 1;
-                    return Response::builder()
-                        .status(StatusCode::PARTIAL_CONTENT)
-                        .header(header::CONTENT_TYPE, mime)
-                        .header(header::CONTENT_LENGTH, buf.len())
-                        .header(
-                            header::CONTENT_RANGE,
-                            format!("bytes {}-{}/{}", start, actual_end, total_len),
-                        )
-                        .header(header::ACCEPT_RANGES, "bytes")
-                        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
-                        .body(Cow::Owned(buf))
-                        .unwrap();
-                }
-            }
-        }
-    }
-
-    match std::fs::read(&file_path) {
-        Ok(data) => Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, mime)
-            .header(header::CONTENT_LENGTH, total_len)
-            .header(header::ACCEPT_RANGES, "bytes")
-            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-            .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
-            .body(Cow::Owned(data))
-            .unwrap(),
-        Err(_) => Response::builder()
-            .status(StatusCode::INTERNAL_SERVER_ERROR)
-            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-            .body(Cow::Borrowed(b"Failed reading file".as_slice()))
-            .unwrap(),
-    }
 }

@@ -112,60 +112,6 @@ impl CatalogThread {
         Some(site.image_url(board, tim, ext))
     }
 
-    /// Loads thumbnail from local archive folder without mixed remote content.
-    pub fn local_or_remote_thumbnail_url(
-        &self,
-        _site: &ChanSite,
-        board: &str,
-        storage_dir: &std::path::Path,
-    ) -> Option<String> {
-        if !self.has_file() {
-            return None;
-        }
-        let tim = self.tim.unwrap_or(self.no);
-        let clean_board = board.trim_matches('/').to_lowercase();
-        let thumb_dir = crate::model::api::client::thread_thumbnails_dir(storage_dir, &clean_board, self.no);
-        let jpg_thumb = thumb_dir.join(format!("{}s.jpg", tim));
-        let png_thumb = thumb_dir.join(format!("{}s.png", tim));
-        let legacy_thumb = crate::model::api::client::thread_archive_dir(storage_dir, &clean_board, self.no)
-            .join(format!("{}s.jpg", tim));
-
-        let local_file = if jpg_thumb.exists() && jpg_thumb.metadata().map(|m| m.len() > 0).unwrap_or(false) {
-            jpg_thumb
-        } else if png_thumb.exists() && png_thumb.metadata().map(|m| m.len() > 0).unwrap_or(false) {
-            png_thumb
-        } else if legacy_thumb.exists() && legacy_thumb.metadata().map(|m| m.len() > 0).unwrap_or(false) {
-            legacy_thumb
-        } else {
-            let _ = std::fs::create_dir_all(&thumb_dir);
-            jpg_thumb
-        };
-
-        Some(crate::model::api::post::path_to_archive_url(&local_file))
-    }
-
-    /// Loads full-size image from local archive folder without mixed remote content.
-    pub fn local_or_remote_image_url(
-        &self,
-        _site: &ChanSite,
-        board: &str,
-        storage_dir: &std::path::Path,
-    ) -> Option<String> {
-        if !self.has_file() {
-            return None;
-        }
-        let tim = self.tim.unwrap_or(self.no);
-        let clean_board = board.trim_matches('/').to_lowercase();
-        let thread_dir = crate::model::api::client::thread_archive_dir(storage_dir, &clean_board, self.no);
-
-        let ext = self.ext.as_deref().unwrap_or(".jpg");
-        let clean_ext = if ext.starts_with('.') { ext.to_string() } else { format!(".{}", ext) };
-        let candidate = thread_dir.join(format!("{}{}", tim, clean_ext));
-        let _ = std::fs::create_dir_all(&thread_dir);
-
-        Some(crate::model::api::post::path_to_archive_url(&candidate))
-    }
-
     pub fn display_title(&self) -> String {
         if let Some(sub) = &self.sub && !sub.trim().is_empty() {
             sub.clone()
