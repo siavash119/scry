@@ -49,6 +49,11 @@ impl ContentArea {
                         highlight_matches,
                         font_scale,
                         palette,
+                        &tab_state.expanded_media,
+                        gif_cache,
+                        elapsed,
+                        tab_state.viewport_height,
+                        tab_state.viewport_width,
                     )
                     .map(Message::Board)
                 }

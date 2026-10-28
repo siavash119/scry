@@ -656,6 +656,108 @@ fn test_o_keybind_from_board_view_opens_thread_not_expand_image() {
 }
 
 #[test]
+fn test_e_keybind_from_board_view_expands_image_and_toggles() {
+    let mut app = create_test_app();
+
+    // 1. Board tab "/g/"
+    let board_tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/".to_string(),
+        TabKind::board("g".to_string(), "4chan.org".to_string()),
+    );
+    app.tab_tree.select_tab(board_tab_id);
+
+    // 2. Set up board index with threads
+    let board_index = rschan::model::api::index::IndexPage {
+        threads: vec![
+            rschan::model::api::index::PageThread {
+                posts: vec![
+                    rschan::model::api::post::Post {
+                        no: 123456,
+                        resto: 0,
+                        sub: Some("General Programming".to_string()),
+                        com: Some("Hello thread".to_string()),
+                        tim: Some(123456),
+                        ext: Some(".jpg".to_string()),
+                        ..Default::default()
+                    },
+                ],
+            },
+        ],
+    };
+    app.tab_states.entry(board_tab_id).or_default().board_data = Some(board_index);
+    app.tab_states.entry(board_tab_id).or_default().focused_idx = 0;
+
+    // 3. Initially not expanded
+    assert!(app.tab_states[&board_tab_id].expanded_media.is_empty());
+
+    // 4. Press 'e' (ToggleInlineExpand) from board view
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleInlineExpand));
+
+    // 5. Verify image 123456 is expanded!
+    assert!(app.tab_states[&board_tab_id].expanded_media.contains(&vec![123456]));
+
+    // 6. View renders cleanly with expanded media
+    let _ = app.view();
+
+    // 7. Press 'e' again -> collapses it
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleInlineExpand));
+    assert!(app.tab_states[&board_tab_id].expanded_media.is_empty());
+
+    // 8. Test clicking thumbnail via BoardMessage::ToggleExpandMedia
+    let _ = app.update(Message::Board(rschan::iced_ui::components::board_view::BoardMessage::ToggleExpandMedia(123456)));
+    assert!(app.tab_states[&board_tab_id].expanded_media.contains(&vec![123456]));
+
+    // 9. Verify CheckMediaExpandedBounds executes for board view
+    let _ = app.update(Message::CheckMediaExpandedBounds(vec![123456]));
+
+    // 10. Verify MediaExpandedBoundsResolved calculates scroll delta for BOARD_SCROLLABLE_ID
+    let placement = rschan::iced_ui::operation::WidgetPlacement {
+        card_screen_bounds: iced::Rectangle { x: 0.0, y: 500.0, width: 600.0, height: 800.0 },
+        viewport_screen_bounds: iced::Rectangle { x: 0.0, y: 50.0, width: 800.0, height: 600.0 },
+    };
+    let _ = app.update(Message::MediaExpandedBoundsResolved(Some(placement)));
+}
+
+#[test]
+fn test_e_keybind_from_board_view_opens_video() {
+    let mut app = create_test_app();
+
+    let board_tab_id = app.tab_tree.add_tab(
+        None,
+        "/wsg/".to_string(),
+        TabKind::board("wsg".to_string(), "4chan.org".to_string()),
+    );
+    app.tab_tree.select_tab(board_tab_id);
+
+    let board_index = rschan::model::api::index::IndexPage {
+        threads: vec![
+            rschan::model::api::index::PageThread {
+                posts: vec![
+                    rschan::model::api::post::Post {
+                        no: 888888,
+                        resto: 0,
+                        sub: Some("WebM Thread".to_string()),
+                        com: Some("WebM video".to_string()),
+                        tim: Some(888888),
+                        ext: Some(".webm".to_string()),
+                        ..Default::default()
+                    },
+                ],
+            },
+        ],
+    };
+    app.tab_states.entry(board_tab_id).or_default().board_data = Some(board_index);
+    app.tab_states.entry(board_tab_id).or_default().focused_idx = 0;
+
+    // Press 'e' on video -> dispatches download_and_open_video task without panicking
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleInlineExpand));
+
+    // Videos are opened externally, so they are not kept in inline expanded_media
+    assert!(!app.tab_states[&board_tab_id].expanded_media.contains(&vec![888888]));
+}
+
+#[test]
 fn test_thread_with_video_post_scrollable_does_not_panic_size_hint() {
     let mut app = create_test_app();
 
@@ -886,6 +988,37 @@ fn test_tall_image_expansion_aligns_within_viewport_bounds() {
     };
 
     let _ = app.update(Message::MediaExpandedBoundsResolved(Some(normal_placement)));
+}
+
+#[test]
+fn test_unexpanding_image_bounds_and_scroll_adjustment() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #123".to_string(),
+        TabKind::thread("g".to_string(), 123, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // When a post un-expands and its top was pulled above the viewport (e.g. card_top = 10.0, win_top = 50.0),
+    // MediaExpandedBoundsResolved scrolls up (delta = -40.0) so the post header remains in view at win_top!
+    let collapsed_above_viewport = rschan::iced_ui::operation::WidgetPlacement {
+        card_screen_bounds: iced::Rectangle {
+            x: 50.0,
+            y: 10.0,
+            width: 600.0,
+            height: 150.0,
+        },
+        viewport_screen_bounds: iced::Rectangle {
+            x: 0.0,
+            y: 50.0,
+            width: 1000.0,
+            height: 700.0,
+        },
+    };
+
+    let _ = app.update(Message::MediaExpandedBoundsResolved(Some(collapsed_above_viewport)));
 }
 
 #[test]

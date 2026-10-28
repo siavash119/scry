@@ -53,9 +53,14 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
     let should_push_down = is_expanded && (expanded_pixel_w > available_w * 0.55 || (available_w - expanded_pixel_w - 8.0) < 300.0);
 
     let p = *palette;
+    let resolve_thumb = || {
+        resolve_thread_thumbnail(storage_dir, board_code, thread_no, post)
+            .or_else(|| resolve_board_thumbnail(storage_dir, board_code, post))
+    };
+
     let media_widget: Element<'a, Message> = if is_video {
         let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, max_thumbnail_size);
-        let thumb_content: Element<'a, Message> = if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, post) {
+        let thumb_content: Element<'a, Message> = if let Some(thumb_path) = resolve_thumb() {
             image(thumb_path)
                 .width(t_w)
                 .height(t_h)
@@ -115,7 +120,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                     .padding(0)
                     .style(|_theme, _status| iced::widget::button::Style::default())
                     .into()
-            } else if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, post) {
+            } else if let Some(thumb_path) = resolve_thumb() {
                 let img_widget = image(thumb_path)
                     .width(img_w)
                     .height(img_h)
@@ -140,7 +145,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                 .padding(0)
                 .style(|_theme, _status| iced::widget::button::Style::default())
                 .into()
-        } else if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, post) {
+        } else if let Some(thumb_path) = resolve_thumb() {
             let img_widget = image(thumb_path)
                 .width(img_w)
                 .height(img_h)
@@ -154,7 +159,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
         } else {
             Space::new().into()
         }
-    } else if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, post) {
+    } else if let Some(thumb_path) = resolve_thumb() {
         let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, max_thumbnail_size);
         let img_widget = image(thumb_path)
             .width(t_w)

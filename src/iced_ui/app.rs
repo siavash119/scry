@@ -680,11 +680,11 @@ impl IcedApp {
                 Task::none()
             }
             Message::OriginalMediaDownloaded { result, .. } => {
-                if let Ok(path) = result
+                if let Ok(path) = &result
                     && path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("gif")).unwrap_or(false)
-                        && !self.gif_cache.contains_key(&path)
-                            && let Ok(anim) = crate::iced_ui::gif::GifAnimation::load_from_file(&path) {
-                                self.gif_cache.insert(path, anim);
+                        && !self.gif_cache.contains_key(path)
+                            && let Ok(anim) = crate::iced_ui::gif::GifAnimation::load_from_file(path) {
+                                self.gif_cache.insert(path.clone(), anim);
                             }
                 Task::none()
             }
@@ -767,6 +767,13 @@ impl IcedApp {
                                 post_path_card_id(&path)
                             }
                         }
+                        TabKind::Board { .. } => {
+                            if let Some(post_no) = path.first() {
+                                thread_card_id(*post_no)
+                            } else {
+                                post_path_card_id(&path)
+                            }
+                        }
                         _ => post_path_card_id(&path),
                     }
                 } else {
@@ -794,21 +801,24 @@ impl IcedApp {
                     let win_height = win_bottom - win_top;
 
                     let delta = if card_height > win_height {
-                        // Card is taller than viewport: position the top of the post at win_top so the post is fully in view
+                        // Card is taller than viewport: position the top of the post at win_top so the post header and top of image are fully in view
+                        card_top - win_top
+                    } else if card_top < win_top {
+                        // Card top extends above viewport (e.g. after collapsing or when scrolled down): scroll up so top of post is at win_top
                         card_top - win_top
                     } else if card_bottom > win_bottom {
-                        // Card fits in viewport and bottom extends past bottom of view:
-                        // Scroll down so the bottom of the card is at win_bottom (and top is safely >= win_top)
+                        // Card bottom extends below viewport: scroll down so bottom of post is at win_bottom
                         card_bottom - win_bottom
-                    } else if card_top < win_top {
-                        // Card top extends above viewport: scroll up so the top of the post is at win_top
-                        card_top - win_top
                     } else {
                         // Post is already fully in view!
                         0.0
                     };
 
                     if delta.abs() > 1.0 {
+                        if let Some(id) = self.tab_tree.active_tab_id {
+                            let state = self.tab_states.entry(id).or_default();
+                            state.scroll_y = (state.scroll_y + delta).max(0.0);
+                        }
                         return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta });
                     }
                 }
@@ -1518,6 +1528,10 @@ impl IcedApp {
                                                 let path = vec![p.no];
                                                 if state.expanded_media.contains(&path) {
                                                     state.expanded_media.retain(|no| no != &path);
+                                                    return Task::perform(
+                                                        async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
+                                                        move |_| Message::CheckMediaExpandedBounds(path),
+                                                    );
                                                 } else {
                                                     state.expanded_media.push(path.clone());
                                                     let mut tasks = Vec::new();
@@ -1563,6 +1577,10 @@ impl IcedApp {
                                             let path = vec![p.no];
                                             if state.expanded_media.contains(&path) {
                                                 state.expanded_media.retain(|no| no != &path);
+                                                return Task::perform(
+                                                    async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
+                                                    move |_| Message::CheckMediaExpandedBounds(path),
+                                                );
                                             } else {
                                                 state.expanded_media.push(path.clone());
                                                 let mut tasks = Vec::new();
@@ -1587,6 +1605,57 @@ impl IcedApp {
                                                 return Task::batch(tasks);
                                             }
                                         }
+                                    } else if let TabKind::Board { board_code, .. } = &tab.kind {
+                                        let b_code = board_code.clone();
+                                        if let Some(index) = &state.board_data
+                                            && let Some(thread) = index.threads.get(state.focused_idx)
+                                            && let Some(p) = thread.op()
+                                            && p.has_file() {
+                                                let t_no = p.no;
+                                                if p.is_video() {
+                                                    let s_dir = self.settings.storage_directory.clone();
+                                                    let b_code_cloned = b_code.clone();
+                                                    let post_cloned = p.clone();
+                                                    return Task::perform(
+                                                        download_and_open_video(s_dir, b_code_cloned, t_no, post_cloned),
+                                                        move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                                            tab_id: id,
+                                                            post_no: p_no,
+                                                            result,
+                                                        },
+                                                    );
+                                                }
+
+                                                let path = vec![p.no];
+                                                if state.expanded_media.contains(&path) {
+                                                    state.expanded_media.retain(|no| no != &path);
+                                                    return Task::perform(
+                                                        async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
+                                                        move |_| Message::CheckMediaExpandedBounds(path),
+                                                    );
+                                                } else {
+                                                    state.expanded_media.push(path.clone());
+                                                    let mut tasks = Vec::new();
+                                                    tasks.push(Task::perform(
+                                                        async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
+                                                        move |_| Message::CheckMediaExpandedBounds(path),
+                                                    ));
+
+                                                    let s_dir = self.settings.storage_directory.clone();
+                                                    let b_code_cloned = b_code.clone();
+                                                    let post_cloned = p.clone();
+                                                    tasks.push(Task::perform(
+                                                        download_thread_post_original(s_dir, b_code_cloned, t_no, post_cloned),
+                                                        move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                                            tab_id: id,
+                                                            post_no: p_no,
+                                                            result,
+                                                        },
+                                                    ));
+
+                                                    return Task::batch(tasks);
+                                                }
+                                            }
                                     }
                             }
                         }
@@ -2425,6 +2494,62 @@ impl IcedApp {
                     }
                     Task::none()
                 }
+                BoardMessage::ToggleExpandMedia(post_no) => {
+                    if let Some(id) = self.tab_tree.active_tab_id {
+                        let state = self.tab_states.entry(id).or_default();
+                        if let Some(tab) = self.tab_tree.get_active_tab()
+                            && let TabKind::Board { board_code, .. } = &tab.kind
+                            && let Some(index) = &state.board_data
+                            && let Some(thread) = index.threads.iter().find(|t| t.op().map(|op| op.no == post_no).unwrap_or(false))
+                            && let Some(p) = thread.op()
+                            && p.has_file() {
+                                let b_code = board_code.clone();
+                                let t_no = p.no;
+                                let post_cloned = p.clone();
+                                if p.is_video() {
+                                    let s_dir = self.settings.storage_directory.clone();
+                                    return Task::perform(
+                                        download_and_open_video(s_dir, b_code, t_no, post_cloned),
+                                        move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                            tab_id: id,
+                                            post_no: p_no,
+                                            result,
+                                        },
+                                    );
+                                }
+
+                                let path = vec![p.no];
+                                if state.expanded_media.contains(&path) {
+                                    state.expanded_media.retain(|no| no != &path);
+                                    return Task::perform(
+                                        async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
+                                        move |_| Message::CheckMediaExpandedBounds(path),
+                                    );
+                                } else {
+                                    state.expanded_media.push(path.clone());
+                                    let mut tasks = Vec::new();
+                                    tasks.push(Task::perform(
+                                        async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
+                                        move |_| Message::CheckMediaExpandedBounds(path),
+                                    ));
+
+                                    let s_dir = self.settings.storage_directory.clone();
+                                    let b_code_cloned = b_code.clone();
+                                    tasks.push(Task::perform(
+                                        download_thread_post_original(s_dir, b_code_cloned, t_no, post_cloned),
+                                        move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                            tab_id: id,
+                                            post_no: p_no,
+                                            result,
+                                        },
+                                    ));
+
+                                    return Task::batch(tasks);
+                                }
+                            }
+                    }
+                    Task::none()
+                }
                 BoardMessage::Scrolled(viewport) => {
                     if let Some(id) = self.tab_tree.active_tab_id {
                         let state = self.tab_states.entry(id).or_default();
@@ -2644,6 +2769,11 @@ impl IcedApp {
 
                         if state.expanded_media.contains(&path) {
                             state.expanded_media.retain(|no| no != &path);
+                            let check_path = path;
+                            return Task::perform(
+                                async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
+                                move |_| Message::CheckMediaExpandedBounds(check_path),
+                            );
                         } else {
                             state.expanded_media.push(path.clone());
                             let mut tasks = Vec::new();
@@ -2824,23 +2954,34 @@ impl IcedApp {
                         let path = vec![post_no];
                         if state.expanded_media.contains(&path) {
                             state.expanded_media.retain(|p| p != &path);
+                            return Task::perform(
+                                async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
+                                move |_| Message::CheckMediaExpandedBounds(path),
+                            );
                         } else {
-                            state.expanded_media.push(path);
+                            state.expanded_media.push(path.clone());
+                            let mut tasks = Vec::new();
+                            tasks.push(Task::perform(
+                                async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
+                                move |_| Message::CheckMediaExpandedBounds(path),
+                            ));
+
                             if let Some(item) = state.merged_posts.iter().find(|i| i.post.no == post_no)
                                 && item.post.has_file() && !item.post.is_video() {
                                     let s_dir = self.settings.storage_directory.clone();
                                     let b_code = item.board_code.clone();
                                     let t_no = item.thread_no;
                                     let post_clone = item.post.clone();
-                                    return Task::perform(
+                                    tasks.push(Task::perform(
                                         download_thread_post_original(s_dir, b_code, t_no, post_clone),
                                         move |(p_no, result)| Message::OriginalMediaDownloaded {
                                             tab_id: id,
                                             post_no: p_no,
                                             result,
                                         },
-                                    );
+                                    ));
                                 }
+                            return Task::batch(tasks);
                         }
                     }
                     Task::none()

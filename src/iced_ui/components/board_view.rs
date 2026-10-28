@@ -1,10 +1,13 @@
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 use iced::widget::{button, column, container, image, row, scrollable, text, Space};
 use iced::{Alignment, ContentFit, Element, Length};
 
-use crate::iced_ui::components::post_card::{build_board_post_media, PostCard};
+use crate::iced_ui::components::post_card::{build_thread_post_media, PostCard};
 use crate::iced_ui::components::rich_comment::render_comment_static;
 use crate::iced_ui::components::toolbar::Toolbar;
+use crate::iced_ui::gif::GifAnimation;
 use crate::iced_ui::media::{calculate_thumbnail_size, resolve_board_thumbnail};
 use crate::iced_ui::theme::AppPalette;
 use crate::model::api::index::IndexPage;
@@ -18,6 +21,7 @@ pub enum BoardMessage {
     PrevPage,
     Refresh,
     ThreadFocused(usize),
+    ToggleExpandMedia(u64),
     Scrolled(iced::widget::scrollable::Viewport),
 }
 
@@ -42,6 +46,11 @@ impl BoardView {
         highlight_matches: Option<&[usize]>,
         font_scale: f32,
         palette: &'a AppPalette,
+        expanded_media: &'a [Vec<u64>],
+        gif_cache: &'a HashMap<PathBuf, GifAnimation>,
+        elapsed: Duration,
+        viewport_height: f32,
+        viewport_width: f32,
     ) -> Element<'a, BoardMessage> {
         let p = *palette;
         let prev_btn = if page > 1 {
@@ -118,7 +127,21 @@ impl BoardView {
                         .size(11)
                         .color(p.text_muted);
 
-                    let (file_info, media) = build_board_post_media(storage_dir, board_code, op, font_scale, palette);
+                    let is_expanded = op.has_file() && expanded_media.contains(&vec![op.no]);
+                    let (file_info, media, should_push_down) = build_thread_post_media(
+                        storage_dir,
+                        board_code,
+                        op.no,
+                        op,
+                        is_expanded,
+                        gif_cache,
+                        elapsed,
+                        viewport_width,
+                        viewport_height,
+                        175.0,
+                        palette,
+                        BoardMessage::ToggleExpandMedia(op.no),
+                    );
 
                     let mut extra_children = Vec::new();
 
@@ -169,7 +192,7 @@ impl BoardView {
                         .push_trailing_header(Space::new().width(Length::Fill))
                         .push_trailing_header(open_btn)
                         .file_info(file_info)
-                        .media(media, false)
+                        .media(media, should_push_down)
                         .comment(comment_element)
                         .on_press(BoardMessage::ThreadFocused(idx));
 
