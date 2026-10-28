@@ -4,7 +4,6 @@ pub mod catalog;
 pub mod client;
 pub mod endpoint;
 pub mod index;
-pub mod media_server;
 pub mod post;
 
 pub use archive::Archive;
@@ -13,7 +12,6 @@ pub use catalog::{CatalogExt, CatalogPage, CatalogResponse, CatalogThread};
 pub use client::ChanClient;
 pub use endpoint::ChanSite;
 pub use index::{IndexPage, PageThread, PageThreadStub, ThreadsIndexResponse, ThreadsPage};
-pub use media_server::{ensure_media_server_started, get_media_server_port, to_media_stream_url};
 pub use post::{clean_html_comment, decode_html_entities, merge_thread_posts, quote_target_at_col, Post, Thread};
 
 use std::fmt;

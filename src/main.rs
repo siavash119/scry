@@ -16,8 +16,6 @@ fn main() -> iced::Result {
         eprintln!("rschan caught panic at [{}]: {}", loc, msg);
     }));
 
-    rschan::model::api::ensure_media_server_started();
-
     iced::application(
         IcedApp::new,
         IcedApp::update,
