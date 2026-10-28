@@ -42,13 +42,26 @@ impl Default for AppSettings {
     }
 }
 
+/// Resolves the user's home directory across Unix (HOME) and Windows (USERPROFILE).
+pub fn get_user_home_dir() -> Option<PathBuf> {
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return Some(PathBuf::from(home));
+        }
+    }
+    if let Ok(userprofile) = std::env::var("USERPROFILE") {
+        if !userprofile.trim().is_empty() {
+            return Some(PathBuf::from(userprofile));
+        }
+    }
+    None
+}
+
 impl AppSettings {
     /// Default file path for persisting application settings: `~/.rschan/settings.json`.
     pub fn settings_file_path() -> PathBuf {
-        if let Ok(home) = std::env::var("HOME") {
-            PathBuf::from(home)
-                .join(".rschan")
-                .join("settings.json")
+        if let Some(home) = get_user_home_dir() {
+            home.join(".rschan").join("settings.json")
         } else {
             PathBuf::from(".rschan_settings.json")
         }
@@ -89,8 +102,8 @@ impl AppSettings {
 }
 
 fn dirs_storage_dir() -> PathBuf {
-    if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(".rschan").join("archives")
+    if let Some(home) = get_user_home_dir() {
+        home.join(".rschan").join("archives")
     } else {
         PathBuf::from(".rschan_data")
     }
@@ -122,6 +135,13 @@ mod tests {
 
         // Clean up
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_cross_platform_home_dir_resolution() {
+        assert!(get_user_home_dir().is_some(), "Must resolve home directory on current OS");
+        let path = AppSettings::settings_file_path();
+        assert!(path.ends_with("settings.json"));
     }
 
     #[test]

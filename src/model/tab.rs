@@ -207,10 +207,8 @@ impl TabTree {
         if let Ok(custom) = std::env::var("RSCHAN_SESSION_PATH") {
             return PathBuf::from(custom);
         }
-        if let Ok(home) = std::env::var("HOME") {
-            PathBuf::from(home)
-                .join(".rschan")
-                .join("tab_tree_session.json")
+        if let Some(home) = crate::model::settings::get_user_home_dir() {
+            home.join(".rschan").join("tab_tree_session.json")
         } else {
             PathBuf::from(".rschan_tab_tree_session.json")
         }
