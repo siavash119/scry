@@ -115,14 +115,17 @@ impl IcedApp {
                                             .find(|&i| is_post_visible(&thread.posts[i], state.view_mode, &state.search_filter));
 
                                         if let Some(idx) = next_idx {
+                                            let post_no = thread.posts[idx].no;
+                                            let total_posts = thread.posts.len();
                                             state.focused_idx = idx;
-                                            if idx + 1 >= thread.posts.len() {
-                                                state.unread_count = 0;
+                                            let first_unread = total_posts.saturating_sub(state.unread_count);
+                                            if idx >= first_unread {
+                                                let remaining = total_posts.saturating_sub(idx + 1);
+                                                state.unread_count = state.unread_count.min(remaining);
                                                 if let Some(node) = self.tab_tree.nodes.get_mut(&id) {
-                                                    node.unread_count = 0;
+                                                    node.unread_count = state.unread_count;
                                                 }
                                             }
-                                            let post_no = thread.posts[idx].no;
                                             let target_id = post_card_id(post_no);
                                             return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                                 Message::PostBoundsResolved {

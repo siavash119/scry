@@ -54,6 +54,50 @@ impl Default for TabViewState {
 }
 
 impl TabViewState {
+    /// Recalculates remaining unread count based on current scroll position and focused post.
+    /// Unread count only decreases when scrolling to or past the new posts.
+    pub fn update_unread_count(&mut self) -> usize {
+        let total_posts = match &self.thread_data {
+            Some(t) => t.posts.len(),
+            None => return self.unread_count,
+        };
+
+        if total_posts == 0 || self.unread_count == 0 {
+            return 0;
+        }
+
+        let first_unread_idx = total_posts.saturating_sub(self.unread_count);
+
+        // 1. Bottom of viewport check: only if actually scrolled to the bottom of scrollable content
+        let is_at_bottom = self.content_height > self.viewport_height
+            && self.scroll_y > 0.0
+            && self.scroll_y >= self.content_height - self.viewport_height - 60.0;
+
+        if is_at_bottom {
+            self.unread_count = 0;
+            return 0;
+        }
+
+        // 2. Focused post check and proportional scroll check
+        let mut max_reached = self.focused_idx;
+        if self.scroll_y > 0.0 && self.content_height > self.viewport_height && self.viewport_height > 0.0 {
+            let scroll_bottom = self.scroll_y + self.viewport_height;
+            let progress = (scroll_bottom / self.content_height).clamp(0.0, 1.0);
+            let passed_posts = ((total_posts as f32) * progress).floor() as usize;
+            if passed_posts > 0 {
+                let reached_idx = passed_posts - 1;
+                max_reached = max_reached.max(reached_idx);
+            }
+        }
+
+        if max_reached >= first_unread_idx {
+            let remaining = total_posts.saturating_sub(max_reached + 1);
+            self.unread_count = self.unread_count.min(remaining);
+        }
+
+        self.unread_count
+    }
+
     pub fn ensure_comment_contents(&mut self) {
         if let Some(thread) = &self.thread_data {
             for post in &thread.posts {

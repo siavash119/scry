@@ -9,9 +9,20 @@ use crate::iced_ui::app::IcedApp;
 use crate::iced_ui::components::thread_view::{post_card_id, ThreadMessage, ThreadViewMode, THREAD_SCROLLABLE_ID};
 use crate::iced_ui::operation::find_bounds;
 use crate::model::api::post::QuoteTarget;
-use crate::model::tab::TabKind;
+use crate::model::tab::{TabId, TabKind};
 
 impl IcedApp {
+    pub fn update_thread_unread_count(&mut self, tab_id: TabId) {
+        let unread = if let Some(state) = self.tab_states.get_mut(&tab_id) {
+            state.update_unread_count()
+        } else {
+            return;
+        };
+        if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+            node.unread_count = unread;
+        }
+    }
+
     pub(crate) fn handle_thread_message(&mut self, msg: ThreadMessage) -> Task<Message> {
         match msg {
             ThreadMessage::ViewModeChanged(mode) => {
@@ -65,13 +76,7 @@ impl IcedApp {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let state = self.tab_states.entry(id).or_default();
                     state.focused_idx = idx;
-                    if let Some(thread) = &state.thread_data
-                        && idx + 1 >= thread.posts.len() {
-                            state.unread_count = 0;
-                            if let Some(node) = self.tab_tree.nodes.get_mut(&id) {
-                                node.unread_count = 0;
-                            }
-                        }
+                    self.update_thread_unread_count(id);
                 }
                 Task::none()
             }
@@ -83,15 +88,7 @@ impl IcedApp {
                     state.viewport_height = viewport.bounds().height;
                     state.viewport_width = viewport.bounds().width;
                     state.content_height = viewport.content_bounds().height;
-
-                    if state.content_height > 0.0
-                        && state.scroll_y + state.viewport_height >= state.content_height - 60.0
-                    {
-                        state.unread_count = 0;
-                        if let Some(node) = self.tab_tree.nodes.get_mut(&id) {
-                            node.unread_count = 0;
-                        }
-                    }
+                    self.update_thread_unread_count(id);
                 }
                 Task::none()
             }

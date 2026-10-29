@@ -446,12 +446,28 @@ fn test_background_tab_auto_updates_and_shows_unread_count() {
     let node = app.tab_tree.get_node(t2).unwrap();
     assert_eq!(node.unread_count, 3);
 
-    // 3. Select Tab 2: unread_count resets to 0
+    // 3. Select Tab 2: unread_count is PRESERVED (still 3) because user has not scrolled to new posts!
     let _ = app.update(Message::TabSelected(t2));
     let node_after = app.tab_tree.get_node(t2).unwrap();
-    assert_eq!(node_after.unread_count, 0);
+    assert_eq!(node_after.unread_count, 3);
+    assert_eq!(app.tab_states[&t2].unread_count, 3);
     assert!(app.tab_states[&t2].thread_data.is_some());
     assert_eq!(app.tab_states[&t2].thread_data.as_ref().unwrap().posts.len(), 5);
+
+    // 4. Focus post index 2 (first new post): unread_count decrements to 2
+    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::PostFocused(2)));
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 2);
+    assert_eq!(app.tab_states[&t2].unread_count, 2);
+
+    // 5. Focus post index 3: unread_count decrements to 1
+    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::PostFocused(3)));
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 1);
+    assert_eq!(app.tab_states[&t2].unread_count, 1);
+
+    // 6. Focus post index 4 (last new post): unread_count decrements to 0
+    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::PostFocused(4)));
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 0);
+    assert_eq!(app.tab_states[&t2].unread_count, 0);
 }
 
 #[test]
@@ -3847,6 +3863,154 @@ fn test_active_target_archive_dir_resolution() {
     app.tab_tree.select_tab(blank_tab_id);
     assert_eq!(app.active_target_archive_dir(), base_storage);
 }
+
+#[test]
+fn test_unread_count_decreases_as_user_scrolls_to_new_posts() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #999".to_string(),
+        TabKind::thread("g".to_string(), 999, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Initial 10 posts
+    let mut posts = Vec::new();
+    for i in 1..=10 {
+        posts.push(rschan::model::api::post::Post { no: i, name: "Anon".to_string(), ..Default::default() });
+    }
+    let _ = app.update(Message::ThreadAutoUpdated {
+        tab_id: t1,
+        board_code: "g".to_string(),
+        thread_no: 999,
+        result: Ok(rschan::model::api::Thread { posts }),
+    });
+
+    // 4 new posts arrive (total 14 posts, unread_count = 4)
+    let mut updated_posts = Vec::new();
+    for i in 1..=14 {
+        updated_posts.push(rschan::model::api::post::Post { no: i, name: "Anon".to_string(), ..Default::default() });
+    }
+    app.tab_states.get_mut(&t1).unwrap().focused_idx = 0;
+    app.tab_states.get_mut(&t1).unwrap().scroll_y = 0.0;
+    app.tab_states.get_mut(&t1).unwrap().viewport_height = 500.0;
+    app.tab_states.get_mut(&t1).unwrap().content_height = 2000.0;
+
+    let _ = app.update(Message::ThreadAutoUpdated {
+        tab_id: t1,
+        board_code: "g".to_string(),
+        thread_no: 999,
+        result: Ok(rschan::model::api::Thread { posts: updated_posts }),
+    });
+
+    assert_eq!(app.tab_states[&t1].unread_count, 4);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 4);
+
+    // Scrolling down using NavigateNext ('j'):
+    // Indices 0..9 are old posts. Index 10 is first new post.
+    app.tab_states.get_mut(&t1).unwrap().focused_idx = 9;
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+    // Focused index 10 (post 11) -> 3 remaining unread
+    assert_eq!(app.tab_states[&t1].focused_idx, 10);
+    assert_eq!(app.tab_states[&t1].unread_count, 3);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 3);
+
+    // NavigateNext to index 11 (post 12) -> 2 remaining unread
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+    assert_eq!(app.tab_states[&t1].focused_idx, 11);
+    assert_eq!(app.tab_states[&t1].unread_count, 2);
+
+    // Scrolling back up must NOT increase unread count
+    app.tab_states.get_mut(&t1).unwrap().focused_idx = 2;
+    app.update_thread_unread_count(t1);
+    assert_eq!(app.tab_states[&t1].unread_count, 2);
+
+    // Scrolling to the bottom clears all unread
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateBottom));
+    assert_eq!(app.tab_states[&t1].unread_count, 0);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 0);
+}
+
+#[test]
+fn test_switching_to_tab_with_unread_posts_preserves_badge() {
+    let mut app = create_test_app();
+
+    // 1. Thread Tab 1 with 20 posts
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let initial_posts: Vec<_> = (1..=20)
+        .map(|i| rschan::model::api::post::Post { no: i, name: "Anon".to_string(), ..Default::default() })
+        .collect();
+    let _ = app.update(Message::ThreadAutoUpdated {
+        tab_id: t1,
+        board_code: "g".to_string(),
+        thread_no: 100,
+        result: Ok(rschan::model::api::Thread { posts: initial_posts }),
+    });
+
+    // User is positioned at post 4 (scroll_y = 200.0)
+    app.tab_states.get_mut(&t1).unwrap().focused_idx = 4;
+    app.tab_states.get_mut(&t1).unwrap().scroll_y = 200.0;
+    app.tab_states.get_mut(&t1).unwrap().viewport_height = 700.0;
+    app.tab_states.get_mut(&t1).unwrap().content_height = 4000.0;
+
+    // 2. Switch to Tab 2
+    let t2 = app.tab_tree.add_tab(
+        None,
+        "/v/ - Board".to_string(),
+        TabKind::board("v".to_string(), "4chan".to_string()),
+    );
+    let _ = app.update(Message::TabSelected(t2));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t2));
+
+    // 3. Tab 1 auto-updates in the background with 5 new posts (posts 21..=25, total 25)
+    let updated_posts: Vec<_> = (1..=25)
+        .map(|i| rschan::model::api::post::Post { no: i, name: "Anon".to_string(), ..Default::default() })
+        .collect();
+    let _ = app.update(Message::ThreadAutoUpdated {
+        tab_id: t1,
+        board_code: "g".to_string(),
+        thread_no: 100,
+        result: Ok(rschan::model::api::Thread { posts: updated_posts }),
+    });
+
+    // Verify unread count is 5 on both node and state
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 5);
+    assert_eq!(app.tab_states[&t1].unread_count, 5);
+
+    // 4. Switch back to Tab 1: badge MUST NOT be cleared!
+    let _ = app.update(Message::TabSelected(t1));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t1));
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 5, "Unread badge must be preserved on tab switch");
+    assert_eq!(app.tab_states[&t1].unread_count, 5);
+
+    // 5. Scrollable reports initial viewport at restored position (scroll_y = 200.0, viewport_height = 700.0, content_height = 5000.0)
+    let state = app.tab_states.get_mut(&t1).unwrap();
+    state.scroll_y = 200.0;
+    state.viewport_height = 700.0;
+    state.content_height = 5000.0;
+    app.update_thread_unread_count(t1);
+
+    // Badge MUST STILL be 5 because user is at y = 200.0 and hasn't scrolled to new posts!
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 5);
+    assert_eq!(app.tab_states[&t1].unread_count, 5);
+
+    // 6. User scrolls down towards the bottom (y = 4280.0 where bottom is 5000 - 700 = 4300)
+    let state = app.tab_states.get_mut(&t1).unwrap();
+    state.scroll_y = 4280.0;
+    app.update_thread_unread_count(t1);
+
+    // Now that the user actually scrolled to the bottom of the new posts, unread_count clears!
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 0);
+    assert_eq!(app.tab_states[&t1].unread_count, 0);
+}
+
 
 
 

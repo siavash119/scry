@@ -99,6 +99,7 @@ impl IcedApp {
 
         let state = self.tab_states.entry(active_id).or_default();
         state.scroll_y = (state.scroll_y + delta).max(0.0);
+        self.update_thread_unread_count(active_id);
         scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta })
     }
 
@@ -106,11 +107,10 @@ impl IcedApp {
     /// Perfectly preserves all scroll, focus, view mode, search queries, and expanded media without reloading.
     pub(crate) fn switch_to_active_tab(&mut self) -> Task<Message> {
         let storage_dir = self.settings.storage_directory.clone();
-        if let Some(tab) = self.tab_tree.get_active_tab() {
-            let tab_id = tab.id;
+        if let Some((tab_id, tab_kind)) = self.tab_tree.get_active_tab().map(|t| (t.id, t.kind.clone())) {
             let state = self.tab_states.entry(tab_id).or_default();
 
-            match &tab.kind {
+            match &tab_kind {
                 TabKind::Board { board_code, page, .. } => {
                     if state.board_data.is_some() {
                         self.is_refreshing = false;
@@ -152,7 +152,7 @@ impl IcedApp {
                         return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y });
                     }
                     self.is_refreshing = true;
-                    return fetch_container(tab_id, &self.tab_tree, tab.id, storage_dir);
+                    return fetch_container(tab_id, &self.tab_tree, tab_id, storage_dir);
                 }
                 _ => {
                     self.is_refreshing = false;

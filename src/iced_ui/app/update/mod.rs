@@ -93,8 +93,9 @@ impl IcedApp {
                             let is_active = self.tab_tree.active_tab_id == Some(tab_id);
                             let was_at_bottom = is_active
                                 && (state.focused_idx + 1 >= prev
-                                    || (state.content_height > 0.0
-                                        && state.scroll_y + state.viewport_height >= state.content_height - 60.0));
+                                    || (state.content_height > state.viewport_height
+                                        && state.scroll_y > 0.0
+                                        && state.scroll_y >= state.content_height - state.viewport_height - 60.0));
 
                             if was_at_bottom {
                                 state.unread_count = 0;
@@ -397,8 +398,9 @@ impl IcedApp {
                             let is_active = self.tab_tree.active_tab_id == Some(tab_id);
                             let was_at_bottom = is_active
                                 && (state.focused_idx + 1 >= prev
-                                    || (state.content_height > 0.0
-                                        && state.scroll_y + state.viewport_height >= state.content_height - 60.0));
+                                    || (state.content_height > state.viewport_height
+                                        && state.scroll_y > 0.0
+                                        && state.scroll_y >= state.content_height - state.viewport_height - 60.0));
 
                             if was_at_bottom {
                                 state.unread_count = 0;

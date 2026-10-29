@@ -290,9 +290,6 @@ impl TabTree {
     pub fn select_tab(&mut self, id: TabId) {
         if self.nodes.contains_key(&id) {
             self.active_tab_id = Some(id);
-            if let Some(node) = self.nodes.get_mut(&id) {
-                node.unread_count = 0;
-            }
         }
     }
 
