@@ -1,0 +1,258 @@
+use iced::widget::operation::{scroll_by, scroll_to, AbsoluteOffset};
+use iced::widget::Id;
+use iced::Task;
+
+use crate::iced_ui::app::message::Message;
+use crate::iced_ui::app::tasks::{fetch_board, fetch_container, fetch_thread};
+use crate::iced_ui::app::IcedApp;
+use crate::iced_ui::components::board_view::{thread_card_id, BOARD_SCROLLABLE_ID};
+use crate::iced_ui::components::container_merged_view::{container_post_card_id, CONTAINER_SCROLLABLE_ID};
+use crate::iced_ui::components::thread_view::{post_card_id, THREAD_SCROLLABLE_ID};
+use crate::iced_ui::operation::find_bounds;
+use crate::model::api::client::{load_cached_file, load_thread_archive};
+use crate::model::api::{parse_index_page, parse_thread};
+use crate::model::tab::TabKind;
+
+impl IcedApp {
+    pub(crate) fn navigate_search_match(&mut self, is_forward: bool) -> Task<Message> {
+        let active_id = match self.tab_tree.active_tab_id {
+            Some(id) => id,
+            None => return Task::none(),
+        };
+        let state = self.tab_states.entry(active_id).or_default();
+        let matches = state.matching_visible_post_indices();
+        if matches.is_empty() {
+            return Task::none();
+        }
+
+        let curr_focused = state.focused_idx;
+        let target_idx = if is_forward {
+            matches.iter().copied().find(|&i| i > curr_focused).unwrap_or(matches[0])
+        } else {
+            matches.iter().copied().rfind(|&i| i < curr_focused).unwrap_or(*matches.last().unwrap())
+        };
+
+        state.focused_idx = target_idx;
+
+        if let Some(tab) = self.tab_tree.get_active_tab() {
+            match &tab.kind {
+                TabKind::Thread { .. } => {
+                    if let Some(thread) = &state.thread_data
+                        && let Some(p) = thread.posts.get(target_idx) {
+                            let target_id = post_card_id(p.no);
+                            return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
+                                Message::PostBoundsResolved {
+                                    placement,
+                                    is_nav_down: is_forward,
+                                    scroller_id: Id::new(THREAD_SCROLLABLE_ID),
+                                }
+                            });
+                        }
+                }
+                TabKind::Container => {
+                    if let Some(item) = state.merged_posts.get(target_idx) {
+                        let target_id = container_post_card_id(item.post.no);
+                        return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
+                            Message::PostBoundsResolved {
+                                placement,
+                                is_nav_down: is_forward,
+                                scroller_id: Id::new(CONTAINER_SCROLLABLE_ID),
+                            }
+                        });
+                    }
+                }
+                TabKind::Board { .. } => {
+                    if let Some(index) = &state.board_data
+                        && let Some(thread) = index.threads.get(target_idx)
+                            && let Some(op) = thread.op() {
+                                let target_id = thread_card_id(op.no);
+                                return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
+                                    Message::PostBoundsResolved {
+                                        placement,
+                                        is_nav_down: is_forward,
+                                        scroller_id: Id::new(BOARD_SCROLLABLE_ID),
+                                    }
+                                });
+                            }
+                }
+                _ => {}
+            }
+        }
+        Task::none()
+    }
+
+    pub(crate) fn scroll_active_view(&mut self, delta: f32) -> Task<Message> {
+        let active_id = match self.tab_tree.active_tab_id {
+            Some(id) => id,
+            None => return Task::none(),
+        };
+        let scroller_id = if let Some(tab) = self.tab_tree.get_active_tab() {
+            match &tab.kind {
+                TabKind::Thread { .. } => Id::new(THREAD_SCROLLABLE_ID),
+                TabKind::Board { .. } => Id::new(BOARD_SCROLLABLE_ID),
+                TabKind::Container => Id::new(CONTAINER_SCROLLABLE_ID),
+                _ => return Task::none(),
+            }
+        } else {
+            return Task::none();
+        };
+
+        let state = self.tab_states.entry(active_id).or_default();
+        state.scroll_y = (state.scroll_y + delta).max(0.0);
+        scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta })
+    }
+
+    /// Switches the active view to display the currently selected tab's content.
+    /// Perfectly preserves all scroll, focus, view mode, search queries, and expanded media without reloading.
+    pub(crate) fn switch_to_active_tab(&mut self) -> Task<Message> {
+        let storage_dir = self.settings.storage_directory.clone();
+        if let Some(tab) = self.tab_tree.get_active_tab() {
+            let tab_id = tab.id;
+            let state = self.tab_states.entry(tab_id).or_default();
+
+            match &tab.kind {
+                TabKind::Board { board_code, page, .. } => {
+                    if state.board_data.is_some() {
+                        self.is_refreshing = false;
+                        return Task::none();
+                    }
+                    if let Some(cached_text) = load_cached_file(&storage_dir, board_code, &format!("index_page_{}.json", page))
+                        && let Ok(index) = parse_index_page(&cached_text) {
+                            state.board_data = Some(index);
+                            state.ensure_comment_contents();
+                            self.is_refreshing = false;
+                            return Task::none();
+                        }
+                    self.is_refreshing = true;
+                    return fetch_board(tab_id, board_code, *page, storage_dir);
+                }
+                TabKind::Thread { board_code, thread_no, .. } => {
+                    if state.thread_data.is_some() {
+                        self.is_refreshing = false;
+                        return Task::none();
+                    }
+                    if let Some(cached_text) = load_thread_archive(&storage_dir, board_code, *thread_no)
+                        && let Ok(thread) = parse_thread(&cached_text) {
+                            state.thread_data = Some(thread);
+                            state.ensure_comment_contents();
+                            self.is_refreshing = false;
+                            return Task::none();
+                        }
+                    self.is_refreshing = true;
+                    return fetch_thread(tab_id, board_code, *thread_no, storage_dir);
+                }
+                TabKind::Container => {
+                    if !state.merged_posts.is_empty() {
+                        self.is_refreshing = false;
+                        return Task::none();
+                    }
+                    self.is_refreshing = true;
+                    return fetch_container(tab_id, &self.tab_tree, tab.id, storage_dir);
+                }
+                _ => {
+                    self.is_refreshing = false;
+                }
+            }
+        }
+        Task::none()
+    }
+
+    pub(crate) fn open_cross_thread_tab(&mut self, board_code: String, thread_no: u64, post_no: Option<u64>) -> Task<Message> {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        let target_post = post_no.unwrap_or(thread_no);
+
+        // Check if thread tab already exists
+        let existing = self.tab_tree.nodes.iter().find_map(|(tid, node)| match &node.kind {
+            TabKind::Thread { board_code: b, thread_no: t, .. } if b == &clean_board && *t == thread_no => Some(*tid),
+            _ => None,
+        });
+
+        if let Some(existing_tab_id) = existing {
+            self.tab_tree.select_tab(existing_tab_id);
+            let state = self.tab_states.entry(existing_tab_id).or_default();
+            if let Some(thread) = &state.thread_data {
+                if let Some(idx) = thread.posts.iter().position(|p| p.no == target_post) {
+                    state.focused_idx = idx;
+                    let target_id = post_card_id(target_post);
+                    return iced::advanced::widget::operate(find_bounds(target_id))
+                        .map(|placement| Message::PostBoundsResolved {
+                            placement,
+                            is_nav_down: false,
+                            scroller_id: Id::new(THREAD_SCROLLABLE_ID),
+                        });
+                }
+            } else {
+                state.pending_target_post = Some(target_post);
+            }
+            return self.switch_to_active_tab();
+        }
+
+        // Open thread view of other thread as SIBLING tab in tree (same parent as current tab)
+        let sibling_parent_id = self.tab_tree.get_active_tab().and_then(|t| t.parent_id);
+        let title = format!("/{}/ - #{}", clean_board, thread_no);
+        let tab_id = self.tab_tree.add_tab(
+            sibling_parent_id,
+            title,
+            TabKind::thread(clean_board.clone(), thread_no, "".to_string(), "4chan".to_string()),
+        );
+
+        let state = self.tab_states.entry(tab_id).or_default();
+        state.pending_target_post = Some(target_post);
+
+        self.tab_tree.select_tab(tab_id);
+        self.is_refreshing = true;
+        fetch_thread(tab_id, &clean_board, thread_no, self.settings.storage_directory.clone())
+    }
+
+    pub(crate) fn open_cross_board_tab(&mut self, board_code: String) -> Task<Message> {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        let existing = self.tab_tree.nodes.iter().find_map(|(tid, node)| match &node.kind {
+            TabKind::Board { board_code: b, .. } if b == &clean_board => Some(*tid),
+            _ => None,
+        });
+
+        if let Some(existing_tab_id) = existing {
+            self.tab_tree.select_tab(existing_tab_id);
+            return self.switch_to_active_tab();
+        }
+
+        let sibling_parent_id = self.tab_tree.get_active_tab().and_then(|t| t.parent_id);
+        let tab_id = self.tab_tree.add_tab(
+            sibling_parent_id,
+            format!("/{}/ - Board", clean_board),
+            TabKind::board(clean_board.clone(), "4chan".to_string()),
+        );
+        self.tab_tree.select_tab(tab_id);
+        self.is_refreshing = true;
+        fetch_board(tab_id, &clean_board, 1, self.settings.storage_directory.clone())
+    }
+
+    /// Triggers an explicit manual refresh from the network for the active tab.
+    pub(crate) fn manual_refresh_active_tab(&mut self) -> Task<Message> {
+        let storage_dir = self.settings.storage_directory.clone();
+        if let Some(tab) = self.tab_tree.get_active_tab() {
+            let tab_id = tab.id;
+            match &tab.kind {
+                TabKind::Board { board_code, page, .. } => {
+                    self.is_refreshing = true;
+                    let state = self.tab_states.entry(tab_id).or_default();
+                    state.scroll_y = 0.0;
+                    state.focused_idx = 0;
+                    let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                    let fetch_task = fetch_board(tab_id, board_code, *page, storage_dir);
+                    return Task::batch(vec![scroll_task, fetch_task]);
+                }
+                TabKind::Thread { board_code, thread_no, .. } => {
+                    self.is_refreshing = true;
+                    return fetch_thread(tab_id, board_code, *thread_no, storage_dir);
+                }
+                TabKind::Container => {
+                    self.is_refreshing = true;
+                    return fetch_container(tab_id, &self.tab_tree, tab.id, storage_dir);
+                }
+                _ => {}
+            }
+        }
+        Task::none()
+    }
+}

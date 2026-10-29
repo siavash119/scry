@@ -103,6 +103,40 @@ impl IcedApp {
         String::from("rschan")
     }
 
+    /// Resolves the archive target directory corresponding to the active view:
+    /// - Thread View: `{storage_dir}/{board}/{thread_no}`
+    /// - Board View: `{storage_dir}/{board}`
+    /// - Container View (with focused post): `{storage_dir}/{board}/{thread_no}`
+    /// - Fallback: `{storage_dir}`
+    pub fn active_target_archive_dir(&self) -> std::path::PathBuf {
+        let storage_dir = self.settings.storage_directory.clone();
+        if let Some(tab) = self.tab_tree.get_active_tab() {
+            match &tab.kind {
+                TabKind::Thread { board_code, thread_no, .. } => {
+                    let clean_board = board_code.trim_matches('/').to_lowercase();
+                    crate::model::api::client::thread_archive_dir(&storage_dir, &clean_board, *thread_no)
+                }
+                TabKind::Board { board_code, .. } => {
+                    let clean_board = board_code.trim_matches('/').to_lowercase();
+                    storage_dir.join(clean_board)
+                }
+                TabKind::Container => {
+                    if let Some(id) = self.tab_tree.active_tab_id
+                        && let Some(state) = self.tab_states.get(&id)
+                        && let Some(item) = state.merged_posts.get(state.focused_idx) {
+                            let clean_board = item.board_code.trim_matches('/').to_lowercase();
+                            crate::model::api::client::thread_archive_dir(&storage_dir, &clean_board, item.thread_no)
+                        } else {
+                            storage_dir
+                        }
+                }
+                _ => storage_dir,
+            }
+        } else {
+            storage_dir
+        }
+    }
+
     pub fn subscription(&self) -> Subscription<Message> {
         let keyboard_sub = iced::event::listen_with(|event, status, _window_id| match event {
             iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {

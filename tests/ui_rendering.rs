@@ -3793,4 +3793,52 @@ fn test_app_theme_switching_lifecycle() {
     let _ = app.view();
 }
 
+#[test]
+fn test_active_target_archive_dir_resolution() {
+    use rschan::iced_ui::app::IcedApp;
+    use rschan::model::tab::TabKind;
+
+    let (mut app, _) = IcedApp::new();
+    let base_storage = app.settings.storage_directory.clone();
+
+    // 1. Thread tab active: resolves to thread archive folder
+    let thread_tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #110111460".to_string(),
+        TabKind::thread("g".to_string(), 110111460, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(thread_tab_id);
+
+    let thread_dir = app.active_target_archive_dir();
+    assert_eq!(thread_dir, base_storage.join("g").join("110111460"));
+
+    // 2. Thread tab with slash-padded board code: /vt/
+    let vt_thread_tab_id = app.tab_tree.add_tab(
+        None,
+        "/vt/ - #55555".to_string(),
+        TabKind::thread("/vt/".to_string(), 55555, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(vt_thread_tab_id);
+    assert_eq!(app.active_target_archive_dir(), base_storage.join("vt").join("55555"));
+
+    // 3. Board tab active: resolves to board archive folder
+    let board_tab_id = app.tab_tree.add_tab(
+        None,
+        "/v/ - Board".to_string(),
+        TabKind::board("v".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(board_tab_id);
+    assert_eq!(app.active_target_archive_dir(), base_storage.join("v"));
+
+    // 4. Blank tab or root tab: falls back to base storage directory
+    let blank_tab_id = app.tab_tree.add_tab(
+        None,
+        "New Tab".to_string(),
+        TabKind::Blank,
+    );
+    app.tab_tree.select_tab(blank_tab_id);
+    assert_eq!(app.active_target_archive_dir(), base_storage);
+}
+
+
 

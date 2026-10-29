@@ -1,0 +1,438 @@
+pub(crate) mod board;
+pub(crate) mod commands;
+pub(crate) mod container;
+pub(crate) mod media;
+pub(crate) mod navigation;
+pub(crate) mod search;
+pub(crate) mod settings;
+pub(crate) mod sidebar;
+pub(crate) mod thread;
+
+use iced::widget::operation::{scroll_by, scroll_to, AbsoluteOffset};
+use iced::widget::Id;
+use iced::Task;
+
+use crate::iced_ui::app::message::Message;
+use crate::iced_ui::app::IcedApp;
+use crate::iced_ui::components::board_view::{
+    thread_card_id, BOARD_SCROLLABLE_ID,
+};
+use crate::iced_ui::components::container_merged_view::{
+    container_post_card_id, CONTAINER_SCROLLABLE_ID,
+};
+use crate::iced_ui::components::thread_view::{
+    post_card_id, post_path_card_id, THREAD_SCROLLABLE_ID,
+};
+use crate::iced_ui::operation::find_bounds;
+use crate::model::api::client::ChanClient;
+use crate::model::api::endpoint::ChanSite;
+use crate::model::command::parse_key_command_with_config;
+use crate::model::tab::TabKind;
+
+impl IcedApp {
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        let prev_tree = self.tab_tree.clone();
+        let task = self.update_inner(message);
+        if self.tab_tree != prev_tree {
+            let _ = self.tab_tree.save_session();
+        }
+        task
+    }
+
+    fn update_inner(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::AutoUpdateTick => {
+                let storage_dir = self.settings.storage_directory.clone();
+                let mut tasks = Vec::new();
+
+                for (&tab_id, node) in &self.tab_tree.nodes {
+                    if let TabKind::Thread { board_code, thread_no, .. } = &node.kind {
+                        let b = board_code.clone();
+                        let t_no = *thread_no;
+                        let s_dir = storage_dir.clone();
+                        tasks.push(Task::perform(
+                            async move {
+                                let client = ChanClient::new(ChanSite::four_chan());
+                                let res = client.fetch_thread(&b, t_no, Some(&s_dir)).await.map_err(|e| e.to_string());
+                                (tab_id, b, t_no, res)
+                            },
+                            |(tab_id, board_code, thread_no, result)| {
+                                Message::ThreadAutoUpdated {
+                                    tab_id,
+                                    board_code,
+                                    thread_no,
+                                    result,
+                                }
+                            },
+                        ));
+                    }
+                }
+
+                Task::batch(tasks)
+            }
+            Message::AnimationTick => Task::none(),
+            Message::MediaDownloadTick => {
+                let _ = crate::model::api::client::take_media_updated();
+                Task::none()
+            }
+            Message::GifLoaded { path, animation } => {
+                if let Ok(anim) = animation {
+                    self.gif_cache.insert(path, anim);
+                }
+                Task::none()
+            }
+            Message::ThreadAutoUpdated { tab_id, result, .. } => {
+                if let Ok(remote_thread) = result {
+                    let state = self.tab_states.entry(tab_id).or_default();
+                    let prev_opt = state.thread_data.as_ref().map(|t| t.posts.len());
+                    let new_total = remote_thread.posts.len();
+
+                    if let Some(prev) = prev_opt {
+                        let new_posts = new_total.saturating_sub(prev);
+                        if new_posts > 0 {
+                            let is_active = self.tab_tree.active_tab_id == Some(tab_id);
+                            let was_at_bottom = is_active
+                                && (state.focused_idx + 1 >= prev
+                                    || (state.content_height > 0.0
+                                        && state.scroll_y + state.viewport_height >= state.content_height - 60.0));
+
+                            if was_at_bottom {
+                                state.unread_count = 0;
+                                if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                                    node.unread_count = 0;
+                                }
+                                state.focused_idx = new_total.saturating_sub(1);
+                            } else {
+                                state.unread_count += new_posts;
+                                if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                                    node.unread_count += new_posts;
+                                }
+                            }
+                        }
+                    } else {
+                        state.unread_count = 0;
+                    }
+
+                    state.thread_data = Some(remote_thread);
+                    state.ensure_comment_contents();
+                }
+                Task::none()
+            }
+            Message::OriginalMediaDownloaded { result, .. } => {
+                if let Ok(path) = &result
+                    && path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("gif")).unwrap_or(false)
+                        && !self.gif_cache.contains_key(path)
+                            && let Ok(anim) = crate::iced_ui::gif::GifAnimation::load_from_file(path) {
+                                self.gif_cache.insert(path.clone(), anim);
+                            }
+                Task::none()
+            }
+            Message::PostBoundsResolved { placement, is_nav_down, scroller_id } => {
+                if let Some(placement) = placement {
+                    let card_top = placement.card_screen_bounds.y;
+                    let card_bottom = placement.card_screen_bounds.y + placement.card_screen_bounds.height;
+                    let card_height = placement.card_screen_bounds.height;
+                    let win_top = placement.viewport_screen_bounds.y + 8.0;
+                    let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 8.0;
+                    let win_height = win_bottom - win_top;
+
+                    if is_nav_down {
+                        // Scrolling forward/down using 'j':
+                        if card_height > win_height {
+                            // If post is larger than view, position post at the top of the view
+                            let delta = card_top - win_top;
+                            if delta.abs() > 1.0 {
+                                return scroll_by(
+                                    scroller_id,
+                                    AbsoluteOffset { x: 0.0, y: delta },
+                                );
+                            }
+                        } else {
+                            // Post fits inside view: ensure entire post is visible
+                            if card_bottom > win_bottom {
+                                let delta = card_bottom - win_bottom;
+                                return scroll_by(
+                                    scroller_id,
+                                    AbsoluteOffset { x: 0.0, y: delta },
+                                );
+                            }
+                            if card_top < win_top {
+                                let delta = card_top - win_top;
+                                return scroll_by(
+                                    scroller_id,
+                                    AbsoluteOffset { x: 0.0, y: delta },
+                                );
+                            }
+                        }
+                    } else {
+                        // Scrolling backward/up using 'k':
+                        if card_height > win_height {
+                            // If post is larger than view, position bottom of post at the bottom of the view
+                            let delta = card_bottom - win_bottom;
+                            if delta.abs() > 1.0 {
+                                return scroll_by(
+                                    scroller_id,
+                                    AbsoluteOffset { x: 0.0, y: delta },
+                                );
+                            }
+                        } else {
+                            // Post fits inside view: ensure entire post is visible
+                            if card_top < win_top {
+                                let delta = card_top - win_top;
+                                return scroll_by(
+                                    scroller_id,
+                                    AbsoluteOffset { x: 0.0, y: delta },
+                                );
+                            }
+                            if card_bottom > win_bottom {
+                                let delta = card_bottom - win_bottom;
+                                return scroll_by(
+                                    scroller_id,
+                                    AbsoluteOffset { x: 0.0, y: delta },
+                                );
+                            }
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::CheckMediaExpandedBounds(path) => {
+                let target_id = if let Some(tab) = self.tab_tree.get_active_tab() {
+                    match &tab.kind {
+                        TabKind::Container => {
+                            if let Some(post_no) = path.first() {
+                                container_post_card_id(*post_no)
+                            } else {
+                                post_path_card_id(&path)
+                            }
+                        }
+                        TabKind::Board { .. } => {
+                            if let Some(post_no) = path.first() {
+                                if let Some(id) = self.tab_tree.active_tab_id
+                                    && let Some(state) = self.tab_states.get(&id)
+                                    && let Some(index) = &state.board_data
+                                    && index.threads.iter().any(|t| t.op().map(|op| op.no == *post_no).unwrap_or(false)) {
+                                        thread_card_id(*post_no)
+                                    } else {
+                                        post_card_id(*post_no)
+                                    }
+                            } else {
+                                post_path_card_id(&path)
+                            }
+                        }
+                        _ => post_path_card_id(&path),
+                    }
+                } else {
+                    post_path_card_id(&path)
+                };
+                iced::advanced::widget::operate(find_bounds(target_id))
+                    .map(Message::MediaExpandedBoundsResolved)
+            }
+            Message::MediaExpandedBoundsResolved(placement) => {
+                if let Some(placement) = placement {
+                    let scroller_id = if let Some(tab) = self.tab_tree.get_active_tab() {
+                        match &tab.kind {
+                            TabKind::Container => Id::new(CONTAINER_SCROLLABLE_ID),
+                            TabKind::Board { .. } => Id::new(BOARD_SCROLLABLE_ID),
+                            _ => Id::new(THREAD_SCROLLABLE_ID),
+                        }
+                    } else {
+                        Id::new(THREAD_SCROLLABLE_ID)
+                    };
+                    let card_top = placement.card_screen_bounds.y;
+                    let card_bottom = placement.card_screen_bounds.y + placement.card_screen_bounds.height;
+                    let card_height = placement.card_screen_bounds.height;
+                    let win_top = placement.viewport_screen_bounds.y + 8.0;
+                    let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 8.0;
+                    let win_height = win_bottom - win_top;
+
+                    let delta = if card_height > win_height {
+                        // Card is taller than viewport: position the top of the post at win_top so the post header and top of image are fully in view
+                        card_top - win_top
+                    } else if card_top < win_top {
+                        // Card top extends above viewport (e.g. after collapsing or when scrolled down): scroll up so top of post is at win_top
+                        card_top - win_top
+                    } else if card_bottom > win_bottom {
+                        // Card bottom extends below viewport: scroll down so bottom of post is at win_bottom
+                        card_bottom - win_bottom
+                    } else {
+                        // Post is already fully in view!
+                        0.0
+                    };
+
+                    if delta.abs() > 1.0 {
+                        if let Some(id) = self.tab_tree.active_tab_id {
+                            let state = self.tab_states.entry(id).or_default();
+                            state.scroll_y = (state.scroll_y + delta).max(0.0);
+                        }
+                        return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta });
+                    }
+                }
+                Task::none()
+            }
+            Message::ScrollSelectedToTopResolved { placement, scroller_id } => {
+                if let Some(placement) = placement {
+                    let card_top = placement.card_screen_bounds.y;
+                    let win_top = placement.viewport_screen_bounds.y + 8.0;
+                    let delta = card_top - win_top;
+                    if delta.abs() > 0.5 {
+                        return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta });
+                    }
+                }
+                Task::none()
+            }
+            Message::ScrollSelectedToBottomResolved { placement, scroller_id } => {
+                if let Some(placement) = placement {
+                    let card_bottom = placement.card_screen_bounds.y + placement.card_screen_bounds.height;
+                    let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 8.0;
+                    let delta = card_bottom - win_bottom;
+                    if delta.abs() > 0.5 {
+                        return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta });
+                    }
+                }
+                Task::none()
+            }
+            Message::KeyPressed {
+                key,
+                code,
+                modifiers,
+                is_input_focused,
+            } => {
+                if let Some(cmd) = parse_key_command_with_config(
+                    &key,
+                    &code,
+                    &modifiers,
+                    is_input_focused,
+                    &self.settings.keybinds,
+                ) {
+                    return self.update(Message::CommandTriggered(cmd));
+                }
+                Task::none()
+            }
+            Message::CommandTriggered(cmd) => self.handle_command(cmd),
+            Message::Sidebar(sidebar_msg) => self.handle_sidebar_message(sidebar_msg),
+            Message::TabSelected(tab_id) => {
+                self.context_menu_tab = None;
+                self.tab_tree.select_tab(tab_id);
+                self.switch_to_active_tab()
+            }
+            Message::SidebarResizeStarted => {
+                self.is_resizing_sidebar = true;
+                Task::none()
+            }
+            Message::SidebarResized(x) => {
+                if self.is_resizing_sidebar {
+                    self.settings.sidebar_width = x.clamp(140.0, 700.0);
+                }
+                Task::none()
+            }
+            Message::SidebarResizeEnded => {
+                self.is_resizing_sidebar = false;
+                let _ = self.settings.save();
+                Task::none()
+            }
+            Message::SidebarResizeReset => {
+                self.settings.sidebar_width = 250.0;
+                let _ = self.settings.save();
+                Task::none()
+            }
+            Message::OpenSettings => self.open_settings(),
+            Message::CloseSettings => self.close_settings(),
+            Message::ThemeSelected(theme) => self.select_theme(theme),
+            Message::CustomColorInputChanged { field, value } => self.update_custom_color(field, value),
+            Message::ResetCustomColors(base) => self.reset_custom_colors(base),
+            Message::SettingsStorageInputChanged(val) => {
+                self.settings_storage_input = val;
+                Task::none()
+            }
+            Message::SaveStorageDirectory => self.save_storage_directory(),
+            Message::ResetStorageDirectoryToDefault => self.reset_storage_directory_to_default(),
+            Message::OpenStorageDirectoryInFileManager => self.open_storage_directory_in_file_manager(),
+            Message::ToggleSettingsAutoArchive => self.toggle_settings_auto_archive(),
+            Message::ToggleSettingsAutoUpdate => self.toggle_settings_auto_update(),
+            Message::IncreaseFontSize => self.increase_font_size(),
+            Message::DecreaseFontSize => self.decrease_font_size(),
+            Message::ResetFontSize => self.reset_font_size(),
+            Message::ResetKeybindsToDefault => self.reset_keybinds_to_default(),
+            Message::UpdateActionKeybinds { action, keys_str } => self.update_action_keybinds(action, keys_str),
+            Message::NavigateBack => Task::none(),
+            Message::NavigateForward => Task::none(),
+            Message::RefreshCurrentTab => self.manual_refresh_active_tab(),
+            Message::BoardLoaded { tab_id, result } => {
+                self.is_refreshing = false;
+                if let Ok(data) = result {
+                    let state = self.tab_states.entry(tab_id).or_default();
+                    state.board_data = Some(data);
+                    state.ensure_comment_contents();
+                    state.scroll_y = 0.0;
+                    state.focused_idx = 0;
+                    return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                }
+                Task::none()
+            }
+            Message::ThreadLoaded { tab_id, result } => {
+                self.is_refreshing = false;
+                if let Ok(remote_thread) = result {
+                    let state = self.tab_states.entry(tab_id).or_default();
+                    let prev_opt = state.thread_data.as_ref().map(|t| t.posts.len());
+                    let new_total = remote_thread.posts.len();
+
+                    if let Some(target_post) = state.pending_target_post.take()
+                        && let Some(idx) = remote_thread.posts.iter().position(|p| p.no == target_post) {
+                            state.focused_idx = idx;
+                            let target_id = post_card_id(target_post);
+                            state.thread_data = Some(remote_thread);
+                            state.ensure_comment_contents();
+                            return iced::advanced::widget::operate(find_bounds(target_id))
+                                .map(|placement| Message::PostBoundsResolved {
+                                    placement,
+                                    is_nav_down: false,
+                                    scroller_id: Id::new(THREAD_SCROLLABLE_ID),
+                                });
+                        }
+
+                    if let Some(prev) = prev_opt {
+                        let new_posts = new_total.saturating_sub(prev);
+                        if new_posts > 0 {
+                            let is_active = self.tab_tree.active_tab_id == Some(tab_id);
+                            let was_at_bottom = is_active
+                                && (state.focused_idx + 1 >= prev
+                                    || (state.content_height > 0.0
+                                        && state.scroll_y + state.viewport_height >= state.content_height - 60.0));
+
+                            if was_at_bottom {
+                                state.unread_count = 0;
+                                if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                                    node.unread_count = 0;
+                                }
+                                state.focused_idx = new_total.saturating_sub(1);
+                            } else {
+                                state.unread_count += new_posts;
+                                if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                                    node.unread_count += new_posts;
+                                }
+                            }
+                        }
+                    } else {
+                        state.unread_count = 0;
+                    }
+
+                    state.thread_data = Some(remote_thread);
+                    state.ensure_comment_contents();
+                }
+                Task::none()
+            }
+            Message::MergedLoaded { tab_id, result } => {
+                self.is_refreshing = false;
+                if let Ok(posts) = result {
+                    self.tab_states.entry(tab_id).or_default().merged_posts = posts;
+                }
+                Task::none()
+            }
+            Message::Board(board_msg) => self.handle_board_message(board_msg),
+            Message::Thread(thread_msg) => self.handle_thread_message(thread_msg),
+            Message::Container(container_msg) => self.handle_container_message(container_msg),
+            Message::SearchBar(search_msg) => self.handle_search_message(search_msg),
+        }
+    }
+}
