@@ -187,8 +187,8 @@ impl IcedApp {
                                         }
                                     }
                             }
-                            TabKind::Container => {
-                                if !state.merged_posts.is_empty() {
+                            TabKind::Container
+                                if !state.merged_posts.is_empty() => {
                                     let q = state.search_filter.trim().to_lowercase();
                                     let next_idx = ((state.focused_idx + 1)..state.merged_posts.len())
                                         .find(|&i| {
@@ -220,7 +220,6 @@ impl IcedApp {
                                         return snap_to(Id::new(CONTAINER_SCROLLABLE_ID), RelativeOffset::END);
                                     }
                                 }
-                            }
                             _ => {}
                         }
                     }
@@ -556,43 +555,38 @@ impl IcedApp {
                 if let Some(id) = active_id {
                     let state = self.tab_states.entry(id).or_default();
                     let storage_dir = self.settings.storage_directory.clone();
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        match &tab.kind {
-                            TabKind::Thread { board_code, thread_no, .. } => {
-                                if let Some(thread) = &state.thread_data
-                                    && let Some(post) = thread.posts.get(state.focused_idx)
-                                        && post.has_file() {
-                                            let clean_board = board_code.trim_matches('/').to_lowercase();
-                                            let tim = post.tim.unwrap_or(post.no);
-                                            let ext = post.ext.as_deref().unwrap_or(".jpg");
-                                            let clean_ext = if ext.starts_with('.') { ext.to_string() } else { format!(".{}", ext) };
-                                            let filename = format!("{}{}", tim, clean_ext);
-                                            let target = crate::model::api::client::thread_archive_dir(&storage_dir, &clean_board, *thread_no).join(&filename);
-                                            if target.exists() && crate::model::api::client::is_real_media_file(&target) {
-                                                let _ = crate::iced_ui::video::open_native_player(&target.to_string_lossy());
-                                            } else {
-                                                let b_code = board_code.clone();
-                                                let t_no = *thread_no;
-                                                let post_cloned = post.clone();
-                                                return Task::perform(
-                                                    download_thread_post_original(storage_dir, b_code, t_no, post_cloned),
-                                                    move |(p_no, result)| {
-                                                        if let Ok(p) = &result {
-                                                            let _ = crate::iced_ui::video::open_native_player(&p.to_string_lossy());
-                                                        }
-                                                        Message::OriginalMediaDownloaded {
-                                                            tab_id: id,
-                                                            post_no: p_no,
-                                                            result,
-                                                        }
-                                                    },
-                                                );
-                                            }
+                    if let Some(tab) = self.tab_tree.get_active_tab()
+                        && let TabKind::Thread { board_code, thread_no, .. } = &tab.kind
+                            && let Some(thread) = &state.thread_data
+                                && let Some(post) = thread.posts.get(state.focused_idx)
+                                    && post.has_file() {
+                                        let clean_board = board_code.trim_matches('/').to_lowercase();
+                                        let tim = post.tim.unwrap_or(post.no);
+                                        let ext = post.ext.as_deref().unwrap_or(".jpg");
+                                        let clean_ext = if ext.starts_with('.') { ext.to_string() } else { format!(".{}", ext) };
+                                        let filename = format!("{}{}", tim, clean_ext);
+                                        let target = crate::model::api::client::thread_archive_dir(&storage_dir, &clean_board, *thread_no).join(&filename);
+                                        if target.exists() && crate::model::api::client::is_real_media_file(&target) {
+                                            let _ = crate::iced_ui::video::open_native_player(&target.to_string_lossy());
+                                        } else {
+                                            let b_code = board_code.clone();
+                                            let t_no = *thread_no;
+                                            let post_cloned = post.clone();
+                                            return Task::perform(
+                                                download_thread_post_original(storage_dir, b_code, t_no, post_cloned),
+                                                move |(p_no, result)| {
+                                                    if let Ok(p) = &result {
+                                                        let _ = crate::iced_ui::video::open_native_player(&p.to_string_lossy());
+                                                    }
+                                                    Message::OriginalMediaDownloaded {
+                                                        tab_id: id,
+                                                        post_no: p_no,
+                                                        result,
+                                                    }
+                                                },
+                                            );
                                         }
-                            }
-                            _ => {}
-                        }
-                    }
+                                    }
                 }
             }
             AppCommand::OpenFileExplorer => {

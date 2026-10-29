@@ -54,11 +54,7 @@ impl IcedApp {
                             index.threads.iter().find_map(|t| {
                                 if let Some(op) = t.op() && op.no == post_no {
                                     Some((op.clone(), op.no, board_code.clone()))
-                                } else if let Some(reply) = t.replies().iter().find(|r| r.no == post_no) {
-                                    Some((reply.clone(), t.op().map(|o| o.no).unwrap_or(post_no), board_code.clone()))
-                                } else {
-                                    None
-                                }
+                                } else { t.replies().iter().find(|r| r.no == post_no).map(|reply| (reply.clone(), t.op().map(|o| o.no).unwrap_or(post_no), board_code.clone())) }
                             })
                     } else {
                         None

@@ -540,7 +540,7 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             card_content = card_content.push(child);
         }
 
-        let bg = self.background_override.unwrap_or(if self.idx % 2 == 0 {
+        let bg = self.background_override.unwrap_or(if self.idx.is_multiple_of(2) {
             p.bg_card
         } else {
             p.bg_card_alt
