@@ -1,0 +1,240 @@
+use std::collections::HashMap;
+use crate::iced_ui::components::container_merged_view::MergedPostItem;
+use crate::iced_ui::components::thread_view::ThreadViewMode;
+use crate::model::api::index::{IndexPage, PageThread};
+use crate::model::api::post::Post;
+use crate::model::api::Thread;
+
+/// Preserved viewing state for an individual tab.
+#[derive(Debug, Clone)]
+pub struct TabViewState {
+    pub thread_data: Option<Thread>,
+    pub board_data: Option<IndexPage>,
+    pub merged_posts: Vec<MergedPostItem>,
+    pub search_filter: String,
+    pub view_mode: ThreadViewMode,
+    pub expanded_media: Vec<Vec<u64>>,
+    pub nested_quotes: Vec<(Vec<u64>, u64)>,
+    pub comment_contents: HashMap<Vec<u64>, iced::widget::text_editor::Content>,
+    pub pending_target_post: Option<u64>,
+    pub focused_idx: usize,
+    pub unread_count: usize,
+    pub scroll_y: f32,
+    pub viewport_y: f32,
+    pub viewport_height: f32,
+    pub viewport_width: f32,
+    pub content_height: f32,
+    pub in_page_search_query: String,
+    pub in_page_search_highlight: bool,
+}
+
+impl Default for TabViewState {
+    fn default() -> Self {
+        Self {
+            thread_data: None,
+            board_data: None,
+            merged_posts: Vec::new(),
+            search_filter: String::new(),
+            view_mode: ThreadViewMode::All,
+            expanded_media: Vec::new(),
+            nested_quotes: Vec::new(),
+            comment_contents: HashMap::new(),
+            pending_target_post: None,
+            focused_idx: 0,
+            unread_count: 0,
+            scroll_y: 0.0,
+            viewport_y: 48.0,
+            viewport_height: 700.0,
+            viewport_width: 900.0,
+            content_height: 1000.0,
+            in_page_search_query: String::new(),
+            in_page_search_highlight: false,
+        }
+    }
+}
+
+impl TabViewState {
+    pub fn ensure_comment_contents(&mut self) {
+        if let Some(thread) = &self.thread_data {
+            for post in &thread.posts {
+                if let Some(clean) = post.clean_com() {
+                    self.comment_contents
+                        .entry(vec![post.no])
+                        .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                }
+            }
+            for (parent_path, quoted_no) in &self.nested_quotes {
+                let mut child_path = parent_path.clone();
+                child_path.push(*quoted_no);
+                if let Some(post) = thread.find_post(*quoted_no)
+                    && let Some(clean) = post.clean_com() {
+                        self.comment_contents
+                            .entry(child_path)
+                            .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                    }
+            }
+        }
+        if let Some(index) = &self.board_data {
+            for thread in &index.threads {
+                if let Some(op) = thread.op()
+                    && let Some(clean) = op.clean_com() {
+                        self.comment_contents
+                            .entry(vec![op.no])
+                            .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                    }
+                for reply in thread.replies() {
+                    if let Some(clean) = reply.clean_com() {
+                        self.comment_contents
+                            .entry(vec![reply.no])
+                            .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                    }
+                }
+            }
+        }
+        for item in &self.merged_posts {
+            if let Some(clean) = item.post.clean_com() {
+                self.comment_contents
+                    .entry(vec![item.post.no])
+                    .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+            }
+        }
+    }
+
+    pub fn compile_in_page_search(&self) -> Option<regex::Regex> {
+        let q = self.in_page_search_query.trim();
+        if q.is_empty() {
+            return None;
+        }
+        regex::RegexBuilder::new(q)
+            .case_insensitive(true)
+            .build()
+            .or_else(|_| {
+                regex::RegexBuilder::new(&regex::escape(q))
+                    .case_insensitive(true)
+                    .build()
+            })
+            .ok()
+    }
+
+    pub fn matching_visible_post_indices(&self) -> Vec<usize> {
+        let re = match self.compile_in_page_search() {
+            Some(r) => r,
+            None => return Vec::new(),
+        };
+
+        if let Some(thread) = &self.thread_data {
+            (0..thread.posts.len())
+                .filter(|&i| {
+                    let p = &thread.posts[i];
+                    is_post_visible(p, self.view_mode, &self.search_filter)
+                        && (re.is_match(&p.clean_com().unwrap_or_default())
+                            || re.is_match(&p.clean_sub().unwrap_or_default())
+                            || re.is_match(&p.clean_name())
+                            || re.is_match(&p.no.to_string()))
+                })
+                .collect()
+        } else if let Some(index) = &self.board_data {
+            (0..index.threads.len())
+                .filter(|&i| {
+                    let thread = &index.threads[i];
+                    if !is_thread_visible(thread, &self.search_filter) {
+                        return false;
+                    }
+                    if let Some(op) = thread.op()
+                        && (re.is_match(&op.clean_com().unwrap_or_default())
+                            || re.is_match(&op.clean_sub().unwrap_or_default())
+                            || re.is_match(&op.clean_name())
+                            || re.is_match(&op.no.to_string()))
+                        {
+                            return true;
+                        }
+                    thread.replies().iter().any(|r| {
+                        re.is_match(&r.clean_com().unwrap_or_default())
+                            || re.is_match(&r.clean_sub().unwrap_or_default())
+                            || re.is_match(&r.clean_name())
+                            || re.is_match(&r.no.to_string())
+                    })
+                })
+                .collect()
+        } else if !self.merged_posts.is_empty() {
+            let q_filter = self.search_filter.trim().to_lowercase();
+            (0..self.merged_posts.len())
+                .filter(|&i| {
+                    let p = &self.merged_posts[i].post;
+                    let matches_filter = if q_filter.is_empty() {
+                        true
+                    } else {
+                        p.clean_sub().unwrap_or_default().to_lowercase().contains(&q_filter)
+                            || p.clean_com().unwrap_or_default().to_lowercase().contains(&q_filter)
+                            || p.clean_name().to_lowercase().contains(&q_filter)
+                            || p.no.to_string().contains(&q_filter)
+                    };
+                    matches_filter
+                        && (re.is_match(&p.clean_com().unwrap_or_default())
+                            || re.is_match(&p.clean_sub().unwrap_or_default())
+                            || re.is_match(&p.clean_name())
+                            || re.is_match(&p.no.to_string()))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+pub fn is_post_visible(
+    post: &Post,
+    view_mode: ThreadViewMode,
+    search_filter: &str,
+) -> bool {
+    if view_mode == ThreadViewMode::ImagesOnly && !post.has_file() {
+        return false;
+    }
+
+    let q = search_filter.trim().to_lowercase();
+    if !q.is_empty() {
+        let sub = post.clean_sub().unwrap_or_default();
+        let com = post.clean_com().unwrap_or_default();
+        let name = post.clean_name();
+
+        if !sub.to_lowercase().contains(&q)
+            && !com.to_lowercase().contains(&q)
+            && !name.to_lowercase().contains(&q)
+            && !post.no.to_string().contains(&q)
+        {
+            return false;
+        }
+    }
+
+    true
+}
+
+pub fn is_thread_visible(
+    thread: &PageThread,
+    search_filter: &str,
+) -> bool {
+    let q = search_filter.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+
+    if let Some(op) = thread.op() {
+        let sub = op.clean_sub().unwrap_or_default();
+        let com = op.clean_com().unwrap_or_default();
+        let name = op.clean_name();
+
+        if sub.to_lowercase().contains(&q)
+            || com.to_lowercase().contains(&q)
+            || name.to_lowercase().contains(&q)
+            || op.no.to_string().contains(&q)
+        {
+            return true;
+        }
+    }
+
+    thread.replies().iter().any(|r| {
+        r.clean_com().unwrap_or_default().to_lowercase().contains(&q)
+            || r.clean_name().to_lowercase().contains(&q)
+            || r.no.to_string().contains(&q)
+    })
+}
