@@ -94,6 +94,30 @@ impl TabViewState {
                     }
             }
         }
+        if let Some(index) = &self.board_data {
+            for thread in &index.threads {
+                if let Some(op) = thread.op()
+                    && let Some(clean) = op.clean_com() {
+                        self.comment_contents
+                            .entry(vec![op.no])
+                            .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                    }
+                for reply in thread.replies() {
+                    if let Some(clean) = reply.clean_com() {
+                        self.comment_contents
+                            .entry(vec![reply.no])
+                            .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                    }
+                }
+            }
+        }
+        for item in &self.merged_posts {
+            if let Some(clean) = item.post.clean_com() {
+                self.comment_contents
+                    .entry(vec![item.post.no])
+                    .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+            }
+        }
     }
 
     pub fn compile_in_page_search(&self) -> Option<regex::Regex> {
@@ -769,7 +793,14 @@ impl IcedApp {
                         }
                         TabKind::Board { .. } => {
                             if let Some(post_no) = path.first() {
-                                thread_card_id(*post_no)
+                                if let Some(id) = self.tab_tree.active_tab_id
+                                    && let Some(state) = self.tab_states.get(&id)
+                                    && let Some(index) = &state.board_data
+                                    && index.threads.iter().any(|t| t.op().map(|op| op.no == *post_no).unwrap_or(false)) {
+                                        thread_card_id(*post_no)
+                                    } else {
+                                        post_card_id(*post_no)
+                                    }
                             } else {
                                 post_path_card_id(&path)
                             }
@@ -2398,6 +2429,7 @@ impl IcedApp {
                 if let Ok(data) = result {
                     let state = self.tab_states.entry(tab_id).or_default();
                     state.board_data = Some(data);
+                    state.ensure_comment_contents();
                     state.scroll_y = 0.0;
                     state.focused_idx = 0;
                     return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
@@ -2503,54 +2535,97 @@ impl IcedApp {
                         let state = self.tab_states.entry(id).or_default();
                         if let Some(tab) = self.tab_tree.get_active_tab()
                             && let TabKind::Board { board_code, .. } = &tab.kind
-                            && let Some(index) = &state.board_data
-                            && let Some(thread) = index.threads.iter().find(|t| t.op().map(|op| op.no == post_no).unwrap_or(false))
-                            && let Some(p) = thread.op()
-                            && p.has_file() {
-                                let b_code = board_code.clone();
-                                let t_no = p.no;
-                                let post_cloned = p.clone();
-                                if p.is_video() {
-                                    let s_dir = self.settings.storage_directory.clone();
-                                    return Task::perform(
-                                        download_and_open_video(s_dir, b_code, t_no, post_cloned),
-                                        move |(p_no, result)| Message::OriginalMediaDownloaded {
-                                            tab_id: id,
-                                            post_no: p_no,
-                                            result,
-                                        },
-                                    );
-                                }
+                            && let Some(index) = &state.board_data {
+                                let target_post_and_thread = index.threads.iter().find_map(|t| {
+                                    if let Some(op) = t.op() && op.no == post_no {
+                                        Some((op.clone(), op.no))
+                                    } else if let Some(reply) = t.replies().iter().find(|r| r.no == post_no) {
+                                        Some((reply.clone(), t.op().map(|o| o.no).unwrap_or(post_no)))
+                                    } else {
+                                        None
+                                    }
+                                });
 
-                                let path = vec![p.no];
-                                if state.expanded_media.contains(&path) {
-                                    state.expanded_media.retain(|no| no != &path);
-                                    return Task::perform(
-                                        async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
-                                        move |_| Message::CheckMediaExpandedBounds(path),
-                                    );
-                                } else {
-                                    state.expanded_media.push(path.clone());
-                                    let mut tasks = Vec::new();
-                                    tasks.push(Task::perform(
-                                        async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
-                                        move |_| Message::CheckMediaExpandedBounds(path),
-                                    ));
+                                if let Some((p, t_no)) = target_post_and_thread
+                                    && p.has_file() {
+                                        let b_code = board_code.clone();
+                                        let post_cloned = p.clone();
+                                        if p.is_video() {
+                                            let s_dir = self.settings.storage_directory.clone();
+                                            return Task::perform(
+                                                download_and_open_video(s_dir, b_code, t_no, post_cloned),
+                                                move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                                    tab_id: id,
+                                                    post_no: p_no,
+                                                    result,
+                                                },
+                                            );
+                                        }
 
-                                    let s_dir = self.settings.storage_directory.clone();
-                                    let b_code_cloned = b_code.clone();
-                                    tasks.push(Task::perform(
-                                        download_thread_post_original(s_dir, b_code_cloned, t_no, post_cloned),
-                                        move |(p_no, result)| Message::OriginalMediaDownloaded {
-                                            tab_id: id,
-                                            post_no: p_no,
-                                            result,
-                                        },
-                                    ));
+                                        let path = vec![p.no];
+                                        if state.expanded_media.contains(&path) {
+                                            state.expanded_media.retain(|no| no != &path);
+                                            return Task::perform(
+                                                async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
+                                                move |_| Message::CheckMediaExpandedBounds(path),
+                                            );
+                                        } else {
+                                            state.expanded_media.push(path.clone());
+                                            let mut tasks = Vec::new();
+                                            tasks.push(Task::perform(
+                                                async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
+                                                move |_| Message::CheckMediaExpandedBounds(path),
+                                            ));
 
-                                    return Task::batch(tasks);
+                                            let s_dir = self.settings.storage_directory.clone();
+                                            let b_code_cloned = b_code.clone();
+                                            tasks.push(Task::perform(
+                                                download_thread_post_original(s_dir, b_code_cloned, t_no, post_cloned),
+                                                move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                                    tab_id: id,
+                                                    post_no: p_no,
+                                                    result,
+                                                },
+                                            ));
+
+                                            return Task::batch(tasks);
+                                        }
+                                    }
+                            }
+                    }
+                    Task::none()
+                }
+                BoardMessage::CommentAction { path, post_no: _, action } => {
+                    match action {
+                        iced::widget::text_editor::Action::Click(_) => {
+                            if let Some(id) = self.tab_tree.active_tab_id {
+                                let state = self.tab_states.entry(id).or_default();
+                                if let Some(top_no) = path.first()
+                                    && let Some(index) = &state.board_data
+                                    && let Some(idx) = index.threads.iter().position(|t| t.op().map(|op| op.no == *top_no).unwrap_or(false)) {
+                                        state.focused_idx = idx;
+                                    }
+                                if let Some(content) = state.comment_contents.get_mut(&path) {
+                                    content.perform(action);
                                 }
                             }
+                        }
+                        iced::widget::text_editor::Action::Scroll { lines } => {
+                            let delta = (lines as f32) * 24.0;
+                            return scroll_by(
+                                Id::new(BOARD_SCROLLABLE_ID),
+                                AbsoluteOffset { x: 0.0, y: delta },
+                            );
+                        }
+                        iced::widget::text_editor::Action::Edit(_) => {}
+                        action => {
+                            if let Some(id) = self.tab_tree.active_tab_id {
+                                let state = self.tab_states.entry(id).or_default();
+                                if let Some(content) = state.comment_contents.get_mut(&path) {
+                                    content.perform(action);
+                                }
+                            }
+                        }
                     }
                     Task::none()
                 }
@@ -3140,6 +3215,7 @@ impl IcedApp {
                     if let Some(cached_text) = load_cached_file(&storage_dir, board_code, &format!("index_page_{}.json", page))
                         && let Ok(index) = parse_index_page(&cached_text) {
                             state.board_data = Some(index);
+                            state.ensure_comment_contents();
                             self.is_refreshing = false;
                             return Task::none();
                         }

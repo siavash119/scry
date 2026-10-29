@@ -54,6 +54,7 @@ impl ContentArea {
                         elapsed,
                         tab_state.viewport_height,
                         tab_state.viewport_width,
+                        &tab_state.comment_contents,
                     )
                     .map(Message::Board)
                 }

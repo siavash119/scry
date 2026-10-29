@@ -763,6 +763,64 @@ fn test_e_keybind_from_board_view_opens_video() {
 }
 
 #[test]
+fn test_board_view_nested_reply_media_expansion() {
+    use rschan::model::api::index::{IndexPage, PageThread};
+    use rschan::model::api::post::Post;
+
+    let mut app = create_test_app();
+
+    let board_tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/".to_string(),
+        TabKind::board("g".to_string(), "4chan.org".to_string()),
+    );
+    app.tab_tree.select_tab(board_tab_id);
+
+    let board_index = IndexPage {
+        threads: vec![
+            PageThread {
+                posts: vec![
+                    Post {
+                        no: 2000,
+                        resto: 0,
+                        sub: Some("OP Post".to_string()),
+                        com: Some("OP comment".to_string()),
+                        ..Default::default()
+                    },
+                    Post {
+                        no: 2001,
+                        resto: 2000,
+                        com: Some("Reply with image".to_string()),
+                        tim: Some(2001),
+                        ext: Some(".png".to_string()),
+                        ..Default::default()
+                    },
+                ],
+            },
+        ],
+    };
+    app.tab_states.entry(board_tab_id).or_default().board_data = Some(board_index);
+
+    // 1. Initially reply media is not expanded
+    assert!(!app.tab_states[&board_tab_id].expanded_media.contains(&vec![2001]));
+
+    // 2. Click reply thumbnail to expand
+    let _ = app.update(Message::Board(
+        rschan::iced_ui::components::board_view::BoardMessage::ToggleExpandMedia(2001),
+    ));
+    assert!(app.tab_states[&board_tab_id].expanded_media.contains(&vec![2001]));
+
+    // 3. View renders with expanded nested reply without panic
+    let _ = app.view();
+
+    // 4. Click reply media again to collapse
+    let _ = app.update(Message::Board(
+        rschan::iced_ui::components::board_view::BoardMessage::ToggleExpandMedia(2001),
+    ));
+    assert!(!app.tab_states[&board_tab_id].expanded_media.contains(&vec![2001]));
+}
+
+#[test]
 fn test_thread_with_video_post_scrollable_does_not_panic_size_hint() {
     let mut app = create_test_app();
 
@@ -3514,6 +3572,69 @@ fn test_post_with_many_replies_wraps_cleanly() {
 
     // Render view confirms all 40 replies mount cleanly inside the wrapping row
     let _ = app.view();
+}
+
+#[test]
+fn test_board_view_selectable_post_text() {
+    use rschan::model::api::index::{IndexPage, PageThread};
+    use rschan::model::api::post::Post;
+
+    let mut app = create_test_app();
+
+    let board_tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/".to_string(),
+        TabKind::board("g".to_string(), "4chan.org".to_string()),
+    );
+    app.tab_tree.select_tab(board_tab_id);
+
+    let board_index = IndexPage {
+        threads: vec![
+            PageThread {
+                posts: vec![
+                    Post {
+                        no: 1000,
+                        resto: 0,
+                        sub: Some("Selectable OP".to_string()),
+                        com: Some(">greentext on board\nHello selectable board text".to_string()),
+                        ..Default::default()
+                    },
+                    Post {
+                        no: 1001,
+                        resto: 1000,
+                        com: Some("Selectable reply preview text".to_string()),
+                        ..Default::default()
+                    },
+                ],
+            },
+        ],
+    };
+
+    let state = app.tab_states.entry(board_tab_id).or_default();
+    state.board_data = Some(board_index);
+    state.ensure_comment_contents();
+
+    // 1. Verify text_editor content is initialized for both OP and reply
+    assert!(state.comment_contents.contains_key(&vec![1000]));
+    assert!(state.comment_contents.contains_key(&vec![1001]));
+
+    let op_content = &state.comment_contents[&vec![1000]];
+    assert_eq!(op_content.text(), ">greentext on board\nHello selectable board text");
+
+    let reply_content = &state.comment_contents[&vec![1001]];
+    assert_eq!(reply_content.text(), "Selectable reply preview text");
+
+    // 2. View renders with selectable text_editor elements without panic
+    let _ = app.view();
+
+    // 3. CommentAction updates text_editor selection/cursor and updates focused_idx
+    let _ = app.update(Message::Board(
+        rschan::iced_ui::components::board_view::BoardMessage::CommentAction {
+            path: vec![1000],
+            post_no: 1000,
+            action: iced::widget::text_editor::Action::SelectAll,
+        },
+    ));
 }
 
 #[test]

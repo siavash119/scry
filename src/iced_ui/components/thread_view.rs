@@ -516,7 +516,7 @@ impl ThreadView {
                         });
 
                     let mut nested_header = row![
-                        text(format!("↳ Nested Reply #{}", quoted_post.no)).size((11.0 * scale).round()).color(p.accent),
+                        text(format!("↳ #{}", quoted_post.no)).size((11.0 * scale).round()).color(p.accent),
                     ]
                     .spacing(6)
                     .align_y(Alignment::Center);

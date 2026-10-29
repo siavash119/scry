@@ -1,14 +1,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use iced::widget::{button, column, container, image, row, scrollable, text, Space};
-use iced::{Alignment, ContentFit, Element, Length};
+use iced::widget::{button, column, container, row, scrollable, text, text_editor, Space};
+use iced::{Alignment, Element, Length};
 
 use crate::iced_ui::components::post_card::{build_thread_post_media, PostCard};
-use crate::iced_ui::components::rich_comment::render_comment_static;
+use crate::iced_ui::components::rich_comment::{chan_highlighter_format, render_comment_static, ChanHighlighter};
 use crate::iced_ui::components::toolbar::Toolbar;
 use crate::iced_ui::gif::GifAnimation;
-use crate::iced_ui::media::{calculate_thumbnail_size, resolve_board_thumbnail};
 use crate::iced_ui::theme::AppPalette;
 use crate::model::api::index::IndexPage;
 use crate::model::api::post::Post;
@@ -22,6 +21,11 @@ pub enum BoardMessage {
     Refresh,
     ThreadFocused(usize),
     ToggleExpandMedia(u64),
+    CommentAction {
+        path: Vec<u64>,
+        post_no: u64,
+        action: iced::widget::text_editor::Action,
+    },
     Scrolled(iced::widget::scrollable::Viewport),
 }
 
@@ -51,8 +55,12 @@ impl BoardView {
         elapsed: Duration,
         viewport_height: f32,
         viewport_width: f32,
+        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
     ) -> Element<'a, BoardMessage> {
         let p = *palette;
+        let scale = font_scale.clamp(0.5, 3.0);
+        let s_body = (13.0 * scale).round();
+
         let prev_btn = if page > 1 {
             button(text("◀ Prev")).on_press(BoardMessage::PrevPage)
         } else {
@@ -167,15 +175,42 @@ impl BoardView {
                         let indented_reply = Self::view_board_reply(
                             reply,
                             board_code,
+                            op.no,
                             storage_dir,
                             font_scale,
                             palette,
+                            comment_contents,
+                            expanded_media,
+                            gif_cache,
+                            elapsed,
+                            viewport_height,
+                            viewport_width,
                         );
                         extra_children.push(indented_reply);
                     }
 
-                    let comment_element = if !com.is_empty() {
-                        Some(render_comment_static(&com, font_scale, palette))
+                    let op_path = vec![op.no];
+                    let comment_element: Option<Element<'a, BoardMessage>> = if let Some(com) = &op.com {
+                        if let Some(content) = comment_contents.get(&op_path) {
+                            let post_no = op.no;
+                            let path_cloned = op_path.clone();
+                            let editor = text_editor(content)
+                                .size(s_body)
+                                .padding(0)
+                                .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
+                                .style(move |_theme, _status| iced::widget::text_editor::Style {
+                                    background: iced::Background::Color(iced::Color::TRANSPARENT),
+                                    border: iced::Border::default(),
+                                    placeholder: p.text_muted,
+                                    value: p.text_primary,
+                                    selection: p.accent,
+                                })
+                                .on_action(move |action| BoardMessage::CommentAction { path: path_cloned.clone(), post_no, action });
+
+                            Some(editor.into())
+                        } else {
+                            Some(render_comment_static(com, font_scale, palette))
+                        }
                     } else {
                         None
                     };
@@ -232,12 +267,20 @@ impl BoardView {
     }
 
     /// Renders an indented preview reply post under an OP on the board index.
+    #[allow(clippy::too_many_arguments)]
     fn view_board_reply<'a>(
         reply: &'a Post,
         board_code: &'a str,
+        thread_no: u64,
         storage_dir: &'a Path,
         font_scale: f32,
         palette: &'a AppPalette,
+        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
+        expanded_media: &'a [Vec<u64>],
+        gif_cache: &'a HashMap<PathBuf, GifAnimation>,
+        elapsed: Duration,
+        viewport_height: f32,
+        viewport_width: f32,
     ) -> Element<'a, BoardMessage> {
         let p = *palette;
         let scale = font_scale.clamp(0.5, 3.0);
@@ -275,44 +318,25 @@ impl BoardView {
 
         let mut reply_top_col = column![reply_header].spacing(1);
 
-        let (reply_file_info, reply_media): (Option<Element<'a, BoardMessage>>, Option<Element<'a, BoardMessage>>) = if reply.has_file() {
-            let fname = reply.clean_filename().unwrap_or_else(|| "file".to_string());
-            let ext = reply.ext.clone().unwrap_or_default();
-            let dim = format!("{}x{}", reply.w.unwrap_or(0), reply.h.unwrap_or(0));
-            let file_info = text(format!("📁 {}{} ({})", fname, ext, dim))
-                .size((10.0 * scale).round())
-                .color(p.text_muted);
+        let is_expanded = reply.has_file() && expanded_media.contains(&vec![reply.no]);
+        let indent_offset = 48.0;
+        let nested_available_w = (viewport_width - indent_offset).max(200.0);
+        let available_h = (viewport_height - 110.0).max(200.0);
 
-            let media_widget: Element<'a, BoardMessage> = if let Some(thumb_path) = resolve_board_thumbnail(storage_dir, board_code, reply) {
-                let (t_w, t_h) = calculate_thumbnail_size(reply.tn_w, reply.tn_h, reply.w, reply.h, 90.0);
-                let img_widget = image(thumb_path)
-                    .width(t_w)
-                    .height(t_h)
-                    .content_fit(ContentFit::Contain);
-
-                container(img_widget).into()
-            } else {
-                container(text("📷").size(11).color(p.text_muted))
-                    .width(Length::Fixed(80.0))
-                    .height(Length::Fixed(80.0))
-                    .center_x(Length::Fixed(80.0))
-                    .center_y(Length::Fixed(80.0))
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.bg_input.into()),
-                        border: iced::Border {
-                            color: p.border_color,
-                            width: 1.0,
-                            radius: 3.0.into(),
-                        },
-                        ..Default::default()
-                    })
-                    .into()
-            };
-
-            (Some(file_info.into()), Some(media_widget))
-        } else {
-            (None, None)
-        };
+        let (reply_file_info, reply_media, should_push_down) = build_thread_post_media(
+            storage_dir,
+            board_code,
+            thread_no,
+            reply,
+            is_expanded,
+            gif_cache,
+            elapsed,
+            nested_available_w,
+            available_h,
+            90.0,
+            palette,
+            BoardMessage::ToggleExpandMedia(reply.no),
+        );
 
         if let Some(f_info) = reply_file_info {
             reply_top_col = reply_top_col.push(f_info);
@@ -320,21 +344,46 @@ impl BoardView {
 
         let mut reply_card_col = column![reply_top_col].spacing(6).width(Length::Fill);
 
+        let reply_path = vec![reply.no];
         let reply_com_column: Element<'a, BoardMessage> = if let Some(com) = &reply.com {
-            render_comment_static(com, font_scale * 0.85, palette)
+            if let Some(content) = comment_contents.get(&reply_path) {
+                let post_no = reply.no;
+                let path_cloned = reply_path.clone();
+                let editor = text_editor(content)
+                    .size(s_nested)
+                    .padding(0)
+                    .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
+                    .style(move |_theme, _status| iced::widget::text_editor::Style {
+                        background: iced::Background::Color(iced::Color::TRANSPARENT),
+                        border: iced::Border::default(),
+                        placeholder: p.text_muted,
+                        value: p.text_primary,
+                        selection: p.accent,
+                    })
+                    .on_action(move |action| BoardMessage::CommentAction { path: path_cloned.clone(), post_no, action });
+
+                editor.into()
+            } else {
+                render_comment_static(com, font_scale * 0.85, palette)
+            }
         } else {
             column![].into()
         };
 
-        let mut reply_body_row = row![].spacing(6).align_y(Alignment::Start);
         if let Some(media) = reply_media {
-            reply_body_row = reply_body_row.push(media);
+            if should_push_down {
+                reply_card_col = reply_card_col.push(media);
+                reply_card_col = reply_card_col.push(reply_com_column);
+            } else {
+                let reply_body_row = row![media, reply_com_column].spacing(6).align_y(Alignment::Start);
+                reply_card_col = reply_card_col.push(reply_body_row);
+            }
+        } else {
+            reply_card_col = reply_card_col.push(reply_com_column);
         }
-        reply_body_row = reply_body_row.push(reply_com_column);
-
-        reply_card_col = reply_card_col.push(reply_body_row);
 
         let reply_box = container(reply_card_col)
+            .id(crate::iced_ui::components::thread_view::post_card_id(reply.no))
             .padding(8)
             .width(Length::Fill)
             .style(move |_theme| iced::widget::container::Style {
