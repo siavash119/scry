@@ -36,6 +36,7 @@ pub enum ContainerMessage {
         thread_no: u64,
         post_no: u64,
     },
+    Scrolled(iced::widget::scrollable::Viewport),
 }
 
 pub struct ContainerMergedView;
@@ -163,6 +164,7 @@ impl ContainerMergedView {
             toolbar_container,
             scrollable(post_list)
                 .id(Id::new(CONTAINER_SCROLLABLE_ID))
+                .on_scroll(ContainerMessage::Scrolled)
                 .height(Length::Fill),
         ]
         .width(Length::Fill)

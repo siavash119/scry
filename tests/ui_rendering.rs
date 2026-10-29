@@ -363,6 +363,7 @@ fn test_switching_tabs_does_not_auto_refresh() {
     state1.search_filter = "rust".to_string();
     state1.view_mode = ThreadViewMode::ImagesOnly;
     state1.expanded_media = vec![vec![99]];
+    state1.scroll_y = 1250.0;
 
     // Tab 2: Create a second tab and switch to it
     let t2_id = app.tab_tree.add_tab(
@@ -374,11 +375,13 @@ fn test_switching_tabs_does_not_auto_refresh() {
     state2.board_data = Some(rschan::model::api::index::IndexPage { threads: vec![] });
     state2.focused_idx = 3;
     state2.search_filter = "mario".to_string();
+    state2.scroll_y = 450.0;
 
     let _ = app.update(Message::TabSelected(t2_id));
     assert_eq!(app.is_refreshing, false);
     assert_eq!(app.tab_states[&t2_id].focused_idx, 3);
     assert_eq!(app.tab_states[&t2_id].search_filter, "mario");
+    assert_eq!(app.tab_states[&t2_id].scroll_y, 450.0);
 
     // Switch back to Tab 1: all state MUST be perfectly preserved without reloading!
     let _ = app.update(Message::TabSelected(t1_id));
@@ -388,8 +391,13 @@ fn test_switching_tabs_does_not_auto_refresh() {
     assert_eq!(restored_state1.search_filter, "rust");
     assert_eq!(restored_state1.view_mode, ThreadViewMode::ImagesOnly);
     assert_eq!(restored_state1.expanded_media, vec![vec![99]]);
+    assert_eq!(restored_state1.scroll_y, 1250.0);
     assert!(restored_state1.thread_data.is_some());
     assert_eq!(restored_state1.thread_data.as_ref().unwrap().posts[0].no, 1234);
+
+    // Switch back to Tab 2: verify Tab 2's scroll_y is also preserved!
+    let _ = app.update(Message::TabSelected(t2_id));
+    assert_eq!(app.tab_states[&t2_id].scroll_y, 450.0);
 }
 
 #[test]

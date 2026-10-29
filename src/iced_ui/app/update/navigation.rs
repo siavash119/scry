@@ -114,14 +114,16 @@ impl IcedApp {
                 TabKind::Board { board_code, page, .. } => {
                     if state.board_data.is_some() {
                         self.is_refreshing = false;
-                        return Task::none();
+                        let scroll_y = state.scroll_y;
+                        return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y });
                     }
                     if let Some(cached_text) = load_cached_file(&storage_dir, board_code, &format!("index_page_{}.json", page))
                         && let Ok(index) = parse_index_page(&cached_text) {
                             state.board_data = Some(index);
                             state.ensure_comment_contents();
                             self.is_refreshing = false;
-                            return Task::none();
+                            let scroll_y = state.scroll_y;
+                            return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y });
                         }
                     self.is_refreshing = true;
                     return fetch_board(tab_id, board_code, *page, storage_dir);
@@ -129,14 +131,16 @@ impl IcedApp {
                 TabKind::Thread { board_code, thread_no, .. } => {
                     if state.thread_data.is_some() {
                         self.is_refreshing = false;
-                        return Task::none();
+                        let scroll_y = state.scroll_y;
+                        return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y });
                     }
                     if let Some(cached_text) = load_thread_archive(&storage_dir, board_code, *thread_no)
                         && let Ok(thread) = parse_thread(&cached_text) {
                             state.thread_data = Some(thread);
                             state.ensure_comment_contents();
                             self.is_refreshing = false;
-                            return Task::none();
+                            let scroll_y = state.scroll_y;
+                            return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y });
                         }
                     self.is_refreshing = true;
                     return fetch_thread(tab_id, board_code, *thread_no, storage_dir);
@@ -144,7 +148,8 @@ impl IcedApp {
                 TabKind::Container => {
                     if !state.merged_posts.is_empty() {
                         self.is_refreshing = false;
-                        return Task::none();
+                        let scroll_y = state.scroll_y;
+                        return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y });
                     }
                     self.is_refreshing = true;
                     return fetch_container(tab_id, &self.tab_tree, tab.id, storage_dir);

@@ -46,6 +46,17 @@ impl IcedApp {
             ContainerMessage::OpenThread { board_code, thread_no, post_no } => {
                 self.open_cross_thread_tab(board_code, thread_no, Some(post_no))
             }
+            ContainerMessage::Scrolled(viewport) => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.scroll_y = viewport.absolute_offset().y;
+                    state.viewport_y = viewport.bounds().y;
+                    state.viewport_height = viewport.bounds().height;
+                    state.viewport_width = viewport.bounds().width;
+                    state.content_height = viewport.content_bounds().height;
+                }
+                Task::none()
+            }
         }
     }
 }
