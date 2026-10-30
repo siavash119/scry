@@ -226,7 +226,7 @@ impl Sidebar {
                 &tab.title,
                 tab.depth,
                 !prefix.is_empty(),
-                tab.total_unread_count > 0,
+                tab.total_unread_count > 0 || tab.is_dead,
                 width,
             );
 
@@ -433,8 +433,24 @@ impl Sidebar {
                     ..Default::default()
                 });
                 tab_entry = tab_entry.push(nest_badge);
-            } else if !is_dragging && !is_renaming
-                && tab.total_unread_count > 0 {
+            } else if !is_dragging && !is_renaming {
+                if tab.is_dead {
+                    let dead_badge = container(
+                        text("404")
+                            .size(9)
+                            .color(p.text_primary),
+                    )
+                    .padding([2, 5])
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.danger.into()),
+                        border: iced::Border {
+                            radius: 10.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    });
+                    tab_entry = tab_entry.push(dead_badge);
+                } else if tab.total_unread_count > 0 {
                     let badge = container(
                         text(format!("+{}", tab.total_unread_count))
                             .size(10)
@@ -451,6 +467,7 @@ impl Sidebar {
                     });
                     tab_entry = tab_entry.push(badge);
                 }
+            }
 
             let entry_element: Element<'a, SidebarMessage> = if is_dragging && !is_drag_root && !is_drag_child {
                 mouse_area(tab_entry)

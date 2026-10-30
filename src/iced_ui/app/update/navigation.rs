@@ -136,6 +136,12 @@ impl IcedApp {
                     }
                     if let Some(cached_text) = load_thread_archive(&storage_dir, board_code, *thread_no)
                         && let Ok(thread) = parse_thread(&cached_text) {
+                            if thread.is_dead() {
+                                state.is_dead = true;
+                                if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                                    node.is_dead = true;
+                                }
+                            }
                             state.thread_data = Some(thread);
                             state.ensure_comment_contents();
                             self.is_refreshing = false;

@@ -75,6 +75,10 @@ pub struct Post {
     pub since4pass: Option<u32>,
     #[serde(default)]
     pub unique_ips: Option<u32>,
+    #[serde(default)]
+    pub archived: Option<u8>,
+    #[serde(default)]
+    pub archived_on: Option<u64>,
 }
 
 fn default_name() -> String {
@@ -253,6 +257,11 @@ impl Post {
         self.spoiler.unwrap_or(0) == 1
     }
 
+    /// True if post or thread is archived.
+    pub fn is_archived(&self) -> bool {
+        self.archived == Some(1)
+    }
+
     /// Full-size file URL on the specified site.
     pub fn image_url(&self, site: &ChanSite, board: &str) -> Option<String> {
         let tim = self.tim?;
@@ -337,12 +346,31 @@ impl Post {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Thread {
     pub posts: Vec<Post>,
 }
 
 impl Thread {
+    pub fn new(posts: Vec<Post>) -> Self {
+        Self { posts }
+    }
+
+    /// True if the thread OP is archived or closed.
+    pub fn is_dead(&self) -> bool {
+        self.is_archived() || self.is_closed()
+    }
+
+    /// True if the OP is archived.
+    pub fn is_archived(&self) -> bool {
+        self.op().map(|op| op.is_archived()).unwrap_or(false)
+    }
+
+    /// True if the OP is closed.
+    pub fn is_closed(&self) -> bool {
+        self.op().map(|op| op.is_closed()).unwrap_or(false)
+    }
+
     /// Returns the OP (Original Post) of the thread.
     pub fn op(&self) -> Option<&Post> {
         self.posts.first().filter(|p| p.is_op())

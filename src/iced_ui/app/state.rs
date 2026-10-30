@@ -26,6 +26,7 @@ pub struct TabViewState {
     pub content_height: f32,
     pub in_page_search_query: String,
     pub in_page_search_highlight: bool,
+    pub is_dead: bool,
 }
 
 impl Default for TabViewState {
@@ -49,11 +50,16 @@ impl Default for TabViewState {
             content_height: 1000.0,
             in_page_search_query: String::new(),
             in_page_search_highlight: false,
+            is_dead: false,
         }
     }
 }
 
 impl TabViewState {
+    /// Returns true if this tab has been marked dead (404 Not Found), archived, or closed.
+    pub fn is_dead(&self) -> bool {
+        self.is_dead || self.thread_data.as_ref().map(|t| t.is_dead()).unwrap_or(false)
+    }
     /// Recalculates remaining unread count based on current scroll position and focused post.
     /// Unread count only decreases when scrolling to or past the new posts.
     pub fn update_unread_count(&mut self) -> usize {

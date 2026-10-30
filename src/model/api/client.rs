@@ -355,8 +355,12 @@ impl ChanClient {
                     return Ok(final_thread);
                 }
             }
+            Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => {
+                // Thread is dead (404 Not Found) on remote imageboard
+                return Err(ApiError::NotFound(format!("Thread /{clean_board}/{thread_no} returned 404 Not Found")));
+            }
             _ => {
-                // Network unavailable, 404, or rate-limited; fall back to local storage
+                // Network unavailable, offline, or rate-limited; fall back to local storage
             }
         }
 
@@ -488,6 +492,10 @@ impl ChanClient {
                     }
                     return Ok(final_thread);
                 }
+            }
+            Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => {
+                // Thread is dead (404 Not Found) on remote imageboard
+                return Err(ApiError::NotFound(format!("Thread /{clean_board}/{thread_no} returned 404 Not Found")));
             }
             _ => {}
         }

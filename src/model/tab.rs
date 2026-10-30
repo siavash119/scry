@@ -92,6 +92,8 @@ pub struct TabNode {
     pub kind: TabKind,
     pub is_collapsed: bool,
     pub unread_count: usize,
+    #[serde(default)]
+    pub is_dead: bool,
 }
 
 impl TabNode {
@@ -104,6 +106,7 @@ impl TabNode {
             kind,
             is_collapsed: false,
             unread_count: 0,
+            is_dead: false,
         }
     }
 
@@ -130,6 +133,7 @@ pub struct FlatTabItem {
     pub parent_id: Option<TabId>,
     pub unread_count: usize,
     pub total_unread_count: usize,
+    pub is_dead: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -719,6 +723,7 @@ impl TabTree {
             let has_children = !node.children.is_empty();
             let unread_count = node.unread_count;
             let total_unread_count = self.total_unread_count(id);
+            let is_dead = node.is_dead;
 
             list.push(FlatTabItem {
                 id: node.id,
@@ -733,6 +738,7 @@ impl TabTree {
                 parent_id: node.parent_id,
                 unread_count,
                 total_unread_count,
+                is_dead,
             });
 
             // If not collapsed, recursively add children

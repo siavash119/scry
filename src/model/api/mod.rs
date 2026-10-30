@@ -20,6 +20,13 @@ use std::fmt;
 pub enum ApiError {
     Json(serde_json::Error),
     InvalidFormat(String),
+    NotFound(String),
+}
+
+impl ApiError {
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, ApiError::NotFound(_))
+    }
 }
 
 impl fmt::Display for ApiError {
@@ -27,6 +34,7 @@ impl fmt::Display for ApiError {
         match self {
             ApiError::Json(err) => write!(f, "JSON parse error: {}", err),
             ApiError::InvalidFormat(msg) => write!(f, "Invalid API format: {}", msg),
+            ApiError::NotFound(msg) => write!(f, "404 Not Found: {}", msg),
         }
     }
 }
@@ -36,6 +44,7 @@ impl std::error::Error for ApiError {
         match self {
             ApiError::Json(err) => Some(err),
             ApiError::InvalidFormat(_) => None,
+            ApiError::NotFound(_) => None,
         }
     }
 }

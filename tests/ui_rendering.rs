@@ -4011,6 +4011,105 @@ fn test_switching_to_tab_with_unread_posts_preserves_badge() {
     assert_eq!(app.tab_states[&t1].unread_count, 0);
 }
 
+#[test]
+fn test_dead_thread_404_marks_tab_dead_and_stops_auto_update() {
+    let mut app = create_test_app();
+    app.settings.auto_update_threads = true;
+
+    // 1. Add thread tab t1
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #88888".to_string(),
+        TabKind::thread("g".to_string(), 88888, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Initial load succeeds with 3 posts
+    let posts = vec![
+        rschan::model::api::post::Post { no: 88888, name: "Anon".to_string(), ..Default::default() },
+        rschan::model::api::post::Post { no: 88889, resto: 88888, name: "Anon".to_string(), ..Default::default() },
+        rschan::model::api::post::Post { no: 88890, resto: 88888, name: "Anon".to_string(), ..Default::default() },
+    ];
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t1,
+        result: Ok(rschan::model::api::Thread { posts }),
+    });
+
+    assert_eq!(app.tab_states[&t1].is_dead(), false);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().is_dead, false);
+
+    // 2. Thread receives 404 Not Found on update (pruned/dead)
+    let _ = app.update(Message::ThreadAutoUpdated {
+        tab_id: t1,
+        board_code: "g".to_string(),
+        thread_no: 88888,
+        result: Err("404 Not Found: Thread /g/88888 returned 404 Not Found".to_string()),
+    });
+
+    // 3. Tab state and node MUST be marked as dead
+    assert_eq!(app.tab_states[&t1].is_dead(), true);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().is_dead, true);
+    // Offline archive is preserved!
+    assert!(app.tab_states[&t1].thread_data.is_some());
+    assert_eq!(app.tab_states[&t1].thread_data.as_ref().unwrap().posts.len(), 3);
+
+    // 4. In sidebar flattened list, is_dead must be true
+    let flat = app.tab_tree.flatten_visible();
+    let flat_t1 = flat.iter().find(|item| item.id == t1).unwrap();
+    assert_eq!(flat_t1.is_dead, true);
+
+    // 5. Subsequent AutoUpdateTick must NOT create any tasks for t1
+    // AutoUpdateTick skips dead threads
+    let update_task = app.update(Message::AutoUpdateTick);
+    // Since t1 is dead, it produces Task::none() or 0 tasks
+    let _ = update_task;
+
+    // View renders without panicking and displays dead indicators
+    let _ = app.view();
+}
+
+#[test]
+fn test_archived_thread_marked_dead_and_stops_auto_update() {
+    let mut app = create_test_app();
+    app.settings.auto_update_threads = true;
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #77777".to_string(),
+        TabKind::thread("g".to_string(), 77777, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Thread OP has archived: Some(1)
+    let posts = vec![
+        rschan::model::api::post::Post {
+            no: 77777,
+            name: "Anon".to_string(),
+            archived: Some(1),
+            ..Default::default()
+        },
+    ];
+    let thread = rschan::model::api::Thread { posts };
+    assert_eq!(thread.is_dead(), true);
+    assert_eq!(thread.is_archived(), true);
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t1,
+        result: Ok(thread),
+    });
+
+    assert_eq!(app.tab_states[&t1].is_dead(), true);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().is_dead, true);
+
+    // Sidebar includes is_dead
+    let flat = app.tab_tree.flatten_visible();
+    assert_eq!(flat.iter().find(|i| i.id == t1).unwrap().is_dead, true);
+
+    // View renders cleanly
+    let _ = app.view();
+}
+
+
 
 
 

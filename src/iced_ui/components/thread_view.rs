@@ -138,6 +138,7 @@ impl ThreadView {
         highlight_matches: Option<&[usize]>,
         font_scale: f32,
         palette: &'a AppPalette,
+        is_dead: bool,
     ) -> Element<'a, ThreadMessage> {
         let p = *palette;
         let back_btn = button(text(format!("← /{}/", board_code)))
@@ -184,14 +185,38 @@ impl ThreadView {
                 ..Default::default()
             });
 
-        let auto_btn = button(text(if auto_update { "⏱ Auto (30s): ON" } else { "⏱ Auto (30s): OFF" }))
-            .on_press(ThreadMessage::ToggleAutoUpdate);
+        let auto_btn = button(text(if is_dead {
+            "⏱ Auto: OFF (Dead)"
+        } else if auto_update {
+            "⏱ Auto (30s): ON"
+        } else {
+            "⏱ Auto (30s): OFF"
+        }))
+        .on_press(ThreadMessage::ToggleAutoUpdate);
 
         let mut toolbar = Toolbar::new(palette)
             .push_left(back_btn)
             .title(format!("Thread #{}", thread_no))
             .push_pill(format!("{} posts", total_posts))
             .push_pill(format!("{} images", total_images));
+
+        if is_dead {
+            let dead_badge = container(
+                text("404")
+                    .size(11)
+                    .color(p.text_primary),
+            )
+            .padding([3, 7])
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.danger.into()),
+                border: iced::Border {
+                    radius: 4.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            toolbar = toolbar.push_left(dead_badge);
+        }
 
         if unread_count > 0 {
             let unread_badge = button(
@@ -303,9 +328,23 @@ impl ThreadView {
                     post_list = post_list.push(card);
                 }
             } else {
+                let empty_msg = if is_dead {
+                    column![
+                        text("404 Not Found").size(22).color(p.danger),
+                        text("This thread does not exist or has been pruned from the server.").size(13).color(p.text_secondary),
+                    ]
+                    .spacing(6)
+                    .align_x(Alignment::Center)
+                } else {
+                    column![
+                        text("Loading thread posts...").size(14).color(p.text_muted)
+                    ]
+                    .align_x(Alignment::Center)
+                };
+
                 post_list = post_list.push(
-                    container(text("Loading thread posts...").size(14).color(p.text_muted))
-                        .padding(24)
+                    container(empty_msg)
+                        .padding(32)
                         .center_x(Length::Fill),
                 );
             }
@@ -320,10 +359,12 @@ impl ThreadView {
         let main_layout = column![
             toolbar_container,
             search_row,
-            body_content,
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill);
+        ];
+
+        let main_layout = main_layout
+            .push(body_content)
+            .width(Length::Fill)
+            .height(Length::Fill);
 
         container(main_layout)
             .width(Length::Fill)

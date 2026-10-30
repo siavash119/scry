@@ -60,6 +60,7 @@ impl ContentArea {
                 }
                 TabKind::Thread { board_code, thread_no, .. } => {
                     let effective_unread = tab_state.unread_count.max(tab.unread_count);
+                    let is_dead = tab.is_dead || tab_state.is_dead();
                     ThreadView::view(
                         board_code,
                         *thread_no,
@@ -67,7 +68,7 @@ impl ContentArea {
                         tab_state.view_mode,
                         &tab_state.search_filter,
                         is_refreshing,
-                        auto_update_threads,
+                        auto_update_threads && !is_dead,
                         effective_unread,
                         &tab_state.expanded_media,
                         &tab_state.nested_quotes,
@@ -81,6 +82,7 @@ impl ContentArea {
                         highlight_matches,
                         font_scale,
                         palette,
+                        is_dead,
                     )
                     .map(Message::Thread)
                 }

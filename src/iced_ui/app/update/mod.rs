@@ -46,6 +46,9 @@ impl IcedApp {
                 let mut tasks = Vec::new();
 
                 for (&tab_id, node) in &self.tab_tree.nodes {
+                    if node.is_dead || self.tab_states.get(&tab_id).map(|s| s.is_dead()).unwrap_or(false) {
+                        continue;
+                    }
                     if let TabKind::Thread { board_code, thread_no, .. } = &node.kind {
                         let b = board_code.clone();
                         let t_no = *thread_no;
@@ -82,40 +85,68 @@ impl IcedApp {
                 Task::none()
             }
             Message::ThreadAutoUpdated { tab_id, result, .. } => {
-                if let Ok(remote_thread) = result {
-                    let state = self.tab_states.entry(tab_id).or_default();
-                    let prev_opt = state.thread_data.as_ref().map(|t| t.posts.len());
-                    let new_total = remote_thread.posts.len();
-
-                    if let Some(prev) = prev_opt {
-                        let new_posts = new_total.saturating_sub(prev);
-                        if new_posts > 0 {
-                            let is_active = self.tab_tree.active_tab_id == Some(tab_id);
-                            let was_at_bottom = is_active
-                                && (state.focused_idx + 1 >= prev
-                                    || (state.content_height > state.viewport_height
-                                        && state.scroll_y > 0.0
-                                        && state.scroll_y >= state.content_height - state.viewport_height - 60.0));
-
-                            if was_at_bottom {
-                                state.unread_count = 0;
-                                if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-                                    node.unread_count = 0;
-                                }
-                                state.focused_idx = new_total.saturating_sub(1);
-                            } else {
-                                state.unread_count += new_posts;
-                                if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-                                    node.unread_count += new_posts;
-                                }
+                match result {
+                    Ok(remote_thread) => {
+                        let is_dead = remote_thread.is_dead();
+                        let state = self.tab_states.entry(tab_id).or_default();
+                        if is_dead {
+                            state.is_dead = true;
+                            if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                                node.is_dead = true;
                             }
                         }
-                    } else {
-                        state.unread_count = 0;
-                    }
+                        let prev_opt = state.thread_data.as_ref().map(|t| t.posts.len());
+                        let new_total = remote_thread.posts.len();
 
-                    state.thread_data = Some(remote_thread);
-                    state.ensure_comment_contents();
+                        if let Some(prev) = prev_opt {
+                            let new_posts = new_total.saturating_sub(prev);
+                            if new_posts > 0 {
+                                let is_active = self.tab_tree.active_tab_id == Some(tab_id);
+                                let was_at_bottom = is_active
+                                    && (state.focused_idx + 1 >= prev
+                                        || (state.content_height > state.viewport_height
+                                            && state.scroll_y > 0.0
+                                            && state.scroll_y >= state.content_height - state.viewport_height - 60.0));
+
+                                if was_at_bottom {
+                                    state.unread_count = 0;
+                                    if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                                        node.unread_count = 0;
+                                    }
+                                    state.focused_idx = new_total.saturating_sub(1);
+                                } else {
+                                    state.unread_count += new_posts;
+                                    if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                                        node.unread_count += new_posts;
+                                    }
+                                }
+                            }
+                        } else {
+                            state.unread_count = 0;
+                        }
+
+                        state.thread_data = Some(remote_thread);
+                        state.ensure_comment_contents();
+                    }
+                    Err(err_msg) => {
+                        if err_msg.contains("404") || err_msg.contains("Not Found") {
+                            let state = self.tab_states.entry(tab_id).or_default();
+                            state.is_dead = true;
+                            if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                                node.is_dead = true;
+                            }
+                            if state.thread_data.is_none() {
+                                let storage_dir = self.settings.storage_directory.clone();
+                                if let Some(node) = self.tab_tree.nodes.get(&tab_id)
+                                    && let TabKind::Thread { board_code, thread_no, .. } = &node.kind
+                                    && let Some(cached_text) = crate::model::api::client::load_thread_archive(&storage_dir, board_code, *thread_no)
+                                    && let Ok(cached_thread) = crate::model::api::parse_thread(&cached_text) {
+                                        state.thread_data = Some(cached_thread);
+                                        state.ensure_comment_contents();
+                                    }
+                            }
+                        }
+                    }
                 }
                 Task::none()
             }
@@ -373,54 +404,82 @@ impl IcedApp {
             }
             Message::ThreadLoaded { tab_id, result } => {
                 self.is_refreshing = false;
-                if let Ok(remote_thread) = result {
-                    let state = self.tab_states.entry(tab_id).or_default();
-                    let prev_opt = state.thread_data.as_ref().map(|t| t.posts.len());
-                    let new_total = remote_thread.posts.len();
-
-                    if let Some(target_post) = state.pending_target_post.take()
-                        && let Some(idx) = remote_thread.posts.iter().position(|p| p.no == target_post) {
-                            state.focused_idx = idx;
-                            let target_id = post_card_id(target_post);
-                            state.thread_data = Some(remote_thread);
-                            state.ensure_comment_contents();
-                            return iced::advanced::widget::operate(find_bounds(target_id))
-                                .map(|placement| Message::PostBoundsResolved {
-                                    placement,
-                                    is_nav_down: false,
-                                    scroller_id: Id::new(THREAD_SCROLLABLE_ID),
-                                });
-                        }
-
-                    if let Some(prev) = prev_opt {
-                        let new_posts = new_total.saturating_sub(prev);
-                        if new_posts > 0 {
-                            let is_active = self.tab_tree.active_tab_id == Some(tab_id);
-                            let was_at_bottom = is_active
-                                && (state.focused_idx + 1 >= prev
-                                    || (state.content_height > state.viewport_height
-                                        && state.scroll_y > 0.0
-                                        && state.scroll_y >= state.content_height - state.viewport_height - 60.0));
-
-                            if was_at_bottom {
-                                state.unread_count = 0;
-                                if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-                                    node.unread_count = 0;
-                                }
-                                state.focused_idx = new_total.saturating_sub(1);
-                            } else {
-                                state.unread_count += new_posts;
-                                if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-                                    node.unread_count += new_posts;
-                                }
+                match result {
+                    Ok(remote_thread) => {
+                        let is_dead = remote_thread.is_dead();
+                        let state = self.tab_states.entry(tab_id).or_default();
+                        if is_dead {
+                            state.is_dead = true;
+                            if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                                node.is_dead = true;
                             }
                         }
-                    } else {
-                        state.unread_count = 0;
-                    }
+                        let prev_opt = state.thread_data.as_ref().map(|t| t.posts.len());
+                        let new_total = remote_thread.posts.len();
 
-                    state.thread_data = Some(remote_thread);
-                    state.ensure_comment_contents();
+                        if let Some(target_post) = state.pending_target_post.take()
+                            && let Some(idx) = remote_thread.posts.iter().position(|p| p.no == target_post) {
+                                state.focused_idx = idx;
+                                let target_id = post_card_id(target_post);
+                                state.thread_data = Some(remote_thread);
+                                state.ensure_comment_contents();
+                                return iced::advanced::widget::operate(find_bounds(target_id))
+                                    .map(|placement| Message::PostBoundsResolved {
+                                        placement,
+                                        is_nav_down: false,
+                                        scroller_id: Id::new(THREAD_SCROLLABLE_ID),
+                                    });
+                            }
+
+                        if let Some(prev) = prev_opt {
+                            let new_posts = new_total.saturating_sub(prev);
+                            if new_posts > 0 {
+                                let is_active = self.tab_tree.active_tab_id == Some(tab_id);
+                                let was_at_bottom = is_active
+                                    && (state.focused_idx + 1 >= prev
+                                        || (state.content_height > state.viewport_height
+                                            && state.scroll_y > 0.0
+                                            && state.scroll_y >= state.content_height - state.viewport_height - 60.0));
+
+                                if was_at_bottom {
+                                    state.unread_count = 0;
+                                    if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                                        node.unread_count = 0;
+                                    }
+                                    state.focused_idx = new_total.saturating_sub(1);
+                                } else {
+                                    state.unread_count += new_posts;
+                                    if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                                        node.unread_count += new_posts;
+                                    }
+                                }
+                            }
+                        } else {
+                            state.unread_count = 0;
+                        }
+
+                        state.thread_data = Some(remote_thread);
+                        state.ensure_comment_contents();
+                    }
+                    Err(err_msg) => {
+                        if err_msg.contains("404") || err_msg.contains("Not Found") {
+                            let state = self.tab_states.entry(tab_id).or_default();
+                            state.is_dead = true;
+                            if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                                node.is_dead = true;
+                            }
+                            if state.thread_data.is_none() {
+                                let storage_dir = self.settings.storage_directory.clone();
+                                if let Some(node) = self.tab_tree.nodes.get(&tab_id)
+                                    && let TabKind::Thread { board_code, thread_no, .. } = &node.kind
+                                    && let Some(cached_text) = crate::model::api::client::load_thread_archive(&storage_dir, board_code, *thread_no)
+                                    && let Ok(cached_thread) = crate::model::api::parse_thread(&cached_text) {
+                                        state.thread_data = Some(cached_thread);
+                                        state.ensure_comment_contents();
+                                    }
+                            }
+                        }
+                    }
                 }
                 Task::none()
             }
