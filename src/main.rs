@@ -1,6 +1,52 @@
 use rschan::iced_ui::app::IcedApp;
 
 fn main() -> iced::Result {
+    let raw_args: Vec<String> = std::env::args().collect();
+    if raw_args.len() > 1 {
+        match rschan::cli::CliArgs::parse(raw_args) {
+            Ok(cli_args) => {
+                if let Some(cmd) = cli_args.command {
+                    match cmd {
+                        rschan::cli::CliCommand::Help => {
+                            rschan::cli::print_help();
+                            return Ok(());
+                        }
+                        rschan::cli::CliCommand::Download { target } => {
+                            let rt = tokio::runtime::Builder::new_multi_thread()
+                                .enable_all()
+                                .build()
+                                .expect("Failed to initialize async runtime for CLI");
+                            let download_args = rschan::cli::CliArgs {
+                                command: Some(rschan::cli::CliCommand::Download { target }),
+                                config_file: cli_args.config_file,
+                                directory: cli_args.directory,
+                            };
+                            match rt.block_on(rschan::cli::run_cli_download(download_args)) {
+                                Ok(summary) => {
+                                    println!("\n✓ Archive complete for /{}/#{}:", summary.board, summary.thread_no);
+                                    println!("  Posts:          {}", summary.post_count);
+                                    println!("  Thumbnails:     {}", summary.thumbnails_downloaded);
+                                    println!("  Original files: {}", summary.originals_downloaded);
+                                    println!("  Location:       {}", summary.archive_dir.display());
+                                    return Ok(());
+                                }
+                                Err(e) => {
+                                    eprintln!("\nError: {}", e);
+                                    std::process::exit(1);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("Error: {}", e);
+                rschan::cli::print_help();
+                std::process::exit(1);
+            }
+        }
+    }
+
     std::panic::set_hook(Box::new(|info| {
         let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
             *s
