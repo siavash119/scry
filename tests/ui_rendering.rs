@@ -4109,6 +4109,65 @@ fn test_archived_thread_marked_dead_and_stops_auto_update() {
     let _ = app.view();
 }
 
+#[test]
+fn test_first_tab_switch_after_launch_preserves_unread_count() {
+    use rschan::model::tab::{TabKind, TabTree};
+
+    // 1. Construct a restored session TabTree where Tab 2 has 5 unread posts
+    let mut tree = TabTree::new();
+    let t1 = tree.add_tab(None, "/v/ - Board".to_string(), TabKind::board("v".to_string(), "4chan".to_string()));
+    let t2 = tree.add_tab(None, "/g/ - #12345".to_string(), TabKind::thread("g".to_string(), 12345, "".to_string(), "4chan".to_string()));
+    tree.nodes.get_mut(&t2).unwrap().unread_count = 5;
+    tree.select_tab(t1);
+
+    // 2. Launch application with restored session tree
+    let (mut app, _) = rschan::iced_ui::app::IcedApp::new_with_tree(tree);
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 5);
+
+    let flat = app.tab_tree.flatten_visible();
+    let flat_t2 = flat.iter().find(|item| item.id == t2).unwrap();
+    assert_eq!(flat_t2.total_unread_count, 5, "Sidebar must show 5 unread posts on launch");
+
+    // 3. Switch to Tab 2 for the first time
+    let _ = app.update(Message::TabSelected(t2));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t2));
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 5, "Tab selection must preserve unread count");
+
+    // 4. Thread finishes loading from network / archive
+    let posts: Vec<_> = (1..=20)
+        .map(|i| rschan::model::api::post::Post { no: i, resto: if i == 1 { 0 } else { 1 }, name: "Anon".to_string(), ..Default::default() })
+        .collect();
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t2,
+        result: Ok(rschan::model::api::Thread { posts }),
+    });
+
+    // Unread count MUST STILL BE 5 (user has not scrolled down yet!)
+    assert_eq!(app.tab_states[&t2].unread_count, 5);
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 5);
+
+    // 5. Initial scroller mount report (at scroll_y = 0.0, top of thread)
+    let state = app.tab_states.get_mut(&t2).unwrap();
+    state.scroll_y = 0.0;
+    state.viewport_height = 700.0;
+    state.content_height = 4000.0;
+    app.update_thread_unread_count(t2);
+
+    // Must still be 5!
+    assert_eq!(app.tab_states[&t2].unread_count, 5);
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 5);
+
+    // 6. User scrolls down to the bottom
+    let state = app.tab_states.get_mut(&t2).unwrap();
+    state.scroll_y = 3300.0; // 3300 + 700 == 4000 (at bottom)
+    app.update_thread_unread_count(t2);
+
+    // Now unread count clears
+    assert_eq!(app.tab_states[&t2].unread_count, 0);
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 0);
+}
+
+
 
 
 

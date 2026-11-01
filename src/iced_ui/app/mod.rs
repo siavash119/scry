@@ -69,12 +69,22 @@ impl IcedApp {
             Task::none()
         };
 
+        let mut tab_states = HashMap::new();
+        for (&id, node) in &tab_tree.nodes {
+            if node.unread_count > 0 || node.is_dead {
+                let mut state = TabViewState::default();
+                state.unread_count = node.unread_count;
+                state.is_dead = node.is_dead;
+                tab_states.insert(id, state);
+            }
+        }
+
         (
             Self {
                 tab_tree,
                 settings,
                 navbar: Navbar::new(),
-                tab_states: HashMap::new(),
+                tab_states,
                 default_state: TabViewState::default(),
                 sidebar_url_input: String::new(),
                 is_refreshing: true,

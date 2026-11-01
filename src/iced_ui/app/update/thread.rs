@@ -13,7 +13,11 @@ use crate::model::tab::{TabId, TabKind};
 
 impl IcedApp {
     pub fn update_thread_unread_count(&mut self, tab_id: TabId) {
+        let node_unread = self.tab_tree.nodes.get(&tab_id).map(|n| n.unread_count).unwrap_or(0);
         let unread = if let Some(state) = self.tab_states.get_mut(&tab_id) {
+            if state.unread_count == 0 && node_unread > 0 {
+                state.unread_count = node_unread;
+            }
             state.update_unread_count()
         } else {
             return;

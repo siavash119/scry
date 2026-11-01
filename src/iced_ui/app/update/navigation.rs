@@ -108,7 +108,11 @@ impl IcedApp {
     pub(crate) fn switch_to_active_tab(&mut self) -> Task<Message> {
         let storage_dir = self.settings.storage_directory.clone();
         if let Some((tab_id, tab_kind)) = self.tab_tree.get_active_tab().map(|t| (t.id, t.kind.clone())) {
+            let node_unread = self.tab_tree.nodes.get(&tab_id).map(|n| n.unread_count).unwrap_or(0);
             let state = self.tab_states.entry(tab_id).or_default();
+            if state.unread_count == 0 && node_unread > 0 {
+                state.unread_count = node_unread;
+            }
 
             match &tab_kind {
                 TabKind::Board { board_code, page, .. } => {

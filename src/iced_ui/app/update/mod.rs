@@ -122,7 +122,10 @@ impl IcedApp {
                                 }
                             }
                         } else {
-                            state.unread_count = 0;
+                            let node_unread = self.tab_tree.nodes.get(&tab_id).map(|n| n.unread_count).unwrap_or(0);
+                            if node_unread > 0 {
+                                state.unread_count = node_unread;
+                            }
                         }
 
                         state.thread_data = Some(remote_thread);
@@ -455,7 +458,10 @@ impl IcedApp {
                                 }
                             }
                         } else {
-                            state.unread_count = 0;
+                            let node_unread = self.tab_tree.nodes.get(&tab_id).map(|n| n.unread_count).unwrap_or(0);
+                            if node_unread > 0 {
+                                state.unread_count = node_unread;
+                            }
                         }
 
                         state.thread_data = Some(remote_thread);
