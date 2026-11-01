@@ -38,15 +38,16 @@ pub struct ChanClient {
     pub site: ChanSite,
 }
 
-/// Helper to log outgoing HTTP requests to the console.
+/// Helper to log outgoing HTTP requests with tracing.
 pub fn log_web_request(method: &str, url: &str) {
-    println!("[WEB REQ] {} {}", method, url);
+    tracing::info!(method, url, "outgoing HTTP request");
 }
 
-/// Helper to log HTTP responses to the console, showing detailed error info on failure.
+/// Helper to log HTTP responses with tracing, showing detailed error info on failure.
 pub fn log_web_response(method: &str, url: &str, status: reqwest::StatusCode) {
-    println!("[WEB RES] {} {} -> {}", method, url, status);
-    if !status.is_success() && status != reqwest::StatusCode::NOT_MODIFIED {
+    if status.is_success() || status == reqwest::StatusCode::NOT_MODIFIED {
+        tracing::info!(method, url, status = %status, "HTTP response received");
+    } else {
         let reason = match status.as_u16() {
             403 => "403 Forbidden (Cloudflare protection / IP block)",
             404 => "404 Not Found (Thread / resource deleted or pruned)",
@@ -56,14 +57,17 @@ pub fn log_web_response(method: &str, url: &str, status: reqwest::StatusCode) {
             503 => "503 Service Unavailable (Cloudflare challenge or server maintenance)",
             _ => status.canonical_reason().unwrap_or("HTTP error"),
         };
-        println!(
-            "[WEB RES ERROR] {} {} -> HTTP Status: {} | Details: {}",
-            method, url, status, reason
+        tracing::warn!(
+            method,
+            url,
+            status = %status,
+            reason,
+            "HTTP response error"
         );
     }
 }
 
-/// Helper to log HTTP request errors to the console with rich diagnostic details.
+/// Helper to log HTTP request errors with tracing with rich diagnostic details.
 pub fn log_web_error(method: &str, url: &str, err: &reqwest::Error) {
     let mut details = Vec::new();
 
@@ -102,7 +106,12 @@ pub fn log_web_error(method: &str, url: &str, err: &reqwest::Error) {
         depth += 1;
     }
 
-    println!("[WEB RES ERROR] {} {} -> {}", method, url, details.join(" | "));
+    tracing::error!(
+        method,
+        url,
+        details = %details.join(" | "),
+        "HTTP request error"
+    );
 }
 
 impl Default for ChanClient {

@@ -167,12 +167,15 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
     };
 
     let clean_board = board_code.trim_matches('/').to_lowercase();
-    println!("rschan thread downloader");
-    println!("  Target:     /{}/#{}", clean_board, thread_no);
-    println!("  Archive to: {}", storage_dir.display());
+    tracing::info!(
+        board = %clean_board,
+        thread_no,
+        storage_dir = %storage_dir.display(),
+        "starting thread download"
+    );
 
     // 4. Fetch thread JSON and archive it
-    println!("\nFetching thread metadata...");
+    tracing::info!("fetching thread metadata");
     let client = ChanClient::new(ChanSite::four_chan());
     let thread = client
         .fetch_thread(&clean_board, thread_no, Some(&storage_dir))
@@ -185,18 +188,18 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
     let _ = std::fs::create_dir_all(&thumb_dir);
 
     let media_posts: Vec<_> = thread.posts.iter().filter(|p| p.has_file()).collect();
-    println!(
-        "✓ Thread /{}/#{} loaded: {} posts, {} media files.",
-        clean_board,
+    tracing::info!(
+        board = %clean_board,
         thread_no,
-        thread.posts.len(),
-        media_posts.len()
+        posts = thread.posts.len(),
+        media_files = media_posts.len(),
+        "thread metadata loaded"
     );
 
     // 5. Download Thumbnails & Flags
     let mut thumbnails_downloaded = 0;
     if !media_posts.is_empty() {
-        println!("\nDownloading thumbnails ({} items)...", media_posts.len());
+        tracing::info!(count = media_posts.len(), "downloading thumbnails");
         for post in &media_posts {
             let tim = post.tim.unwrap_or(post.no);
             let thumb_filename = format!("{}s.jpg", tim);
@@ -207,20 +210,20 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
                 .await
             {
                 Ok(_) => thumbnails_downloaded += 1,
-                Err(e) => eprintln!("  [Warning] Failed thumbnail {}: {}", thumb_filename, e),
+                Err(e) => tracing::warn!(file = %thumb_filename, error = %e, "failed downloading thumbnail"),
             }
 
             if let Some(ref code) = post.country {
                 let _ = client.download_and_save_flag(code, &storage_dir).await;
             }
         }
-        println!("✓ Downloaded {} thumbnails.", thumbnails_downloaded);
+        tracing::info!(downloaded = thumbnails_downloaded, "downloaded thumbnails");
     }
 
     // 6. Download Original Media
     let mut originals_downloaded = 0;
     if !media_posts.is_empty() {
-        println!("\nDownloading original media ({} files)...", media_posts.len());
+        tracing::info!(count = media_posts.len(), "downloading original media");
         for (i, post) in media_posts.iter().enumerate() {
             let tim = post.tim.unwrap_or(post.no);
             let ext = post.ext.as_deref().unwrap_or(".jpg");
@@ -234,31 +237,45 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
             let dest = thread_dir.join(&filename);
 
             if dest.exists() && is_real_media_file(&dest) {
-                println!(
-                    "  [{}/{}] {} (already archived)",
-                    i + 1,
-                    media_posts.len(),
-                    filename
+                tracing::debug!(
+                    index = i + 1,
+                    total = media_posts.len(),
+                    file = %filename,
+                    "original media already archived"
                 );
                 originals_downloaded += 1;
                 continue;
             }
 
-            print!("  [{}/{}] Downloading {}... ", i + 1, media_posts.len(), filename);
             match client
                 .download_and_save_original(&clean_board, thread_no, &remote_url, &filename, &storage_dir)
                 .await
             {
                 Ok(_) => {
-                    println!("done.");
+                    tracing::info!(
+                        index = i + 1,
+                        total = media_posts.len(),
+                        file = %filename,
+                        "downloaded original media file"
+                    );
                     originals_downloaded += 1;
                 }
                 Err(e) => {
-                    println!("failed ({})", e);
+                    tracing::error!(
+                        index = i + 1,
+                        total = media_posts.len(),
+                        file = %filename,
+                        error = %e,
+                        "failed downloading original media file"
+                    );
                 }
             }
         }
-        println!("✓ Downloaded {}/{} original media files.", originals_downloaded, media_posts.len());
+        tracing::info!(
+            downloaded = originals_downloaded,
+            total = media_posts.len(),
+            "downloaded original media files"
+        );
     }
 
     Ok(DownloadSummary {

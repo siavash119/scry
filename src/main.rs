@@ -1,6 +1,13 @@
 use rschan::iced_ui::app::IcedApp;
 
 fn main() -> iced::Result {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,wgpu_hal=error,rschan=info")),
+        )
+        .init();
+
     let raw_args: Vec<String> = std::env::args().collect();
     if raw_args.len() > 1 {
         match rschan::cli::CliArgs::parse(raw_args) {
@@ -23,15 +30,19 @@ fn main() -> iced::Result {
                             };
                             match rt.block_on(rschan::cli::run_cli_download(download_args)) {
                                 Ok(summary) => {
-                                    println!("\n✓ Archive complete for /{}/#{}:", summary.board, summary.thread_no);
-                                    println!("  Posts:          {}", summary.post_count);
-                                    println!("  Thumbnails:     {}", summary.thumbnails_downloaded);
-                                    println!("  Original files: {}", summary.originals_downloaded);
-                                    println!("  Location:       {}", summary.archive_dir.display());
+                                    tracing::info!(
+                                        board = %summary.board,
+                                        thread_no = summary.thread_no,
+                                        posts = summary.post_count,
+                                        thumbnails = summary.thumbnails_downloaded,
+                                        originals = summary.originals_downloaded,
+                                        location = %summary.archive_dir.display(),
+                                        "thread archive complete"
+                                    );
                                     return Ok(());
                                 }
                                 Err(e) => {
-                                    eprintln!("\nError: {}", e);
+                                    tracing::error!(error = %e, "download failed");
                                     std::process::exit(1);
                                 }
                             }
@@ -40,7 +51,7 @@ fn main() -> iced::Result {
                 }
             }
             Err(e) => {
-                eprintln!("Error: {}", e);
+                tracing::error!(error = %e, "invalid command-line arguments");
                 rschan::cli::print_help();
                 std::process::exit(1);
             }
@@ -59,7 +70,7 @@ fn main() -> iced::Result {
             .location()
             .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
             .unwrap_or_else(|| "unknown location".to_string());
-        eprintln!("rschan caught panic at [{}]: {}", loc, msg);
+        tracing::error!(location = %loc, message = %msg, "rschan caught panic");
     }));
 
     iced::application(
