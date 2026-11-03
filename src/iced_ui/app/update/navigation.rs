@@ -19,8 +19,15 @@ impl IcedApp {
             Some(id) => id,
             None => return Task::none(),
         };
+        let board_code = match self.tab_tree.get_active_tab() {
+            Some(tab) => match &tab.kind {
+                TabKind::Board { board_code, .. } | TabKind::Thread { board_code, .. } => board_code.as_str(),
+                _ => "",
+            },
+            None => "",
+        };
         let state = self.tab_states.entry(active_id).or_default();
-        let matches = state.matching_visible_post_indices();
+        let matches = state.matching_visible_post_indices(board_code, &self.compiled_filters);
         if matches.is_empty() {
             return Task::none();
         }
@@ -125,8 +132,9 @@ impl IcedApp {
                         && let Ok(index) = parse_index_page(&cached_text) {
                             state.board_data = Some(index);
                             state.ensure_comment_contents();
-                            self.is_refreshing = false;
                             let scroll_y = state.scroll_y;
+                            self.is_refreshing = false;
+                            self.ensure_focused_item_visible(tab_id);
                             return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y });
                         }
                     self.is_refreshing = true;
@@ -245,14 +253,15 @@ impl IcedApp {
     /// Triggers an explicit manual refresh from the network for the active tab.
     pub(crate) fn manual_refresh_active_tab(&mut self) -> Task<Message> {
         let storage_dir = self.settings.storage_directory.clone();
-        if let Some(tab) = self.tab_tree.get_active_tab() {
-            let tab_id = tab.id;
-            match &tab.kind {
+        if let Some((tab_id, tab_kind)) = self.tab_tree.get_active_tab().map(|t| (t.id, t.kind.clone())) {
+            match &tab_kind {
                 TabKind::Board { board_code, page, .. } => {
                     self.is_refreshing = true;
-                    let state = self.tab_states.entry(tab_id).or_default();
-                    state.scroll_y = 0.0;
-                    state.focused_idx = 0;
+                    if let Some(state) = self.tab_states.get_mut(&tab_id) {
+                        state.scroll_y = 0.0;
+                        state.focused_idx = 0;
+                    }
+                    self.ensure_focused_item_visible(tab_id);
                     let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
                     let fetch_task = fetch_board(tab_id, board_code, *page, storage_dir);
                     return Task::batch(vec![scroll_task, fetch_task]);
@@ -263,11 +272,72 @@ impl IcedApp {
                 }
                 TabKind::Container => {
                     self.is_refreshing = true;
-                    return fetch_container(tab_id, &self.tab_tree, tab.id, storage_dir);
+                    return fetch_container(tab_id, &self.tab_tree, tab_id, storage_dir);
                 }
                 _ => {}
             }
         }
         Task::none()
+    }
+
+    /// Ensures that state.focused_idx is pointing to a visible post/thread rather than one filtered by user settings.
+    pub(crate) fn ensure_focused_item_visible(&mut self, tab_id: crate::model::tab::TabId) {
+        let node = match self.tab_tree.nodes.get(&tab_id) {
+            Some(n) => n,
+            None => return,
+        };
+        let filters = &self.compiled_filters;
+        let state = self.tab_states.entry(tab_id).or_default();
+
+        match &node.kind {
+            TabKind::Board { board_code, .. } => {
+                if let Some(index) = &state.board_data
+                    && !index.threads.is_empty() {
+                        let is_current_visible = index.threads.get(state.focused_idx)
+                            .map(|t| crate::iced_ui::app::state::is_thread_visible(t, board_code, &state.search_filter, filters))
+                            .unwrap_or(false);
+
+                        if !is_current_visible {
+                            let first_vis = (0..index.threads.len())
+                                .find(|&i| crate::iced_ui::app::state::is_thread_visible(&index.threads[i], board_code, &state.search_filter, filters))
+                                .unwrap_or(0);
+                            state.focused_idx = first_vis;
+                        }
+                    }
+            }
+            TabKind::Thread { board_code, .. } => {
+                if let Some(thread) = &state.thread_data
+                    && !thread.posts.is_empty() {
+                        let is_current_visible = thread.posts.get(state.focused_idx)
+                            .map(|p| crate::iced_ui::app::state::is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters))
+                            .unwrap_or(false);
+
+                        if !is_current_visible {
+                            let first_vis = (0..thread.posts.len())
+                                .find(|&i| crate::iced_ui::app::state::is_post_visible(&thread.posts[i], board_code, state.view_mode, &state.search_filter, filters))
+                                .unwrap_or(0);
+                            state.focused_idx = first_vis;
+                        }
+                    }
+            }
+            TabKind::Container => {
+                if !state.merged_posts.is_empty() {
+                    let is_current_visible = state.merged_posts.get(state.focused_idx)
+                        .map(|item| crate::iced_ui::app::state::is_post_visible(&item.post, &item.board_code, state.view_mode, &state.search_filter, filters))
+                        .unwrap_or(false);
+
+                    if !is_current_visible {
+                        let first_vis = (0..state.merged_posts.len())
+                            .find(|&i| {
+                                let item = &state.merged_posts[i];
+                                crate::iced_ui::app::state::is_post_visible(&item.post, &item.board_code, state.view_mode, &state.search_filter, filters)
+                            })
+                            .unwrap_or(0);
+                        state.focused_idx = first_vis;
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 }

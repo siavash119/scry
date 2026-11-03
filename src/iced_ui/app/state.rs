@@ -166,7 +166,11 @@ impl TabViewState {
             .ok()
     }
 
-    pub fn matching_visible_post_indices(&self) -> Vec<usize> {
+    pub fn matching_visible_post_indices(
+        &self,
+        board_code: &str,
+        filters: &[crate::model::filter::FilterRule],
+    ) -> Vec<usize> {
         let re = match self.compile_in_page_search() {
             Some(r) => r,
             None => return Vec::new(),
@@ -176,7 +180,7 @@ impl TabViewState {
             (0..thread.posts.len())
                 .filter(|&i| {
                     let p = &thread.posts[i];
-                    is_post_visible(p, self.view_mode, &self.search_filter)
+                    is_post_visible(p, board_code, self.view_mode, &self.search_filter, filters)
                         && (re.is_match(&p.clean_com().unwrap_or_default())
                             || re.is_match(&p.clean_sub().unwrap_or_default())
                             || re.is_match(&p.clean_name())
@@ -187,7 +191,7 @@ impl TabViewState {
             (0..index.threads.len())
                 .filter(|&i| {
                     let thread = &index.threads[i];
-                    if !is_thread_visible(thread, &self.search_filter) {
+                    if !is_thread_visible(thread, board_code, &self.search_filter, filters) {
                         return false;
                     }
                     if let Some(op) = thread.op()
@@ -210,7 +214,9 @@ impl TabViewState {
             let q_filter = self.search_filter.trim().to_lowercase();
             (0..self.merged_posts.len())
                 .filter(|&i| {
-                    let p = &self.merged_posts[i].post;
+                    let item = &self.merged_posts[i];
+                    let p = &item.post;
+                    let b = &item.board_code;
                     let matches_filter = if q_filter.is_empty() {
                         true
                     } else {
@@ -220,6 +226,7 @@ impl TabViewState {
                             || p.no.to_string().contains(&q_filter)
                     };
                     matches_filter
+                        && is_post_visible(p, b, self.view_mode, &self.search_filter, filters)
                         && (re.is_match(&p.clean_com().unwrap_or_default())
                             || re.is_match(&p.clean_sub().unwrap_or_default())
                             || re.is_match(&p.clean_name())
@@ -234,11 +241,20 @@ impl TabViewState {
 
 pub fn is_post_visible(
     post: &Post,
+    board_code: &str,
     view_mode: ThreadViewMode,
     search_filter: &str,
+    filters: &[crate::model::filter::FilterRule],
 ) -> bool {
     if view_mode == ThreadViewMode::ImagesOnly && !post.has_file() {
         return false;
+    }
+
+    // 1. Check custom 4chan X filter rules
+    for rule in filters {
+        if rule.hide && rule.matches(post, board_code) {
+            return false;
+        }
     }
 
     let q = search_filter.trim().to_lowercase();
@@ -261,8 +277,18 @@ pub fn is_post_visible(
 
 pub fn is_thread_visible(
     thread: &PageThread,
+    board_code: &str,
     search_filter: &str,
+    filters: &[crate::model::filter::FilterRule],
 ) -> bool {
+    if let Some(op) = thread.op() {
+        for rule in filters {
+            if rule.hide && rule.matches(op, board_code) {
+                return false;
+            }
+        }
+    }
+
     let q = search_filter.trim().to_lowercase();
     if q.is_empty() {
         return true;

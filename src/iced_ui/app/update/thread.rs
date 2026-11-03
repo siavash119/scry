@@ -31,6 +31,11 @@ impl IcedApp {
         match msg {
             ThreadMessage::ViewModeChanged(mode) => {
                 if let Some(id) = self.tab_tree.active_tab_id {
+                    let board_code = self.tab_tree.get_active_tab().and_then(|t| match &t.kind {
+                        TabKind::Thread { board_code, .. } => Some(board_code.as_str()),
+                        _ => None,
+                    }).unwrap_or("");
+                    let filters = &self.compiled_filters;
                     let state = self.tab_states.entry(id).or_default();
                     let is_toggling_on_images_only = mode == ThreadViewMode::ImagesOnly;
                     state.view_mode = mode;
@@ -39,12 +44,14 @@ impl IcedApp {
                             if is_toggling_on_images_only
                                 && !is_post_visible(
                                     &thread.posts.get(state.focused_idx).cloned().unwrap_or_default(),
+                                    board_code,
                                     ThreadViewMode::ImagesOnly,
                                     &state.search_filter,
+                                    filters,
                                 )
                                     && let Some(first_vis) = (state.focused_idx..thread.posts.len())
                                         .chain(0..state.focused_idx)
-                                        .find(|&i| is_post_visible(&thread.posts[i], ThreadViewMode::ImagesOnly, &state.search_filter))
+                                        .find(|&i| is_post_visible(&thread.posts[i], board_code, ThreadViewMode::ImagesOnly, &state.search_filter, filters))
                                     {
                                         state.focused_idx = first_vis;
                                     }
@@ -63,13 +70,18 @@ impl IcedApp {
             }
             ThreadMessage::FilterChanged(q) => {
                 if let Some(id) = self.tab_tree.active_tab_id {
+                    let board_code = self.tab_tree.get_active_tab().and_then(|t| match &t.kind {
+                        TabKind::Thread { board_code, .. } => Some(board_code.as_str()),
+                        _ => None,
+                    }).unwrap_or("");
+                    let filters = &self.compiled_filters;
                     let state = self.tab_states.entry(id).or_default();
                     state.search_filter = q;
                     if let Some(thread) = &state.thread_data
-                        && !is_post_visible(&thread.posts.get(state.focused_idx).cloned().unwrap_or_default(), state.view_mode, &state.search_filter)
+                        && !is_post_visible(&thread.posts.get(state.focused_idx).cloned().unwrap_or_default(), board_code, state.view_mode, &state.search_filter, filters)
                             && let Some(first_vis) = (state.focused_idx..thread.posts.len())
                                 .chain(0..state.focused_idx)
-                                .find(|&i| is_post_visible(&thread.posts[i], state.view_mode, &state.search_filter))
+                                .find(|&i| is_post_visible(&thread.posts[i], board_code, state.view_mode, &state.search_filter, filters))
                             {
                                 state.focused_idx = first_vis;
                             }

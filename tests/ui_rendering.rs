@@ -18,6 +18,7 @@ fn create_test_app() -> IcedApp {
     tree.select_tab(default_id);
     let (mut app, _) = IcedApp::new_with_tree(tree);
     app.settings = AppSettings::default();
+    app.compiled_filters = app.settings.compile_filters();
     app
 }
 
@@ -1232,9 +1233,9 @@ fn test_board_view_renders_nested_replies() {
     let _ = app.view();
 
     // 2. Searching for text that only exists in a nested reply matches
-    assert!(rschan::iced_ui::app::is_thread_visible(&page_thread, "nested reply 1"));
-    assert!(rschan::iced_ui::app::is_thread_visible(&page_thread, "Replier 2"));
-    assert!(!rschan::iced_ui::app::is_thread_visible(&page_thread, "nonexistent text"));
+    assert!(rschan::iced_ui::app::is_thread_visible(&page_thread, "v", "nested reply 1", &[]));
+    assert!(rschan::iced_ui::app::is_thread_visible(&page_thread, "v", "Replier 2", &[]));
+    assert!(!rschan::iced_ui::app::is_thread_visible(&page_thread, "v", "nonexistent text", &[]));
 }
 
 #[test]
@@ -1984,14 +1985,14 @@ fn test_in_page_bottom_search_bar_flow() {
     assert_eq!(app.tab_states[&t1].in_page_search_query, "rust");
 
     // All 3 posts remain visible in thread view
-    let matches = app.tab_states[&t1].matching_visible_post_indices();
+    let matches = app.tab_states[&t1].matching_visible_post_indices("g", &[]);
     assert_eq!(matches, vec![0, 2]); // Post 100 ("Rust Programming") and Post 102 ("RUST is very fast")
 
     // 4. Test regex support (e.g. `\d+`)
     let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::QueryChanged(
         r"post \w+".to_string(),
     )));
-    let regex_matches = app.tab_states[&t1].matching_visible_post_indices();
+    let regex_matches = app.tab_states[&t1].matching_visible_post_indices("g", &[]);
     assert_eq!(regex_matches, vec![0]); // Matches "post one"
 
     // 5. Back to "rust"
@@ -2110,7 +2111,7 @@ fn test_search_on_board_view() {
     let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::QueryChanged(
         "thinkpad".to_string(),
     )));
-    let matches = app.tab_states[&b1].matching_visible_post_indices();
+    let matches = app.tab_states[&b1].matching_visible_post_indices("g", &[]);
     assert_eq!(matches, vec![0, 2], "Search on board view must find matches in OP and replies");
 
     // 3. Press Enter (Submit) navigates to first match relative to focused_idx 0 -> 2
@@ -4166,6 +4167,330 @@ fn test_first_tab_switch_after_launch_preserves_unread_count() {
     assert_eq!(app.tab_states[&t2].unread_count, 0);
     assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 0);
 }
+
+#[test]
+fn test_4chan_x_post_filters_integration() {
+    let mut app = create_test_app();
+
+    // 1. Add a 4chan X filter for comments on /g/
+    let _ = app.update(Message::UpdatePostFilter {
+        category: "comment".to_string(),
+        filter_text: "/bitcoin|crypto/i; boards:g;".to_string(),
+    });
+
+    assert_eq!(app.compiled_filters.len(), 1);
+
+    let post_crypto = rschan::model::api::post::Post {
+        no: 101,
+        resto: 100,
+        com: Some("Check out this new crypto token!".to_string()),
+        ..Default::default()
+    };
+
+    let post_normal = rschan::model::api::post::Post {
+        no: 102,
+        resto: 100,
+        com: Some("Normal discussion post".to_string()),
+        ..Default::default()
+    };
+
+    // On /g/, crypto post should be hidden
+    assert!(!rschan::iced_ui::app::is_post_visible(
+        &post_crypto,
+        "g",
+        rschan::iced_ui::components::thread_view::ThreadViewMode::All,
+        "",
+        &app.compiled_filters,
+    ));
+
+    // Normal post is visible
+    assert!(rschan::iced_ui::app::is_post_visible(
+        &post_normal,
+        "g",
+        rschan::iced_ui::components::thread_view::ThreadViewMode::All,
+        "",
+        &app.compiled_filters,
+    ));
+
+    // On /biz/, crypto post is visible (because boards:g was specified)
+    assert!(rschan::iced_ui::app::is_post_visible(
+        &post_crypto,
+        "biz",
+        rschan::iced_ui::components::thread_view::ThreadViewMode::All,
+        "",
+        &app.compiled_filters,
+    ));
+
+    // 2. Add an op:only filter
+    let _ = app.update(Message::UpdatePostFilter {
+        category: "subject".to_string(),
+        filter_text: "/general/i; op:only;".to_string(),
+    });
+
+    let op_general = rschan::model::api::post::Post {
+        no: 200,
+        resto: 0,
+        sub: Some("/v/ general".to_string()),
+        ..Default::default()
+    };
+
+    let reply_general = rschan::model::api::post::Post {
+        no: 201,
+        resto: 200,
+        sub: Some("/v/ general".to_string()),
+        ..Default::default()
+    };
+
+    // OP matching /general/ is hidden
+    assert!(!rschan::iced_ui::app::is_post_visible(
+        &op_general,
+        "v",
+        rschan::iced_ui::components::thread_view::ThreadViewMode::All,
+        "",
+        &app.compiled_filters,
+    ));
+
+    // Reply matching /general/ is NOT hidden (op:only was specified)
+    assert!(rschan::iced_ui::app::is_post_visible(
+        &reply_general,
+        "v",
+        rschan::iced_ui::components::thread_view::ThreadViewMode::All,
+        "",
+        &app.compiled_filters,
+    ));
+
+    // 3. String matching for Unique ID
+    let _ = app.update(Message::UpdatePostFilter {
+        category: "id".to_string(),
+        filter_text: "TrollId123; boards:pol;".to_string(),
+    });
+
+    let post_troll = rschan::model::api::post::Post {
+        no: 300,
+        resto: 0,
+        id: Some("TrollId123".to_string()),
+        ..Default::default()
+    };
+
+    assert!(!rschan::iced_ui::app::is_post_visible(
+        &post_troll,
+        "pol",
+        rschan::iced_ui::components::thread_view::ThreadViewMode::All,
+        "",
+        &app.compiled_filters,
+    ));
+
+    // Verify settings modal view renders cleanly with filter inputs
+    app.is_settings_open = true;
+    let _ = app.view();
+}
+
+#[test]
+fn test_settings_filter_tab_and_category_dropdown_navigation() {
+    let mut app = create_test_app();
+    app.is_settings_open = true;
+
+    // 1. Switch to Filters tab
+    let _ = app.update(Message::SettingsTabSelected(rschan::iced_ui::app::SettingsTab::Filters));
+    assert_eq!(app.settings_active_tab, rschan::iced_ui::app::SettingsTab::Filters);
+
+    // 2. Select a category from the dropdown (e.g. "subject")
+    let _ = app.update(Message::FilterCategorySelected("subject".to_string()));
+    assert_eq!(app.settings_active_filter_category, "subject");
+
+    // 3. Enter multiple lines of filter rules (processed line-by-line)
+    let multiline_rules = r#"
+# General game threads filter
+/general/i; boards:v,vg; op:only;
+# Discussion threads
+/hiring/i; boards:g;
+"#;
+    let _ = app.update(Message::UpdatePostFilter {
+        category: "subject".to_string(),
+        filter_text: multiline_rules.to_string(),
+    });
+
+    // Both rules should be compiled line-by-line (comments ignored)
+    assert_eq!(app.compiled_filters.len(), 2);
+
+    let op_v = rschan::model::api::post::Post {
+        no: 100,
+        resto: 0,
+        sub: Some("Indie Games General".to_string()),
+        ..Default::default()
+    };
+    assert!(!rschan::iced_ui::app::is_post_visible(
+        &op_v,
+        "v",
+        rschan::iced_ui::components::thread_view::ThreadViewMode::All,
+        "",
+        &app.compiled_filters,
+    ));
+
+    // Verify modal view renders without panic across all settings tabs
+    for tab in [
+        rschan::iced_ui::app::SettingsTab::General,
+        rschan::iced_ui::app::SettingsTab::Theme,
+        rschan::iced_ui::app::SettingsTab::Keybinds,
+        rschan::iced_ui::app::SettingsTab::Filters,
+    ] {
+        let _ = app.update(Message::SettingsTabSelected(tab));
+        let _ = app.view();
+    }
+}
+
+#[test]
+fn test_jk_navigation_skips_posts_filtered_by_user_settings() {
+    let mut app = create_test_app();
+
+    // 1. Thread tab on /g/
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // 5 posts:
+    // 0: OP ("Linux thread")
+    // 1: Reply ("crypto spam") -> FILTERED
+    // 2: Reply ("regular comment")
+    // 3: Reply ("bitcoin scam") -> FILTERED
+    // 4: Reply ("useful linux tip")
+    let posts = vec![
+        rschan::model::api::post::Post { no: 100, resto: 0, sub: Some("Linux thread".to_string()), com: Some("Welcome".to_string()), name: "Anon".to_string(), ..Default::default() },
+        rschan::model::api::post::Post { no: 101, resto: 100, com: Some("crypto spam here".to_string()), name: "Anon".to_string(), ..Default::default() },
+        rschan::model::api::post::Post { no: 102, resto: 100, com: Some("regular comment".to_string()), name: "Anon".to_string(), ..Default::default() },
+        rschan::model::api::post::Post { no: 103, resto: 100, com: Some("buy bitcoin scam".to_string()), name: "Anon".to_string(), ..Default::default() },
+        rschan::model::api::post::Post { no: 104, resto: 100, com: Some("useful linux tip".to_string()), name: "Anon".to_string(), ..Default::default() },
+    ];
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t1,
+        result: Ok(rschan::model::api::Thread { posts }),
+    });
+
+    // 2. Add 4chan X filter for crypto / bitcoin
+    let _ = app.update(Message::UpdatePostFilter {
+        category: "comment".to_string(),
+        filter_text: "/crypto|bitcoin/i; boards:g;".to_string(),
+    });
+
+    // Initial focused post is 0
+    assert_eq!(app.tab_states[&t1].focused_idx, 0);
+
+    // 3. Press 'j' (NavigateNext): skips post 1 and lands directly on post 2!
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+    assert_eq!(app.tab_states[&t1].focused_idx, 2, "Pressing 'j' must skip filtered post 1 and select post 2");
+
+    // 4. Press 'j' (NavigateNext): skips post 3 and lands directly on post 4!
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+    assert_eq!(app.tab_states[&t1].focused_idx, 4, "Pressing 'j' must skip filtered post 3 and select post 4");
+
+    // 5. Press 'k' (NavigatePrev): skips post 3 and lands back on post 2!
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrev));
+    assert_eq!(app.tab_states[&t1].focused_idx, 2, "Pressing 'k' must skip filtered post 3 and select post 2");
+
+    // 6. Press 'k' (NavigatePrev): skips post 1 and lands back on post 0!
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrev));
+    assert_eq!(app.tab_states[&t1].focused_idx, 0, "Pressing 'k' must skip filtered post 1 and select post 0");
+}
+
+#[test]
+fn test_refresh_board_with_first_post_filtered_selects_first_visible_thread() {
+    let mut app = create_test_app();
+
+    let board_tab = app.tab_tree.add_tab(
+        None,
+        "/g/ - Board Index".to_string(),
+        TabKind::Board {
+            board_code: "g".to_string(),
+            page: 1,
+            site: "4chan".to_string(),
+        },
+    );
+    app.tab_tree.select_tab(board_tab);
+
+    let index_data = rschan::model::api::index::IndexPage {
+        threads: vec![
+            rschan::model::api::index::PageThread {
+                posts: vec![rschan::model::api::post::Post {
+                    no: 105076684,
+                    resto: 0,
+                    sub: Some("OP 1".to_string()),
+                    com: Some("First post on board".to_string()),
+                    name: "Anonymous".to_string(),
+                    ..Default::default()
+                }],
+            },
+            rschan::model::api::index::PageThread {
+                posts: vec![rschan::model::api::post::Post {
+                    no: 105076685,
+                    resto: 0,
+                    sub: Some("OP 2".to_string()),
+                    com: Some("Second post on board".to_string()),
+                    name: "Anonymous".to_string(),
+                    ..Default::default()
+                }],
+            },
+            rschan::model::api::index::PageThread {
+                posts: vec![rschan::model::api::post::Post {
+                    no: 105076686,
+                    resto: 0,
+                    sub: Some("OP 3".to_string()),
+                    com: Some("Third post on board".to_string()),
+                    name: "Anonymous".to_string(),
+                    ..Default::default()
+                }],
+            },
+        ],
+    };
+
+    // 1. Filter the first post by post number (/105076684/)
+    let _ = app.update(Message::UpdatePostFilter {
+        category: "postid".to_string(),
+        filter_text: "/105076684/; boards:g;".to_string(),
+    });
+
+    // 2. Load board index with the filtered thread 0
+    let _ = app.update(Message::BoardLoaded {
+        tab_id: board_tab,
+        result: Ok(index_data.clone()),
+    });
+
+    // Thread 0 is filtered out, so the first visible thread (index 1) must be selected!
+    assert_eq!(
+        app.tab_states[&board_tab].focused_idx,
+        1,
+        "Filtered thread 0 must not be selected; index 1 must be selected"
+    );
+
+    // 3. Refreshing the board index view must preserve or select the first visible thread (index 1)
+    let _ = app.update(Message::Board(BoardMessage::Refresh));
+    let _ = app.update(Message::BoardLoaded {
+        tab_id: board_tab,
+        result: Ok(index_data),
+    });
+
+    assert_eq!(
+        app.tab_states[&board_tab].focused_idx,
+        1,
+        "Refreshing board index page must not select filtered thread 0; index 1 must be selected"
+    );
+
+    // 4. Pressing OpenSelected must open thread 1 (#105076685), NOT the filtered thread 0
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
+    let new_active_tab = app.tab_tree.get_active_tab().unwrap();
+    if let TabKind::Thread { thread_no, .. } = &new_active_tab.kind {
+        assert_eq!(*thread_no, 105076685, "OpenSelected must open the first visible thread");
+    } else {
+        panic!("Expected active tab to be the opened thread");
+    }
+}
+
+
+
+
 
 
 

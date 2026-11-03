@@ -127,8 +127,8 @@ impl IcedApp {
                                 };
                             }
                             let state = self.tab_states.entry(active_id).or_default();
-                            state.focused_idx = 0;
                             state.scroll_y = 0.0;
+                            self.ensure_focused_item_visible(active_id);
                             self.is_refreshing = true;
                             let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
                             let fetch_task = fetch_board(active_id, &b, next_page, self.settings.storage_directory.clone());
@@ -159,8 +159,8 @@ impl IcedApp {
                                     };
                                 }
                                 let state = self.tab_states.entry(active_id).or_default();
-                                state.focused_idx = 0;
                                 state.scroll_y = 0.0;
+                                self.ensure_focused_item_visible(active_id);
                                 self.is_refreshing = true;
                                 let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
                                 let fetch_task = fetch_board(active_id, &b, prev_page, self.settings.storage_directory.clone());

@@ -19,6 +19,15 @@ use crate::iced_ui::video::VideoPlayer;
 use crate::model::settings::AppSettings;
 use crate::model::tab::{TabId, TabKind, TabTree};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Theme,
+    Keybinds,
+    Filters,
+}
+
 pub struct IcedApp {
     pub tab_tree: TabTree,
     pub settings: AppSettings,
@@ -40,9 +49,14 @@ pub struct IcedApp {
     pub renaming_title: String,
     pub active_palette: crate::iced_ui::theme::AppPalette,
     pub is_settings_open: bool,
+    pub settings_active_tab: SettingsTab,
+    pub settings_active_filter_category: String,
     pub settings_storage_input: String,
     pub settings_status_message: Option<String>,
     pub settings_keybind_inputs: HashMap<String, String>,
+    pub settings_filter_inputs: HashMap<String, iced::widget::text_editor::Content>,
+    pub default_editor_content: iced::widget::text_editor::Content,
+    pub compiled_filters: Vec<crate::model::filter::FilterRule>,
 }
 
 impl IcedApp {
@@ -56,6 +70,11 @@ impl IcedApp {
         let video_player = VideoPlayer::new().ok();
         let storage_dir = settings.storage_directory.clone();
         let initial_storage_input = storage_dir.to_string_lossy().to_string();
+        let compiled_filters = settings.compile_filters();
+        let mut settings_filter_inputs = HashMap::new();
+        for (cat, text) in &settings.post_filters {
+            settings_filter_inputs.insert(cat.clone(), iced::widget::text_editor::Content::with_text(text));
+        }
 
         let initial_task = if let Some(tab) = tab_tree.get_active_tab() {
             let tab_id = tab.id;
@@ -101,9 +120,14 @@ impl IcedApp {
                 renaming_title: String::new(),
                 active_palette,
                 is_settings_open: false,
+                settings_active_tab: SettingsTab::General,
+                settings_active_filter_category: "comment".to_string(),
                 settings_storage_input: initial_storage_input,
                 settings_status_message: None,
                 settings_keybind_inputs: HashMap::new(),
+                settings_filter_inputs,
+                default_editor_content: iced::widget::text_editor::Content::new(),
+                compiled_filters,
             },
             initial_task,
         )

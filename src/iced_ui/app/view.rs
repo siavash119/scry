@@ -1,8 +1,11 @@
-use iced::widget::{button, column, container, mouse_area, row, scrollable, stack, text, text_input, Space};
+use iced::widget::{
+    button, column, container, mouse_area, pick_list, row, scrollable, stack, text, text_editor,
+    text_input, Space,
+};
 use iced::{Element, Length};
 
 use crate::iced_ui::app::message::Message;
-use crate::iced_ui::app::IcedApp;
+use crate::iced_ui::app::{IcedApp, SettingsTab};
 use crate::iced_ui::components::content::ContentArea;
 use crate::iced_ui::components::sidebar::Sidebar;
 
@@ -52,6 +55,7 @@ impl IcedApp {
             self.animation_start.elapsed(),
             self.is_search_open,
             palette,
+            &self.compiled_filters,
         );
 
         let mut main_body = row![].width(Length::Fill).height(Length::Fill);
@@ -106,7 +110,7 @@ impl IcedApp {
         }
     }
 
-    fn view_settings_modal(&self) -> Element<'_, Message> {
+    fn view_settings_modal<'a>(&'a self) -> Element<'a, Message> {
         let p = self.active_palette;
 
         let title_row = row![
@@ -594,18 +598,108 @@ impl IcedApp {
             keybinds_col = keybinds_col.push(action_row);
         }
 
-        let modal_body = column![
-            storage_col,
-            Space::new().height(Length::Fixed(6.0)),
-            theme_col,
-            Space::new().height(Length::Fixed(6.0)),
-            prefs_col,
-            Space::new().height(Length::Fixed(6.0)),
-            keybinds_col,
+        // Section: 4chan X Compatible Post Filters Tab
+        let selected_cat = FilterCategoryDisplay::from_key(&self.settings_active_filter_category);
+
+        let cat_picker = pick_list(
+            &FilterCategoryDisplay::ALL[..],
+            Some(selected_cat),
+            |choice| Message::FilterCategorySelected(choice.as_key().to_string()),
+        )
+        .padding([6, 10])
+        .width(Length::Fill)
+        .style(move |_theme, _status| iced::widget::pick_list::Style {
+            text_color: p.text_primary,
+            placeholder_color: p.text_muted,
+            handle_color: p.accent,
+            background: p.bg_input.into(),
+            border: iced::Border {
+                color: p.border_color,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+        });
+
+        let editor_content = self
+            .settings_filter_inputs
+            .get(&self.settings_active_filter_category)
+            .unwrap_or(&self.default_editor_content);
+
+        let editor = text_editor(editor_content)
+            .on_action(Message::FilterAction)
+            .height(Length::Fixed(240.0))
+            .padding(10)
+            .style(move |_theme, _status| iced::widget::text_editor::Style {
+                background: p.bg_input.into(),
+                border: iced::Border {
+                    color: p.border_color,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                placeholder: p.text_muted,
+                value: p.text_primary,
+                selection: p.accent,
+            });
+
+        let filters_col = column![
+            text("POST FILTERS (4chan X COMPATIBLE)").size(11).color(p.accent),
+            text("Select a filter type below. Enter one 4chan X filter rule per line: /regex/flags; [boards:g,v;] [op:only|no;] [file:only|no;] [highlight]")
+                .size(12)
+                .color(p.text_muted),
+            row![
+                text("Filter Type:").size(12).color(p.text_primary),
+                cat_picker,
+            ]
+            .spacing(10)
+            .align_y(iced::Alignment::Center),
+            editor,
+            text("Lines starting with # are comments. Rules are parsed line by line and immediately applied to posts.")
+                .size(11)
+                .color(p.text_muted),
         ]
         .spacing(8);
 
-        let scrollable_body = scrollable(modal_body)
+        // Settings Tabs Bar
+        let tab_button = move |tab: SettingsTab, label: &'static str| -> Element<'a, Message> {
+            let is_active = self.settings_active_tab == tab;
+            button(text(label).size(12))
+                .padding([6, 12])
+                .style(move |_theme, _status| iced::widget::button::Style {
+                    background: if is_active { Some(p.accent.into()) } else { Some(p.bg_card.into()) },
+                    text_color: p.text_primary,
+                    border: iced::Border {
+                        color: if is_active { p.accent } else { p.border_color },
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .on_press(Message::SettingsTabSelected(tab))
+                .into()
+        };
+
+        let tabs_bar = row![
+            tab_button(SettingsTab::General, "⚙ General"),
+            tab_button(SettingsTab::Theme, "🎨 Theme & Colors"),
+            tab_button(SettingsTab::Keybinds, "⌨ Keybinds"),
+            tab_button(SettingsTab::Filters, "🔍 Post Filters"),
+        ]
+        .spacing(6);
+
+        let active_tab_content: Element<'_, Message> = match self.settings_active_tab {
+            SettingsTab::General => column![
+                storage_col,
+                Space::new().height(Length::Fixed(10.0)),
+                prefs_col,
+            ]
+            .spacing(8)
+            .into(),
+            SettingsTab::Theme => theme_col.into(),
+            SettingsTab::Keybinds => keybinds_col.into(),
+            SettingsTab::Filters => filters_col.into(),
+        };
+
+        let scrollable_body = scrollable(active_tab_content)
             .height(Length::Fixed(440.0));
 
         let close_btn = button(text("Done").size(13).color(p.text_primary))
@@ -624,6 +718,7 @@ impl IcedApp {
 
         let modal_content = column![
             title_row,
+            tabs_bar,
             Space::new().height(Length::Fixed(4.0)),
             scrollable_body,
             Space::new().height(Length::Fixed(6.0)),
@@ -632,7 +727,7 @@ impl IcedApp {
         .spacing(8);
 
         let modal_card = container(modal_content)
-            .width(Length::Fixed(580.0))
+            .width(Length::Fixed(640.0))
             .padding(20)
             .style(move |_theme| iced::widget::container::Style {
                 background: Some(p.bg_surface.into()),
@@ -654,5 +749,102 @@ impl IcedApp {
                 ..Default::default()
             })
             .into()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterCategoryDisplay {
+    General,
+    Comment,
+    Subject,
+    Name,
+    Tripcode,
+    UniqueId,
+    PostNumber,
+    PassDate,
+    Capcode,
+    Flag,
+    Filename,
+    Dimensions,
+    Filesize,
+    Md5,
+}
+
+impl FilterCategoryDisplay {
+    pub const ALL: [Self; 14] = [
+        Self::General,
+        Self::Comment,
+        Self::Subject,
+        Self::Name,
+        Self::Tripcode,
+        Self::UniqueId,
+        Self::PostNumber,
+        Self::PassDate,
+        Self::Capcode,
+        Self::Flag,
+        Self::Filename,
+        Self::Dimensions,
+        Self::Filesize,
+        Self::Md5,
+    ];
+
+    pub fn as_key(&self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Comment => "comment",
+            Self::Subject => "subject",
+            Self::Name => "name",
+            Self::Tripcode => "tripcode",
+            Self::UniqueId => "id",
+            Self::PostNumber => "postid",
+            Self::PassDate => "pass",
+            Self::Capcode => "capcode",
+            Self::Flag => "flag",
+            Self::Filename => "filename",
+            Self::Dimensions => "dimensions",
+            Self::Filesize => "filesize",
+            Self::Md5 => "md5",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "general" => Self::General,
+            "comment" => Self::Comment,
+            "subject" => Self::Subject,
+            "name" => Self::Name,
+            "tripcode" => Self::Tripcode,
+            "id" => Self::UniqueId,
+            "postid" => Self::PostNumber,
+            "pass" => Self::PassDate,
+            "capcode" => Self::Capcode,
+            "flag" => Self::Flag,
+            "filename" => Self::Filename,
+            "dimensions" => Self::Dimensions,
+            "filesize" => Self::Filesize,
+            "md5" => Self::Md5,
+            _ => Self::Comment,
+        }
+    }
+}
+
+impl std::fmt::Display for FilterCategoryDisplay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::General => write!(f, "General (Subject, Name, Comment, Filename)"),
+            Self::Comment => write!(f, "Comment"),
+            Self::Subject => write!(f, "Subject"),
+            Self::Name => write!(f, "Name"),
+            Self::Tripcode => write!(f, "Tripcode"),
+            Self::UniqueId => write!(f, "Unique ID"),
+            Self::PostNumber => write!(f, "Post Number"),
+            Self::PassDate => write!(f, "Pass Date"),
+            Self::Capcode => write!(f, "Capcode"),
+            Self::Flag => write!(f, "Country Flag"),
+            Self::Filename => write!(f, "Filename"),
+            Self::Dimensions => write!(f, "Image Dimensions"),
+            Self::Filesize => write!(f, "Filesize"),
+            Self::Md5 => write!(f, "Image MD5"),
+        }
     }
 }

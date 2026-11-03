@@ -139,6 +139,7 @@ impl ThreadView {
         font_scale: f32,
         palette: &'a AppPalette,
         is_dead: bool,
+        filters: &'a [crate::model::filter::FilterRule],
     ) -> Element<'a, ThreadMessage> {
         let p = *palette;
         let back_btn = button(text(format!("← /{}/", board_code)))
@@ -283,22 +284,8 @@ impl ThreadView {
             let mut post_list = column![].spacing(12).padding(12);
 
             if let Some(thread) = thread_data {
-                let q = search_filter.trim().to_lowercase();
                 for (idx, post) in thread.posts.iter().enumerate() {
-                    if view_mode == ThreadViewMode::ImagesOnly && !post.has_file() {
-                        continue;
-                    }
-
-                    let sub = post.clean_sub().unwrap_or_default();
-                    let com = post.clean_com().unwrap_or_default();
-                    let name = post.clean_name();
-
-                    if !q.is_empty()
-                        && !sub.to_lowercase().contains(&q)
-                        && !com.to_lowercase().contains(&q)
-                        && !name.to_lowercase().contains(&q)
-                        && !post.no.to_string().contains(&q)
-                    {
+                    if !crate::iced_ui::app::state::is_post_visible(post, board_code, view_mode, search_filter, filters) {
                         continue;
                     }
 

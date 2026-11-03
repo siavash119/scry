@@ -26,9 +26,17 @@ impl ContentArea {
         elapsed: Duration,
         is_search_open: bool,
         palette: &'a AppPalette,
+        filters: &'a [crate::model::filter::FilterRule],
     ) -> Element<'a, Message> {
         let p = *palette;
-        let matches = tab_state.matching_visible_post_indices();
+        let board_code = match tab_tree.get_active_tab() {
+            Some(tab) => match &tab.kind {
+                TabKind::Board { board_code, .. } | TabKind::Thread { board_code, .. } => board_code.as_str(),
+                _ => "",
+            },
+            None => "",
+        };
+        let matches = tab_state.matching_visible_post_indices(board_code, filters);
         let highlight_matches = if tab_state.in_page_search_highlight {
             Some(matches.as_slice())
         } else {
@@ -55,6 +63,7 @@ impl ContentArea {
                         tab_state.viewport_height,
                         tab_state.viewport_width,
                         &tab_state.comment_contents,
+                        filters,
                     )
                     .map(Message::Board)
                 }
@@ -83,6 +92,7 @@ impl ContentArea {
                         font_scale,
                         palette,
                         is_dead,
+                        filters,
                     )
                     .map(Message::Thread)
                 }

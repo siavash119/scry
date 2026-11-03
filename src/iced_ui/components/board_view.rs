@@ -56,6 +56,7 @@ impl BoardView {
         viewport_height: f32,
         viewport_width: f32,
         comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
+        filters: &'a [crate::model::filter::FilterRule],
     ) -> Element<'a, BoardMessage> {
         let p = *palette;
         let scale = font_scale.clamp(0.5, 3.0);
@@ -84,28 +85,11 @@ impl BoardView {
         let mut thread_list = column![].spacing(8).padding(12);
 
         if let Some(index) = index_page {
-            let q = search_filter.trim().to_lowercase();
             for (idx, thread) in index.threads.iter().enumerate() {
+                if !crate::iced_ui::app::state::is_thread_visible(thread, board_code, search_filter, filters) {
+                    continue;
+                }
                 if let Some(op) = thread.op() {
-                    let sub = op.clean_sub().unwrap_or_default();
-                    let com = op.clean_com().unwrap_or_default();
-                    let name = op.clean_name();
-
-                    let matches_op = q.is_empty()
-                        || sub.to_lowercase().contains(&q)
-                        || com.to_lowercase().contains(&q)
-                        || name.to_lowercase().contains(&q)
-                        || op.no.to_string().contains(&q);
-
-                    let matches_reply = !q.is_empty() && thread.replies().iter().any(|r| {
-                        r.clean_com().unwrap_or_default().to_lowercase().contains(&q)
-                            || r.clean_name().to_lowercase().contains(&q)
-                            || r.no.to_string().contains(&q)
-                    });
-
-                    if !matches_op && !matches_reply {
-                        continue;
-                    }
 
                     let is_focused = idx == focused_idx;
                     let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);

@@ -108,11 +108,17 @@ impl IcedApp {
                     let state = self.tab_states.entry(id).or_default();
                     if let Some(tab) = self.tab_tree.get_active_tab() {
                         match &tab.kind {
-                            TabKind::Thread { .. } => {
+                            TabKind::Thread { board_code, .. } => {
+                                let filters = &self.compiled_filters;
                                 if let Some(thread) = &state.thread_data
                                     && !thread.posts.is_empty() {
-                                        let next_idx = ((state.focused_idx + 1)..thread.posts.len())
-                                            .find(|&i| is_post_visible(&thread.posts[i], state.view_mode, &state.search_filter));
+                                        let start_idx = if is_post_visible(&thread.posts[state.focused_idx.min(thread.posts.len() - 1)], board_code, state.view_mode, &state.search_filter, filters) {
+                                            state.focused_idx + 1
+                                        } else {
+                                            state.focused_idx
+                                        };
+                                        let next_idx = (start_idx..thread.posts.len())
+                                            .find(|&i| is_post_visible(&thread.posts[i], board_code, state.view_mode, &state.search_filter, filters));
 
                                         if let Some(idx) = next_idx {
                                             let post_no = thread.posts[idx].no;
@@ -143,34 +149,17 @@ impl IcedApp {
                                         }
                                     }
                             }
-                            TabKind::Board { .. } => {
+                            TabKind::Board { board_code, .. } => {
+                                let filters = &self.compiled_filters;
                                 if let Some(index) = &state.board_data
                                     && !index.threads.is_empty() {
-                                        let q = state.search_filter.trim().to_lowercase();
-                                        let next_idx = ((state.focused_idx + 1)..index.threads.len())
-                                            .find(|&i| {
-                                                if q.is_empty() {
-                                                    return true;
-                                                }
-                                                let t = &index.threads[i];
-                                                if let Some(op) = t.op() {
-                                                    let sub = op.clean_sub().unwrap_or_default();
-                                                    let com = op.clean_com().unwrap_or_default();
-                                                    let name = op.clean_name();
-                                                    if sub.to_lowercase().contains(&q)
-                                                        || com.to_lowercase().contains(&q)
-                                                        || name.to_lowercase().contains(&q)
-                                                        || op.no.to_string().contains(&q)
-                                                    {
-                                                        return true;
-                                                    }
-                                                }
-                                                t.replies().iter().any(|r| {
-                                                    r.clean_com().unwrap_or_default().to_lowercase().contains(&q)
-                                                        || r.clean_name().to_lowercase().contains(&q)
-                                                        || r.no.to_string().contains(&q)
-                                                })
-                                            });
+                                        let start_idx = if is_thread_visible(&index.threads[state.focused_idx.min(index.threads.len() - 1)], board_code, &state.search_filter, filters) {
+                                            state.focused_idx + 1
+                                        } else {
+                                            state.focused_idx
+                                        };
+                                        let next_idx = (start_idx..index.threads.len())
+                                            .find(|&i| is_thread_visible(&index.threads[i], board_code, &state.search_filter, filters));
 
                                         if let Some(idx) = next_idx {
                                             state.focused_idx = idx;
@@ -192,20 +181,16 @@ impl IcedApp {
                             }
                             TabKind::Container
                                 if !state.merged_posts.is_empty() => {
-                                    let q = state.search_filter.trim().to_lowercase();
-                                    let next_idx = ((state.focused_idx + 1)..state.merged_posts.len())
+                                    let filters = &self.compiled_filters;
+                                    let start_idx = if is_post_visible(&state.merged_posts[state.focused_idx.min(state.merged_posts.len() - 1)].post, &state.merged_posts[state.focused_idx.min(state.merged_posts.len() - 1)].board_code, state.view_mode, &state.search_filter, filters) {
+                                        state.focused_idx + 1
+                                    } else {
+                                        state.focused_idx
+                                    };
+                                    let next_idx = (start_idx..state.merged_posts.len())
                                         .find(|&i| {
-                                            if q.is_empty() {
-                                                return true;
-                                            }
                                             let item = &state.merged_posts[i];
-                                            let sub = item.post.clean_sub().unwrap_or_default();
-                                            let com = item.post.clean_com().unwrap_or_default();
-                                            let name = item.post.clean_name();
-                                            sub.to_lowercase().contains(&q)
-                                                || com.to_lowercase().contains(&q)
-                                                || name.to_lowercase().contains(&q)
-                                                || item.post.no.to_string().contains(&q)
+                                            is_post_visible(&item.post, &item.board_code, state.view_mode, &state.search_filter, filters)
                                         });
 
                                     if let Some(idx) = next_idx {
@@ -233,11 +218,12 @@ impl IcedApp {
                     let state = self.tab_states.entry(id).or_default();
                     if let Some(tab) = self.tab_tree.get_active_tab() {
                         match &tab.kind {
-                            TabKind::Thread { .. } => {
+                            TabKind::Thread { board_code, .. } => {
+                                let filters = &self.compiled_filters;
                                 if let Some(thread) = &state.thread_data
                                     && !thread.posts.is_empty() && state.focused_idx > 0 {
                                         let prev_idx = (0..state.focused_idx)
-                                            .rfind(|&i| is_post_visible(&thread.posts[i], state.view_mode, &state.search_filter));
+                                            .rfind(|&i| is_post_visible(&thread.posts[i], board_code, state.view_mode, &state.search_filter, filters));
 
                                         if let Some(idx) = prev_idx {
                                             state.focused_idx = idx;
@@ -259,34 +245,12 @@ impl IcedApp {
                                         return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
                                     }
                             }
-                            TabKind::Board { .. } => {
+                            TabKind::Board { board_code, .. } => {
+                                let filters = &self.compiled_filters;
                                 if let Some(index) = &state.board_data
                                     && !index.threads.is_empty() && state.focused_idx > 0 {
-                                        let q = state.search_filter.trim().to_lowercase();
                                         let prev_idx = (0..state.focused_idx)
-                                            .rfind(|&i| {
-                                                if q.is_empty() {
-                                                    return true;
-                                                }
-                                                let t = &index.threads[i];
-                                                if let Some(op) = t.op() {
-                                                    let sub = op.clean_sub().unwrap_or_default();
-                                                    let com = op.clean_com().unwrap_or_default();
-                                                    let name = op.clean_name();
-                                                    if sub.to_lowercase().contains(&q)
-                                                        || com.to_lowercase().contains(&q)
-                                                        || name.to_lowercase().contains(&q)
-                                                        || op.no.to_string().contains(&q)
-                                                    {
-                                                        return true;
-                                                    }
-                                                }
-                                                t.replies().iter().any(|r| {
-                                                    r.clean_com().unwrap_or_default().to_lowercase().contains(&q)
-                                                        || r.clean_name().to_lowercase().contains(&q)
-                                                        || r.no.to_string().contains(&q)
-                                                })
-                                            });
+                                            .rfind(|&i| is_thread_visible(&index.threads[i], board_code, &state.search_filter, filters));
 
                                         if let Some(idx) = prev_idx {
                                             state.focused_idx = idx;
@@ -311,21 +275,12 @@ impl IcedApp {
                                     }
                             }
                             TabKind::Container => {
+                                let filters = &self.compiled_filters;
                                 if !state.merged_posts.is_empty() && state.focused_idx > 0 {
-                                    let q = state.search_filter.trim().to_lowercase();
                                     let prev_idx = (0..state.focused_idx)
                                         .rfind(|&i| {
-                                            if q.is_empty() {
-                                                return true;
-                                            }
                                             let item = &state.merged_posts[i];
-                                            let sub = item.post.clean_sub().unwrap_or_default();
-                                            let com = item.post.clean_com().unwrap_or_default();
-                                            let name = item.post.clean_name();
-                                            sub.to_lowercase().contains(&q)
-                                                || com.to_lowercase().contains(&q)
-                                                || name.to_lowercase().contains(&q)
-                                                || item.post.no.to_string().contains(&q)
+                                            is_post_visible(&item.post, &item.board_code, state.view_mode, &state.search_filter, filters)
                                         });
 
                                     if let Some(idx) = prev_idx {
@@ -359,16 +314,18 @@ impl IcedApp {
                     state.scroll_y = 0.0;
                     if let Some(tab) = self.tab_tree.get_active_tab() {
                         match &tab.kind {
-                            TabKind::Thread { .. } => {
+                            TabKind::Thread { board_code, .. } => {
+                                let filters = &self.compiled_filters;
                                 if let Some(thread) = &state.thread_data
-                                    && let Some(first_idx) = (0..thread.posts.len()).find(|&i| is_post_visible(&thread.posts[i], state.view_mode, &state.search_filter)) {
+                                    && let Some(first_idx) = (0..thread.posts.len()).find(|&i| is_post_visible(&thread.posts[i], board_code, state.view_mode, &state.search_filter, filters)) {
                                         state.focused_idx = first_idx;
                                     }
                                 return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
                             }
-                            TabKind::Board { .. } => {
+                            TabKind::Board { board_code, .. } => {
+                                let filters = &self.compiled_filters;
                                 if let Some(index) = &state.board_data
-                                    && let Some(first_idx) = (0..index.threads.len()).find(|&i| is_thread_visible(&index.threads[i], &state.search_filter)) {
+                                    && let Some(first_idx) = (0..index.threads.len()).find(|&i| is_thread_visible(&index.threads[i], board_code, &state.search_filter, filters)) {
                                         state.focused_idx = first_idx;
                                     }
                                 return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
@@ -387,9 +344,10 @@ impl IcedApp {
                     let state = self.tab_states.entry(id).or_default();
                     if let Some(tab) = self.tab_tree.get_active_tab() {
                         match &tab.kind {
-                            TabKind::Thread { .. } => {
+                            TabKind::Thread { board_code, .. } => {
+                                let filters = &self.compiled_filters;
                                 if let Some(thread) = &state.thread_data {
-                                    if let Some(last_idx) = (0..thread.posts.len()).rfind(|&i| is_post_visible(&thread.posts[i], state.view_mode, &state.search_filter)) {
+                                    if let Some(last_idx) = (0..thread.posts.len()).rfind(|&i| is_post_visible(&thread.posts[i], board_code, state.view_mode, &state.search_filter, filters)) {
                                         state.focused_idx = last_idx;
                                     }
                                     state.unread_count = 0;
@@ -402,9 +360,10 @@ impl IcedApp {
                                     );
                                 }
                             }
-                            TabKind::Board { .. } => {
+                            TabKind::Board { board_code, .. } => {
+                                let filters = &self.compiled_filters;
                                 if let Some(index) = &state.board_data {
-                                    if let Some(last_idx) = (0..index.threads.len()).rfind(|&i| is_thread_visible(&index.threads[i], &state.search_filter)) {
+                                    if let Some(last_idx) = (0..index.threads.len()).rfind(|&i| is_thread_visible(&index.threads[i], board_code, &state.search_filter, filters)) {
                                         state.focused_idx = last_idx;
                                     }
                                     return snap_to(
@@ -432,9 +391,10 @@ impl IcedApp {
                     let state = self.tab_states.entry(id).or_default();
                     if let Some(tab) = self.tab_tree.get_active_tab() {
                         match &tab.kind {
-                            TabKind::Thread { .. } => {
+                            TabKind::Thread { board_code, .. } => {
+                                let filters = &self.compiled_filters;
                                 if let Some(thread) = &state.thread_data
-                                    && let Some(post) = thread.posts.get(state.focused_idx).or_else(|| thread.posts.first()) {
+                                    && let Some(post) = thread.posts.get(state.focused_idx).filter(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters)).or_else(|| thread.posts.iter().find(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters))) {
                                         let target_id = post_card_id(post.no);
                                         return iced::advanced::widget::operate(find_bounds(target_id))
                                             .map(|placement| Message::ScrollSelectedToTopResolved {
@@ -443,9 +403,10 @@ impl IcedApp {
                                             });
                                     }
                             }
-                            TabKind::Board { .. } => {
+                            TabKind::Board { board_code, .. } => {
+                                let filters = &self.compiled_filters;
                                 if let Some(index) = &state.board_data
-                                    && let Some(thread) = index.threads.get(state.focused_idx)
+                                    && let Some(thread) = index.threads.get(state.focused_idx).filter(|t| is_thread_visible(t, board_code, &state.search_filter, filters)).or_else(|| index.threads.iter().find(|t| is_thread_visible(t, board_code, &state.search_filter, filters)))
                                         && let Some(op) = thread.op() {
                                             let target_id = thread_card_id(op.no);
                                             return iced::advanced::widget::operate(find_bounds(target_id))
@@ -456,7 +417,8 @@ impl IcedApp {
                                         }
                             }
                             TabKind::Container => {
-                                if let Some(item) = state.merged_posts.get(state.focused_idx) {
+                                let filters = &self.compiled_filters;
+                                if let Some(item) = state.merged_posts.get(state.focused_idx).filter(|i| is_post_visible(&i.post, &i.board_code, state.view_mode, &state.search_filter, filters)).or_else(|| state.merged_posts.iter().find(|i| is_post_visible(&i.post, &i.board_code, state.view_mode, &state.search_filter, filters))) {
                                     let target_id = container_post_card_id(item.post.no);
                                     return iced::advanced::widget::operate(find_bounds(target_id))
                                         .map(|placement| Message::ScrollSelectedToTopResolved {
@@ -475,9 +437,10 @@ impl IcedApp {
                     let state = self.tab_states.entry(id).or_default();
                     if let Some(tab) = self.tab_tree.get_active_tab() {
                         match &tab.kind {
-                            TabKind::Thread { .. } => {
+                            TabKind::Thread { board_code, .. } => {
+                                let filters = &self.compiled_filters;
                                 if let Some(thread) = &state.thread_data
-                                    && let Some(post) = thread.posts.get(state.focused_idx) {
+                                    && let Some(post) = thread.posts.get(state.focused_idx).filter(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters)).or_else(|| thread.posts.iter().rfind(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters))) {
                                         let target_id = post_card_id(post.no);
                                         return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                             Message::ScrollSelectedToBottomResolved {
@@ -487,9 +450,10 @@ impl IcedApp {
                                         });
                                     }
                             }
-                            TabKind::Board { .. } => {
+                            TabKind::Board { board_code, .. } => {
+                                let filters = &self.compiled_filters;
                                 if let Some(index) = &state.board_data
-                                    && let Some(thread) = index.threads.get(state.focused_idx)
+                                    && let Some(thread) = index.threads.get(state.focused_idx).filter(|t| is_thread_visible(t, board_code, &state.search_filter, filters)).or_else(|| index.threads.iter().rfind(|t| is_thread_visible(t, board_code, &state.search_filter, filters)))
                                         && let Some(op) = thread.op() {
                                             let target_id = thread_card_id(op.no);
                                             return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
@@ -501,7 +465,8 @@ impl IcedApp {
                                         }
                             }
                             TabKind::Container => {
-                                if let Some(item) = state.merged_posts.get(state.focused_idx) {
+                                let filters = &self.compiled_filters;
+                                if let Some(item) = state.merged_posts.get(state.focused_idx).filter(|i| is_post_visible(&i.post, &i.board_code, state.view_mode, &state.search_filter, filters)).or_else(|| state.merged_posts.iter().rfind(|i| is_post_visible(&i.post, &i.board_code, state.view_mode, &state.search_filter, filters))) {
                                     let target_id = container_post_card_id(item.post.no);
                                     return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                         Message::ScrollSelectedToBottomResolved {
@@ -542,8 +507,10 @@ impl IcedApp {
                                 }
                             }
                             TabKind::Thread { board_code, thread_no, .. } => {
+                                let filters = &self.compiled_filters;
                                 let target = state.thread_data.as_ref()
                                     .and_then(|t| t.posts.get(state.focused_idx))
+                                    .filter(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters))
                                     .map(|p| (p.clone(), *thread_no, board_code.clone()));
                                 if let Some((p, t_no, b_code)) = target {
                                     return self.toggle_media_for_post(id, p, t_no, b_code);
@@ -562,7 +529,8 @@ impl IcedApp {
                         && let TabKind::Thread { board_code, thread_no, .. } = &tab.kind
                             && let Some(thread) = &state.thread_data
                                 && let Some(post) = thread.posts.get(state.focused_idx)
-                                    && post.has_file() {
+                                    && post.has_file()
+                                    && is_post_visible(post, board_code, state.view_mode, &state.search_filter, &self.compiled_filters) {
                                         let clean_board = board_code.trim_matches('/').to_lowercase();
                                         let tim = post.tim.unwrap_or(post.no);
                                         let ext = post.ext.as_deref().unwrap_or(".jpg");
@@ -619,17 +587,20 @@ impl IcedApp {
             AppCommand::ToggleInlineExpand => {
                 if let Some(id) = active_id {
                     let target = if let Some(tab) = self.tab_tree.get_active_tab() {
+                        let filters = &self.compiled_filters;
                         let state = self.tab_states.entry(id).or_default();
                         if let TabKind::Thread { board_code, thread_no, .. } = &tab.kind {
                             state.thread_data.as_ref()
-                                .and_then(|t| t.posts.get(state.focused_idx).or_else(|| t.posts.first()))
+                                .and_then(|t| t.posts.get(state.focused_idx).filter(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters)).or_else(|| t.posts.iter().find(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters))))
                                 .map(|p| (p.clone(), *thread_no, board_code.clone()))
                         } else if let TabKind::Container = &tab.kind {
                             state.merged_posts.get(state.focused_idx)
+                                .filter(|item| is_post_visible(&item.post, &item.board_code, state.view_mode, &state.search_filter, filters))
                                 .map(|item| (item.post.clone(), item.thread_no, item.board_code.clone()))
                         } else if let TabKind::Board { board_code, .. } = &tab.kind {
                             state.board_data.as_ref()
                                 .and_then(|index| index.threads.get(state.focused_idx))
+                                .filter(|thread| is_thread_visible(thread, board_code, &state.search_filter, filters))
                                 .and_then(|thread| thread.op())
                                 .map(|op| (op.clone(), op.no, board_code.clone()))
                         } else {
@@ -781,8 +752,8 @@ impl IcedApp {
                             }
                             {
                                 let state = self.tab_states.entry(active_id).or_default();
-                                state.focused_idx = 0;
                                 state.scroll_y = 0.0;
+                                self.ensure_focused_item_visible(active_id);
                             }
                             self.is_refreshing = true;
                             if let Some(t_id) = self.tab_tree.active_tab_id {
@@ -815,8 +786,8 @@ impl IcedApp {
                                 }
                                 {
                                     let state = self.tab_states.entry(active_id).or_default();
-                                    state.focused_idx = 0;
                                     state.scroll_y = 0.0;
+                                    self.ensure_focused_item_visible(active_id);
                                 }
                                 self.is_refreshing = true;
                                 if let Some(t_id) = self.tab_tree.active_tab_id {

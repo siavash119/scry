@@ -130,6 +130,7 @@ impl IcedApp {
 
                         state.thread_data = Some(remote_thread);
                         state.ensure_comment_contents();
+                        self.ensure_focused_item_visible(tab_id);
                     }
                     Err(err_msg) => {
                         if err_msg.contains("404") || err_msg.contains("Not Found") {
@@ -390,6 +391,11 @@ impl IcedApp {
             Message::ResetFontSize => self.reset_font_size(),
             Message::ResetKeybindsToDefault => self.reset_keybinds_to_default(),
             Message::UpdateActionKeybinds { action, keys_str } => self.update_action_keybinds(action, keys_str),
+            Message::SettingsTabSelected(tab) => self.select_settings_tab(tab),
+            Message::FilterCategorySelected(cat) => self.select_filter_category(cat),
+            Message::FilterAction(action) => self.handle_filter_action(action),
+            Message::UpdatePostFilter { category, filter_text } => self.update_post_filter(category, filter_text),
+            Message::SavePostFilters => Task::none(),
             Message::NavigateBack => Task::none(),
             Message::NavigateForward => Task::none(),
             Message::RefreshCurrentTab => self.manual_refresh_active_tab(),
@@ -400,7 +406,7 @@ impl IcedApp {
                     state.board_data = Some(data);
                     state.ensure_comment_contents();
                     state.scroll_y = 0.0;
-                    state.focused_idx = 0;
+                    self.ensure_focused_item_visible(tab_id);
                     return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
                 }
                 Task::none()
@@ -466,6 +472,7 @@ impl IcedApp {
 
                         state.thread_data = Some(remote_thread);
                         state.ensure_comment_contents();
+                        self.ensure_focused_item_visible(tab_id);
                     }
                     Err(err_msg) => {
                         if err_msg.contains("404") || err_msg.contains("Not Found") {

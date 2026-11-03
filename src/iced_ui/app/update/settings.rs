@@ -14,6 +14,10 @@ impl IcedApp {
         for (action, chords) in &self.settings.keybinds {
             self.settings_keybind_inputs.insert(action.clone(), chords.join(", "));
         }
+        self.settings_filter_inputs.clear();
+        for (cat, text) in &self.settings.post_filters {
+            self.settings_filter_inputs.insert(cat.clone(), iced::widget::text_editor::Content::with_text(text));
+        }
         Task::none()
     }
 
@@ -168,6 +172,43 @@ impl IcedApp {
 
         self.settings.keybinds.insert(action, keys);
         let _ = self.settings.save();
+        Task::none()
+    }
+
+    pub(crate) fn select_settings_tab(&mut self, tab: crate::iced_ui::app::SettingsTab) -> Task<Message> {
+        self.settings_active_tab = tab;
+        Task::none()
+    }
+
+    pub(crate) fn select_filter_category(&mut self, category: String) -> Task<Message> {
+        self.settings_active_filter_category = category;
+        Task::none()
+    }
+
+    pub(crate) fn handle_filter_action(&mut self, action: iced::widget::text_editor::Action) -> Task<Message> {
+        let cat = self.settings_active_filter_category.clone();
+        let content = self.settings_filter_inputs.entry(cat.clone()).or_insert_with(iced::widget::text_editor::Content::new);
+        content.perform(action);
+        let text = content.text();
+        self.settings.post_filters.insert(cat, text);
+        self.compiled_filters = self.settings.compile_filters();
+        let _ = self.settings.save();
+        let tab_ids: Vec<_> = self.tab_tree.nodes.keys().copied().collect();
+        for tab_id in tab_ids {
+            self.ensure_focused_item_visible(tab_id);
+        }
+        Task::none()
+    }
+
+    pub(crate) fn update_post_filter(&mut self, category: String, filter_text: String) -> Task<Message> {
+        self.settings_filter_inputs.insert(category.clone(), iced::widget::text_editor::Content::with_text(&filter_text));
+        self.settings.post_filters.insert(category, filter_text);
+        self.compiled_filters = self.settings.compile_filters();
+        let _ = self.settings.save();
+        let tab_ids: Vec<_> = self.tab_tree.nodes.keys().copied().collect();
+        for tab_id in tab_ids {
+            self.ensure_focused_item_visible(tab_id);
+        }
         Task::none()
     }
 }

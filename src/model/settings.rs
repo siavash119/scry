@@ -99,6 +99,8 @@ pub struct AppSettings {
     pub sidebar_width: f32,
     #[serde(default = "default_keybinds")]
     pub keybinds: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub post_filters: HashMap<String, String>,
 }
 
 fn default_post_font_scale() -> f32 {
@@ -122,6 +124,7 @@ impl Default for AppSettings {
             post_font_scale: 1.0,
             sidebar_width: 250.0,
             keybinds: default_keybinds(),
+            post_filters: HashMap::new(),
         }
     }
 }
@@ -189,6 +192,22 @@ impl AppSettings {
     /// Returns the default storage directory: `~/.rschan/archives` (or `.rschan_data`).
     pub fn default_storage_dir() -> PathBuf {
         dirs_storage_dir()
+    }
+
+    /// Compiles all configured filter rules into a unified list.
+    pub fn compile_filters(&self) -> Vec<crate::model::filter::FilterRule> {
+        let mut rules = Vec::new();
+        for (field_name, text) in &self.post_filters {
+            let default_field = crate::model::filter::FilterField::from_str(field_name)
+                .unwrap_or(crate::model::filter::FilterField::Comment);
+
+            for line in text.lines() {
+                if let Some(rule) = crate::model::filter::parse_filter_line(line, default_field) {
+                    rules.push(rule);
+                }
+            }
+        }
+        rules
     }
 }
 

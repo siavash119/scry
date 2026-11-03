@@ -40,13 +40,13 @@ pub struct ChanClient {
 
 /// Helper to log outgoing HTTP requests with tracing.
 pub fn log_web_request(method: &str, url: &str) {
-    tracing::info!(method, url, "outgoing HTTP request");
+    tracing::info!(method, url, "HTTP REQ");
 }
 
 /// Helper to log HTTP responses with tracing, showing detailed error info on failure.
 pub fn log_web_response(method: &str, url: &str, status: reqwest::StatusCode) {
     if status.is_success() || status == reqwest::StatusCode::NOT_MODIFIED {
-        tracing::info!(method, url, status = %status, "HTTP response received");
+        tracing::info!(method, url, status = %status, "HTTP RES");
     } else {
         let reason = match status.as_u16() {
             403 => "403 Forbidden (Cloudflare protection / IP block)",
