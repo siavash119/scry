@@ -164,11 +164,15 @@ impl IcedApp {
                     return fetch_thread(tab_id, board_code, *thread_no, storage_dir);
                 }
                 TabKind::Container => {
-                    if !state.merged_posts.is_empty() {
+                    let current_child_threads = self.tab_tree.collect_child_threads(tab_id);
+                    let current_child_ids: Vec<u64> = current_child_threads.iter().map(|t| t.tab_id).collect();
+
+                    if !state.merged_posts.is_empty() && state.merged_container_thread_ids == current_child_ids {
                         self.is_refreshing = false;
                         let scroll_y = state.scroll_y;
                         return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y });
                     }
+                    state.merged_container_thread_ids = current_child_ids;
                     self.is_refreshing = true;
                     return fetch_container(tab_id, &self.tab_tree, tab_id, storage_dir);
                 }

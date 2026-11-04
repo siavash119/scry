@@ -27,6 +27,7 @@ pub struct TabViewState {
     pub in_page_search_query: String,
     pub in_page_search_highlight: bool,
     pub is_dead: bool,
+    pub merged_container_thread_ids: Vec<u64>,
 }
 
 impl Default for TabViewState {
@@ -51,6 +52,7 @@ impl Default for TabViewState {
             in_page_search_query: String::new(),
             in_page_search_highlight: false,
             is_dead: false,
+            merged_container_thread_ids: Vec::new(),
         }
     }
 }

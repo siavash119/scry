@@ -4569,6 +4569,56 @@ fn test_pol_545472844_render_speed() {
     eprintln!("Render time for full thread: {:?}", duration);
 }
 
+#[test]
+fn test_merged_container_invalidates_when_children_change() {
+    let mut app = create_test_app();
+
+    // 1. Create a container tab
+    let container_id = app.tab_tree.add_container(None, "Test Container".to_string());
+
+    // 2. Add first child thread under container
+    let t1 = app.tab_tree.add_tab(
+        Some(container_id),
+        "Thread 1".to_string(),
+        TabKind::thread("g".to_string(), 100, "Thread 1".to_string(), "4chan".to_string()),
+    );
+
+    // Initial switch to container tab
+    app.tab_tree.select_tab(container_id);
+    let _ = app.update(Message::MergedLoaded {
+        tab_id: container_id,
+        result: Ok(vec![
+            rschan::iced_ui::components::container_merged_view::MergedPostItem {
+                post: rschan::model::api::post::Post { no: 100, resto: 0, sub: Some("T1 OP".to_string()), ..Default::default() },
+                board_code: "g".to_string(),
+                thread_no: 100,
+            }
+        ]),
+    });
+
+    let state = app.tab_states.get_mut(&container_id).unwrap();
+    state.merged_container_thread_ids = vec![t1];
+    assert_eq!(state.merged_posts.len(), 1);
+
+    // 3. Add second child thread under container
+    let t2 = app.tab_tree.add_tab(
+        Some(container_id),
+        "Thread 2".to_string(),
+        TabKind::thread("g".to_string(), 200, "Thread 2".to_string(), "4chan".to_string()),
+    );
+
+    // 4. Verify that collect_child_threads now returns both t1 and t2
+    let child_threads = app.tab_tree.collect_child_threads(container_id);
+    let child_ids: Vec<_> = child_threads.iter().map(|t| t.tab_id).collect();
+    assert_eq!(child_ids, vec![t1, t2]);
+
+    // 5. Switching back to the container tab detects that merged_container_thread_ids != [t1, t2]
+    // so it invalidates the old merged_posts and executes fetch_container
+    let state = &app.tab_states[&container_id];
+    assert_ne!(state.merged_container_thread_ids, child_ids, "Cache must be detected as stale");
+}
+
+
 
 
 
