@@ -27,8 +27,6 @@ pub struct TabViewState {
     pub in_page_search_query: String,
     pub in_page_search_highlight: bool,
     pub is_dead: bool,
-    pub virtual_window_start: usize,
-    pub virtual_window_end: usize,
 }
 
 impl Default for TabViewState {
@@ -53,56 +51,11 @@ impl Default for TabViewState {
             in_page_search_query: String::new(),
             in_page_search_highlight: false,
             is_dead: false,
-            virtual_window_start: 0,
-            virtual_window_end: 100,
         }
     }
 }
 
 impl TabViewState {
-    /// Updates the virtualized window with hysteresis.
-    /// Only shifts the window when target_idx moves outside the comfort zone (20 items from edge),
-    /// which prevents top spacer changes and eliminates jitter during j/k navigation.
-    pub fn update_virtual_window(&mut self, total_visible: usize, target_idx: usize) -> bool {
-        const WINDOW_SIZE: usize = 100;
-        const BUFFER: usize = 20;
-
-        if total_visible <= WINDOW_SIZE {
-            if self.virtual_window_start != 0 || self.virtual_window_end != total_visible {
-                self.virtual_window_start = 0;
-                self.virtual_window_end = total_visible;
-                return true;
-            }
-            return false;
-        }
-
-        let is_at_top = self.virtual_window_start == 0 && target_idx <= WINDOW_SIZE.saturating_sub(BUFFER);
-        let is_at_bottom = self.virtual_window_end >= total_visible && target_idx >= self.virtual_window_start.saturating_add(BUFFER);
-        let is_in_middle = target_idx >= self.virtual_window_start.saturating_add(BUFFER)
-            && target_idx + BUFFER <= self.virtual_window_end;
-
-        let is_inside_comfort_zone = is_at_top || is_at_bottom || is_in_middle;
-
-        if !is_inside_comfort_zone {
-            let half = WINDOW_SIZE / 2;
-            let start = target_idx.saturating_sub(half);
-            let end = (start + WINDOW_SIZE).min(total_visible);
-            let adjusted_start = end.saturating_sub(WINDOW_SIZE);
-
-            if adjusted_start != self.virtual_window_start || end != self.virtual_window_end {
-                self.virtual_window_start = adjusted_start;
-                self.virtual_window_end = end;
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Computes the fixed average height per post based strictly on font_scale.
-    /// Never depends on measured content_height to prevent recursive layout invalidation feedback loops.
-    pub fn average_post_height(&self, font_scale: f32) -> f32 {
-        (140.0 * font_scale.clamp(0.5, 3.0)).round()
-    }
     /// Returns true if this tab has been marked dead (404 Not Found), archived, or closed.
     pub fn is_dead(&self) -> bool {
         self.is_dead || self.thread_data.as_ref().map(|t| t.is_dead()).unwrap_or(false)

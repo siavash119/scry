@@ -124,10 +124,6 @@ impl IcedApp {
                                             let post_no = thread.posts[idx].no;
                                             let total_posts = thread.posts.len();
                                             state.focused_idx = idx;
-                                            let total_vis = thread.posts.iter().filter(|p| {
-                                                is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters)
-                                            }).count();
-                                            state.update_virtual_window(total_vis, idx);
                                             let first_unread = total_posts.saturating_sub(state.unread_count);
                                             if idx >= first_unread {
                                                 let remaining = total_posts.saturating_sub(idx + 1);
@@ -230,12 +226,8 @@ impl IcedApp {
                                             .rfind(|&i| is_post_visible(&thread.posts[i], board_code, state.view_mode, &state.search_filter, filters));
 
                                         if let Some(idx) = prev_idx {
-                                            let post_no = thread.posts[idx].no;
-                                            let total_vis = thread.posts.iter().filter(|p| {
-                                                is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters)
-                                            }).count();
                                             state.focused_idx = idx;
-                                            state.update_virtual_window(total_vis, idx);
+                                            let post_no = thread.posts[idx].no;
                                             let target_id = post_card_id(post_no);
                                             return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                                 Message::PostBoundsResolved {
@@ -327,10 +319,6 @@ impl IcedApp {
                                 if let Some(thread) = &state.thread_data
                                     && let Some(first_idx) = (0..thread.posts.len()).find(|&i| is_post_visible(&thread.posts[i], board_code, state.view_mode, &state.search_filter, filters)) {
                                         state.focused_idx = first_idx;
-                                        let total_vis = thread.posts.iter().filter(|p| {
-                                            is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters)
-                                        }).count();
-                                        state.update_virtual_window(total_vis, 0);
                                     }
                                 return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
                             }
@@ -361,10 +349,6 @@ impl IcedApp {
                                 if let Some(thread) = &state.thread_data {
                                     if let Some(last_idx) = (0..thread.posts.len()).rfind(|&i| is_post_visible(&thread.posts[i], board_code, state.view_mode, &state.search_filter, filters)) {
                                         state.focused_idx = last_idx;
-                                        let total_vis = thread.posts.iter().filter(|p| {
-                                            is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters)
-                                        }).count();
-                                        state.update_virtual_window(total_vis, total_vis.saturating_sub(1));
                                     }
                                     state.unread_count = 0;
                                     if let Some(node) = self.tab_tree.nodes.get_mut(&id) {

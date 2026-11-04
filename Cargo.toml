@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 httpdate = "1.0.3"
-iced = { version = "0.14", features = ["image", "tokio", "svg", "advanced", "advanced-shaping"] }
+iced = { version = "0.14", features = ["image", "tokio", "svg", "advanced", "advanced-shaping", "lazy"] }
 image = { version = "0.25", default-features = false, features = ["gif"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "blocking", "rustls"] }
 serde = { version = "1.0", features = ["derive"] }

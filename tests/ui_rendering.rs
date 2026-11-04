@@ -4525,40 +4525,19 @@ fn test_large_thread_virtualization_and_performance() {
     let elapsed = start_time.elapsed();
     assert!(elapsed.as_millis() < 500, "Virtualized initial view render should be under 500ms");
 
-    // 3. Navigation with 'j' steps through posts without changing window on every step (no jitter)
-    let initial_window_start = app.tab_states[&thread_tab].virtual_window_start;
+    // 3. Navigation with 'j' steps through posts with exact heights (zero jitter)
     for _ in 0..15 {
         let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
     }
     assert_eq!(app.tab_states[&thread_tab].focused_idx, 15);
-    assert_eq!(
-        app.tab_states[&thread_tab].virtual_window_start,
-        initial_window_start,
-        "Virtual window must not shift on every j keypress, preventing scroll jitter"
-    );
 
-    // 4. Scrolling using arrow keys or scrollbar updates rendered window
-    let state = app.tab_states.get_mut(&thread_tab).unwrap();
-    state.scroll_y = 28000.0;
-    state.content_height = 49000.0;
-    let avg_height = state.average_post_height(1.0);
-    let approx_idx = ((state.scroll_y / avg_height).floor() as usize).min(349);
-    state.update_virtual_window(350, approx_idx);
-
-    assert!(
-        app.tab_states[&thread_tab].virtual_window_start > 100,
-        "Scrolling using scrollbar or arrow keys must shift the virtual window"
-    );
-
-    // 5. Jump to bottom 'G' jumps to post 349 and updates window
+    // 4. Jump to bottom 'G' jumps to post 349 smoothly with exact bounds
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateBottom));
     assert_eq!(app.tab_states[&thread_tab].focused_idx, 349);
-    assert_eq!(app.tab_states[&thread_tab].virtual_window_end, 350);
 
-    // 6. Jump back to top 'g'
+    // 5. Jump back to top 'g'
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateTop));
     assert_eq!(app.tab_states[&thread_tab].focused_idx, 0);
-    assert_eq!(app.tab_states[&thread_tab].virtual_window_start, 0);
     let _ = app.view();
 }
 

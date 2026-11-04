@@ -135,9 +135,6 @@ impl ThreadView {
         elapsed: Duration,
         viewport_height: f32,
         viewport_width: f32,
-        virtual_window_start: usize,
-        virtual_window_end: usize,
-        avg_post_height: f32,
         highlight_matches: Option<&[usize]>,
         font_scale: f32,
         palette: &'a AppPalette,
@@ -287,36 +284,24 @@ impl ThreadView {
             let mut post_list = column![].spacing(12).padding(12);
 
             if let Some(thread) = thread_data {
-                let visible_indices: Vec<usize> = thread
-                    .posts
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, post)| {
-                        if crate::iced_ui::app::state::is_post_visible(
-                            post,
-                            board_code,
-                            view_mode,
-                            search_filter,
-                            filters,
-                        ) {
-                            Some(idx)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-
-                let total_vis = visible_indices.len();
-                let start_pos = virtual_window_start.min(total_vis);
-                let end_pos = virtual_window_end.min(total_vis).max(start_pos);
-
-                if start_pos > 0 {
-                    let top_spacer_height = start_pos as f32 * avg_post_height;
-                    post_list = post_list.push(Space::new().height(Length::Fixed(top_spacer_height)));
+                let mut replies_map: HashMap<u64, Vec<u64>> = HashMap::new();
+                for p in &thread.posts {
+                    for q in p.extract_reply_quotes() {
+                        replies_map.entry(q).or_default().push(p.no);
+                    }
                 }
 
-                for &idx in &visible_indices[start_pos..end_pos] {
-                    let post = &thread.posts[idx];
+                for (idx, post) in thread.posts.iter().enumerate() {
+                    if !crate::iced_ui::app::state::is_post_visible(
+                        post,
+                        board_code,
+                        view_mode,
+                        search_filter,
+                        filters,
+                    ) {
+                        continue;
+                    }
+
                     let is_focused = idx == focused_idx;
                     let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
                     let is_expanded = expanded_media.contains(&vec![post.no]);
@@ -334,6 +319,7 @@ impl ThreadView {
                         viewport_height,
                         viewport_width,
                         thread_data,
+                        &replies_map,
                         nested_quotes,
                         expanded_media,
                         _comment_contents,
@@ -341,11 +327,6 @@ impl ThreadView {
                         palette,
                     );
                     post_list = post_list.push(card);
-                }
-
-                if end_pos < total_vis {
-                    let bottom_spacer_height = (total_vis - end_pos) as f32 * avg_post_height;
-                    post_list = post_list.push(Space::new().height(Length::Fixed(bottom_spacer_height)));
                 }
             } else {
                 let empty_msg = if is_dead {
@@ -411,6 +392,7 @@ impl ThreadView {
         viewport_height: f32,
         viewport_width: f32,
         thread_data: Option<&'a Thread>,
+        replies_map: &HashMap<u64, Vec<u64>>,
         nested_quotes: &'a [(Vec<u64>, u64)],
         expanded_media: &'a [Vec<u64>],
         _comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
@@ -437,12 +419,9 @@ impl ThreadView {
             ThreadMessage::ToggleExpandMedia(current_path.clone()),
         );
 
-        let replies_to_this = if let Some(t) = thread_data {
-            t.replies_to(post.no)
-        } else {
-            Vec::new()
-        };
-        let reply_buttons = render_reply_backlinks(replies_to_this, &current_path, p.bg_input, 11.0, palette);
+        let empty_replies = Vec::new();
+        let replies_to_this = replies_map.get(&post.no).unwrap_or(&empty_replies);
+        let reply_buttons = render_reply_backlinks(replies_to_this.clone(), &current_path, p.bg_input, 11.0, palette);
 
         let com_element: Option<Element<'a, ThreadMessage>> = post.com.as_ref().map(|com| {
             render_comment_with_clickable_quotes(
@@ -460,6 +439,7 @@ impl ThreadView {
         let nested_elements = Self::render_nested_replies(
             &current_path,
             thread_data,
+            replies_map,
             nested_quotes,
             storage_dir,
             board_code,
@@ -497,6 +477,7 @@ impl ThreadView {
     fn render_nested_replies<'a>(
         current_path: &[u64],
         thread_data: Option<&'a Thread>,
+        replies_map: &HashMap<u64, Vec<u64>>,
         nested_quotes: &'a [(Vec<u64>, u64)],
         storage_dir: &'a Path,
         board_code: &'a str,
@@ -594,7 +575,7 @@ impl ThreadView {
                     }
 
                     // Replies to this nested post
-                    let nested_replies = thread.replies_to(quoted_post.no);
+                    let nested_replies = replies_map.get(&quoted_post.no).cloned().unwrap_or_default();
                     if let Some(r_row) = render_reply_backlinks(nested_replies, &child_path, p.bg_card, 10.0, palette) {
                         nested_col = nested_col.push(r_row);
                     }
@@ -649,6 +630,7 @@ impl ThreadView {
                     let deeper_children = Self::render_nested_replies(
                         &child_path,
                         thread_data,
+                        replies_map,
                         nested_quotes,
                         storage_dir,
                         board_code,

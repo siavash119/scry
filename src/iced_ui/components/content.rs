@@ -70,7 +70,6 @@ impl ContentArea {
                 TabKind::Thread { board_code, thread_no, .. } => {
                     let effective_unread = tab_state.unread_count.max(tab.unread_count);
                     let is_dead = tab.is_dead || tab_state.is_dead();
-                    let avg_height = tab_state.average_post_height(font_scale);
                     ThreadView::view(
                         board_code,
                         *thread_no,
@@ -89,9 +88,6 @@ impl ContentArea {
                         elapsed,
                         tab_state.viewport_height,
                         tab_state.viewport_width,
-                        tab_state.virtual_window_start,
-                        tab_state.virtual_window_end,
-                        avg_height,
                         highlight_matches,
                         font_scale,
                         palette,
