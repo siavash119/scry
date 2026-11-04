@@ -92,6 +92,7 @@ impl IcedApp {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let state = self.tab_states.entry(id).or_default();
                     state.focused_idx = idx;
+                    state.ensure_comment_content_at(idx);
                     self.update_thread_unread_count(id);
                 }
                 Task::none()
@@ -265,7 +266,7 @@ impl IcedApp {
                     }
                 }
             }
-            ThreadMessage::CommentAction { path, post_no: _, action } => {
+            ThreadMessage::CommentAction { path, post_no, action } => {
                 match action {
                     iced::widget::text_editor::Action::Click(_) => {
                         if let Some(id) = self.tab_tree.active_tab_id {
@@ -275,17 +276,22 @@ impl IcedApp {
                                     && let Some(idx) = thread.posts.iter().position(|p| p.no == *top_no) {
                                         state.focused_idx = idx;
                                     }
-                            if let Some(content) = state.comment_contents.get_mut(&path) {
-                                content.perform(action);
-                                let cursor = content.cursor();
-                                if let Some(line) = content.line(cursor.position.line)
-                                    && let Some(target) = crate::model::api::quote_target_at_col(&line.text, cursor.position.column) {
-                                        return self.update(Message::Thread(ThreadMessage::QuoteLeftClicked {
-                                            path,
-                                            target,
-                                        }));
-                                    }
-                            }
+                            let content = state.comment_contents.entry(path.clone()).or_insert_with(|| {
+                                let clean = state.thread_data.as_ref()
+                                    .and_then(|t| t.find_post(post_no))
+                                    .and_then(|p| p.clean_com())
+                                    .unwrap_or_default();
+                                iced::widget::text_editor::Content::with_text(&clean)
+                            });
+                            content.perform(action);
+                            let cursor = content.cursor();
+                            if let Some(line) = content.line(cursor.position.line)
+                                && let Some(target) = crate::model::api::quote_target_at_col(&line.text, cursor.position.column) {
+                                    return self.update(Message::Thread(ThreadMessage::QuoteLeftClicked {
+                                        path,
+                                        target,
+                                    }));
+                                }
                         }
                     }
                     iced::widget::text_editor::Action::Scroll { lines } => {
@@ -299,9 +305,14 @@ impl IcedApp {
                     action => {
                         if let Some(id) = self.tab_tree.active_tab_id {
                             let state = self.tab_states.entry(id).or_default();
-                            if let Some(content) = state.comment_contents.get_mut(&path) {
-                                content.perform(action);
-                            }
+                            let content = state.comment_contents.entry(path).or_insert_with(|| {
+                                let clean = state.thread_data.as_ref()
+                                    .and_then(|t| t.find_post(post_no))
+                                    .and_then(|p| p.clean_com())
+                                    .unwrap_or_default();
+                                iced::widget::text_editor::Content::with_text(&clean)
+                            });
+                            content.perform(action);
                         }
                     }
                 }

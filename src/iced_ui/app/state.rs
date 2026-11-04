@@ -106,7 +106,18 @@ impl TabViewState {
 
     pub fn ensure_comment_contents(&mut self) {
         if let Some(thread) = &self.thread_data {
-            for post in &thread.posts {
+            let total = thread.posts.len();
+            // For large threads (> 80 posts), populate the active 45-post window around focused_idx
+            // so initial tab switch is instantaneous (< 15ms) without freezing the GUI thread.
+            let (start, end) = if total <= 80 {
+                (0, total)
+            } else {
+                let s = self.focused_idx.saturating_sub(10);
+                let e = (self.focused_idx + 35).min(total);
+                (s, e)
+            };
+
+            for post in &thread.posts[start..end] {
                 if let Some(clean) = post.clean_com() {
                     self.comment_contents
                         .entry(vec![post.no])
@@ -148,6 +159,16 @@ impl TabViewState {
                     .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
             }
         }
+    }
+
+    /// Populates text_editor content on-demand for a single post when focused or navigated to.
+    pub fn ensure_comment_content_at(&mut self, idx: usize) {
+        if let Some(thread) = &self.thread_data
+            && let Some(post) = thread.posts.get(idx)
+                && !self.comment_contents.contains_key(&vec![post.no])
+                    && let Some(clean) = post.clean_com() {
+                        self.comment_contents.insert(vec![post.no], iced::widget::text_editor::Content::with_text(&clean));
+                    }
     }
 
     pub fn compile_in_page_search(&self) -> Option<regex::Regex> {

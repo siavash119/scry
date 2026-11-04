@@ -124,6 +124,7 @@ impl IcedApp {
                                             let post_no = thread.posts[idx].no;
                                             let total_posts = thread.posts.len();
                                             state.focused_idx = idx;
+                                            state.ensure_comment_content_at(idx);
                                             let first_unread = total_posts.saturating_sub(state.unread_count);
                                             if idx >= first_unread {
                                                 let remaining = total_posts.saturating_sub(idx + 1);
@@ -226,8 +227,9 @@ impl IcedApp {
                                             .rfind(|&i| is_post_visible(&thread.posts[i], board_code, state.view_mode, &state.search_filter, filters));
 
                                         if let Some(idx) = prev_idx {
-                                            state.focused_idx = idx;
                                             let post_no = thread.posts[idx].no;
+                                            state.focused_idx = idx;
+                                            state.ensure_comment_content_at(idx);
                                             let target_id = post_card_id(post_no);
                                             return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                                 Message::PostBoundsResolved {
