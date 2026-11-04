@@ -108,9 +108,24 @@ pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
 
         let is_greentext = trimmed.starts_with('>') && !trimmed.starts_with(">>");
         let mut line_row = row![].spacing(4);
+        let mut text_buffer = String::new();
+
+        let flush_buffer = |buf: &mut String, is_green: bool, p: &AppPalette| -> Option<Element<'a, Message>> {
+            if buf.is_empty() {
+                return None;
+            }
+            let color = if is_green { p.accent_green } else { p.text_primary };
+            let el = text(buf.clone()).size(s_body).color(color).into();
+            buf.clear();
+            Some(el)
+        };
 
         for word in line.split_whitespace() {
             if let Some(target) = parse_quote_target(word) {
+                if let Some(text_el) = flush_buffer(&mut text_buffer, is_greentext, palette) {
+                    line_row = line_row.push(text_el);
+                }
+
                 let quote_link = mouse_area(
                     text(word.to_string())
                         .size(s_body)
@@ -127,17 +142,15 @@ pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
 
                 line_row = line_row.push(quote_link);
             } else {
-                let color = if is_greentext {
-                    palette.accent_green
-                } else {
-                    palette.text_primary
-                };
-                line_row = line_row.push(
-                    text(word.to_string())
-                        .size(s_body)
-                        .color(color),
-                );
+                if !text_buffer.is_empty() {
+                    text_buffer.push(' ');
+                }
+                text_buffer.push_str(word);
             }
+        }
+
+        if let Some(text_el) = flush_buffer(&mut text_buffer, is_greentext, palette) {
+            line_row = line_row.push(text_el);
         }
 
         com_column = com_column.push(line_row.wrap());

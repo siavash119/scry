@@ -5,7 +5,7 @@ use iced::widget::{button, column, container, image, mouse_area, row, scrollable
 use iced::{Alignment, ContentFit, Element, Length};
 
 pub use crate::iced_ui::components::rich_comment::{
-    chan_highlighter_format, render_comment_with_clickable_quotes, ChanHighlight, ChanHighlighter, QuoteAction,
+    render_comment_with_clickable_quotes, QuoteAction,
 };
 pub use crate::iced_ui::media::{calculate_expanded_image_size, calculate_thumbnail_size};
 
@@ -128,13 +128,16 @@ impl ThreadView {
         unread_count: usize,
         expanded_media: &'a [Vec<u64>],
         nested_quotes: &'a [(Vec<u64>, u64)],
-        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
+        _comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
         storage_dir: &'a Path,
         focused_idx: usize,
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
         viewport_height: f32,
         viewport_width: f32,
+        virtual_window_start: usize,
+        virtual_window_end: usize,
+        avg_post_height: f32,
         highlight_matches: Option<&[usize]>,
         font_scale: f32,
         palette: &'a AppPalette,
@@ -284,11 +287,36 @@ impl ThreadView {
             let mut post_list = column![].spacing(12).padding(12);
 
             if let Some(thread) = thread_data {
-                for (idx, post) in thread.posts.iter().enumerate() {
-                    if !crate::iced_ui::app::state::is_post_visible(post, board_code, view_mode, search_filter, filters) {
-                        continue;
-                    }
+                let visible_indices: Vec<usize> = thread
+                    .posts
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, post)| {
+                        if crate::iced_ui::app::state::is_post_visible(
+                            post,
+                            board_code,
+                            view_mode,
+                            search_filter,
+                            filters,
+                        ) {
+                            Some(idx)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
 
+                let total_vis = visible_indices.len();
+                let start_pos = virtual_window_start.min(total_vis);
+                let end_pos = virtual_window_end.min(total_vis).max(start_pos);
+
+                if start_pos > 0 {
+                    let top_spacer_height = start_pos as f32 * avg_post_height;
+                    post_list = post_list.push(Space::new().height(Length::Fixed(top_spacer_height)));
+                }
+
+                for &idx in &visible_indices[start_pos..end_pos] {
+                    let post = &thread.posts[idx];
                     let is_focused = idx == focused_idx;
                     let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
                     let is_expanded = expanded_media.contains(&vec![post.no]);
@@ -308,11 +336,16 @@ impl ThreadView {
                         thread_data,
                         nested_quotes,
                         expanded_media,
-                        comment_contents,
+                        _comment_contents,
                         font_scale,
                         palette,
                     );
                     post_list = post_list.push(card);
+                }
+
+                if end_pos < total_vis {
+                    let bottom_spacer_height = (total_vis - end_pos) as f32 * avg_post_height;
+                    post_list = post_list.push(Space::new().height(Length::Fixed(bottom_spacer_height)));
                 }
             } else {
                 let empty_msg = if is_dead {
@@ -380,13 +413,13 @@ impl ThreadView {
         thread_data: Option<&'a Thread>,
         nested_quotes: &'a [(Vec<u64>, u64)],
         expanded_media: &'a [Vec<u64>],
-        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
+        _comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
         font_scale: f32,
         palette: &'a AppPalette,
     ) -> Element<'a, ThreadMessage> {
         let p = *palette;
         let scale = font_scale.clamp(0.5, 3.0);
-        let s_body = (13.0 * scale).round();
+        let _s_body = (13.0 * scale).round();
         let current_path = vec![post.no];
 
         let (file_info_element, media_element, should_push_down) = build_thread_post_media(
@@ -411,39 +444,18 @@ impl ThreadView {
         };
         let reply_buttons = render_reply_backlinks(replies_to_this, &current_path, p.bg_input, 11.0, palette);
 
-        let com_element: Option<Element<'a, ThreadMessage>> = if let Some(com) = &post.com {
-            if let Some(content) = comment_contents.get(&current_path) {
-                let post_no = post.no;
-                let path_cloned = current_path.clone();
-                let editor = text_editor(content)
-                    .size(s_body)
-                    .padding(0)
-                    .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
-                    .style(move |_theme, _status| iced::widget::text_editor::Style {
-                        background: iced::Background::Color(iced::Color::TRANSPARENT),
-                        border: iced::Border::default(),
-                        placeholder: p.text_muted,
-                        value: p.text_primary,
-                        selection: p.accent,
-                    })
-                    .on_action(move |action| ThreadMessage::CommentAction { path: path_cloned.clone(), post_no, action });
-
-                Some(editor.into())
-            } else {
-                Some(render_comment_with_clickable_quotes(
-                    com,
-                    &current_path,
-                    font_scale,
-                    palette,
-                    |action| match action {
-                        QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
-                        QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },
-                    },
-                ))
-            }
-        } else {
-            None
-        };
+        let com_element: Option<Element<'a, ThreadMessage>> = post.com.as_ref().map(|com| {
+            render_comment_with_clickable_quotes(
+                com,
+                &current_path,
+                font_scale,
+                palette,
+                |action| match action {
+                    QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
+                    QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },
+                },
+            )
+        });
 
         let nested_elements = Self::render_nested_replies(
             &current_path,
@@ -457,7 +469,7 @@ impl ThreadView {
             elapsed,
             viewport_height,
             viewport_width,
-            comment_contents,
+            _comment_contents,
             font_scale,
             palette,
         );
@@ -494,7 +506,7 @@ impl ThreadView {
         elapsed: Duration,
         viewport_height: f32,
         viewport_width: f32,
-        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
+        _comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
         font_scale: f32,
         palette: &'a AppPalette,
     ) -> Vec<Element<'a, ThreadMessage>> {
@@ -588,35 +600,16 @@ impl ThreadView {
                     }
 
                     if let Some(com) = &quoted_post.com {
-                        if let Some(content) = comment_contents.get(&child_path) {
-                            let post_no = quoted_post.no;
-                            let path_cloned = child_path.clone();
-                            let editor = text_editor(content)
-                                .size(s_nested)
-                                .padding(0)
-                                .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
-                                .style(move |_theme, _status| iced::widget::text_editor::Style {
-                                    background: iced::Background::Color(iced::Color::TRANSPARENT),
-                                    border: iced::Border::default(),
-                                    placeholder: p.text_muted,
-                                    value: p.text_primary,
-                                    selection: p.accent,
-                                })
-                                .on_action(move |action| ThreadMessage::CommentAction { path: path_cloned.clone(), post_no, action });
-
-                            nested_col = nested_col.push(editor);
-                        } else {
-                            nested_col = nested_col.push(render_comment_with_clickable_quotes(
-                                com,
-                                &child_path,
-                                font_scale,
-                                palette,
-                                |action| match action {
-                                    QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
-                                    QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },
-                                },
-                            ));
-                        }
+                        nested_col = nested_col.push(render_comment_with_clickable_quotes(
+                            com,
+                            &child_path,
+                            font_scale,
+                            palette,
+                            |action| match action {
+                                QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
+                                QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },
+                            },
+                        ));
                     }
 
                     let is_expanded = quoted_post.has_file() && expanded_media.contains(&child_path);
@@ -665,7 +658,7 @@ impl ThreadView {
                         elapsed,
                         viewport_height,
                         viewport_width,
-                        comment_contents,
+                        _comment_contents,
                         font_scale,
                         palette,
                     );

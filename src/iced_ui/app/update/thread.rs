@@ -98,13 +98,32 @@ impl IcedApp {
             }
             ThreadMessage::Scrolled(viewport) => {
                 if let Some(id) = self.tab_tree.active_tab_id {
+                    let board_code = self.tab_tree.get_active_tab().and_then(|t| match &t.kind {
+                        TabKind::Thread { board_code, .. } => Some(board_code.clone()),
+                        _ => None,
+                    }).unwrap_or_default();
+                    let font_scale = self.settings.post_font_scale;
+                    let filters = self.compiled_filters.clone();
                     let state = self.tab_states.entry(id).or_default();
                     state.scroll_y = viewport.absolute_offset().y;
                     state.viewport_y = viewport.bounds().y;
                     state.viewport_height = viewport.bounds().height;
                     state.viewport_width = viewport.bounds().width;
                     state.content_height = viewport.content_bounds().height;
+                    let total_vis = state.thread_data.as_ref().map(|thread| {
+                        thread.posts.iter().filter(|p| {
+                            crate::iced_ui::app::state::is_post_visible(p, &board_code, state.view_mode, &state.search_filter, &filters)
+                        }).count()
+                    });
+
                     self.update_thread_unread_count(id);
+
+                    if let Some(total_vis) = total_vis {
+                        let state = self.tab_states.entry(id).or_default();
+                        let avg_height = state.average_post_height(font_scale);
+                        let approx_idx = ((state.scroll_y / avg_height).floor() as usize).min(total_vis.saturating_sub(1));
+                        state.update_virtual_window(total_vis, approx_idx);
+                    }
                 }
                 Task::none()
             }
@@ -311,10 +330,19 @@ impl IcedApp {
                 match target {
                     QuoteTarget::Local(quoted_no) => {
                         if let Some(id) = self.tab_tree.active_tab_id {
+                            let board_code = self.tab_tree.get_active_tab().and_then(|t| match &t.kind {
+                                TabKind::Thread { board_code, .. } => Some(board_code.clone()),
+                                _ => None,
+                            }).unwrap_or_default();
+                            let filters = self.compiled_filters.clone();
                             let state = self.tab_states.entry(id).or_default();
                             if let Some(thread) = &state.thread_data
                                 && let Some(idx) = thread.posts.iter().position(|p| p.no == quoted_no) {
                                     state.focused_idx = idx;
+                                    let total_vis = thread.posts.iter().filter(|p| {
+                                        crate::iced_ui::app::state::is_post_visible(p, &board_code, state.view_mode, &state.search_filter, &filters)
+                                    }).count();
+                                    state.update_virtual_window(total_vis, idx);
                                     let target_id = post_card_id(quoted_no);
                                     return iced::advanced::widget::operate(find_bounds(target_id))
                                         .map(|placement| Message::PostBoundsResolved {

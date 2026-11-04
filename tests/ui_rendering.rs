@@ -4488,6 +4488,109 @@ fn test_refresh_board_with_first_post_filtered_selects_first_visible_thread() {
     }
 }
 
+#[test]
+fn test_large_thread_virtualization_and_performance() {
+    let mut app = create_test_app();
+
+    // 1. Create a large thread with 350 posts (simulating a high-volume /pol/ sticky)
+    let thread_tab = app.tab_tree.add_tab(
+        None,
+        "/pol/ - #545472844".to_string(),
+        TabKind::thread("pol".to_string(), 545472844, "Sticky Thread".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(thread_tab);
+
+    let mut posts = Vec::new();
+    for i in 0..350 {
+        posts.push(rschan::model::api::post::Post {
+            no: 545472844 + i as u64,
+            resto: if i == 0 { 0 } else { 545472844 },
+            sub: if i == 0 { Some("Sticky Mega Thread".to_string()) } else { None },
+            com: Some(format!("Comment body for post number {} with some text to format", i)),
+            name: "Anonymous".to_string(),
+            ..Default::default()
+        });
+    }
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: thread_tab,
+        result: Ok(rschan::model::api::Thread { posts }),
+    });
+
+    assert_eq!(app.tab_states[&thread_tab].thread_data.as_ref().unwrap().posts.len(), 350);
+
+    // 2. Initial view render: virtualized window renders without panic or lag
+    let start_time = std::time::Instant::now();
+    let _ = app.view();
+    let elapsed = start_time.elapsed();
+    assert!(elapsed.as_millis() < 500, "Virtualized initial view render should be under 500ms");
+
+    // 3. Navigation with 'j' steps through posts without changing window on every step (no jitter)
+    let initial_window_start = app.tab_states[&thread_tab].virtual_window_start;
+    for _ in 0..15 {
+        let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+    }
+    assert_eq!(app.tab_states[&thread_tab].focused_idx, 15);
+    assert_eq!(
+        app.tab_states[&thread_tab].virtual_window_start,
+        initial_window_start,
+        "Virtual window must not shift on every j keypress, preventing scroll jitter"
+    );
+
+    // 4. Scrolling using arrow keys or scrollbar updates rendered window
+    let state = app.tab_states.get_mut(&thread_tab).unwrap();
+    state.scroll_y = 28000.0;
+    state.content_height = 49000.0;
+    let avg_height = state.average_post_height(1.0);
+    let approx_idx = ((state.scroll_y / avg_height).floor() as usize).min(349);
+    state.update_virtual_window(350, approx_idx);
+
+    assert!(
+        app.tab_states[&thread_tab].virtual_window_start > 100,
+        "Scrolling using scrollbar or arrow keys must shift the virtual window"
+    );
+
+    // 5. Jump to bottom 'G' jumps to post 349 and updates window
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateBottom));
+    assert_eq!(app.tab_states[&thread_tab].focused_idx, 349);
+    assert_eq!(app.tab_states[&thread_tab].virtual_window_end, 350);
+
+    // 6. Jump back to top 'g'
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateTop));
+    assert_eq!(app.tab_states[&thread_tab].focused_idx, 0);
+    assert_eq!(app.tab_states[&thread_tab].virtual_window_start, 0);
+    let _ = app.view();
+}
+
+#[test]
+fn test_pol_545472844_render_speed() {
+    let thread_path = std::path::Path::new("/home/arya/.rschan/archives/pol/545472844/thread.json");
+    if !thread_path.exists() {
+        return;
+    }
+    let raw = std::fs::read_to_string(thread_path).unwrap();
+    let thread = rschan::model::api::parse_thread(&raw).unwrap();
+    eprintln!("Loaded {} posts from /pol/ 545472844", thread.posts.len());
+
+    let mut app = create_test_app();
+    let t = app.tab_tree.add_tab(
+        None,
+        "/pol/ - 545472844".to_string(),
+        TabKind::thread("pol".to_string(), 545472844, "Sticky".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t);
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t,
+        result: Ok(thread),
+    });
+
+    let t0 = std::time::Instant::now();
+    let _ = app.view();
+    let duration = t0.elapsed();
+    eprintln!("Render time for full thread: {:?}", duration);
+}
+
+
 
 
 
