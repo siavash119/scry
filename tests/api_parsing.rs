@@ -643,3 +643,42 @@ async fn test_web_res_error_diagnostic_logging() {
     let err = client.get("http://127.0.0.1:1").send().await.unwrap_err();
     log_web_error("GET", "http://127.0.0.1:1", &err);
 }
+
+#[test]
+fn test_is_real_media_file_strict_magic_bytes() {
+    use rschan::model::api::client::{is_real_media_file, VALID_1X1_GIF, VALID_1X1_JPEG, VALID_1X1_PNG};
+
+    let temp_dir = std::env::temp_dir().join(format!("rschan_magic_test_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&temp_dir);
+
+    // 1. Valid images should pass
+    let jpg_path = temp_dir.join("valid.jpg");
+    std::fs::write(&jpg_path, VALID_1X1_JPEG).unwrap();
+    assert!(is_real_media_file(&jpg_path));
+
+    let png_path = temp_dir.join("valid.png");
+    std::fs::write(&png_path, VALID_1X1_PNG).unwrap();
+    assert!(is_real_media_file(&png_path));
+
+    let gif_path = temp_dir.join("valid.gif");
+    std::fs::write(&gif_path, VALID_1X1_GIF).unwrap();
+    assert!(is_real_media_file(&gif_path));
+
+    // 2. Mock placeholders should fail
+    let mock_path = temp_dir.join("mock.jpg");
+    std::fs::write(&mock_path, b"Mock Thumbnail Data Here Longer Than 64 Bytes Just To Test Old Behavior").unwrap();
+    assert!(!is_real_media_file(&mock_path));
+
+    // 3. HTML / Cloudflare error responses should fail even if > 64 bytes
+    let html_path = temp_dir.join("error.html");
+    std::fs::write(&html_path, b"<!DOCTYPE html><html><head><title>403 Forbidden</title></head><body>Cloudflare block</body></html>").unwrap();
+    assert!(!is_real_media_file(&html_path));
+
+    // 4. Empty files should fail
+    let empty_path = temp_dir.join("empty.jpg");
+    std::fs::write(&empty_path, b"").unwrap();
+    assert!(!is_real_media_file(&empty_path));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+

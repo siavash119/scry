@@ -3,14 +3,15 @@ use iced::widget::Id;
 use iced::Task;
 
 use crate::iced_ui::app::message::Message;
-use crate::iced_ui::app::tasks::{fetch_board, fetch_container, fetch_thread};
+use crate::iced_ui::app::tasks::{fetch_board, fetch_catalog, fetch_container, fetch_thread};
 use crate::iced_ui::app::IcedApp;
 use crate::iced_ui::components::board_view::{thread_card_id, BOARD_SCROLLABLE_ID};
+use crate::iced_ui::components::catalog_view::CATALOG_SCROLLABLE_ID;
 use crate::iced_ui::components::container_merged_view::{container_post_card_id, CONTAINER_SCROLLABLE_ID};
 use crate::iced_ui::components::thread_view::{post_card_id, THREAD_SCROLLABLE_ID};
 use crate::iced_ui::operation::find_bounds;
 use crate::model::api::client::{load_cached_file, load_thread_archive};
-use crate::model::api::{parse_index_page, parse_thread};
+use crate::model::api::{parse_catalog, parse_index_page, parse_thread, CatalogExt};
 use crate::model::tab::TabKind;
 
 impl IcedApp {
@@ -97,6 +98,7 @@ impl IcedApp {
             match &tab.kind {
                 TabKind::Thread { .. } => Id::new(THREAD_SCROLLABLE_ID),
                 TabKind::Board { .. } => Id::new(BOARD_SCROLLABLE_ID),
+                TabKind::Catalog { .. } => Id::new(CATALOG_SCROLLABLE_ID),
                 TabKind::Container => Id::new(CONTAINER_SCROLLABLE_ID),
                 _ => return Task::none(),
             }
@@ -163,6 +165,24 @@ impl IcedApp {
                     self.is_refreshing = true;
                     return fetch_thread(tab_id, board_code, *thread_no, storage_dir);
                 }
+                TabKind::Catalog { board_code, .. } => {
+                    if state.catalog_data.is_some() {
+                        self.is_refreshing = false;
+                        let scroll_y = state.scroll_y;
+                        return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y });
+                    }
+                    if let Some(cached_text) = load_cached_file(&storage_dir, board_code, "catalog.json")
+                        && let Ok(catalog) = parse_catalog(&cached_text) {
+                            state.catalog_data = Some(catalog.all_threads().into_iter().cloned().collect());
+                            state.ensure_comment_contents();
+                            let scroll_y = state.scroll_y;
+                            self.is_refreshing = false;
+                            self.ensure_focused_item_visible(tab_id);
+                            return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y });
+                        }
+                    self.is_refreshing = true;
+                    return fetch_catalog(tab_id, board_code, storage_dir);
+                }
                 TabKind::Container => {
                     let current_child_threads = self.tab_tree.collect_child_threads(tab_id);
                     let current_child_ids: Vec<u64> = current_child_threads.iter().map(|t| t.tab_id).collect();
@@ -182,6 +202,32 @@ impl IcedApp {
             }
         }
         Task::none()
+    }
+
+    pub(crate) fn open_child_thread_tab(&mut self, board_code: String, thread_no: u64, title: String) -> Task<Message> {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+
+        let existing = self.tab_tree.nodes.iter().find_map(|(tid, node)| match &node.kind {
+            TabKind::Thread { board_code: b, thread_no: t, .. } if b == &clean_board && *t == thread_no => Some(*tid),
+            _ => None,
+        });
+
+        if let Some(existing_tab_id) = existing {
+            self.tab_tree.select_tab(existing_tab_id);
+            return self.switch_to_active_tab();
+        }
+
+        let parent_id = self.tab_tree.active_tab_id;
+        let tab_id = self.tab_tree.add_tab(
+            parent_id,
+            title,
+            TabKind::thread(clean_board.clone(), thread_no, "".to_string(), "4chan".to_string()),
+        );
+
+        self.tab_states.entry(tab_id).or_default();
+        self.tab_tree.select_tab(tab_id);
+        self.is_refreshing = true;
+        fetch_thread(tab_id, &clean_board, thread_no, self.settings.storage_directory.clone())
     }
 
     pub(crate) fn open_cross_thread_tab(&mut self, board_code: String, thread_no: u64, post_no: Option<u64>) -> Task<Message> {
@@ -274,6 +320,17 @@ impl IcedApp {
                     self.is_refreshing = true;
                     return fetch_thread(tab_id, board_code, *thread_no, storage_dir);
                 }
+                TabKind::Catalog { board_code, .. } => {
+                    self.is_refreshing = true;
+                    if let Some(state) = self.tab_states.get_mut(&tab_id) {
+                        state.scroll_y = 0.0;
+                        state.focused_idx = 0;
+                    }
+                    self.ensure_focused_item_visible(tab_id);
+                    let scroll_task = scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                    let fetch_task = fetch_catalog(tab_id, board_code, storage_dir);
+                    return Task::batch(vec![scroll_task, fetch_task]);
+                }
                 TabKind::Container => {
                     self.is_refreshing = true;
                     return fetch_container(tab_id, &self.tab_tree, tab_id, storage_dir);
@@ -340,6 +397,12 @@ impl IcedApp {
                         state.focused_idx = first_vis;
                     }
                 }
+            TabKind::Catalog { board_code, .. } => {
+                let count = state.visible_catalog_threads(board_code, filters).len();
+                if count > 0 && state.focused_idx >= count {
+                    state.focused_idx = count - 1;
+                }
+            }
             _ => {}
         }
     }

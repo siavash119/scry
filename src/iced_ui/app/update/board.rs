@@ -3,7 +3,7 @@ use iced::widget::Id;
 use iced::Task;
 
 use crate::iced_ui::app::message::Message;
-use crate::iced_ui::app::tasks::{fetch_board, fetch_thread};
+use crate::iced_ui::app::tasks::fetch_board;
 use crate::iced_ui::app::IcedApp;
 use crate::iced_ui::components::board_view::{BoardMessage, BOARD_SCROLLABLE_ID};
 use crate::model::tab::TabKind;
@@ -12,26 +12,10 @@ impl IcedApp {
     pub(crate) fn handle_board_message(&mut self, msg: BoardMessage) -> Task<Message> {
         match msg {
             BoardMessage::OpenThread { board_code, thread_no, title } => {
-                let existing = self.tab_tree.nodes.iter().find_map(|(tid, node)| match &node.kind {
-                    TabKind::Thread { board_code: b, thread_no: t, .. } if b == &board_code && *t == thread_no => Some(*tid),
-                    _ => None,
-                });
-
-                if let Some(existing_tab_id) = existing {
-                    self.tab_tree.select_tab(existing_tab_id);
-                    self.switch_to_active_tab()
-                } else {
-                    let parent_id = self.tab_tree.active_tab_id;
-                    let tab_id = self.tab_tree.add_tab(
-                        parent_id,
-                        title,
-                        TabKind::thread(board_code.clone(), thread_no, "".to_string(), "4chan".to_string()),
-                    );
-                    self.tab_states.entry(tab_id).or_default();
-                    self.tab_tree.select_tab(tab_id);
-                    self.is_refreshing = true;
-                    fetch_thread(tab_id, &board_code, thread_no, self.settings.storage_directory.clone())
-                }
+                self.open_child_thread_tab(board_code, thread_no, title)
+            }
+            BoardMessage::OpenCatalog(board_code) => {
+                self.update(Message::OpenCatalog { board_code })
             }
             BoardMessage::FilterChanged(q) => {
                 if let Some(id) = self.tab_tree.active_tab_id {

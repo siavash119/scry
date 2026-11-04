@@ -23,6 +23,11 @@
 
 3. **[COMPLETED] Board Index & Catalog Viewing**
    - Full board index page viewing (`/<board>/<page>`) with OP cards and preview replies.
+   - Comprehensive Catalog Grid view (`/<board>/catalog`) matching `https://boards.4chan.org/g/catalog`.
+   - Wrapping grid of compact OP teaser cards with proportional thumbnail scaling and reply/image statistics (`R: 123 / I: 45`).
+   - Multi-criteria sorting toolbar: Bump Order, Creation Date, Reply Count, and Image Count.
+   - Real-time catalog search filtering and 4chan X filter engine integration.
+   - Keyboard navigation (`j`/`k`, `g`/`G`, `o`/`Enter`) and quick URL bar shorthand routing.
    - Pagination controls (`◀ Prev`, `Next ▶`, 'p' keybind) that automatically reset scroll position to top.
    - Compact metadata layout placing file information directly under headers.
    - Board-level search and filtering.
@@ -169,7 +174,16 @@
 - **Media Alignment:** Image thumbnails align to the left; post titles and comment bodies align on the right.
 - **Pagination & Scroll Pinning:** Page navigation (`◀ Prev`, `Next ▶`, 'p') and manual refresh (`🔄`, 'r') immediately scroll the view back to the top `(0.0, 0.0)`.
 
-### 6. Thread View & Reading Experience
+### 6. Board Catalog Grid View
+- **Responsive Wrapping Card Grid:** Visual grid of compact teaser cards (`row.wrap()`) with smooth scrolling and high information density.
+- **Local Thumbnail Sizing:** Proportional scaling (up to 150x150) from cached archives with offline fallback.
+- **Teaser Statistics & Badges:** `R: <replies> / I: <images>` counts, sticky (`📌`), and closed (`🔒`) indicators.
+- **Multi-Sort Toolbar:** Instant switching between Bump Order, Creation Date, Reply Count, and Image Count with active highlights.
+- **Search & Filter Synchronization:** Integrated search bar and 4chan X filter engine hiding matching threads in real time.
+- **Full Keyboard Navigation:** `j`/`k` grid stepping, `g`/`G` bounds snapping, and `o`/`Enter` thread opening.
+- **Seamless View Switching:** One-click toggle between `📋 Catalog` and `📌 Index` view, plus URL bar shorthand parsing (`/g/catalog`, `g/catalog`).
+
+### 7. Thread View & Reading Experience
 - **Detailed Post Cards:**
   - Post number (`#123456`), author name, tripcode (`ACCENT_GREEN`), date/time, and OP badge.
   - Country flags: 16x11 GIF loaded from local archive with regional indicator Unicode emoji fallback and tooltip.
@@ -209,21 +223,21 @@
   - Configurable periodic background auto-refresh (default 30 seconds).
   - Seamless background update without interrupting active scrolling or typing.
 
-### 7. Media Playback & Video Integration
+### 8. Media Playback & Video Integration
 - **Direct Local File Playback:** Videos are downloaded directly to local storage and launched via native system media players (MPV, VLC, OS default players via `xdg-open` / `gio` / `cmd` / `open`), eliminating the need for an in-process HTTP streaming proxy server.
 - **WebM & MP4 Video Support:** Automatic video detection, container badges (`▶ WEBM`, `▶ MP4`), and zero-latency hardware-accelerated playback through native OS media handlers.
 - **Animated GIF Loop Playback:** Decodes GIF frames, manages frame delays, and renders smooth continuous animations with local caching.
 - **Keyboard Media Controls:** Play/Pause (`Space`), Mute (`m`), and external viewer open (`O`).
 
-### 8. Merged Container Views
+### 9. Merged Container Views
 - **Multi-Thread Merging:** Combines all descendant child threads of a container into a unified chronological view.
 - **Chronological Sorting:** Posts from multiple distinct threads sorted by timestamp.
 - **Source Thread Tagging:** Each post card displays a badge indicating its originating board and thread number.
 - **Full Media Parity:** Inherits full thumbnail resolution, media expansion, and comment formatting.
 - **Child Thread Cache Invalidation:** `merged_container_thread_ids` dependency tracking detects when child threads are added, removed, or moved into the container and automatically rebuilds the stream.
 
-### 9. User-Configurable Keybinding Engine
-- **Data-Driven Architecture:** All 47 application commands mapped via string keys in `settings.json`.
+### 10. User-Configurable Keybinding Engine
+- **Data-Driven Architecture:** All 48 application commands mapped via string keys in `settings.json`.
 - **Multi-Keybind Support:** Multiple shortcut chords can trigger the same action (e.g. `["j", "Down", "PageDown"]` for `navigate_next`).
 - **Key Chord Normalization:** Parses single keys, arrow keys, function keys, and modifiers (`Ctrl`, `Alt`, `Shift`, `Ctrl+]`, `Alt+Up`, `Escape`, `F2`).
 - **Conflict Resolution:** Rebinding an action removes old keys from other actions and cleanly overrides defaults without zombie fallback triggers.
@@ -235,10 +249,10 @@
   - Tab Hierarchy: Indent (`Ctrl+]`, `Ctrl+Right`, `Alt+Right`), Outdent (`Ctrl+[`, `Ctrl+Left`, `Alt+Left`), Move tab up/down (`Ctrl+Shift+Up`/`Down`, `Alt+Up`/`Down`).
   - Tree State: Collapse branch (`ArrowLeft`), Expand branch (`ArrowRight`), Rename tab (`F2`).
   - App Overlays: Open in-page search (`/`), Focus filter posts input (`Ctrl+f`), Search next/prev (`n`/`N`), Open settings (`Ctrl+,`), Focus URL bar (`Ctrl+l`), Close overlay (`Escape`).
-  - View Toggles: Toggle images only (`i`), Toggle gallery (`v`), Toggle post nesting (`c`), Toggle auto-update (`u`), Video mute (`m`), Play/pause (`Space`).
+  - View Toggles: Cycle catalog sort (`s`), Toggle images only (`i`), Toggle gallery (`v`), Toggle post nesting (`c`), Toggle auto-update (`u`), Video mute (`m`), Play/pause (`Space`).
   - Font Sizing: Increase font (`Ctrl+=`, `Ctrl++`), Decrease font (`Ctrl+-`), Reset font (`Ctrl+0`).
 
-### 10. User Settings Modal
+### 11. User Settings Modal
 - **Tabbed Settings Architecture:** Organized into 4 distinct tabs: `⚙ General`, `🎨 Theme & Colors`, `⌨ Keybinds`, and `🔍 Post Filters`.
 - **Storage Directory Management:** Custom local archive directory path input, active path confirmation, and reset-to-default button.
 - **General Preferences:** Toggle auto-archive for viewed threads, toggle auto-update timer for active threads.
@@ -253,7 +267,7 @@
   - Full multiline text editor (`text_editor`) with line-by-line parsing, cursor positioning, and `#` comment support.
 - **Auto-Persistence:** All settings and filter rules immediately serialize to `~/.rschan/settings.json`.
 
-### 11. In-Page Search & Post Filtering
+### 12. In-Page Search & Post Filtering
 - **Bottom Search Overlay (`/`):**
   - Non-intrusive floating search bar at the bottom of the screen.
   - Real-time regex query matching across post numbers, author names, subjects, and comment text.
@@ -269,7 +283,7 @@
   - Navigation skipping: `j`/`k`, `g`/`G`, `o`, and `e` automatically skip posts hidden by filter rules.
   - Board index refresh and page navigation automatically selects the first visible thread/post rather than defaulting to filtered posts.
 
-### 12. Posting & Captcha Integration (Architecture Ready)
+### 13. Posting & Captcha Integration (Architecture Ready)
 - **Floating Quick Post Form:** Floating modal form for composing posts with sage, subject, name, tripcode, comment text, and image attachment.
 - **Spoiler & File Options:** Image spoiler tagging and file size validation.
 - **Captcha Handling:** Manual captcha image display and input field, with hook architecture for automated solver integration.

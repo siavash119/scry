@@ -4618,6 +4618,218 @@ fn test_merged_container_invalidates_when_children_change() {
     assert_ne!(state.merged_container_thread_ids, child_ids, "Cache must be detected as stale");
 }
 
+#[test]
+fn test_catalog_view_rendering_and_sorting() {
+    let mut app = create_test_app();
+    let raw = std::fs::read_to_string("tests/fixtures/catalog.json").unwrap();
+    let catalog = rschan::model::api::parse_catalog(&raw).unwrap();
+
+    let tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - Catalog".to_string(),
+        TabKind::Catalog {
+            board_code: "g".to_string(),
+            site: "4chan".to_string(),
+        },
+    );
+    app.tab_tree.select_tab(tab_id);
+
+    // 1. Deliver CatalogLoaded message
+    let _ = app.update(Message::CatalogLoaded {
+        tab_id,
+        result: Ok(catalog),
+    });
+
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert!(state.catalog_data.is_some());
+    let threads = state.catalog_data.as_ref().unwrap();
+    assert!(!threads.is_empty(), "Catalog threads must be populated");
+
+    // 2. Test view rendering
+    let _view = app.view();
+    drop(_view);
+
+    // 3. Test sorting changed
+    let _ = app.update(Message::CatalogSortChanged(rschan::iced_ui::app::state::CatalogSort::Replies));
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert_eq!(state.catalog_sort, rschan::iced_ui::app::state::CatalogSort::Replies);
+
+    let _ = app.update(Message::CatalogSortChanged(rschan::iced_ui::app::state::CatalogSort::Images));
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert_eq!(state.catalog_sort, rschan::iced_ui::app::state::CatalogSort::Images);
+
+    // 4. Test filter changed
+    let _ = app.update(Message::Catalog(rschan::iced_ui::components::catalog_view::CatalogMessage::FilterChanged("Desktop".to_string())));
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert_eq!(state.search_filter, "Desktop");
+}
+
+#[test]
+fn test_catalog_keyboard_navigation_and_open_selected() {
+    let mut app = create_test_app();
+    let raw = std::fs::read_to_string("tests/fixtures/catalog.json").unwrap();
+    let catalog = rschan::model::api::parse_catalog(&raw).unwrap();
+
+    let tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - Catalog".to_string(),
+        TabKind::Catalog {
+            board_code: "g".to_string(),
+            site: "4chan".to_string(),
+        },
+    );
+    app.tab_tree.select_tab(tab_id);
+
+    let _ = app.update(Message::CatalogLoaded {
+        tab_id,
+        result: Ok(catalog),
+    });
+
+    let initial_count = app.tab_tree.nodes.len();
+
+    // OpenSelected ('o' / Enter) opens the focused thread
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
+
+    // A new thread tab should now be created and selected as a child of the catalog tab
+    assert_eq!(app.tab_tree.nodes.len(), initial_count + 1);
+    let active_tab = app.tab_tree.get_active_tab().unwrap();
+    assert!(matches!(&active_tab.kind, TabKind::Thread { board_code, thread_no, .. } if board_code == "g" && *thread_no == 100000000));
+    assert_eq!(active_tab.parent_id, Some(tab_id), "Thread opened from catalog must be a child tab of the catalog");
+}
+
+#[test]
+fn test_url_bar_opens_catalog_shorthand() {
+    let mut app = create_test_app();
+
+    // Enter "g/catalog" in URL input
+    let _ = app.update(Message::Sidebar(rschan::iced_ui::components::sidebar::SidebarMessage::UrlInputChanged("g/catalog".to_string())));
+    let _ = app.update(Message::Sidebar(rschan::iced_ui::components::sidebar::SidebarMessage::UrlSubmitted));
+
+    let active = app.tab_tree.get_active_tab().unwrap();
+    assert!(matches!(&active.kind, TabKind::Catalog { board_code, .. } if board_code == "g"));
+    assert_eq!(active.title, "/g/ - Catalog");
+}
+
+#[test]
+fn test_board_view_catalog_button_opens_catalog() {
+    let mut app = create_test_app();
+
+    let board_tab = app.tab_tree.add_tab(
+        None,
+        "/v/ - Board".to_string(),
+        TabKind::board("v".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(board_tab);
+
+    // Click 📋 Catalog button
+    let _ = app.update(Message::Board(rschan::iced_ui::components::board_view::BoardMessage::OpenCatalog("v".to_string())));
+
+    let active = app.tab_tree.get_active_tab().unwrap();
+    assert!(matches!(&active.kind, TabKind::Catalog { board_code, .. } if board_code == "v"));
+    assert_eq!(active.title, "/v/ - Catalog");
+}
+
+#[test]
+fn test_catalog_view_only_selects_single_post() {
+    let mut app = create_test_app();
+    let raw = std::fs::read_to_string("tests/fixtures/catalog.json").unwrap();
+    let catalog = rschan::model::api::parse_catalog(&raw).unwrap();
+
+    let tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - Catalog".to_string(),
+        TabKind::Catalog {
+            board_code: "g".to_string(),
+            site: "4chan".to_string(),
+        },
+    );
+    app.tab_tree.select_tab(tab_id);
+
+    let _ = app.update(Message::CatalogLoaded {
+        tab_id,
+        result: Ok(catalog),
+    });
+
+    // 1. Initial state (bump order): focused_idx = 0
+    let state = app.tab_states.get(&tab_id).unwrap();
+    let visible = state.visible_catalog_threads("g", &app.compiled_filters);
+    assert!(visible.len() > 1);
+    assert_eq!(state.focused_idx, 0);
+
+    // 2. Step forward with j: focused_idx should increment by 1
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert_eq!(state.focused_idx, 1);
+
+    // Verify view renders cleanly with single selection
+    let _view = app.view();
+    drop(_view);
+
+    // 3. Change sort to Replies: focused_idx resets to 0
+    let _ = app.update(Message::CatalogSortChanged(rschan::iced_ui::app::state::CatalogSort::Replies));
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert_eq!(state.focused_idx, 0);
+
+    // 4. Step forward again with j
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert_eq!(state.focused_idx, 1);
+
+    // 5. Step backward with k
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrev));
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert_eq!(state.focused_idx, 0);
+}
+
+#[test]
+fn test_catalog_view_s_keybind_cycles_sort_options() {
+    let mut app = create_test_app();
+    let raw = std::fs::read_to_string("tests/fixtures/catalog.json").unwrap();
+    let catalog = rschan::model::api::parse_catalog(&raw).unwrap();
+
+    let tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - Catalog".to_string(),
+        TabKind::Catalog {
+            board_code: "g".to_string(),
+            site: "4chan".to_string(),
+        },
+    );
+    app.tab_tree.select_tab(tab_id);
+
+    let _ = app.update(Message::CatalogLoaded {
+        tab_id,
+        result: Ok(catalog),
+    });
+
+    // Initial sort is BumpOrder
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert_eq!(state.catalog_sort, rschan::iced_ui::app::state::CatalogSort::BumpOrder);
+
+    // 1. Press 's' (CycleCatalogSort) -> Date
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::CycleCatalogSort));
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert_eq!(state.catalog_sort, rschan::iced_ui::app::state::CatalogSort::Date);
+
+    // 2. Press 's' -> Replies
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::CycleCatalogSort));
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert_eq!(state.catalog_sort, rschan::iced_ui::app::state::CatalogSort::Replies);
+
+    // 3. Press 's' -> Images
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::CycleCatalogSort));
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert_eq!(state.catalog_sort, rschan::iced_ui::app::state::CatalogSort::Images);
+
+    // 4. Press 's' -> BumpOrder (full cycle)
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::CycleCatalogSort));
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert_eq!(state.catalog_sort, rschan::iced_ui::app::state::CatalogSort::BumpOrder);
+}
+
+
+
+
 
 
 

@@ -1,6 +1,6 @@
 use super::{
     parse_archive, parse_boards, parse_catalog, parse_index_page, parse_thread, ApiError, Archive,
-    BoardsResponse, CatalogResponse, ChanSite, IndexPage, Post, Thread,
+    BoardsResponse, CatalogPage, CatalogResponse, ChanSite, IndexPage, Post, Thread,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -552,6 +552,7 @@ impl ChanClient {
                     && let Some(cached_text) = load_cached_file(dir, &clean_board, "catalog.json")
                     && let Ok(catalog) = parse_catalog(&cached_text)
                 {
+                    self.download_catalog_thumbnails(dir, &clean_board, &catalog);
                     return Ok(catalog);
                 }
             }
@@ -562,6 +563,7 @@ impl ChanClient {
                     // Remote API endpoint -> local storage
                     if let Some(dir) = storage_dir {
                         save_cached_file(dir, &clean_board, "catalog.json", &text);
+                        self.download_catalog_thumbnails(dir, &clean_board, &catalog);
                     }
                     // Local storage -> local viewing
                     if let Some(dir) = storage_dir
@@ -581,6 +583,7 @@ impl ChanClient {
             && let Some(cached_text) = load_cached_file(dir, &clean_board, "catalog.json")
             && let Ok(catalog) = parse_catalog(&cached_text)
         {
+            self.download_catalog_thumbnails(dir, &clean_board, &catalog);
             return Ok(catalog);
         }
 
@@ -822,6 +825,39 @@ impl ChanClient {
                         let flag_path = country_flag_path(&dir, code);
                         if !is_real_media_file(&flag_path) {
                             let _ = client.download_and_save_flag(code, &dir).await;
+                        }
+                    }
+                }
+            }
+            ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+
+    /// Asynchronously downloads thumbnails for all threads in the catalog into:
+    /// `{storage_dir}/{board}/{year-month-of-OP}/index/thumbnails/`
+    pub fn download_catalog_thumbnails(&self, storage_dir: &Path, board: &str, catalog: &[CatalogPage]) {
+        let clean_board = board.trim_matches('/').to_lowercase();
+        let dir = storage_dir.to_path_buf();
+        let site = self.site.clone();
+        let client = self.clone();
+        let pages = catalog.to_vec();
+        let b = clean_board;
+
+        ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
+        tokio::spawn(async move {
+            for page in pages {
+                for thread in page.threads {
+                    if let Some(tim) = thread.tim {
+                        let ym = year_month_from_timestamp(thread.time);
+                        let thumb_dir = board_index_thumbnails_dir(&dir, &b, &ym);
+                        let _ = std::fs::create_dir_all(&thumb_dir);
+
+                        let fname = format!("{}s.jpg", tim);
+                        let thumb_path = thumb_dir.join(&fname);
+
+                        if !is_real_media_file(&thumb_path) {
+                            let t_url = site.thumbnail_url(&b, tim);
+                            let _ = client.download_and_save_board_thumbnail(&b, &ym, &t_url, &fname, &dir).await;
                         }
                     }
                 }
@@ -1139,16 +1175,26 @@ pub const VALID_1X1_JPEG: &[u8] = b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x01
 pub const VALID_1X1_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\rIDATx\x9cc`\x00\x00\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82";
 pub const VALID_1X1_GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
 
-/// Returns true if a local media file exists, has content, and is not an unpopulated dummy placeholder.
+/// Returns true if a local media file exists, has content, is not an unpopulated dummy placeholder, and possesses valid media magic bytes.
 pub fn is_real_media_file(path: &Path) -> bool {
     if let Ok(meta) = path.metadata() {
-        if meta.len() > 64 {
-            return true;
-        }
         if meta.len() > 0
             && let Ok(bytes) = std::fs::read(path)
         {
-            return !bytes.windows(4).any(|w| w == b"Mock");
+            if bytes.windows(4).any(|w| w == b"Mock") {
+                return false;
+            }
+            // Strict magic byte validation to reject HTML/Cloudflare error pages
+            if bytes.starts_with(b"\xFF\xD8\xFF") // JPEG
+                || bytes.starts_with(b"\x89PNG\r\n\x1a\n") // PNG
+                || bytes.starts_with(b"GIF87a") // GIF
+                || bytes.starts_with(b"GIF89a") // GIF
+                || bytes.starts_with(b"\x1A\x45\xDF\xA3") // WebM (MKV)
+                || (bytes.len() >= 12 && &bytes[4..12] == b"ftypmp42") // MP4
+                || (bytes.len() >= 12 && &bytes[4..8] == b"ftyp") // MP4/MOV generic
+            {
+                return true;
+            }
         }
     }
     false

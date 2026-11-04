@@ -7,6 +7,7 @@ use crate::iced_ui::app::state::{is_post_visible, is_thread_visible};
 use crate::iced_ui::app::tasks::{download_thread_post_original, fetch_board};
 use crate::iced_ui::app::IcedApp;
 use crate::iced_ui::components::board_view::{thread_card_id, BoardMessage, BOARD_SCROLLABLE_ID};
+use crate::iced_ui::components::catalog_view::{catalog_thread_card_id, CATALOG_SCROLLABLE_ID};
 use crate::iced_ui::components::container_merged_view::{container_post_card_id, CONTAINER_SCROLLABLE_ID};
 use crate::iced_ui::components::search_bar::BOTTOM_SEARCH_INPUT_ID;
 use crate::iced_ui::components::sidebar::{SIDEBAR_URL_INPUT_ID, TAB_RENAME_INPUT_ID};
@@ -209,6 +210,35 @@ impl IcedApp {
                                         return snap_to(Id::new(CONTAINER_SCROLLABLE_ID), RelativeOffset::END);
                                     }
                                 }
+                            TabKind::Catalog { board_code, .. } => {
+                                let target_info = {
+                                    let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
+                                    if visible.is_empty() {
+                                        None
+                                    } else {
+                                        let next_idx = (state.focused_idx + 1).min(visible.len() - 1);
+                                        if next_idx != state.focused_idx {
+                                            Some((next_idx, visible[next_idx].no))
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                };
+                                if let Some((next_idx, thread_no)) = target_info {
+                                    state.focused_idx = next_idx;
+                                    state.ensure_comment_content_for_post_no(thread_no);
+                                    let target_id = catalog_thread_card_id(thread_no);
+                                    return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
+                                        Message::PostBoundsResolved {
+                                            placement,
+                                            is_nav_down: true,
+                                            scroller_id: Id::new(CATALOG_SCROLLABLE_ID),
+                                        }
+                                    });
+                                } else {
+                                    return snap_to(Id::new(CATALOG_SCROLLABLE_ID), RelativeOffset::END);
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -305,6 +335,32 @@ impl IcedApp {
                                     return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
                                 }
                             }
+                            TabKind::Catalog { board_code, .. } => {
+                                let target_info = {
+                                    let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
+                                    if !visible.is_empty() && state.focused_idx > 0 {
+                                        let prev_idx = state.focused_idx - 1;
+                                        Some((prev_idx, visible[prev_idx].no))
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some((prev_idx, thread_no)) = target_info {
+                                    state.focused_idx = prev_idx;
+                                    state.ensure_comment_content_for_post_no(thread_no);
+                                    let target_id = catalog_thread_card_id(thread_no);
+                                    return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
+                                        Message::PostBoundsResolved {
+                                            placement,
+                                            is_nav_down: false,
+                                            scroller_id: Id::new(CATALOG_SCROLLABLE_ID),
+                                        }
+                                    });
+                                } else {
+                                    state.scroll_y = 0.0;
+                                    return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -335,6 +391,10 @@ impl IcedApp {
                             TabKind::Container => {
                                 state.focused_idx = 0;
                                 return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                            }
+                            TabKind::Catalog { .. } => {
+                                state.focused_idx = 0;
+                                return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
                             }
                             _ => {}
                         }
@@ -383,6 +443,16 @@ impl IcedApp {
                                     RelativeOffset::END,
                                 );
                             }
+                            TabKind::Catalog { board_code, .. } => {
+                                let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
+                                if !visible.is_empty() {
+                                    state.focused_idx = visible.len() - 1;
+                                }
+                                return snap_to(
+                                    Id::new(CATALOG_SCROLLABLE_ID),
+                                    RelativeOffset::END,
+                                );
+                            }
                             _ => {}
                         }
                     }
@@ -426,6 +496,17 @@ impl IcedApp {
                                         .map(|placement| Message::ScrollSelectedToTopResolved {
                                             placement,
                                             scroller_id: Id::new(CONTAINER_SCROLLABLE_ID),
+                                        });
+                                }
+                            }
+                            TabKind::Catalog { board_code, .. } => {
+                                let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
+                                if let Some(thread) = visible.get(state.focused_idx).or_else(|| visible.first()) {
+                                    let target_id = catalog_thread_card_id(thread.no);
+                                    return iced::advanced::widget::operate(find_bounds(target_id))
+                                        .map(|placement| Message::ScrollSelectedToTopResolved {
+                                            placement,
+                                            scroller_id: Id::new(CATALOG_SCROLLABLE_ID),
                                         });
                                 }
                             }
@@ -478,6 +559,18 @@ impl IcedApp {
                                     });
                                 }
                             }
+                            TabKind::Catalog { board_code, .. } => {
+                                let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
+                                if let Some(thread) = visible.get(state.focused_idx).or_else(|| visible.last()) {
+                                    let target_id = catalog_thread_card_id(thread.no);
+                                    return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
+                                        Message::ScrollSelectedToBottomResolved {
+                                            placement,
+                                            scroller_id: Id::new(CATALOG_SCROLLABLE_ID),
+                                        }
+                                    });
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -516,6 +609,15 @@ impl IcedApp {
                                     .map(|p| (p.clone(), *thread_no, board_code.clone()));
                                 if let Some((p, t_no, b_code)) = target {
                                     return self.toggle_media_for_post(id, p, t_no, b_code);
+                                }
+                            }
+                            TabKind::Catalog { board_code, .. } => {
+                                let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
+                                if let Some(thread) = visible.get(state.focused_idx) {
+                                    let thread_no = thread.no;
+                                    let b_code = board_code.clone();
+                                    let title = format!("/{}/ - {}", board_code, thread.display_title());
+                                    return self.open_child_thread_tab(b_code, thread_no, title);
                                 }
                             }
                             _ => {}
@@ -985,6 +1087,22 @@ impl IcedApp {
                     500.0
                 };
                 return self.scroll_active_view(page_delta);
+            }
+            AppCommand::CycleCatalogSort => {
+                if let Some(id) = active_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    if let Some(tab) = self.tab_tree.get_active_tab() {
+                        if let TabKind::Catalog { .. } = &tab.kind {
+                            let next_sort = match state.catalog_sort {
+                                crate::iced_ui::app::state::CatalogSort::BumpOrder => crate::iced_ui::app::state::CatalogSort::Date,
+                                crate::iced_ui::app::state::CatalogSort::Date => crate::iced_ui::app::state::CatalogSort::Replies,
+                                crate::iced_ui::app::state::CatalogSort::Replies => crate::iced_ui::app::state::CatalogSort::Images,
+                                crate::iced_ui::app::state::CatalogSort::Images => crate::iced_ui::app::state::CatalogSort::BumpOrder,
+                            };
+                            return self.update(Message::CatalogSortChanged(next_sort));
+                        }
+                    }
+                }
             }
         }
         Task::none()

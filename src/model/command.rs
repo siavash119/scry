@@ -58,6 +58,7 @@ pub enum AppCommand {
     FocusUrlInput,
     FocusFilterInput,
     OpenSettings,
+    CycleCatalogSort,
 }
 
 impl AppCommand {
@@ -111,6 +112,7 @@ impl AppCommand {
             AppCommand::FocusUrlInput,
             AppCommand::FocusFilterInput,
             AppCommand::OpenSettings,
+            AppCommand::CycleCatalogSort,
         ]
     }
 
@@ -164,6 +166,7 @@ impl AppCommand {
             AppCommand::FocusUrlInput => "focus_url_input",
             AppCommand::FocusFilterInput => "focus_filter_input",
             AppCommand::OpenSettings => "open_settings",
+            AppCommand::CycleCatalogSort => "cycle_catalog_sort",
         }
     }
 
@@ -217,6 +220,7 @@ impl AppCommand {
             "focus_url_input" => Some(AppCommand::FocusUrlInput),
             "focus_filter_input" => Some(AppCommand::FocusFilterInput),
             "open_settings" => Some(AppCommand::OpenSettings),
+            "cycle_catalog_sort" => Some(AppCommand::CycleCatalogSort),
             _ => None,
         }
     }
@@ -397,6 +401,7 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("scroll_view_page_down".to_string(), vec!["PageDown".to_string()]);
     m.insert("focus_url_input".to_string(), vec!["Ctrl+l".to_string()]);
     m.insert("open_settings".to_string(), vec!["Ctrl+,".to_string()]);
+    m.insert("cycle_catalog_sort".to_string(), vec!["s".to_string()]);
     m
 }
 

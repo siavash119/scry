@@ -81,6 +81,17 @@ pub fn fetch_board(tab_id: TabId, board_code: &str, page: u32, storage_dir: Path
     )
 }
 
+pub fn fetch_catalog(tab_id: TabId, board_code: &str, storage_dir: PathBuf) -> Task<Message> {
+    let b = board_code.to_string();
+    Task::perform(
+        async move {
+            let client = ChanClient::new(ChanSite::four_chan());
+            client.fetch_catalog(&b, Some(&storage_dir)).await.map_err(|e| e.to_string())
+        },
+        move |result| Message::CatalogLoaded { tab_id, result },
+    )
+}
+
 pub fn fetch_thread(tab_id: TabId, board_code: &str, thread_no: u64, storage_dir: PathBuf) -> Task<Message> {
     let b = board_code.to_string();
     Task::perform(

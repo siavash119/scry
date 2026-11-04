@@ -503,10 +503,108 @@ impl IcedApp {
                 }
                 Task::none()
             }
+            Message::CatalogLoaded { tab_id, result } => {
+                self.is_refreshing = false;
+                if let Ok(catalog) = result {
+                    let all_threads: Vec<_> = crate::model::api::CatalogExt::all_threads(catalog.as_slice()).into_iter().cloned().collect();
+                    let state = self.tab_states.entry(tab_id).or_default();
+                    state.catalog_data = Some(all_threads);
+                    state.ensure_comment_contents();
+                    state.scroll_y = 0.0;
+                    self.ensure_focused_item_visible(tab_id);
+                    return scroll_to(Id::new(crate::iced_ui::components::catalog_view::CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                }
+                Task::none()
+            }
+            Message::CatalogSortChanged(sort) => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.catalog_sort = sort;
+                    state.focused_idx = 0;
+                    self.ensure_focused_item_visible(id);
+                    return scroll_to(Id::new(crate::iced_ui::components::catalog_view::CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                }
+                Task::none()
+            }
+            Message::OpenCatalog { board_code } => {
+                let clean_board = board_code.trim_matches('/').to_lowercase();
+                let title = format!("/{}/ - Catalog", clean_board);
+                let existing = self.tab_tree.nodes.iter().find_map(|(tid, node)| match &node.kind {
+                    TabKind::Catalog { board_code: b, .. } if b == &clean_board => Some(*tid),
+                    _ => None,
+                });
+                let tab_id = if let Some(id) = existing {
+                    id
+                } else {
+                    self.tab_tree.add_tab(
+                        None,
+                        title,
+                        TabKind::Catalog {
+                            board_code: clean_board,
+                            site: "4chan".to_string(),
+                        },
+                    )
+                };
+                self.tab_tree.select_tab(tab_id);
+                return self.switch_to_active_tab();
+            }
+            Message::Catalog(cat_msg) => self.handle_catalog_message(cat_msg),
             Message::Board(board_msg) => self.handle_board_message(board_msg),
             Message::Thread(thread_msg) => self.handle_thread_message(thread_msg),
             Message::Container(container_msg) => self.handle_container_message(container_msg),
             Message::SearchBar(search_msg) => self.handle_search_message(search_msg),
+        }
+    }
+
+    pub(crate) fn handle_catalog_message(&mut self, msg: crate::iced_ui::components::catalog_view::CatalogMessage) -> Task<Message> {
+        use crate::iced_ui::components::catalog_view::CatalogMessage;
+        match msg {
+            CatalogMessage::OpenThread { board_code, thread_no, title } => {
+                self.open_child_thread_tab(board_code, thread_no, title)
+            }
+            CatalogMessage::SortChanged(sort) => {
+                self.update(Message::CatalogSortChanged(sort))
+            }
+            CatalogMessage::FilterChanged(query) => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.search_filter = query;
+                    self.ensure_focused_item_visible(id);
+                }
+                Task::none()
+            }
+            CatalogMessage::ThreadFocused(idx) => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.focused_idx = idx;
+                }
+                Task::none()
+            }
+            CatalogMessage::Refresh => {
+                self.manual_refresh_active_tab()
+            }
+            CatalogMessage::BackToBoard => {
+                if let Some(tab) = self.tab_tree.get_active_tab()
+                    && let TabKind::Catalog { board_code, .. } = &tab.kind {
+                        let b = board_code.clone();
+                        let existing = self.tab_tree.nodes.iter().find_map(|(tid, node)| match &node.kind {
+                            TabKind::Board { board_code: bc, .. } if bc == &b => Some(*tid),
+                            _ => None,
+                        });
+                        let tab_id = if let Some(id) = existing {
+                            id
+                        } else {
+                            self.tab_tree.add_tab(
+                                None,
+                                format!("/{}/ - Board", b),
+                                TabKind::board(b.clone(), "4chan"),
+                            )
+                        };
+                        self.tab_tree.select_tab(tab_id);
+                        return self.switch_to_active_tab();
+                    }
+                Task::none()
+            }
         }
     }
 }

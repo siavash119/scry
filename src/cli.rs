@@ -158,6 +158,12 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
 
     let (board_code, thread_no) = match parsed {
         ParsedTarget::Thread { board_code, thread_no } => (board_code, thread_no),
+        ParsedTarget::Catalog { board_code } => {
+            return Err(format!(
+                "Target '/{}/catalog' is a catalog. Please specify a specific thread to download (e.g. '/{}/<thread_no>').",
+                board_code, board_code
+            ));
+        }
         ParsedTarget::Board { board_code } => {
             return Err(format!(
                 "Target '/{}/' is a board. Please specify a specific thread to download (e.g. '/{}/<thread_no>').",

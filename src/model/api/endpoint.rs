@@ -98,6 +98,7 @@ impl ChanSite {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ParsedTarget {
     Board { board_code: String },
+    Catalog { board_code: String },
     Thread { board_code: String, thread_no: u64 },
 }
 
@@ -144,11 +145,15 @@ pub fn parse_target_url(input: &str) -> Option<ParsedTarget> {
         [board] => Some(ParsedTarget::Board {
             board_code: board.to_lowercase(),
         }),
-        // e.g. "g", "catalog" -> Board, or "g", "12345" -> Thread
+        // e.g. "g", "catalog" -> Catalog, or "g", "12345" -> Thread
         [board, second] => {
             if second.eq_ignore_ascii_case("catalog") {
-                Some(ParsedTarget::Board {
+                Some(ParsedTarget::Catalog {
                     board_code: board.to_lowercase(),
+                })
+            } else if board.eq_ignore_ascii_case("catalog") {
+                Some(ParsedTarget::Catalog {
+                    board_code: second.to_lowercase(),
                 })
             } else if let Ok(thread_no) = second.parse::<u64>() {
                 Some(ParsedTarget::Thread {

@@ -5,11 +5,22 @@ use crate::model::api::index::{IndexPage, PageThread};
 use crate::model::api::post::Post;
 use crate::model::api::Thread;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CatalogSort {
+    #[default]
+    BumpOrder,
+    Date,
+    Replies,
+    Images,
+}
+
 /// Preserved viewing state for an individual tab.
 #[derive(Debug, Clone)]
 pub struct TabViewState {
     pub thread_data: Option<Thread>,
     pub board_data: Option<IndexPage>,
+    pub catalog_data: Option<Vec<crate::model::api::catalog::CatalogThread>>,
+    pub catalog_sort: CatalogSort,
     pub merged_posts: Vec<MergedPostItem>,
     pub search_filter: String,
     pub view_mode: ThreadViewMode,
@@ -35,6 +46,8 @@ impl Default for TabViewState {
         Self {
             thread_data: None,
             board_data: None,
+            catalog_data: None,
+            catalog_sort: CatalogSort::BumpOrder,
             merged_posts: Vec::new(),
             search_filter: String::new(),
             view_mode: ThreadViewMode::All,
@@ -161,6 +174,24 @@ impl TabViewState {
                     .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
             }
         }
+        if let Some(catalog) = &self.catalog_data {
+            let total = catalog.len();
+            let (start, end) = if total <= 80 {
+                (0, total)
+            } else {
+                let s = self.focused_idx.saturating_sub(10);
+                let e = (self.focused_idx + 35).min(total);
+                (s, e)
+            };
+            for thread in &catalog[start..end] {
+                if let Some(ref com) = thread.com {
+                    let clean = crate::model::api::clean_html_comment(com);
+                    self.comment_contents
+                        .entry(vec![thread.no])
+                        .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                }
+            }
+        }
     }
 
     /// Populates text_editor content on-demand for a single post when focused or navigated to.
@@ -171,6 +202,61 @@ impl TabViewState {
                     && let Some(clean) = post.clean_com() {
                         self.comment_contents.insert(vec![post.no], iced::widget::text_editor::Content::with_text(&clean));
                     }
+        if let Some(catalog) = &self.catalog_data
+            && let Some(thread) = catalog.get(idx)
+                && !self.comment_contents.contains_key(&vec![thread.no])
+                    && let Some(ref com) = thread.com {
+                        let clean = crate::model::api::clean_html_comment(com);
+                        self.comment_contents.insert(vec![thread.no], iced::widget::text_editor::Content::with_text(&clean));
+                    }
+    }
+
+    /// Populates text_editor content on-demand for a specific post number.
+    pub fn ensure_comment_content_for_post_no(&mut self, post_no: u64) {
+        if !self.comment_contents.contains_key(&vec![post_no]) {
+            if let Some(thread) = &self.thread_data
+                && let Some(post) = thread.find_post(post_no)
+                && let Some(clean) = post.clean_com() {
+                    self.comment_contents.insert(vec![post_no], iced::widget::text_editor::Content::with_text(&clean));
+                }
+            if let Some(catalog) = &self.catalog_data
+                && let Some(thread) = catalog.iter().find(|t| t.no == post_no)
+                && let Some(ref com) = thread.com {
+                    let clean = crate::model::api::clean_html_comment(com);
+                    self.comment_contents.insert(vec![post_no], iced::widget::text_editor::Content::with_text(&clean));
+                }
+        }
+    }
+
+    /// Returns the filtered and sorted catalog threads matching the active catalog_sort and search/rules.
+    pub fn visible_catalog_threads<'a>(
+        &'a self,
+        board_code: &str,
+        filters: &[crate::model::filter::FilterRule],
+    ) -> Vec<&'a crate::model::api::catalog::CatalogThread> {
+        let mut list: Vec<&'a crate::model::api::catalog::CatalogThread> = if let Some(threads) = &self.catalog_data {
+            threads
+                .iter()
+                .filter(|t| is_catalog_thread_visible(t, board_code, &self.search_filter, filters))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        match self.catalog_sort {
+            CatalogSort::BumpOrder => {} // Retain catalog API order
+            CatalogSort::Date => {
+                list.sort_by(|a, b| b.time.cmp(&a.time));
+            }
+            CatalogSort::Replies => {
+                list.sort_by(|a, b| b.replies.unwrap_or(0).cmp(&a.replies.unwrap_or(0)));
+            }
+            CatalogSort::Images => {
+                list.sort_by(|a, b| b.images.unwrap_or(0).cmp(&a.images.unwrap_or(0)));
+            }
+        }
+
+        list
     }
 
     pub fn compile_in_page_search(&self) -> Option<regex::Regex> {
@@ -336,4 +422,73 @@ pub fn is_thread_visible(
             || r.clean_name().to_lowercase().contains(&q)
             || r.no.to_string().contains(&q)
     })
+}
+
+pub fn is_catalog_thread_visible(
+    thread: &crate::model::api::catalog::CatalogThread,
+    board_code: &str,
+    search_filter: &str,
+    filters: &[crate::model::filter::FilterRule],
+) -> bool {
+    let dummy_op = Post {
+        no: thread.no,
+        resto: 0,
+        sticky: thread.sticky,
+        closed: thread.closed,
+        now: thread.now.clone(),
+        time: thread.time,
+        name: thread.name.clone(),
+        trip: thread.trip.clone(),
+        id: thread.id.clone(),
+        capcode: thread.capcode.clone(),
+        country: thread.country.clone(),
+        country_name: thread.country_name.clone(),
+        sub: thread.sub.clone(),
+        com: thread.com.clone(),
+        tim: thread.tim,
+        filename: thread.filename.clone(),
+        ext: thread.ext.clone(),
+        fsize: thread.fsize,
+        md5: thread.md5.clone(),
+        w: thread.w,
+        h: thread.h,
+        tn_w: thread.tn_w,
+        tn_h: thread.tn_h,
+        filedeleted: thread.filedeleted,
+        spoiler: thread.spoiler,
+        custom_spoiler: thread.custom_spoiler,
+        omitted_posts: thread.omitted_posts,
+        omitted_images: thread.omitted_images,
+        replies: thread.replies,
+        images: thread.images,
+        bumplimit: thread.bumplimit,
+        imagelimit: thread.imagelimit,
+        tag: thread.tag.clone(),
+        semantic_url: thread.semantic_url.clone(),
+        since4pass: None,
+        unique_ips: None,
+        deleted: None,
+        archived: None,
+        archived_on: None,
+    };
+
+    for rule in filters {
+        if rule.hide && rule.matches(&dummy_op, board_code) {
+            return false;
+        }
+    }
+
+    let q = search_filter.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+
+    let sub = dummy_op.clean_sub().unwrap_or_default();
+    let com = dummy_op.clean_com().unwrap_or_default();
+    let name = dummy_op.clean_name();
+
+    sub.to_lowercase().contains(&q)
+        || com.to_lowercase().contains(&q)
+        || name.to_lowercase().contains(&q)
+        || thread.no.to_string().contains(&q)
 }

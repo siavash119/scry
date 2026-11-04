@@ -80,6 +80,7 @@ pub enum Message {
     CommandTriggered(AppCommand),
     Sidebar(SidebarMessage),
     Board(BoardMessage),
+    Catalog(crate::iced_ui::components::catalog_view::CatalogMessage),
     Thread(ThreadMessage),
     Container(ContainerMessage),
     SearchBar(SearchBarMessage),
@@ -94,6 +95,14 @@ pub enum Message {
     MergedLoaded {
         tab_id: TabId,
         result: Result<Vec<MergedPostItem>, String>,
+    },
+    CatalogLoaded {
+        tab_id: TabId,
+        result: Result<crate::model::api::catalog::CatalogResponse, String>,
+    },
+    CatalogSortChanged(crate::iced_ui::app::state::CatalogSort),
+    OpenCatalog {
+        board_code: String,
     },
     OriginalMediaDownloaded {
         tab_id: TabId,

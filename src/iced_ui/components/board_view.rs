@@ -15,6 +15,7 @@ use crate::model::api::post::Post;
 #[derive(Debug, Clone)]
 pub enum BoardMessage {
     OpenThread { board_code: String, thread_no: u64, title: String },
+    OpenCatalog(String),
     FilterChanged(String),
     NextPage,
     PrevPage,
@@ -71,10 +72,14 @@ impl BoardView {
             })
         };
         let next_btn = button(text("Next ▶")).on_press(BoardMessage::NextPage);
+        let catalog_btn = button(text("📋 Catalog"))
+            .padding([4, 8])
+            .on_press(BoardMessage::OpenCatalog(board_code.to_string()));
 
         let toolbar_container = Toolbar::new(palette)
             .title(format!("/{}/ - Board Index", board_code))
             .push_pill(format!("Page {}", page))
+            .push_left(catalog_btn)
             .search("Filter threads on page...", search_filter, BoardMessage::FilterChanged)
             .push_right(prev_btn)
             .push_right(next_btn)

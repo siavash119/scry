@@ -118,7 +118,19 @@ impl ContentArea {
                     .map(Message::Container)
                 }
                 TabKind::Catalog { board_code, .. } => {
-                    text(format!("Viewing Catalog: /{}/", board_code)).color(p.text_primary).into()
+                    let visible_threads = tab_state.visible_catalog_threads(board_code, filters);
+                    crate::iced_ui::components::catalog_view::CatalogView::view(
+                        board_code,
+                        visible_threads,
+                        storage_dir,
+                        &tab_state.search_filter,
+                        tab_state.catalog_sort,
+                        is_refreshing,
+                        tab_state.focused_idx,
+                        font_scale,
+                        palette,
+                    )
+                    .map(Message::Catalog)
                 }
                 TabKind::Blank => text("Blank Tab").color(p.text_muted).into(),
                 TabKind::Custom { url, title } => {
