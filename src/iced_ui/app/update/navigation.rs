@@ -106,9 +106,11 @@ impl IcedApp {
             return Task::none();
         };
 
-        let state = self.tab_states.entry(active_id).or_default();
-        state.scroll_y = (state.scroll_y + delta).max(0.0);
+        if let Some(state) = self.tab_states.get_mut(&active_id) {
+            state.scroll_y = (state.scroll_y + delta).max(0.0);
+        }
         self.update_thread_unread_count(active_id);
+        self.update_container_unread_counts(active_id);
         scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta })
     }
 

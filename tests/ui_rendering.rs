@@ -1886,9 +1886,9 @@ fn test_container_tab_jk_navigation_and_images() {
     assert_eq!(app.tab_states[&c1].focused_idx, 2);
 
     // 9. Test toggling media expansion in container via click
-    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::ToggleExpandMedia(100)));
+    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::ToggleExpandMedia(vec![100])));
     assert!(app.tab_states[&c1].expanded_media.contains(&vec![100]));
-    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::ToggleExpandMedia(100)));
+    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::ToggleExpandMedia(vec![100])));
     assert!(!app.tab_states[&c1].expanded_media.contains(&vec![100]));
 
     // 10. Test 'e' keybind (ToggleInlineExpand) expands selected post media in container tab
@@ -4870,6 +4870,214 @@ fn test_clickable_url_highlighting_and_actions() {
         target: QuoteTarget::Url("mock://test".to_string()),
     }));
 }
+
+#[test]
+fn test_container_reply_nesting_and_actions() {
+    let mut app = create_test_app();
+
+    // 1. Create a container tab
+    let c1 = app.tab_tree.add_container(None, "Merged Threads Container".to_string());
+    app.tab_tree.select_tab(c1);
+
+    let state = app.tab_states.entry(c1).or_default();
+    state.merged_posts = vec![
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post {
+                no: 500,
+                resto: 0,
+                com: Some("Original OP in merged container".to_string()),
+                ..Default::default()
+            },
+            board_code: "g".to_string(),
+            thread_no: 500,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post {
+                no: 501,
+                resto: 500,
+                com: Some("Reply to OP >>500".to_string()),
+                ..Default::default()
+            },
+            board_code: "g".to_string(),
+            thread_no: 500,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post {
+                no: 600,
+                resto: 0,
+                com: Some("Second thread OP >>501 in container".to_string()),
+                ..Default::default()
+            },
+            board_code: "v".to_string(),
+            thread_no: 600,
+        },
+    ];
+    state.ensure_comment_contents();
+
+    // 2. Click quote backlink on post 500 to nest reply 501
+    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::QuoteLeftClicked {
+        path: vec![500],
+        target: rschan::model::api::post::QuoteTarget::Local(501),
+    }));
+
+    let state = app.tab_states.get(&c1).unwrap();
+    assert!(
+        state.nested_quotes.contains(&(vec![500], 501)),
+        "Container state must contain nested quote (vec![500], 501)"
+    );
+
+    // 3. Render container view with nested reply
+    let _view = app.view();
+    drop(_view);
+
+    // 4. Click again to unnest
+    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::QuoteLeftClicked {
+        path: vec![500],
+        target: rschan::model::api::post::QuoteTarget::Local(501),
+    }));
+    let state = app.tab_states.get(&c1).unwrap();
+    assert!(
+        !state.nested_quotes.contains(&(vec![500], 501)),
+        "Container state must remove unnested quote"
+    );
+
+    // 5. Test 'c' keybind (TogglePostNesting) on post 500 in container view
+    app.tab_states.get_mut(&c1).unwrap().focused_idx = 0; // Post 500
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::TogglePostNesting));
+    let state = app.tab_states.get(&c1).unwrap();
+    assert!(
+        state.nested_quotes.contains(&(vec![500], 501)),
+        "'c' keybind must toggle nesting of replies for selected post in container"
+    );
+
+    // 6. Test 'c' keybind again collapses nested replies
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::TogglePostNesting));
+    let state = app.tab_states.get(&c1).unwrap();
+    assert!(
+        !state.nested_quotes.contains(&(vec![500], 501)),
+        "'c' keybind must collapse nested replies when toggled again"
+    );
+
+    // 7. Test CommentAction::Click on quote link >>500 inside post 501
+    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::CommentAction {
+        path: vec![501],
+        post_no: 501,
+        action: iced::widget::text_editor::Action::Click(iced::Point::new(10.0, 0.0)),
+    }));
+    let _view = app.view();
+}
+
+#[test]
+fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
+    let mut app = create_test_app();
+
+    // 1. Create a container tab
+    let c1 = app.tab_tree.add_container(None, "My Container".to_string());
+
+    // 2. Add two child thread tabs under container
+    let t1 = app.tab_tree.add_tab(
+        Some(c1),
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    let t2 = app.tab_tree.add_tab(
+        Some(c1),
+        "/v/ - #200".to_string(),
+        TabKind::thread("v".to_string(), 200, "".to_string(), "4chan".to_string()),
+    );
+
+    // Populate t1 state (3 posts, 2 unread)
+    let state_t1 = app.tab_states.entry(t1).or_default();
+    state_t1.thread_data = Some(rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post { no: 100, resto: 0, ..Default::default() },
+            rschan::model::api::post::Post { no: 101, resto: 100, ..Default::default() },
+            rschan::model::api::post::Post { no: 102, resto: 100, ..Default::default() },
+        ],
+    });
+    state_t1.unread_count = 2;
+    app.tab_tree.nodes.get_mut(&t1).unwrap().unread_count = 2;
+
+    // Populate t2 state (3 posts, 2 unread)
+    let state_t2 = app.tab_states.entry(t2).or_default();
+    state_t2.thread_data = Some(rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post { no: 200, resto: 0, ..Default::default() },
+            rschan::model::api::post::Post { no: 201, resto: 200, ..Default::default() },
+            rschan::model::api::post::Post { no: 202, resto: 200, ..Default::default() },
+        ],
+    });
+    state_t2.unread_count = 2;
+    app.tab_tree.nodes.get_mut(&t2).unwrap().unread_count = 2;
+
+    // Cumulative unread count of container in sidebar is 4
+    assert_eq!(app.tab_tree.total_unread_count(c1), 4);
+
+    // 3. Switch to container tab and populate merged_posts
+    app.tab_tree.select_tab(c1);
+    let state_c1 = app.tab_states.entry(c1).or_default();
+    state_c1.merged_posts = vec![
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post { no: 100, resto: 0, ..Default::default() },
+            board_code: "g".to_string(),
+            thread_no: 100,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post { no: 200, resto: 0, ..Default::default() },
+            board_code: "v".to_string(),
+            thread_no: 200,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post { no: 101, resto: 100, ..Default::default() },
+            board_code: "g".to_string(),
+            thread_no: 100,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post { no: 201, resto: 200, ..Default::default() },
+            board_code: "v".to_string(),
+            thread_no: 200,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post { no: 102, resto: 100, ..Default::default() },
+            board_code: "g".to_string(),
+            thread_no: 100,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post { no: 202, resto: 200, ..Default::default() },
+            board_code: "v".to_string(),
+            thread_no: 200,
+        },
+    ];
+
+    // 4. Focus on index 2 (post 101 of thread 100)
+    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::PostFocused(2)));
+
+    // Thread 100 was read up to post 101 (index 1 of 3 -> 1 unread remaining)
+    assert_eq!(app.tab_tree.nodes[&t1].unread_count, 1);
+    assert_eq!(app.tab_states[&t1].unread_count, 1);
+    // Thread 200 has only seen post 200 (index 0 of 3 -> 2 unread remaining)
+    assert_eq!(app.tab_tree.nodes[&t2].unread_count, 2);
+    assert_eq!(app.tab_states[&t2].unread_count, 2);
+    // Container cumulative unread is now 1 + 2 = 3
+    assert_eq!(app.tab_tree.total_unread_count(c1), 3);
+
+    // 5. Scroll all the way to the bottom of the container (scroll_y = 1500.0 >= 2000 - 500 - 60)
+    let state_c1 = app.tab_states.get_mut(&c1).unwrap();
+    state_c1.content_height = 2000.0;
+    state_c1.viewport_height = 500.0;
+    state_c1.scroll_y = 1500.0;
+    app.update_container_unread_counts(c1);
+
+    // Both threads must now have unread_count = 0
+    assert_eq!(app.tab_tree.nodes[&t1].unread_count, 0);
+    assert_eq!(app.tab_states[&t1].unread_count, 0);
+    assert_eq!(app.tab_tree.nodes[&t2].unread_count, 0);
+    assert_eq!(app.tab_states[&t2].unread_count, 0);
+    // Container cumulative unread is now 0
+    assert_eq!(app.tab_tree.total_unread_count(c1), 0);
+}
+
+
 
 
 

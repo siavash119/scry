@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text, text_editor, text_input, Space};
+use iced::widget::{button, column, container, image, row, scrollable, text, text_editor, text_input, Space};
 use iced::{Alignment, ContentFit, Element, Length};
 
 pub use crate::iced_ui::components::rich_comment::{
@@ -74,43 +74,17 @@ pub fn render_reply_backlinks<'a>(
     text_size: f32,
     palette: &AppPalette,
 ) -> Option<Element<'a, ThreadMessage>> {
-    if replies.is_empty() {
-        return None;
-    }
-
-    let p = *palette;
-    let mut r_row = row![
-        text("Replies:").size(text_size).color(p.text_muted)
-    ].spacing(6).align_y(Alignment::Center);
-
-    for reply_no in replies {
-        let label = format!(">>{}", reply_no);
-        let reply_btn = mouse_area(
-            container(text(label).size(text_size).color(p.accent))
-                .padding([1, 4])
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(bg_color.into()),
-                    border: iced::Border {
-                        color: p.border_color,
-                        width: 1.0,
-                        radius: 3.0.into(),
-                    },
-                    ..Default::default()
-                }),
-        )
-        .on_press(ThreadMessage::QuoteLeftClicked {
-            path: current_path.to_vec(),
-            target: QuoteTarget::Local(reply_no),
-        })
-        .on_right_press(ThreadMessage::QuoteRightClicked {
-            target: QuoteTarget::Local(reply_no),
-        })
-        .interaction(iced::mouse::Interaction::Pointer);
-
-        r_row = r_row.push(reply_btn);
-    }
-
-    Some(r_row.wrap().vertical_spacing(4).into())
+    crate::iced_ui::components::rich_comment::render_reply_backlinks(
+        replies,
+        current_path,
+        bg_color,
+        text_size,
+        palette,
+        |action| match action {
+            QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
+            QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },
+        },
+    )
 }
 
 pub struct ThreadView;

@@ -1,5 +1,5 @@
 use iced::advanced::text::highlighter::{self, Highlighter};
-use iced::widget::{column, mouse_area, row, text, Space};
+use iced::widget::{column, container, mouse_area, row, text, Space};
 use iced::{Element, Length};
 use crate::iced_ui::theme::{AppPalette, ACCENT, ACCENT_GREEN};
 use crate::model::api::post::{parse_quote_target, QuoteTarget};
@@ -229,4 +229,53 @@ pub fn render_comment_static<'a, Message: 'a>(
     }
 
     com_column.into()
+}
+
+/// Renders reply backlinks row with clickable mouse areas.
+pub fn render_reply_backlinks<'a, Message: 'a + Clone>(
+    replies: Vec<u64>,
+    current_path: &[u64],
+    bg_color: iced::Color,
+    text_size: f32,
+    palette: &AppPalette,
+    map_action: impl Fn(QuoteAction) -> Message + 'a + Copy,
+) -> Option<Element<'a, Message>> {
+    if replies.is_empty() {
+        return None;
+    }
+
+    let p = *palette;
+    let mut r_row = row![
+        text("Replies:").size(text_size).color(p.text_muted)
+    ].spacing(6).align_y(iced::Alignment::Center);
+
+    for reply_no in replies {
+        let label = format!(">>{}", reply_no);
+        let path = current_path.to_vec();
+        let reply_btn = mouse_area(
+            container(text(label).size(text_size).color(p.accent))
+                .padding([1, 4])
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(bg_color.into()),
+                    border: iced::Border {
+                        color: p.border_color,
+                        width: 1.0,
+                        radius: 3.0.into(),
+                    },
+                    ..Default::default()
+                }),
+        )
+        .on_press(map_action(QuoteAction::LeftClicked {
+            path,
+            target: crate::model::api::post::QuoteTarget::Local(reply_no),
+        }))
+        .on_right_press(map_action(QuoteAction::RightClicked {
+            target: crate::model::api::post::QuoteTarget::Local(reply_no),
+        }))
+        .interaction(iced::mouse::Interaction::Pointer);
+
+        r_row = r_row.push(reply_btn);
+    }
+
+    Some(r_row.wrap().vertical_spacing(4).into())
 }

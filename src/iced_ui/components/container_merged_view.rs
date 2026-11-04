@@ -1,15 +1,18 @@
-use iced::widget::{column, container, mouse_area, scrollable, text, Id};
-use iced::{Element, Length};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_editor, Id, Space};
+use iced::{Alignment, Element, Length};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::iced_ui::components::post_card::{build_thread_post_media, PostCard};
-use crate::iced_ui::components::rich_comment::render_comment_static;
+use crate::iced_ui::components::rich_comment::{
+    chan_highlighter_format, render_comment_with_clickable_quotes, render_reply_backlinks,
+    ChanHighlighter, QuoteAction,
+};
 use crate::iced_ui::components::toolbar::Toolbar;
 use crate::iced_ui::gif::GifAnimation;
 use crate::iced_ui::theme::AppPalette;
-use crate::model::api::post::Post;
+use crate::model::api::post::{Post, QuoteTarget};
 
 pub const CONTAINER_SCROLLABLE_ID: &str = "container_scrollable";
 
@@ -29,8 +32,20 @@ pub enum ContainerMessage {
     FilterChanged(String),
     Refresh,
     PostFocused(usize),
-    ToggleExpandMedia(u64),
+    ToggleExpandMedia(Vec<u64>),
     RequestLoadGif(PathBuf),
+    QuoteLeftClicked {
+        path: Vec<u64>,
+        target: QuoteTarget,
+    },
+    QuoteRightClicked {
+        target: QuoteTarget,
+    },
+    CommentAction {
+        path: Vec<u64>,
+        post_no: u64,
+        action: iced::widget::text_editor::Action,
+    },
     OpenThread {
         board_code: String,
         thread_no: u64,
@@ -51,7 +66,9 @@ impl ContainerMergedView {
         is_refreshing: bool,
         focused_idx: usize,
         storage_dir: &'a Path,
+        nested_quotes: &'a [(Vec<u64>, u64)],
         expanded_media: &'a [Vec<u64>],
+        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
         viewport_height: f32,
@@ -61,6 +78,9 @@ impl ContainerMergedView {
         palette: &'a AppPalette,
     ) -> Element<'a, ContainerMessage> {
         let p = *palette;
+        let scale = font_scale.clamp(0.5, 3.0);
+        let s_body = (13.0 * scale).round();
+
         let toolbar_container = Toolbar::new(palette)
             .title(format!("Container: {}", container_title))
             .push_pill(format!("{} threads", child_thread_count))
@@ -68,6 +88,14 @@ impl ContainerMergedView {
             .search("Search merged posts...", search_filter, ContainerMessage::FilterChanged)
             .refresh(is_refreshing, ContainerMessage::Refresh)
             .view();
+
+        // 1. Precompute O(1) reply backlink map across all merged child posts
+        let mut replies_map: HashMap<u64, Vec<u64>> = HashMap::new();
+        for item in merged_posts {
+            for q in item.post.extract_reply_quotes() {
+                replies_map.entry(q).or_default().push(item.post.no);
+            }
+        }
 
         let mut post_list = column![].spacing(8).padding(8);
 
@@ -104,6 +132,7 @@ impl ContainerMergedView {
 
                 let is_focused = idx == focused_idx;
                 let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
+                let current_path = vec![post.no];
 
                 let source_badge = mouse_area(
                     container(text(format!("/{}/#{}", item.board_code, item.thread_no)).size(11).color(p.accent))
@@ -125,7 +154,7 @@ impl ContainerMergedView {
                 })
                 .interaction(iced::mouse::Interaction::Pointer);
 
-                let is_expanded = post.has_file() && expanded_media.contains(&vec![post.no]);
+                let is_expanded = post.has_file() && expanded_media.contains(&current_path);
 
                 let (file_info, media, should_push_down) = build_thread_post_media(
                     storage_dir,
@@ -139,10 +168,61 @@ impl ContainerMergedView {
                     viewport_height,
                     175.0,
                     palette,
-                    ContainerMessage::ToggleExpandMedia(post.no),
+                    ContainerMessage::ToggleExpandMedia(current_path.clone()),
                 );
 
-                let comment_widget = post.com.as_deref().map(|c| render_comment_static(c, font_scale, palette));
+                // Reply backlinks row for this post
+                let empty_replies = Vec::new();
+                let replies_to_this = replies_map.get(&post.no).unwrap_or(&empty_replies);
+                let reply_buttons = render_reply_backlinks(
+                    replies_to_this.clone(),
+                    &current_path,
+                    p.bg_input,
+                    11.0,
+                    palette,
+                    |action| match action {
+                        QuoteAction::LeftClicked { path, target } => ContainerMessage::QuoteLeftClicked { path, target },
+                        QuoteAction::RightClicked { target } => ContainerMessage::QuoteRightClicked { target },
+                    },
+                );
+
+                // Comment element with interactive quotes
+                let com_element: Option<Element<'a, ContainerMessage>> = if let Some(com) = &post.com {
+                    if let Some(content) = comment_contents.get(&current_path) {
+                        let post_no = post.no;
+                        let path_cloned = current_path.clone();
+                        let editor = text_editor(content)
+                            .size(s_body)
+                            .padding(0)
+                            .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
+                            .style(move |_theme, _status| iced::widget::text_editor::Style {
+                                background: iced::Background::Color(iced::Color::TRANSPARENT),
+                                border: iced::Border::default(),
+                                placeholder: p.text_muted,
+                                value: p.text_primary,
+                                selection: p.accent,
+                            })
+                            .on_action(move |action| ContainerMessage::CommentAction {
+                                path: path_cloned.clone(),
+                                post_no,
+                                action,
+                            });
+                        Some(editor.into())
+                    } else {
+                        Some(render_comment_with_clickable_quotes(
+                            com,
+                            &current_path,
+                            font_scale,
+                            palette,
+                            |action| match action {
+                                QuoteAction::LeftClicked { path, target } => ContainerMessage::QuoteLeftClicked { path, target },
+                                QuoteAction::RightClicked { target } => ContainerMessage::QuoteRightClicked { target },
+                            },
+                        ))
+                    }
+                } else {
+                    None
+                };
 
                 let card = PostCard::new(post, storage_dir, idx, palette)
                     .id(container_post_card_id(post.no))
@@ -152,11 +232,33 @@ impl ContainerMergedView {
                     .push_leading_header(source_badge)
                     .file_info(file_info)
                     .media(media, should_push_down)
-                    .comment(comment_widget)
+                    .replies_row(reply_buttons)
+                    .comment(com_element)
                     .on_press(ContainerMessage::PostFocused(idx))
                     .view();
+                let mut card_col = column![card].spacing(4);
 
-                post_list = post_list.push(card);
+                // Nested reply children
+                let nested_children = Self::render_nested_replies(
+                    &current_path,
+                    merged_posts,
+                    &replies_map,
+                    nested_quotes,
+                    expanded_media,
+                    storage_dir,
+                    gif_cache,
+                    elapsed,
+                    viewport_height,
+                    viewport_width,
+                    comment_contents,
+                    font_scale,
+                    palette,
+                );
+                for child in nested_children {
+                    card_col = card_col.push(child);
+                }
+
+                post_list = post_list.push(card_col);
             }
         }
 
@@ -178,5 +280,234 @@ impl ContainerMergedView {
                 ..Default::default()
             })
             .into()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_nested_replies<'a>(
+        current_path: &[u64],
+        merged_posts: &'a [MergedPostItem],
+        replies_map: &HashMap<u64, Vec<u64>>,
+        nested_quotes: &'a [(Vec<u64>, u64)],
+        expanded_media: &'a [Vec<u64>],
+        storage_dir: &'a Path,
+        gif_cache: &'a HashMap<PathBuf, GifAnimation>,
+        elapsed: Duration,
+        viewport_height: f32,
+        viewport_width: f32,
+        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
+        font_scale: f32,
+        palette: &'a AppPalette,
+    ) -> Vec<Element<'a, ContainerMessage>> {
+        let p = *palette;
+        let scale = font_scale.clamp(0.5, 3.0);
+        let s_nested = (12.0 * scale).round();
+        let mut elements = Vec::new();
+        if current_path.len() > 15 {
+            return elements;
+        }
+
+        let mut child_posts: Vec<u64> = Vec::new();
+        for (parent_path, quoted_no) in nested_quotes {
+            if parent_path == current_path {
+                if current_path.len() > 12 || current_path.last() == Some(quoted_no) {
+                    continue;
+                }
+                if !child_posts.contains(quoted_no) {
+                    child_posts.push(*quoted_no);
+                }
+            }
+        }
+        child_posts.sort_unstable();
+
+        for (child_idx, quoted_no) in child_posts.into_iter().enumerate() {
+            if let Some(item) = merged_posts.iter().find(|i| i.post.no == quoted_no) {
+                let quoted_post = &item.post;
+                let mut child_path = current_path.to_vec();
+                child_path.push(quoted_no);
+
+                let unnest_path = current_path.to_vec();
+                let unnest_no = quoted_no;
+                let unnest_btn = button(text("✕").size(10))
+                    .on_press(ContainerMessage::QuoteLeftClicked {
+                        path: unnest_path,
+                        target: QuoteTarget::Local(unnest_no),
+                    })
+                    .padding([1, 4])
+                    .style(move |_theme, _status| iced::widget::button::Style {
+                        background: Some(p.danger.into()),
+                        text_color: p.text_primary,
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    });
+
+                let mut nested_header = row![
+                    text(format!("↳ /{}/#{}", item.board_code, quoted_post.no))
+                        .size((11.0 * scale).round())
+                        .color(p.accent),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center);
+
+                if let Some(code) = &quoted_post.country {
+                    let flag_widget = crate::iced_ui::components::render_flag_badge(
+                        storage_dir,
+                        code,
+                        quoted_post.country_name.as_deref(),
+                        palette,
+                    );
+                    nested_header = nested_header.push(flag_widget);
+                }
+
+                nested_header = nested_header.push(
+                    text(quoted_post.clean_name())
+                        .size((11.0 * scale).round())
+                        .color(p.text_secondary),
+                );
+
+                if let Some(now) = &quoted_post.now {
+                    nested_header = nested_header.push(
+                        text(now)
+                            .size((10.0 * scale).round())
+                            .color(p.text_muted),
+                    );
+                }
+                nested_header = nested_header.push(Space::new().width(Length::Fill));
+                nested_header = nested_header.push(unnest_btn);
+
+                let mut nested_col = column![nested_header].spacing(4).width(Length::Fill);
+
+                if let Some(sub) = quoted_post.clean_sub() {
+                    nested_col = nested_col.push(text(sub).size(s_nested).color(p.text_primary));
+                }
+
+                // Replies to this nested post
+                let nested_replies = replies_map.get(&quoted_post.no).cloned().unwrap_or_default();
+                if let Some(r_row) = render_reply_backlinks(
+                    nested_replies,
+                    &child_path,
+                    p.bg_card,
+                    10.0,
+                    palette,
+                    |action| match action {
+                        QuoteAction::LeftClicked { path, target } => ContainerMessage::QuoteLeftClicked { path, target },
+                        QuoteAction::RightClicked { target } => ContainerMessage::QuoteRightClicked { target },
+                    },
+                ) {
+                    nested_col = nested_col.push(r_row);
+                }
+
+                if let Some(com) = &quoted_post.com {
+                    if let Some(content) = comment_contents.get(&child_path) {
+                        let post_no = quoted_post.no;
+                        let path_cloned = child_path.clone();
+                        let editor = text_editor(content)
+                            .size(s_nested)
+                            .padding(0)
+                            .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
+                            .style(move |_theme, _status| iced::widget::text_editor::Style {
+                                background: iced::Background::Color(iced::Color::TRANSPARENT),
+                                border: iced::Border::default(),
+                                placeholder: p.text_muted,
+                                value: p.text_primary,
+                                selection: p.accent,
+                            })
+                            .on_action(move |action| ContainerMessage::CommentAction {
+                                path: path_cloned.clone(),
+                                post_no,
+                                action,
+                            });
+                        nested_col = nested_col.push(editor);
+                    } else {
+                        nested_col = nested_col.push(render_comment_with_clickable_quotes(
+                            com,
+                            &child_path,
+                            font_scale,
+                            palette,
+                            |action| match action {
+                                QuoteAction::LeftClicked { path, target } => ContainerMessage::QuoteLeftClicked { path, target },
+                                QuoteAction::RightClicked { target } => ContainerMessage::QuoteRightClicked { target },
+                            },
+                        ));
+                    }
+                }
+
+                let is_expanded = quoted_post.has_file() && expanded_media.contains(&child_path);
+                let indent_offset = (child_path.len() as f32 * 20.0) + 48.0;
+                let nested_available_w = (viewport_width - indent_offset).max(200.0);
+                let available_h = (viewport_height - 110.0).max(200.0);
+
+                let (_, nested_media, should_push_down) = build_thread_post_media(
+                    storage_dir,
+                    &item.board_code,
+                    item.thread_no,
+                    quoted_post,
+                    is_expanded,
+                    gif_cache,
+                    elapsed,
+                    nested_available_w,
+                    available_h,
+                    150.0,
+                    palette,
+                    ContainerMessage::ToggleExpandMedia(child_path.clone()),
+                );
+
+                if let Some(media_widget) = nested_media {
+                    if should_push_down {
+                        nested_col = nested_col.push(media_widget);
+                    } else {
+                        nested_col = nested_col.push(row![media_widget].spacing(8));
+                    }
+                }
+
+                // Recursively render any replies to this child
+                let deeper_children = Self::render_nested_replies(
+                    &child_path,
+                    merged_posts,
+                    replies_map,
+                    nested_quotes,
+                    expanded_media,
+                    storage_dir,
+                    gif_cache,
+                    elapsed,
+                    viewport_height,
+                    viewport_width,
+                    comment_contents,
+                    font_scale,
+                    palette,
+                );
+                for deeper in deeper_children {
+                    nested_col = nested_col.push(deeper);
+                }
+
+                let bg_color = if child_idx % 2 == 0 { p.bg_input } else { p.bg_input_alt };
+                let nested_card = container(nested_col)
+                    .padding(8)
+                    .width(Length::Fill)
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(bg_color.into()),
+                        border: iced::Border {
+                            color: p.border_color,
+                            width: 1.0,
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    });
+
+                let indent_left = (child_path.len() as f32 * 14.0).min(100.0);
+                let nested_row = row![
+                    Space::new().width(Length::Fixed(indent_left)),
+                    nested_card,
+                ]
+                .spacing(0)
+                .width(Length::Fill);
+
+                elements.push(nested_row.into());
+            }
+        }
+
+        elements
     }
 }

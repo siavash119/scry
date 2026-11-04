@@ -174,6 +174,16 @@ impl TabViewState {
                     .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
             }
         }
+        for (parent_path, quoted_no) in &self.nested_quotes {
+            let mut child_path = parent_path.clone();
+            child_path.push(*quoted_no);
+            if let Some(item) = self.merged_posts.iter().find(|i| i.post.no == *quoted_no)
+                && let Some(clean) = item.post.clean_com() {
+                    self.comment_contents
+                        .entry(child_path)
+                        .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                }
+        }
         if let Some(catalog) = &self.catalog_data {
             let total = catalog.len();
             let (start, end) = if total <= 80 {

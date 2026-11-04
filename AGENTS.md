@@ -235,7 +235,14 @@
 - **Chronological Sorting:** Posts from multiple distinct threads sorted by timestamp.
 - **Source Thread Tagging:** Each post card displays a badge indicating its originating board and thread number.
 - **Full Media Parity:** Inherits full thumbnail resolution, media expansion, and comment formatting.
+- **Recursive Reply Nesting:** Full parity with thread view:
+  - Interactive reply backlinks row (`Replies: >>123456 ...`) on each merged post card.
+  - Left-click quotes or backlinks to nest replies recursively in a tree structure within the container.
+  - Right-click to center/jump to quoted posts.
+  - `c` shortcut (`TogglePostNesting`) toggles nesting all replies and quotes for the selected container post.
+  - Interactive selectable comment text editor with `ChanHighlighter`.
 - **Child Thread Cache Invalidation:** `merged_container_thread_ids` dependency tracking detects when child threads are added, removed, or moved into the container and automatically rebuilds the stream.
+- **Bi-Directional Read/Unread Synchronization:** Scrolling through or focusing posts in a merged container dynamically tracks the highest post read for each originating thread, automatically decrementing unread counts on both the child thread tabs and the cumulative container badge (`[N]`). Reaching the bottom of the container clears all child unread counters.
 
 ### 10. User-Configurable Keybinding Engine
 - **Data-Driven Architecture:** All 48 application commands mapped via string keys in `settings.json`.
