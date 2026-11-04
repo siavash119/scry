@@ -109,9 +109,9 @@ impl TabViewState {
     pub fn ensure_comment_contents(&mut self) {
         if let Some(thread) = &self.thread_data {
             let total = thread.posts.len();
-            // For large threads (> 80 posts), populate the active 45-post window around focused_idx
+            // For large threads (> 150 posts), populate the active 45-post window around focused_idx
             // so initial tab switch is instantaneous (< 15ms) without freezing the GUI thread.
-            let (start, end) = if total <= 80 {
+            let (start, end) = if total <= 150 {
                 (0, total)
             } else {
                 let s = self.focused_idx.saturating_sub(10);
