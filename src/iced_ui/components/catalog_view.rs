@@ -77,8 +77,8 @@ impl CatalogView {
         let total_count = threads.len();
 
         let toolbar = Toolbar::new(palette)
-            .title(&format!("/{}/ - Catalog", board_code))
-            .push_pill(&format!("{} threads", total_count))
+            .title(format!("/{}/ - Catalog", board_code))
+            .push_pill(format!("{} threads", total_count))
             .push_left(
                 button(text("📌 Index").size(11))
                     .padding([4, 8])

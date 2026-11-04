@@ -198,7 +198,7 @@ impl AppSettings {
     pub fn compile_filters(&self) -> Vec<crate::model::filter::FilterRule> {
         let mut rules = Vec::new();
         for (field_name, text) in &self.post_filters {
-            let default_field = crate::model::filter::FilterField::from_str(field_name)
+            let default_field = crate::model::filter::FilterField::parse(field_name)
                 .unwrap_or(crate::model::filter::FilterField::Comment);
 
             for line in text.lines() {

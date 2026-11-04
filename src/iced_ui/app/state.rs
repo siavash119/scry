@@ -246,13 +246,13 @@ impl TabViewState {
         match self.catalog_sort {
             CatalogSort::BumpOrder => {} // Retain catalog API order
             CatalogSort::Date => {
-                list.sort_by(|a, b| b.time.cmp(&a.time));
+                list.sort_by_key(|a| std::cmp::Reverse(a.time));
             }
             CatalogSort::Replies => {
-                list.sort_by(|a, b| b.replies.unwrap_or(0).cmp(&a.replies.unwrap_or(0)));
+                list.sort_by_key(|a| std::cmp::Reverse(a.replies.unwrap_or(0)));
             }
             CatalogSort::Images => {
-                list.sort_by(|a, b| b.images.unwrap_or(0).cmp(&a.images.unwrap_or(0)));
+                list.sort_by_key(|a| std::cmp::Reverse(a.images.unwrap_or(0)));
             }
         }
 

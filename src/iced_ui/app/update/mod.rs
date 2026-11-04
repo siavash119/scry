@@ -546,7 +546,7 @@ impl IcedApp {
                     )
                 };
                 self.tab_tree.select_tab(tab_id);
-                return self.switch_to_active_tab();
+                self.switch_to_active_tab()
             }
             Message::Catalog(cat_msg) => self.handle_catalog_message(cat_msg),
             Message::Board(board_msg) => self.handle_board_message(board_msg),

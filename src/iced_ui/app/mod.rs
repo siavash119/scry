@@ -92,9 +92,11 @@ impl IcedApp {
         let mut tab_states = HashMap::new();
         for (&id, node) in &tab_tree.nodes {
             if node.unread_count > 0 || node.is_dead {
-                let mut state = TabViewState::default();
-                state.unread_count = node.unread_count;
-                state.is_dead = node.is_dead;
+                let state = TabViewState {
+                    unread_count: node.unread_count,
+                    is_dead: node.is_dead,
+                    ..Default::default()
+                };
                 tab_states.insert(id, state);
             }
         }

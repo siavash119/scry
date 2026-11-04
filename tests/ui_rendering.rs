@@ -379,14 +379,14 @@ fn test_switching_tabs_does_not_auto_refresh() {
     state2.scroll_y = 450.0;
 
     let _ = app.update(Message::TabSelected(t2_id));
-    assert_eq!(app.is_refreshing, false);
+    assert!(!app.is_refreshing);
     assert_eq!(app.tab_states[&t2_id].focused_idx, 3);
     assert_eq!(app.tab_states[&t2_id].search_filter, "mario");
     assert_eq!(app.tab_states[&t2_id].scroll_y, 450.0);
 
     // Switch back to Tab 1: all state MUST be perfectly preserved without reloading!
     let _ = app.update(Message::TabSelected(t1_id));
-    assert_eq!(app.is_refreshing, false);
+    assert!(!app.is_refreshing);
     let restored_state1 = &app.tab_states[&t1_id];
     assert_eq!(restored_state1.focused_idx, 15);
     assert_eq!(restored_state1.search_filter, "rust");
@@ -509,8 +509,10 @@ fn test_settings_save_and_reload() {
     let temp_dir = std::env::temp_dir().join(format!("rschan_settings_test_{}", std::process::id()));
     let config_file = temp_dir.join("settings.json");
 
-    let mut settings = AppSettings::default();
-    settings.post_font_scale = 1.35;
+    let settings = AppSettings {
+        post_font_scale: 1.35,
+        ..Default::default()
+    };
     settings.save_to(&config_file).unwrap();
 
     let loaded = AppSettings::load_from(&config_file).unwrap();
@@ -4043,8 +4045,8 @@ fn test_dead_thread_404_marks_tab_dead_and_stops_auto_update() {
         result: Ok(rschan::model::api::Thread { posts }),
     });
 
-    assert_eq!(app.tab_states[&t1].is_dead(), false);
-    assert_eq!(app.tab_tree.get_node(t1).unwrap().is_dead, false);
+    assert!(!app.tab_states[&t1].is_dead());
+    assert!(!app.tab_tree.get_node(t1).unwrap().is_dead);
 
     // 2. Thread receives 404 Not Found on update (pruned/dead)
     let _ = app.update(Message::ThreadAutoUpdated {
@@ -4055,8 +4057,8 @@ fn test_dead_thread_404_marks_tab_dead_and_stops_auto_update() {
     });
 
     // 3. Tab state and node MUST be marked as dead
-    assert_eq!(app.tab_states[&t1].is_dead(), true);
-    assert_eq!(app.tab_tree.get_node(t1).unwrap().is_dead, true);
+    assert!(app.tab_states[&t1].is_dead());
+    assert!(app.tab_tree.get_node(t1).unwrap().is_dead);
     // Offline archive is preserved!
     assert!(app.tab_states[&t1].thread_data.is_some());
     assert_eq!(app.tab_states[&t1].thread_data.as_ref().unwrap().posts.len(), 3);
@@ -4064,7 +4066,7 @@ fn test_dead_thread_404_marks_tab_dead_and_stops_auto_update() {
     // 4. In sidebar flattened list, is_dead must be true
     let flat = app.tab_tree.flatten_visible();
     let flat_t1 = flat.iter().find(|item| item.id == t1).unwrap();
-    assert_eq!(flat_t1.is_dead, true);
+    assert!(flat_t1.is_dead);
 
     // 5. Subsequent AutoUpdateTick must NOT create any tasks for t1
     // AutoUpdateTick skips dead threads
@@ -4098,20 +4100,20 @@ fn test_archived_thread_marked_dead_and_stops_auto_update() {
         },
     ];
     let thread = rschan::model::api::Thread { posts };
-    assert_eq!(thread.is_dead(), true);
-    assert_eq!(thread.is_archived(), true);
+    assert!(thread.is_dead());
+    assert!(thread.is_archived());
 
     let _ = app.update(Message::ThreadLoaded {
         tab_id: t1,
         result: Ok(thread),
     });
 
-    assert_eq!(app.tab_states[&t1].is_dead(), true);
-    assert_eq!(app.tab_tree.get_node(t1).unwrap().is_dead, true);
+    assert!(app.tab_states[&t1].is_dead());
+    assert!(app.tab_tree.get_node(t1).unwrap().is_dead);
 
     // Sidebar includes is_dead
     let flat = app.tab_tree.flatten_visible();
-    assert_eq!(flat.iter().find(|i| i.id == t1).unwrap().is_dead, true);
+    assert!(flat.iter().find(|i| i.id == t1).unwrap().is_dead);
 
     // View renders cleanly
     let _ = app.view();

@@ -1091,8 +1091,8 @@ impl IcedApp {
             AppCommand::CycleCatalogSort => {
                 if let Some(id) = active_id {
                     let state = self.tab_states.entry(id).or_default();
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        if let TabKind::Catalog { .. } = &tab.kind {
+                    if let Some(tab) = self.tab_tree.get_active_tab()
+                        && let TabKind::Catalog { .. } = &tab.kind {
                             let next_sort = match state.catalog_sort {
                                 crate::iced_ui::app::state::CatalogSort::BumpOrder => crate::iced_ui::app::state::CatalogSort::Date,
                                 crate::iced_ui::app::state::CatalogSort::Date => crate::iced_ui::app::state::CatalogSort::Replies,
@@ -1101,7 +1101,6 @@ impl IcedApp {
                             };
                             return self.update(Message::CatalogSortChanged(next_sort));
                         }
-                    }
                 }
             }
         }

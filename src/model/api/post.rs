@@ -728,7 +728,7 @@ pub fn parse_quote_target(text: &str) -> Option<QuoteTarget> {
         }
     } else if s.starts_with("http://") || s.starts_with("https://") {
         // Strip common trailing punctuation (e.g., periods, commas, closing parens/brackets)
-        let clean_url = s.trim_end_matches(|c: char| c == '.' || c == ',' || c == ')' || c == ']' || c == ';' || c == '"' || c == '\'');
+        let clean_url = s.trim_end_matches(['.', ',', ')', ']', ';', '"', '\'']);
         if !clean_url.is_empty() {
             return Some(QuoteTarget::Url(clean_url.to_string()));
         }

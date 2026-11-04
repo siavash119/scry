@@ -20,25 +20,33 @@ pub enum FilterField {
     MD5,
 }
 
-impl FilterField {
-    pub fn from_str(s: &str) -> Option<Self> {
+impl std::str::FromStr for FilterField {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
-            "general" => Some(Self::General),
-            "postid" | "post" | "postnumber" | "no" => Some(Self::PostID),
-            "name" => Some(Self::Name),
-            "uniqueid" | "id" => Some(Self::UniqueID),
-            "tripcode" | "trip" => Some(Self::Tripcode),
-            "capcode" => Some(Self::Capcode),
-            "pass" => Some(Self::Pass),
-            "subject" | "sub" => Some(Self::Subject),
-            "comment" | "com" => Some(Self::Comment),
-            "flag" => Some(Self::Flag),
-            "filename" | "file" => Some(Self::Filename),
-            "dimensions" | "dim" => Some(Self::Dimensions),
-            "filesize" | "size" => Some(Self::Filesize),
-            "md5" => Some(Self::MD5),
-            _ => None,
+            "general" => Ok(Self::General),
+            "postid" | "post" | "postnumber" | "no" => Ok(Self::PostID),
+            "name" => Ok(Self::Name),
+            "uniqueid" | "id" => Ok(Self::UniqueID),
+            "tripcode" | "trip" => Ok(Self::Tripcode),
+            "capcode" => Ok(Self::Capcode),
+            "pass" => Ok(Self::Pass),
+            "subject" | "sub" => Ok(Self::Subject),
+            "comment" | "com" => Ok(Self::Comment),
+            "flag" => Ok(Self::Flag),
+            "filename" | "file" => Ok(Self::Filename),
+            "dimensions" | "dim" => Ok(Self::Dimensions),
+            "filesize" | "size" => Ok(Self::Filesize),
+            "md5" => Ok(Self::MD5),
+            _ => Err(()),
         }
+    }
+}
+
+impl FilterField {
+    pub fn parse(s: &str) -> Option<Self> {
+        s.parse().ok()
     }
 }
 
@@ -209,7 +217,7 @@ pub fn parse_filter_line(line: &str, default_field: FilterField) -> Option<Filte
         } else if let Some(val) = opt.strip_prefix("type:") {
             let mut custom_fields = Vec::new();
             for f_str in val.split(',') {
-                if let Some(f) = FilterField::from_str(f_str.trim()) {
+                if let Some(f) = FilterField::parse(f_str.trim()) {
                     custom_fields.push(f);
                 }
             }

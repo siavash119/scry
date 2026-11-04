@@ -1177,8 +1177,8 @@ pub const VALID_1X1_GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xf
 
 /// Returns true if a local media file exists, has content, is not an unpopulated dummy placeholder, and possesses valid media magic bytes.
 pub fn is_real_media_file(path: &Path) -> bool {
-    if let Ok(meta) = path.metadata() {
-        if meta.len() > 0
+    if let Ok(meta) = path.metadata()
+        && meta.len() > 0
             && let Ok(bytes) = std::fs::read(path)
         {
             if bytes.windows(4).any(|w| w == b"Mock") {
@@ -1196,7 +1196,6 @@ pub fn is_real_media_file(path: &Path) -> bool {
                 return true;
             }
         }
-    }
     false
 }
 

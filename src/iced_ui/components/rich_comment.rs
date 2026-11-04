@@ -48,16 +48,14 @@ impl Highlighter for ChanHighlighter {
                 if let Some(idx) = quote_idx {
                     next_match = Some((idx, ChanHighlight::Quote));
                 }
-                if let Some(idx) = http_idx {
-                    if next_match.map_or(true, |(n_idx, _)| idx < n_idx) {
+                if let Some(idx) = http_idx
+                    && next_match.is_none_or(|(n_idx, _)| idx < n_idx) {
                         next_match = Some((idx, ChanHighlight::Url));
                     }
-                }
-                if let Some(idx) = https_idx {
-                    if next_match.map_or(true, |(n_idx, _)| idx < n_idx) {
+                if let Some(idx) = https_idx
+                    && next_match.is_none_or(|(n_idx, _)| idx < n_idx) {
                         next_match = Some((idx, ChanHighlight::Url));
                     }
-                }
 
                 if let Some((rel_idx, hl)) = next_match {
                     let start = start_idx + rel_idx;

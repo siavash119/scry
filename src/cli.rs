@@ -457,8 +457,10 @@ mod tests {
         let custom_archive_dir = temp_dir.join("archive_store");
         let config_file = temp_dir.join("settings.json");
 
-        let mut settings = AppSettings::default();
-        settings.storage_directory = custom_archive_dir.clone();
+        let settings = AppSettings {
+            storage_directory: custom_archive_dir.clone(),
+            ..Default::default()
+        };
         settings.save_to(&config_file).unwrap();
 
         let args = CliArgs {
