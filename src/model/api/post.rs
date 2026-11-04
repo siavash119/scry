@@ -640,7 +640,7 @@ fn decode_single_entity(entity: &str) -> Option<String> {
     None
 }
 
-/// Target of a quote reply reference in a comment.
+/// Target of a quote reply reference or web link in a comment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QuoteTarget {
     /// Local post within the same thread: `>>123456`
@@ -653,40 +653,45 @@ pub enum QuoteTarget {
     },
     /// Cross-board reference: `>>>/board/`
     CrossBoard(String),
+    /// Web link URL: `http://...` or `https://...`
+    Url(String),
 }
 
-/// Extracts the quote target at a given character column in a line of text, if the clicked word is a quote link.
+/// Extracts the link or quote target at a given character column in a line of text.
 pub fn quote_target_at_col(line: &str, col: usize) -> Option<QuoteTarget> {
     if line.is_empty() {
         return None;
     }
 
-    let mut start_idx = 0;
-    while let Some(rel_idx) = line[start_idx..].find(">>") {
-        let quote_start_byte = start_idx + rel_idx;
-        let rest = &line[quote_start_byte..];
-        let word_byte_len = rest
-            .find(|c: char| c.is_whitespace())
-            .unwrap_or(rest.len());
-        let word = &rest[..word_byte_len];
+    // Check character boundary
+    let mut char_indices = line.char_indices();
+    let (byte_idx, target_char) = match char_indices.nth(col) {
+        Some((b, ch)) => (b, ch),
+        None => return None,
+    };
 
-        if let Some(target) = parse_quote_target(word) {
-            let start_char = line[..quote_start_byte].chars().count();
-            let len_chars = word.chars().count();
-            let end_char = start_char + len_chars;
-
-            if col >= start_char && col < end_char {
-                return Some(target);
-            }
-        }
-
-        start_idx = quote_start_byte + word_byte_len.max(2);
+    if target_char.is_whitespace() {
+        return None;
     }
 
-    None
+    // Find the word bounds around byte_idx
+    let before = &line[..byte_idx];
+    let start_byte = before
+        .rfind(char::is_whitespace)
+        .map(|idx| idx + before[idx..].chars().next().unwrap().len_utf8())
+        .unwrap_or(0);
+
+    let after = &line[byte_idx..];
+    let end_byte = after
+        .find(char::is_whitespace)
+        .map(|idx| byte_idx + idx)
+        .unwrap_or(line.len());
+
+    let word = &line[start_byte..end_byte];
+    parse_quote_target(word)
 }
 
-/// Parses a potential quote token (such as `>>123456` or `>>>/g/110111460#p110111500`).
+/// Parses a potential quote token or URL link (e.g. `>>123456`, `>>>/g/110111460`, or `https://example.com`).
 pub fn parse_quote_target(text: &str) -> Option<QuoteTarget> {
     let s = text.trim();
     if let Some(remainder) = s.strip_prefix(">>>/") {
@@ -720,6 +725,12 @@ pub fn parse_quote_target(text: &str) -> Option<QuoteTarget> {
         let digits: String = remainder.chars().take_while(|c| c.is_ascii_digit()).collect();
         if let Ok(no) = digits.parse::<u64>() {
             return Some(QuoteTarget::Local(no));
+        }
+    } else if s.starts_with("http://") || s.starts_with("https://") {
+        // Strip common trailing punctuation (e.g., periods, commas, closing parens/brackets)
+        let clean_url = s.trim_end_matches(|c: char| c == '.' || c == ',' || c == ')' || c == ']' || c == ';' || c == '"' || c == '\'');
+        if !clean_url.is_empty() {
+            return Some(QuoteTarget::Url(clean_url.to_string()));
         }
     }
     None

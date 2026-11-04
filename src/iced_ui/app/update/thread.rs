@@ -264,6 +264,10 @@ impl IcedApp {
                     QuoteTarget::CrossBoard(board_code) => {
                         self.open_cross_board_tab(board_code)
                     }
+                    QuoteTarget::Url(url) => {
+                        let _ = crate::iced_ui::video::open_native_player(&url);
+                        Task::none()
+                    }
                 }
             }
             ThreadMessage::CommentAction { path, post_no, action } => {
@@ -342,6 +346,10 @@ impl IcedApp {
                     }
                     QuoteTarget::CrossBoard(board_code) => {
                         self.open_cross_board_tab(board_code)
+                    }
+                    QuoteTarget::Url(url) => {
+                        let _ = crate::iced_ui::video::open_native_player(&url);
+                        Task::none()
                     }
                 }
             }

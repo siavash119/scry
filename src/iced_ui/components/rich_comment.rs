@@ -8,6 +8,7 @@ use crate::model::api::post::{parse_quote_target, QuoteTarget};
 pub enum ChanHighlight {
     Greentext,
     Quote,
+    Url,
 }
 
 pub struct ChanHighlighter {
@@ -38,15 +39,45 @@ impl Highlighter for ChanHighlighter {
             ranges.push((0..line.len(), ChanHighlight::Greentext));
         } else {
             let mut start_idx = 0;
-            while let Some(rel_idx) = line[start_idx..].find(">>") {
-                let quote_start = start_idx + rel_idx;
-                let rest = &line[quote_start..];
-                let len = rest
-                    .chars()
-                    .take_while(|c| *c == '>' || *c == '/' || c.is_ascii_alphanumeric() || *c == '#')
-                    .count();
-                ranges.push((quote_start..quote_start + len, ChanHighlight::Quote));
-                start_idx = quote_start + len.max(2);
+            while start_idx < line.len() {
+                let quote_idx = line[start_idx..].find(">>");
+                let http_idx = line[start_idx..].find("http://");
+                let https_idx = line[start_idx..].find("https://");
+
+                let mut next_match = None;
+                if let Some(idx) = quote_idx {
+                    next_match = Some((idx, ChanHighlight::Quote));
+                }
+                if let Some(idx) = http_idx {
+                    if next_match.map_or(true, |(n_idx, _)| idx < n_idx) {
+                        next_match = Some((idx, ChanHighlight::Url));
+                    }
+                }
+                if let Some(idx) = https_idx {
+                    if next_match.map_or(true, |(n_idx, _)| idx < n_idx) {
+                        next_match = Some((idx, ChanHighlight::Url));
+                    }
+                }
+
+                if let Some((rel_idx, hl)) = next_match {
+                    let start = start_idx + rel_idx;
+                    let rest = &line[start..];
+                    let len: usize = if hl == ChanHighlight::Quote {
+                        rest.chars()
+                            .take_while(|c| *c == '>' || *c == '/' || c.is_ascii_alphanumeric() || *c == '#')
+                            .map(|c| c.len_utf8())
+                            .sum()
+                    } else {
+                        rest.chars()
+                            .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '\'')
+                            .map(|c| c.len_utf8())
+                            .sum()
+                    };
+                    ranges.push((start..start + len, hl));
+                    start_idx = start + len.max(2);
+                } else {
+                    break;
+                }
             }
         }
 
@@ -67,7 +98,7 @@ pub fn chan_highlighter_format(
             color: Some(ACCENT_GREEN),
             font: None,
         },
-        ChanHighlight::Quote => highlighter::Format {
+        ChanHighlight::Quote | ChanHighlight::Url => highlighter::Format {
             color: Some(ACCENT),
             font: None,
         },

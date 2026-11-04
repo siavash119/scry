@@ -198,6 +198,7 @@
   - Selectable text editor with `ChanHighlighter`.
   - Greentext quotes rendered in green (`ACCENT_GREEN`).
   - Quote backlinks (`>>123456`) rendered in accent blue.
+  - Web URLs (`http://`, `https://`) highlighted in accent blue and clickable to launch directly in the default system web browser via native OS handlers (`xdg-open` / `open` / `cmd /C start`).
 - **Interactive Quote & Reply Backlinks:**
   - Left-click on `>>123456`: inlines and nests the quoted post directly inside the card in a tree structure.
   - Right-click on `>>123456`: jumps directly to and centers the referenced post in the viewport.

@@ -1666,6 +1666,13 @@ fn test_quote_target_at_col_bounds_safety_and_whitespace() {
     assert_eq!(quote_target_at_col("🦀 >>12345 🚀", 0), None); // On emoji
     assert_eq!(quote_target_at_col("🦀 >>12345 🚀", 1), None); // On space before quote
     assert_eq!(quote_target_at_col("🦀 >>12345 🚀", 2), Some(QuoteTarget::Local(12345))); // Start of >>12345
+
+    // 6. Click on URL link
+    let url_line = "Check out https://github.com/rust-lang for more.";
+    assert_eq!(quote_target_at_col(url_line, 10), Some(QuoteTarget::Url("https://github.com/rust-lang".to_string())));
+    assert_eq!(quote_target_at_col(url_line, 20), Some(QuoteTarget::Url("https://github.com/rust-lang".to_string())));
+    assert_eq!(quote_target_at_col(url_line, 0), None); // On "Check"
+    assert_eq!(quote_target_at_col(url_line, 45), None); // On "more."
 }
 
 #[test]
@@ -4826,6 +4833,42 @@ fn test_catalog_view_s_keybind_cycles_sort_options() {
     let state = app.tab_states.get(&tab_id).unwrap();
     assert_eq!(state.catalog_sort, rschan::iced_ui::app::state::CatalogSort::BumpOrder);
 }
+
+#[test]
+fn test_clickable_url_highlighting_and_actions() {
+    use iced::advanced::text::highlighter::Highlighter;
+    use rschan::iced_ui::components::rich_comment::{ChanHighlight, ChanHighlighter};
+    use rschan::model::api::post::{quote_target_at_col, QuoteTarget};
+
+    // 1. Verify ChanHighlighter produces ChanHighlight::Url
+    let mut highlighter = ChanHighlighter::new(&());
+    let line = "Visit https://crates.io or http://example.com for packages.";
+    let ranges: Vec<_> = highlighter.highlight_line(line).collect();
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(ranges[0].1, ChanHighlight::Url);
+    assert_eq!(&line[ranges[0].0.clone()], "https://crates.io");
+    assert_eq!(ranges[1].1, ChanHighlight::Url);
+    assert_eq!(&line[ranges[1].0.clone()], "http://example.com");
+
+    // 2. Verify quote_target_at_col extracts the exact URL target
+    assert_eq!(quote_target_at_col(line, 10), Some(QuoteTarget::Url("https://crates.io".to_string())));
+    assert_eq!(quote_target_at_col(line, 30), Some(QuoteTarget::Url("http://example.com".to_string())));
+
+    // 3. Verify QuoteLeftClicked with QuoteTarget::Url runs without error in IcedApp
+    let mut app = create_test_app();
+    let tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #1".to_string(),
+        TabKind::thread("g".to_string(), 1, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(tab_id);
+
+    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![1],
+        target: QuoteTarget::Url("mock://test".to_string()),
+    }));
+}
+
 
 
 
