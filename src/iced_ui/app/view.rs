@@ -699,8 +699,17 @@ impl IcedApp {
             SettingsTab::Filters => filters_col.into(),
         };
 
-        let scrollable_body = scrollable(active_tab_content)
-            .height(Length::Fixed(440.0));
+        let scrollable_body = scrollable(
+            container(active_tab_content)
+                .width(Length::Fill)
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: 16.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+        )
+        .height(Length::Fixed(440.0));
 
         let close_btn = button(text("Done").size(13).color(p.text_primary))
             .padding([6, 16])
