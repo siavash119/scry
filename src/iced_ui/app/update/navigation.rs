@@ -320,8 +320,8 @@ impl IcedApp {
                         }
                     }
             }
-            TabKind::Container => {
-                if !state.merged_posts.is_empty() {
+            TabKind::Container
+                if !state.merged_posts.is_empty() => {
                     let is_current_visible = state.merged_posts.get(state.focused_idx)
                         .map(|item| crate::iced_ui::app::state::is_post_visible(&item.post, &item.board_code, state.view_mode, &state.search_filter, filters))
                         .unwrap_or(false);
@@ -336,7 +336,6 @@ impl IcedApp {
                         state.focused_idx = first_vis;
                     }
                 }
-            }
             _ => {}
         }
     }

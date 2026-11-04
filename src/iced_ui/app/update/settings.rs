@@ -187,7 +187,7 @@ impl IcedApp {
 
     pub(crate) fn handle_filter_action(&mut self, action: iced::widget::text_editor::Action) -> Task<Message> {
         let cat = self.settings_active_filter_category.clone();
-        let content = self.settings_filter_inputs.entry(cat.clone()).or_insert_with(iced::widget::text_editor::Content::new);
+        let content = self.settings_filter_inputs.entry(cat.clone()).or_default();
         content.perform(action);
         let text = content.text();
         self.settings.post_filters.insert(cat, text);

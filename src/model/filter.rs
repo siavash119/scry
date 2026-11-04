@@ -76,16 +76,14 @@ impl FilterRule {
 
         // 2. Check boards
         let clean_board = board.trim_matches('/').to_lowercase();
-        if let Some(ref excludes) = self.excludes {
-            if excludes.contains(&clean_board) {
+        if let Some(ref excludes) = self.excludes
+            && excludes.contains(&clean_board) {
                 return false;
             }
-        }
-        if let Some(ref boards) = self.boards {
-            if !boards.contains(&clean_board) && !boards.contains("*") {
+        if let Some(ref boards) = self.boards
+            && !boards.contains(&clean_board) && !boards.contains("*") {
                 return false;
             }
-        }
 
         // 3. Match fields
         for field in &self.fields {
