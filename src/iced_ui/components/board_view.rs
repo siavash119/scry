@@ -5,7 +5,7 @@ use iced::widget::{button, column, container, row, scrollable, text, text_editor
 use iced::{Alignment, Element, Length};
 
 use crate::iced_ui::components::post_card::{build_thread_post_media, PostCard};
-use crate::iced_ui::components::rich_comment::render_comment_static;
+use crate::iced_ui::components::rich_comment::{chan_highlighter_format, render_comment_static, ChanHighlighter};
 use crate::iced_ui::components::toolbar::Toolbar;
 use crate::iced_ui::gif::GifAnimation;
 use crate::iced_ui::theme::AppPalette;
@@ -55,12 +55,12 @@ impl BoardView {
         elapsed: Duration,
         viewport_height: f32,
         viewport_width: f32,
-        _comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
+        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
         filters: &'a [crate::model::filter::FilterRule],
     ) -> Element<'a, BoardMessage> {
         let p = *palette;
         let scale = font_scale.clamp(0.5, 3.0);
-        let _s_body = (13.0 * scale).round();
+        let s_body = (13.0 * scale).round();
 
         let prev_btn = if page > 1 {
             button(text("◀ Prev")).on_press(BoardMessage::PrevPage)
@@ -163,7 +163,7 @@ impl BoardView {
                             storage_dir,
                             font_scale,
                             palette,
-                            _comment_contents,
+                            comment_contents,
                             expanded_media,
                             gif_cache,
                             elapsed,
@@ -173,10 +173,31 @@ impl BoardView {
                         extra_children.push(indented_reply);
                     }
 
-                    let comment_element: Option<Element<'a, BoardMessage>> = op
-                        .com
-                        .as_ref()
-                        .map(|com| render_comment_static(com, font_scale, palette));
+                    let op_path = vec![op.no];
+                    let comment_element: Option<Element<'a, BoardMessage>> = if let Some(com) = &op.com {
+                        if let Some(content) = comment_contents.get(&op_path) {
+                            let post_no = op.no;
+                            let path_cloned = op_path.clone();
+                            let editor = text_editor(content)
+                                .size(s_body)
+                                .padding(0)
+                                .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
+                                .style(move |_theme, _status| iced::widget::text_editor::Style {
+                                    background: iced::Background::Color(iced::Color::TRANSPARENT),
+                                    border: iced::Border::default(),
+                                    placeholder: p.text_muted,
+                                    value: p.text_primary,
+                                    selection: p.accent,
+                                })
+                                .on_action(move |action| BoardMessage::CommentAction { path: path_cloned.clone(), post_no, action });
+
+                            Some(editor.into())
+                        } else {
+                            Some(render_comment_static(com, font_scale, palette))
+                        }
+                    } else {
+                        None
+                    };
 
                     let mut op_card = PostCard::new(op, storage_dir, idx, palette)
                         .id(thread_card_id(op.no))
@@ -238,7 +259,7 @@ impl BoardView {
         storage_dir: &'a Path,
         font_scale: f32,
         palette: &'a AppPalette,
-        _comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
+        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
         expanded_media: &'a [Vec<u64>],
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
@@ -307,8 +328,28 @@ impl BoardView {
 
         let mut reply_card_col = column![reply_top_col].spacing(6).width(Length::Fill);
 
+        let reply_path = vec![reply.no];
         let reply_com_column: Element<'a, BoardMessage> = if let Some(com) = &reply.com {
-            render_comment_static(com, font_scale * 0.85, palette)
+            if let Some(content) = comment_contents.get(&reply_path) {
+                let post_no = reply.no;
+                let path_cloned = reply_path.clone();
+                let editor = text_editor(content)
+                    .size(s_nested)
+                    .padding(0)
+                    .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
+                    .style(move |_theme, _status| iced::widget::text_editor::Style {
+                        background: iced::Background::Color(iced::Color::TRANSPARENT),
+                        border: iced::Border::default(),
+                        placeholder: p.text_muted,
+                        value: p.text_primary,
+                        selection: p.accent,
+                    })
+                    .on_action(move |action| BoardMessage::CommentAction { path: path_cloned.clone(), post_no, action });
+
+                editor.into()
+            } else {
+                render_comment_static(com, font_scale * 0.85, palette)
+            }
         } else {
             column![].into()
         };

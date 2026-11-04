@@ -5,7 +5,7 @@ use iced::widget::{button, column, container, image, mouse_area, row, scrollable
 use iced::{Alignment, ContentFit, Element, Length};
 
 pub use crate::iced_ui::components::rich_comment::{
-    render_comment_with_clickable_quotes, QuoteAction,
+    chan_highlighter_format, render_comment_with_clickable_quotes, ChanHighlight, ChanHighlighter, QuoteAction,
 };
 pub use crate::iced_ui::media::{calculate_expanded_image_size, calculate_thumbnail_size};
 
@@ -128,7 +128,7 @@ impl ThreadView {
         unread_count: usize,
         expanded_media: &'a [Vec<u64>],
         nested_quotes: &'a [(Vec<u64>, u64)],
-        _comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
+        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
         storage_dir: &'a Path,
         focused_idx: usize,
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
@@ -322,7 +322,7 @@ impl ThreadView {
                         &replies_map,
                         nested_quotes,
                         expanded_media,
-                        _comment_contents,
+                        comment_contents,
                         font_scale,
                         palette,
                     );
@@ -395,13 +395,13 @@ impl ThreadView {
         replies_map: &HashMap<u64, Vec<u64>>,
         nested_quotes: &'a [(Vec<u64>, u64)],
         expanded_media: &'a [Vec<u64>],
-        _comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
+        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
         font_scale: f32,
         palette: &'a AppPalette,
     ) -> Element<'a, ThreadMessage> {
         let p = *palette;
         let scale = font_scale.clamp(0.5, 3.0);
-        let _s_body = (13.0 * scale).round();
+        let s_body = (13.0 * scale).round();
         let current_path = vec![post.no];
 
         let (file_info_element, media_element, should_push_down) = build_thread_post_media(
@@ -423,18 +423,39 @@ impl ThreadView {
         let replies_to_this = replies_map.get(&post.no).unwrap_or(&empty_replies);
         let reply_buttons = render_reply_backlinks(replies_to_this.clone(), &current_path, p.bg_input, 11.0, palette);
 
-        let com_element: Option<Element<'a, ThreadMessage>> = post.com.as_ref().map(|com| {
-            render_comment_with_clickable_quotes(
-                com,
-                &current_path,
-                font_scale,
-                palette,
-                |action| match action {
-                    QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
-                    QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },
-                },
-            )
-        });
+        let com_element: Option<Element<'a, ThreadMessage>> = if let Some(com) = &post.com {
+            if let Some(content) = comment_contents.get(&current_path) {
+                let post_no = post.no;
+                let path_cloned = current_path.clone();
+                let editor = text_editor(content)
+                    .size(s_body)
+                    .padding(0)
+                    .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
+                    .style(move |_theme, _status| iced::widget::text_editor::Style {
+                        background: iced::Background::Color(iced::Color::TRANSPARENT),
+                        border: iced::Border::default(),
+                        placeholder: p.text_muted,
+                        value: p.text_primary,
+                        selection: p.accent,
+                    })
+                    .on_action(move |action| ThreadMessage::CommentAction { path: path_cloned.clone(), post_no, action });
+
+                Some(editor.into())
+            } else {
+                Some(render_comment_with_clickable_quotes(
+                    com,
+                    &current_path,
+                    font_scale,
+                    palette,
+                    |action| match action {
+                        QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
+                        QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },
+                    },
+                ))
+            }
+        } else {
+            None
+        };
 
         let nested_elements = Self::render_nested_replies(
             &current_path,
@@ -449,7 +470,7 @@ impl ThreadView {
             elapsed,
             viewport_height,
             viewport_width,
-            _comment_contents,
+            comment_contents,
             font_scale,
             palette,
         );
@@ -487,7 +508,7 @@ impl ThreadView {
         elapsed: Duration,
         viewport_height: f32,
         viewport_width: f32,
-        _comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
+        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
         font_scale: f32,
         palette: &'a AppPalette,
     ) -> Vec<Element<'a, ThreadMessage>> {
@@ -581,16 +602,35 @@ impl ThreadView {
                     }
 
                     if let Some(com) = &quoted_post.com {
-                        nested_col = nested_col.push(render_comment_with_clickable_quotes(
-                            com,
-                            &child_path,
-                            font_scale,
-                            palette,
-                            |action| match action {
-                                QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
-                                QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },
-                            },
-                        ));
+                        if let Some(content) = comment_contents.get(&child_path) {
+                            let post_no = quoted_post.no;
+                            let path_cloned = child_path.clone();
+                            let editor = text_editor(content)
+                                .size(s_nested)
+                                .padding(0)
+                                .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
+                                .style(move |_theme, _status| iced::widget::text_editor::Style {
+                                    background: iced::Background::Color(iced::Color::TRANSPARENT),
+                                    border: iced::Border::default(),
+                                    placeholder: p.text_muted,
+                                    value: p.text_primary,
+                                    selection: p.accent,
+                                })
+                                .on_action(move |action| ThreadMessage::CommentAction { path: path_cloned.clone(), post_no, action });
+
+                            nested_col = nested_col.push(editor);
+                        } else {
+                            nested_col = nested_col.push(render_comment_with_clickable_quotes(
+                                com,
+                                &child_path,
+                                font_scale,
+                                palette,
+                                |action| match action {
+                                    QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
+                                    QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },
+                                },
+                            ));
+                        }
                     }
 
                     let is_expanded = quoted_post.has_file() && expanded_media.contains(&child_path);
@@ -640,7 +680,7 @@ impl ThreadView {
                         elapsed,
                         viewport_height,
                         viewport_width,
-                        _comment_contents,
+                        comment_contents,
                         font_scale,
                         palette,
                     );
