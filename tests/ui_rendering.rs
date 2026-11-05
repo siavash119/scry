@@ -5077,6 +5077,77 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
     assert_eq!(app.tab_tree.total_unread_count(c1), 0);
 }
 
+#[test]
+fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() {
+    let mut app = create_test_app();
+    let temp_dir = std::env::temp_dir().join(format!("rschan_unvisited_test_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&temp_dir);
+    app.settings.storage_directory = temp_dir.clone();
+
+    // 1. Create a container tab
+    let c1 = app.tab_tree.add_container(None, "Container".to_string());
+
+    // 2. Add a child thread tab under container that has NOT been visited yet
+    let t1 = app.tab_tree.add_tab(
+        Some(c1),
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+
+    // Save thread 100 to local archive cache with 3 posts: 100 (OP), 101, 102
+    let thread_posts = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post { no: 100, resto: 0, sub: Some("OP".to_string()), ..Default::default() },
+            rschan::model::api::post::Post { no: 101, resto: 100, com: Some("Target Reply".to_string()), ..Default::default() },
+            rschan::model::api::post::Post { no: 102, resto: 100, ..Default::default() },
+        ],
+    };
+    let json = serde_json::to_string(&thread_posts).unwrap();
+    rschan::model::api::client::save_thread_archive(&temp_dir, "g", 100, &json);
+
+    // Ensure t1 has NOT been visited in tab_states (thread_data is None!)
+    assert!(app.tab_states.get(&t1).map(|s| s.thread_data.is_none()).unwrap_or(true));
+
+    // 3. Select container tab c1 and populate merged_posts
+    app.tab_tree.select_tab(c1);
+    let state_c1 = app.tab_states.entry(c1).or_default();
+    state_c1.merged_posts = vec![
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post { no: 100, resto: 0, ..Default::default() },
+            board_code: "g".to_string(),
+            thread_no: 100,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post { no: 101, resto: 100, ..Default::default() },
+            board_code: "g".to_string(),
+            thread_no: 100,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post { no: 102, resto: 100, ..Default::default() },
+            board_code: "g".to_string(),
+            thread_no: 100,
+        },
+    ];
+
+    // Focus post 101 (index 1) in container view
+    state_c1.focused_idx = 1;
+
+    // 4. Press 'o' (OpenSelected) from container view
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
+
+    // 5. Active tab must now be t1
+    let active = app.tab_tree.get_active_tab().unwrap();
+    assert_eq!(active.id, t1);
+
+    // 6. Target post 101 must be focused (focused_idx = 1), NOT post 100 (focused_idx = 0)!
+    let state_t1 = app.tab_states.get(&t1).unwrap();
+    assert_eq!(state_t1.focused_idx, 1, "focused_idx must be 1 for post 101!");
+    assert_eq!(state_t1.thread_data.as_ref().unwrap().posts[state_t1.focused_idx].no, 101);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+
 
 
 

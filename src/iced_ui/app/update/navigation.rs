@@ -145,8 +145,20 @@ impl IcedApp {
                     return fetch_board(tab_id, board_code, *page, storage_dir);
                 }
                 TabKind::Thread { board_code, thread_no, .. } => {
-                    if state.thread_data.is_some() {
+                    if let Some(thread) = &state.thread_data {
                         self.is_refreshing = false;
+                        if let Some(target_post) = state.pending_target_post.take()
+                            && let Some(idx) = thread.posts.iter().position(|p| p.no == target_post) {
+                                state.focused_idx = idx;
+                                state.ensure_comment_content_at(idx);
+                                let target_id = post_card_id(target_post);
+                                return iced::advanced::widget::operate(find_bounds(target_id))
+                                    .map(|placement| Message::PostBoundsResolved {
+                                        placement,
+                                        is_nav_down: false,
+                                        scroller_id: Id::new(THREAD_SCROLLABLE_ID),
+                                    });
+                            }
                         let scroll_y = state.scroll_y;
                         return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y });
                     }
@@ -161,6 +173,21 @@ impl IcedApp {
                             state.thread_data = Some(thread);
                             state.ensure_comment_contents();
                             self.is_refreshing = false;
+
+                            if let Some(target_post) = state.pending_target_post.take()
+                                && let Some(thread) = &state.thread_data
+                                && let Some(idx) = thread.posts.iter().position(|p| p.no == target_post) {
+                                    state.focused_idx = idx;
+                                    state.ensure_comment_content_at(idx);
+                                    let target_id = post_card_id(target_post);
+                                    return iced::advanced::widget::operate(find_bounds(target_id))
+                                        .map(|placement| Message::PostBoundsResolved {
+                                            placement,
+                                            is_nav_down: false,
+                                            scroller_id: Id::new(THREAD_SCROLLABLE_ID),
+                                        });
+                                }
+
                             let scroll_y = state.scroll_y;
                             return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y });
                         }
