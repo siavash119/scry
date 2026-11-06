@@ -299,7 +299,7 @@ impl ChanClient {
     ) -> Result<Thread, ApiError> {
         let clean_board = board.trim_matches('/').to_lowercase();
         let url = self.site.thread_url(&clean_board, thread_no);
-        let cached_path = storage_dir.map(|dir| thread_archive_dir(dir, &clean_board, thread_no).join("thread.json"));
+        let cached_path = storage_dir.and_then(|dir| find_thread_archive_dir(dir, &clean_board, thread_no).map(|p| p.join("thread.json")));
 
         let mut req = self.client.get(&url);
         if let Some(ref path) = cached_path
@@ -437,7 +437,7 @@ impl ChanClient {
     ) -> Result<Thread, ApiError> {
         let clean_board = board.trim_matches('/').to_lowercase();
         let url = self.site.thread_url(&clean_board, thread_no);
-        let cached_path = storage_dir.map(|dir| thread_archive_dir(dir, &clean_board, thread_no).join("thread.json"));
+        let cached_path = storage_dir.and_then(|dir| find_thread_archive_dir(dir, &clean_board, thread_no).map(|p| p.join("thread.json")));
 
         let mut req = self.client.get(&url);
         if let Some(ref path) = cached_path
@@ -741,11 +741,12 @@ impl ChanClient {
         let client = self.clone();
         let posts = thread.posts.clone();
         let b = clean_board;
+        let op_time = thread.op().map(|op| op.time).unwrap_or(0);
 
         ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(async move {
-            let thumb_dir = thread_thumbnails_dir(&dir, &b, thread_no);
-            let thread_dir = thread_archive_dir(&dir, &b, thread_no);
+            let thumb_dir = thread_thumbnails_dir(&dir, &b, op_time, thread_no);
+            let thread_dir = thread_archive_dir(&dir, &b, op_time, thread_no);
             let _ = std::fs::create_dir_all(&thumb_dir);
             let _ = std::fs::create_dir_all(&thread_dir);
 
@@ -1001,7 +1002,9 @@ impl ChanClient {
         storage_dir: &Path,
     ) -> Result<PathBuf, ApiError> {
         let clean_board = board.trim_matches('/').to_lowercase();
-        let thumb_dir = thread_thumbnails_dir(storage_dir, &clean_board, thread_no);
+        let thumb_dir = find_thread_archive_dir(storage_dir, &clean_board, thread_no)
+            .map(|d| d.join("thumbnails"))
+            .unwrap_or_else(|| storage_dir.join(&clean_board).join(thread_no.to_string()).join("thumbnails"));
         let _ = std::fs::create_dir_all(&thumb_dir);
         let dest = thumb_dir.join(filename);
 
@@ -1054,7 +1057,8 @@ impl ChanClient {
         storage_dir: &Path,
     ) -> Result<PathBuf, ApiError> {
         let clean_board = board.trim_matches('/').to_lowercase();
-        let thread_dir = thread_archive_dir(storage_dir, &clean_board, thread_no);
+        let thread_dir = find_thread_archive_dir(storage_dir, &clean_board, thread_no)
+            .unwrap_or_else(|| storage_dir.join(&clean_board).join(thread_no.to_string()));
         let _ = std::fs::create_dir_all(&thread_dir);
         let dest = thread_dir.join(filename);
 
@@ -1223,37 +1227,57 @@ pub fn load_cached_file(base_dir: &Path, board: &str, filename: &str) -> Option<
     std::fs::read_to_string(file_path).ok()
 }
 
-/// Returns the dedicated folder path for archiving a specific thread.
-pub fn thread_archive_dir(base_dir: &Path, board: &str, thread_no: u64) -> PathBuf {
+/// Returns the dedicated folder path for archiving a specific thread under {board}/{YYYY-MM}/{thread_no}.
+pub fn thread_archive_dir(base_dir: &Path, board: &str, op_time: u64, thread_no: u64) -> PathBuf {
     let clean = board.trim_matches('/').to_lowercase();
-    base_dir.join(clean).join(thread_no.to_string())
+    let ym = year_month_from_timestamp(op_time);
+    base_dir.join(clean).join(ym).join(thread_no.to_string())
 }
 
 /// Returns the dedicated subfolder for thumbnails inside a thread archive folder.
-pub fn thread_thumbnails_dir(base_dir: &Path, board: &str, thread_no: u64) -> PathBuf {
-    thread_archive_dir(base_dir, board, thread_no).join("thumbnails")
+pub fn thread_thumbnails_dir(base_dir: &Path, board: &str, op_time: u64, thread_no: u64) -> PathBuf {
+    thread_archive_dir(base_dir, board, op_time, thread_no).join("thumbnails")
 }
 
-/// Saves the thread JSON into its dedicated folder once as thread.json.
+/// Finds the existing thread archive directory for a thread by scanning YYYY-MM subfolders.
+pub fn find_thread_archive_dir(base_dir: &Path, board: &str, thread_no: u64) -> Option<PathBuf> {
+    let clean = board.trim_matches('/').to_lowercase();
+    let board_dir = base_dir.join(clean);
+    let entries = std::fs::read_dir(board_dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let candidate = path.join(thread_no.to_string());
+            if candidate.join("thread.json").exists() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Saves the thread JSON into its dedicated folder once as thread.json under {board}/{YYYY-MM}/{thread_no}.
 pub fn save_thread_archive(base_dir: &Path, board: &str, thread_no: u64, content: &str) {
     let clean_board = board.trim_matches('/').to_lowercase();
-    let thread_dir = thread_archive_dir(base_dir, &clean_board, thread_no);
+    let op_time = if let Ok(thread) = serde_json::from_str::<super::Thread>(content) {
+        thread.posts.first().map(|p| p.time).unwrap_or(0)
+    } else {
+        0
+    };
+    let thread_dir = thread_archive_dir(base_dir, &clean_board, op_time, thread_no);
     if std::fs::create_dir_all(&thread_dir).is_ok() {
         let _ = std::fs::write(thread_dir.join("thread.json"), content);
     }
 }
 
-/// Loads cached thread JSON from dedicated thread folder or legacy file.
+/// Loads cached thread JSON from dedicated thread folder under {board}/{YYYY-MM}/{thread_no}.
 pub fn load_thread_archive(base_dir: &Path, board: &str, thread_no: u64) -> Option<String> {
     let clean_board = board.trim_matches('/').to_lowercase();
-    let thread_dir = thread_archive_dir(base_dir, &clean_board, thread_no);
-    if let Ok(c) = std::fs::read_to_string(thread_dir.join("thread.json")) {
-        return Some(c);
-    }
-    if let Ok(c) = std::fs::read_to_string(thread_dir.join(format!("thread_{}.json", thread_no))) {
-        return Some(c);
-    }
-    load_cached_file(base_dir, &clean_board, &format!("thread_{}.json", thread_no))
+    if let Some(thread_dir) = find_thread_archive_dir(base_dir, &clean_board, thread_no)
+        && let Ok(c) = std::fs::read_to_string(thread_dir.join("thread.json")) {
+            return Some(c);
+        }
+    None
 }
 
 /// Metadata summary of a locally archived thread.
@@ -1266,7 +1290,7 @@ pub struct ArchivedThreadSummary {
     pub image_count: usize,
 }
 
-/// Scans the local storage directory and lists all locally archived threads.
+/// Scans the local storage directory and lists all locally archived threads under {board}/{YYYY-MM}/{thread_no}.
 pub fn list_archived_threads(base_dir: &Path) -> Vec<ArchivedThreadSummary> {
     let mut summaries = Vec::new();
     let Ok(board_entries) = std::fs::read_dir(base_dir) else {
@@ -1283,41 +1307,52 @@ pub fn list_archived_threads(base_dir: &Path) -> Vec<ArchivedThreadSummary> {
             continue;
         }
 
-        let Ok(thread_entries) = std::fs::read_dir(&board_path) else {
+        let Ok(ym_entries) = std::fs::read_dir(&board_path) else {
             continue;
         };
 
-        for t_entry in thread_entries.flatten() {
-            let t_path = t_entry.path();
-            if !t_path.is_dir() {
+        for ym_entry in ym_entries.flatten() {
+            let ym_path = ym_entry.path();
+            if !ym_path.is_dir() {
                 continue;
             }
-            let t_no_str = t_entry.file_name().to_string_lossy().to_string();
-            let Ok(thread_no) = t_no_str.parse::<u64>() else {
+
+            let Ok(thread_entries) = std::fs::read_dir(&ym_path) else {
                 continue;
             };
 
-            let thread_json = t_path.join("thread.json");
-            let alt_json = t_path.join(format!("thread_{}.json", thread_no));
-            let content_opt = std::fs::read_to_string(&thread_json)
-                .or_else(|_| std::fs::read_to_string(&alt_json));
-
-            if let Ok(content) = content_opt
-                && let Ok(thread) = super::parse_thread(&content) {
-                    let title = thread
-                        .op()
-                        .and_then(|op| op.clean_sub().or_else(|| op.clean_com()))
-                        .unwrap_or_else(|| format!("/{} - #{}", board_name, thread_no));
-                    let post_count = thread.posts.len();
-                    let image_count = thread.posts.iter().filter(|p| p.has_file()).count();
-                    summaries.push(ArchivedThreadSummary {
-                        board: board_name.clone(),
-                        thread_no,
-                        title,
-                        post_count,
-                        image_count,
-                    });
+            for t_entry in thread_entries.flatten() {
+                let t_path = t_entry.path();
+                if !t_path.is_dir() {
+                    continue;
                 }
+                let t_no_str = t_entry.file_name().to_string_lossy().to_string();
+                let Ok(thread_no) = t_no_str.parse::<u64>() else {
+                    continue;
+                };
+
+                let thread_json = t_path.join("thread.json");
+                let alt_json = t_path.join(format!("thread_{}.json", thread_no));
+                let content_opt = std::fs::read_to_string(&thread_json)
+                    .or_else(|_| std::fs::read_to_string(&alt_json));
+
+                if let Ok(content) = content_opt
+                    && let Ok(thread) = super::parse_thread(&content) {
+                        let title = thread
+                            .op()
+                            .and_then(|op| op.clean_sub().or_else(|| op.clean_com()))
+                            .unwrap_or_else(|| format!("/{} - #{}", board_name, thread_no));
+                        let post_count = thread.posts.len();
+                        let image_count = thread.posts.iter().filter(|p| p.has_file()).count();
+                        summaries.push(ArchivedThreadSummary {
+                            board: board_name.clone(),
+                            thread_no,
+                            title,
+                            post_count,
+                            image_count,
+                        });
+                    }
+            }
         }
     }
 
@@ -1329,11 +1364,12 @@ pub fn list_archived_threads(base_dir: &Path) -> Vec<ArchivedThreadSummary> {
 pub fn ensure_thread_archive_media(base_dir: &Path, board: &str, thread: &Thread) {
     let clean_board = board.trim_matches('/').to_lowercase();
     let thread_no = thread.op().map(|op| op.no).unwrap_or(0);
+    let op_time = thread.op().map(|op| op.time).unwrap_or(0);
     if thread_no == 0 {
         return;
     }
-    let thread_dir = thread_archive_dir(base_dir, &clean_board, thread_no);
-    let thumb_dir = thread_thumbnails_dir(base_dir, &clean_board, thread_no);
+    let thread_dir = thread_archive_dir(base_dir, &clean_board, op_time, thread_no);
+    let thumb_dir = thread_thumbnails_dir(base_dir, &clean_board, op_time, thread_no);
     let _ = std::fs::create_dir_all(&thread_dir);
     let _ = std::fs::create_dir_all(&thumb_dir);
 
@@ -1345,10 +1381,11 @@ pub fn ensure_thread_archive_media(base_dir: &Path, board: &str, thread: &Thread
 }
 
 /// Ensures a post's thumbnail and media directories exist on disk in the thread's archive directory.
-pub fn ensure_post_media_in_archive(base_dir: &Path, board: &str, thread_no: u64, _post: &Post) {
+pub fn ensure_post_media_in_archive(base_dir: &Path, board: &str, thread_no: u64, post: &Post) {
     let clean_board = board.trim_matches('/').to_lowercase();
-    let thread_dir = thread_archive_dir(base_dir, &clean_board, thread_no);
-    let thumb_dir = thread_thumbnails_dir(base_dir, &clean_board, thread_no);
+    let thread_dir = find_thread_archive_dir(base_dir, &clean_board, thread_no)
+        .unwrap_or_else(|| thread_archive_dir(base_dir, &clean_board, post.time, thread_no));
+    let thumb_dir = thread_dir.join("thumbnails");
     let _ = std::fs::create_dir_all(&thread_dir);
     let _ = std::fs::create_dir_all(&thumb_dir);
 }
@@ -1420,8 +1457,9 @@ pub fn ensure_index_archive_media(base_dir: &Path, board: &str, index: &IndexPag
 
 pub fn save_mock_thread_media(base_dir: &Path, board: &str, thread_no: u64) {
     let clean_board = board.trim_matches('/').to_lowercase();
-    let thread_dir = thread_archive_dir(base_dir, &clean_board, thread_no);
-    let thumb_dir = thread_thumbnails_dir(base_dir, &clean_board, thread_no);
+    let thread_dir = find_thread_archive_dir(base_dir, &clean_board, thread_no)
+        .unwrap_or_else(|| thread_archive_dir(base_dir, &clean_board, 1729324800, thread_no));
+    let thumb_dir = thread_dir.join("thumbnails");
     if std::fs::create_dir_all(&thread_dir).is_ok() && std::fs::create_dir_all(&thumb_dir).is_ok() {
         // Save mock thumbnail in thumbnails/ and mock original media in thread folder using valid image bytes
         let _ = std::fs::write(thumb_dir.join("1729324800123s.jpg"), VALID_1X1_JPEG);
@@ -1445,11 +1483,17 @@ pub fn migrate_legacy_archives(base_dir: &Path) {
                         if fname.starts_with("thread_") && fname.ends_with(".json") {
                             let num_part = &fname["thread_".len()..fname.len() - ".json".len()];
                             if let Ok(t_no) = num_part.parse::<u64>() {
-                                let t_dir = thread_archive_dir(base_dir, &board, t_no);
+                                let content = std::fs::read_to_string(sub.path()).unwrap_or_default();
+                                let op_time = if let Ok(t) = super::parse_thread(&content) {
+                                    t.posts.first().map(|p| p.time).unwrap_or(0)
+                                } else {
+                                    0
+                                };
+                                let t_dir = thread_archive_dir(base_dir, &board, op_time, t_no);
                                 let _ = std::fs::create_dir_all(&t_dir);
                                 let target_file = t_dir.join("thread.json");
                                 if !target_file.exists() {
-                                    let _ = std::fs::copy(sub.path(), &target_file);
+                                    let _ = std::fs::write(&target_file, &content);
                                 }
                                 let _ = std::fs::remove_file(sub.path());
                             }

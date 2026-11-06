@@ -219,6 +219,15 @@ impl IcedApp {
             reached.min(total_posts.saturating_sub(1))
         };
 
+        // Track how many posts are AFTER the max_reached index for each thread in the container
+        let mut remaining_in_container: HashMap<(String, u64), usize> = HashMap::new();
+        if max_reached + 1 < total_posts {
+            for item in &state.merged_posts[(max_reached + 1)..] {
+                let key = (item.board_code.clone(), item.thread_no);
+                *remaining_in_container.entry(key).or_insert(0) += 1;
+            }
+        }
+
         // Find max post_no for each thread seen so far
         let mut max_seen_per_thread: HashMap<(String, u64), u64> = HashMap::new();
         for item in &state.merged_posts[..=max_reached] {
@@ -233,10 +242,11 @@ impl IcedApp {
         let child_threads = self.tab_tree.collect_child_threads(container_id);
         for child_info in child_threads {
             let key = (child_info.board_code.clone(), child_info.thread_no);
-            if let Some(&max_post_no) = max_seen_per_thread.get(&key) {
-                let child_id = child_info.tab_id;
-                let child_node_unread = self.tab_tree.nodes.get(&child_id).map(|n| n.unread_count).unwrap_or(0);
+            let child_id = child_info.tab_id;
+            let child_node_unread = self.tab_tree.nodes.get(&child_id).map(|n| n.unread_count).unwrap_or(0);
+            let container_remaining = remaining_in_container.get(&key).copied().unwrap_or(0);
 
+            if let Some(&max_post_no) = max_seen_per_thread.get(&key) {
                 if let Some(child_state) = self.tab_states.get_mut(&child_id) {
                     if child_state.unread_count == 0 && child_node_unread > 0 {
                         child_state.unread_count = child_node_unread;
@@ -248,20 +258,18 @@ impl IcedApp {
                             let remaining = total.saturating_sub(pos + 1);
                             child_state.unread_count = child_state.unread_count.min(remaining);
                         }
-                    } else if is_at_bottom {
-                        child_state.unread_count = 0;
+                    } else {
+                        child_state.unread_count = child_state.unread_count.min(container_remaining);
                     }
 
                     let new_unread = child_state.unread_count;
                     if let Some(node) = self.tab_tree.nodes.get_mut(&child_id) {
                         node.unread_count = new_unread;
                     }
-                } else if is_at_bottom
-                    && let Some(node) = self.tab_tree.nodes.get_mut(&child_id) {
-                        node.unread_count = 0;
-                    }
+                } else if let Some(node) = self.tab_tree.nodes.get_mut(&child_id) {
+                    node.unread_count = node.unread_count.min(container_remaining);
+                }
             } else if is_at_bottom {
-                let child_id = child_info.tab_id;
                 if let Some(child_state) = self.tab_states.get_mut(&child_id) {
                     child_state.unread_count = 0;
                 }

@@ -695,15 +695,14 @@ impl TabTree {
         path
     }
 
-    /// Sums unread count for a tab and, if it is a container, all of its descendant tabs.
+    /// Sums unread count for a tab and all of its descendant tabs recursively.
     pub fn total_unread_count(&self, id: TabId) -> usize {
         let mut count = self.nodes.get(&id).map(|n| n.unread_count).unwrap_or(0);
-        if let Some(node) = self.nodes.get(&id)
-            && node.is_container() {
-                for &child_id in &node.children {
-                    count += self.total_unread_count(child_id);
-                }
+        if let Some(node) = self.nodes.get(&id) {
+            for &child_id in &node.children {
+                count += self.total_unread_count(child_id);
             }
+        }
         count
     }
 

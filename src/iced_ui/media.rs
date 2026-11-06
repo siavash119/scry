@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 use iced::Length;
 use crate::model::api::client::{
-    board_index_thumbnails_dir, spawn_background_media_download, thread_archive_dir,
-    thread_thumbnails_dir, year_month_from_timestamp,
+    board_index_thumbnails_dir, find_thread_archive_dir, spawn_background_media_download,
+    thread_archive_dir, year_month_from_timestamp,
 };
 use crate::model::api::post::Post;
 
@@ -18,10 +18,12 @@ pub fn resolve_thread_thumbnail(
     }
     let tim = post.tim.unwrap_or(post.no);
     let clean_board = board_code.trim_matches('/').to_lowercase();
-    let thumb_dir = thread_thumbnails_dir(storage_dir, &clean_board, thread_no);
+    let thread_dir = find_thread_archive_dir(storage_dir, &clean_board, thread_no)
+        .unwrap_or_else(|| thread_archive_dir(storage_dir, &clean_board, post.time, thread_no));
+    let thumb_dir = thread_dir.join("thumbnails");
     let jpg_thumb = thumb_dir.join(format!("{}s.jpg", tim));
     let png_thumb = thumb_dir.join(format!("{}s.png", tim));
-    let legacy_thumb = thread_archive_dir(storage_dir, &clean_board, thread_no).join(format!("{}s.jpg", tim));
+    let legacy_thumb = thread_dir.join(format!("{}s.jpg", tim));
 
     if jpg_thumb.exists() && jpg_thumb.metadata().map(|m| m.len() > 64).unwrap_or(false) {
         Some(jpg_thumb)
@@ -52,7 +54,9 @@ pub fn get_existing_thread_media(
         format!(".{}", ext)
     };
     let fname = format!("{}{}", tim, clean_ext);
-    let target = thread_archive_dir(storage_dir, &clean_board, thread_no).join(&fname);
+    let thread_dir = find_thread_archive_dir(storage_dir, &clean_board, thread_no)
+        .unwrap_or_else(|| thread_archive_dir(storage_dir, &clean_board, post.time, thread_no));
+    let target = thread_dir.join(&fname);
     let remote_url = format!("https://i.4cdn.org/{}/{}", clean_board, fname);
 
     if target.exists() && target.metadata().map(|m| m.len() > 64).unwrap_or(false) {
@@ -78,7 +82,9 @@ pub fn resolve_thread_media(
         format!(".{}", ext)
     };
     let fname = format!("{}{}", tim, clean_ext);
-    let target = thread_archive_dir(storage_dir, &clean_board, thread_no).join(&fname);
+    let thread_dir = find_thread_archive_dir(storage_dir, &clean_board, thread_no)
+        .unwrap_or_else(|| thread_archive_dir(storage_dir, &clean_board, post.time, thread_no));
+    let target = thread_dir.join(&fname);
     let remote_url = format!("https://i.4cdn.org/{}/{}", clean_board, fname);
 
     if target.exists() && target.metadata().map(|m| m.len() > 64).unwrap_or(false) {

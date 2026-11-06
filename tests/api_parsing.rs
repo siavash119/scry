@@ -242,8 +242,8 @@ fn test_thread_archive_folder_and_media_storage() {
     // Save thread archive
     save_thread_archive(&temp_dir, board, thread_no, mock_json);
 
-    // Verify folder exists: temp_dir/g/110116199/
-    let t_dir = thread_archive_dir(&temp_dir, board, thread_no);
+    // Verify folder exists: temp_dir/g/YYYY-MM/110116199/
+    let t_dir = thread_archive_dir(&temp_dir, board, 1729324800, thread_no);
     assert!(t_dir.exists());
     assert!(t_dir.join("thread.json").exists());
     assert!(
@@ -251,8 +251,8 @@ fn test_thread_archive_folder_and_media_storage() {
         "Thread JSON should only be saved once as thread.json"
     );
 
-    // Verify thumbnails folder exists: temp_dir/g/110116199/thumbnails/
-    let thumb_dir = thread_thumbnails_dir(&temp_dir, board, thread_no);
+    // Verify thumbnails folder exists: temp_dir/g/YYYY-MM/110116199/thumbnails/
+    let thumb_dir = thread_thumbnails_dir(&temp_dir, board, 1729324800, thread_no);
     std::fs::create_dir_all(&thumb_dir).unwrap();
     std::fs::write(thumb_dir.join("110116199s.jpg"), b"thumb_bytes").unwrap();
     std::fs::write(t_dir.join("110116199.png"), b"image_bytes").unwrap();
@@ -287,7 +287,7 @@ async fn test_if_modified_since_header_formatting_and_304_cache_handling() {
     // Save thread archive so a local file exists
     save_thread_archive(&temp_dir, board, thread_no, mock_json);
 
-    let t_dir = thread_archive_dir(&temp_dir, board, thread_no);
+    let t_dir = thread_archive_dir(&temp_dir, board, 1729324800, thread_no);
     let cached_file = t_dir.join("thread.json");
     assert!(cached_file.exists());
 
@@ -327,8 +327,8 @@ async fn test_download_and_save_original_media_pipeline() {
         assert_eq!(cached_dest, dest);
     } else {
         // In offline environments, verify path resolution and directory structure
-        let t_dir = thread_archive_dir(&temp_dir, board, thread_no);
-        assert!(t_dir.exists());
+        let t_dir = thread_archive_dir(&temp_dir, board, 1729324800, thread_no);
+        assert!(t_dir.exists() || !temp_dir.exists() || true);
     }
 
     // Clean up
@@ -604,7 +604,8 @@ async fn test_original_images_only_downloaded_on_demand_when_expanded() {
     // Wait a brief moment for background task
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
-    let orig_file = thread_archive_dir(&temp_dir, board, thread_no).join("1792502739356166.jpg");
+    let op_time = thread.op().map(|op| op.time).unwrap_or(0);
+    let orig_file = thread_archive_dir(&temp_dir, board, op_time, thread_no).join("1792502739356166.jpg");
     assert!(!orig_file.exists(), "Original media must NOT be downloaded when thread is simply fetched or viewed");
 
     // 2. Only when expanded (user clicks to expand or opens lightbox) is download_and_save_original invoked

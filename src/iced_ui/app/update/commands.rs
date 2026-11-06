@@ -640,7 +640,9 @@ impl IcedApp {
                                         let ext = post.ext.as_deref().unwrap_or(".jpg");
                                         let clean_ext = if ext.starts_with('.') { ext.to_string() } else { format!(".{}", ext) };
                                         let filename = format!("{}{}", tim, clean_ext);
-                                        let target = crate::model::api::client::thread_archive_dir(&storage_dir, &clean_board, *thread_no).join(&filename);
+                                        let target = crate::model::api::client::find_thread_archive_dir(&storage_dir, &clean_board, *thread_no)
+                                            .unwrap_or_else(|| crate::model::api::client::thread_archive_dir(&storage_dir, &clean_board, post.time, *thread_no))
+                                            .join(&filename);
                                         if target.exists() && crate::model::api::client::is_real_media_file(&target) {
                                             let _ = crate::iced_ui::video::open_native_player(&target.to_string_lossy());
                                         } else {

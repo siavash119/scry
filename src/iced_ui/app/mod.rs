@@ -151,7 +151,8 @@ impl IcedApp {
             match &tab.kind {
                 TabKind::Thread { board_code, thread_no, .. } => {
                     let clean_board = board_code.trim_matches('/').to_lowercase();
-                    crate::model::api::client::thread_archive_dir(&storage_dir, &clean_board, *thread_no)
+                    crate::model::api::client::find_thread_archive_dir(&storage_dir, &clean_board, *thread_no)
+                        .unwrap_or_else(|| storage_dir.join(clean_board).join(thread_no.to_string()))
                 }
                 TabKind::Board { board_code, .. } => {
                     let clean_board = board_code.trim_matches('/').to_lowercase();
@@ -162,7 +163,8 @@ impl IcedApp {
                         && let Some(state) = self.tab_states.get(&id)
                         && let Some(item) = state.merged_posts.get(state.focused_idx) {
                             let clean_board = item.board_code.trim_matches('/').to_lowercase();
-                            crate::model::api::client::thread_archive_dir(&storage_dir, &clean_board, item.thread_no)
+                            crate::model::api::client::find_thread_archive_dir(&storage_dir, &clean_board, item.thread_no)
+                                .unwrap_or_else(|| storage_dir.join(clean_board).join(item.thread_no.to_string()))
                         } else {
                             storage_dir
                         }

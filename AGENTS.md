@@ -155,9 +155,9 @@
 ### 4. Local Storage & Thread Archiving
 - **Offline-First Storage Engine:**
   - Defaults to `~/.rschan/archives/` (configurable in settings).
-  - Thread JSON: `{storage}/{board}/{thread_no}/thread.json`.
-  - Thumbnails: `{storage}/{board}/{thread_no}/thumbnails/{tim}s.jpg`.
-  - Original Media: `{storage}/{board}/{thread_no}/{tim}{ext}`.
+  - Thread JSON: `{storage}/{board}/{YYYY-MM of OP}/{thread_no}/thread.json`.
+  - Thumbnails: `{storage}/{board}/{YYYY-MM of OP}/{thread_no}/thumbnails/{tim}s.jpg`.
+  - Original Media: `{storage}/{board}/{YYYY-MM of OP}/{thread_no}/{tim}{ext}`.
   - Board Index Archives: `{storage}/{board}/{year-month}/index/`.
   - Country Flag Icons: `{storage}/flags/{code}.gif`.
 - **Preservation of Deleted Posts:** Merging remote thread updates into local archives preserves posts that were deleted on the remote imageboard.

@@ -3,7 +3,7 @@ use iced::Task;
 
 use crate::iced_ui::app::message::Message;
 use crate::iced_ui::components::container_merged_view::MergedPostItem;
-use crate::model::api::client::{is_real_media_file, thread_archive_dir, ChanClient};
+use crate::model::api::client::{find_thread_archive_dir, is_real_media_file, thread_archive_dir, ChanClient};
 use crate::model::api::endpoint::ChanSite;
 use crate::model::api::post::Post;
 use crate::model::tab::{TabId, TabTree};
@@ -23,7 +23,9 @@ pub async fn download_thread_post_original(
         format!(".{}", ext)
     };
     let filename = format!("{}{}", tim, clean_ext);
-    let target = thread_archive_dir(&storage_dir, &clean_board, thread_no).join(&filename);
+    let target = find_thread_archive_dir(&storage_dir, &clean_board, thread_no)
+        .unwrap_or_else(|| thread_archive_dir(&storage_dir, &clean_board, post.time, thread_no))
+        .join(&filename);
 
     if target.exists() && is_real_media_file(&target) {
         return (post.no, Ok(target));
@@ -52,7 +54,9 @@ pub async fn download_and_open_video(
         format!(".{}", ext)
     };
     let filename = format!("{}{}", tim, clean_ext);
-    let target = thread_archive_dir(&storage_dir, &clean_board, thread_no).join(&filename);
+    let target = find_thread_archive_dir(&storage_dir, &clean_board, thread_no)
+        .unwrap_or_else(|| thread_archive_dir(&storage_dir, &clean_board, post.time, thread_no))
+        .join(&filename);
 
     if target.exists() && is_real_media_file(&target) {
         let _ = crate::iced_ui::video::open_native_player(&target.to_string_lossy());

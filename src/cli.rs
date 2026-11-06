@@ -188,8 +188,9 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
         .await
         .map_err(|e| format!("Failed to fetch thread /{}/{}: {}", clean_board, thread_no, e))?;
 
-    let thread_dir = thread_archive_dir(&storage_dir, &clean_board, thread_no);
-    let thumb_dir = thread_thumbnails_dir(&storage_dir, &clean_board, thread_no);
+    let op_time = thread.op().map(|op| op.time).unwrap_or(0);
+    let thread_dir = thread_archive_dir(&storage_dir, &clean_board, op_time, thread_no);
+    let thumb_dir = thread_thumbnails_dir(&storage_dir, &clean_board, op_time, thread_no);
     let _ = std::fs::create_dir_all(&thread_dir);
     let _ = std::fs::create_dir_all(&thumb_dir);
 
@@ -437,12 +438,13 @@ mod tests {
         assert!(summary.post_count > 0);
 
         // Verify folder and file structure:
-        // 1. Thread JSON: {temp_dir}/g/100000000/thread.json
-        let thread_json = temp_dir.join("g").join("100000000").join("thread.json");
+        let ym = crate::model::api::client::year_month_from_timestamp(1729324800);
+        // 1. Thread JSON: {temp_dir}/g/{YYYY-MM}/100000000/thread.json
+        let thread_json = temp_dir.join("g").join(&ym).join("100000000").join("thread.json");
         assert!(thread_json.exists(), "thread.json must exist at expected location");
 
-        // 2. Thumbnails dir: {temp_dir}/g/100000000/thumbnails/
-        let thumb_dir = temp_dir.join("g").join("100000000").join("thumbnails");
+        // 2. Thumbnails dir: {temp_dir}/g/{YYYY-MM}/100000000/thumbnails/
+        let thumb_dir = temp_dir.join("g").join(&ym).join("100000000").join("thumbnails");
         assert!(thumb_dir.exists(), "thumbnails directory must exist at expected location");
 
         // Clean up
@@ -472,8 +474,9 @@ mod tests {
         };
 
         let summary = run_cli_download(args).await.unwrap();
-        assert_eq!(summary.archive_dir, custom_archive_dir.join("g").join("100000000"));
-        assert!(custom_archive_dir.join("g").join("100000000").join("thread.json").exists());
+        let ym = crate::model::api::client::year_month_from_timestamp(1729324800);
+        assert_eq!(summary.archive_dir, custom_archive_dir.join("g").join(&ym).join("100000000"));
+        assert!(custom_archive_dir.join("g").join(&ym).join("100000000").join("thread.json").exists());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

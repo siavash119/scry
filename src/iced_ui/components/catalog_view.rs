@@ -123,7 +123,7 @@ impl CatalogView {
             let clean_board = board_code.trim_matches('/').to_lowercase();
             let ym = crate::model::api::client::year_month_from_timestamp(thread.time);
             let board_thumb_dir = crate::model::api::client::board_index_thumbnails_dir(storage_dir, &clean_board, &ym);
-            let thread_thumb_dir = crate::model::api::client::thread_thumbnails_dir(storage_dir, &clean_board, thread.no);
+            let thread_thumb_dir = crate::model::api::client::thread_thumbnails_dir(storage_dir, &clean_board, thread.time, thread.no);
 
             let thumb_path = thread.tim.and_then(|tim| {
                 let fname = format!("{}s.jpg", tim);

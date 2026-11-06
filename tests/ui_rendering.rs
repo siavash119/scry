@@ -484,7 +484,7 @@ fn test_original_media_only_retrieved_when_expanding() {
         ..Default::default()
     };
 
-    let thread_dir = rschan::model::api::client::thread_archive_dir(&temp_dir, "wsg", 777);
+    let thread_dir = rschan::model::api::client::thread_archive_dir(&temp_dir, "wsg", post.time, 777);
     let _ = std::fs::create_dir_all(&thread_dir);
     let original_video_file = thread_dir.join("1700000000.webm");
 
@@ -963,7 +963,7 @@ fn test_viewing_thread_does_not_download_original_media_until_expanded() {
     };
     app.tab_states.entry(t1).or_default().thread_data = Some(thread);
 
-    let original_file = rschan::model::api::client::thread_archive_dir(&temp_dir, "g", 500).join("1792502739356166.jpg");
+    let original_file = rschan::model::api::client::thread_archive_dir(&temp_dir, "g", post.time, 500).join("1792502739356166.jpg");
     assert!(!original_file.exists(), "Original media must not exist initially");
 
     // 1. Rendering thread view (not expanded) must NOT download the original media file
@@ -1014,7 +1014,7 @@ fn test_downloaded_original_displays_immediately_on_message() {
     assert!(app.tab_states[&t1].expanded_media.contains(&vec![999]));
 
     // 2. Create the mock downloaded original file on disk
-    let original_file = rschan::model::api::client::thread_archive_dir(&temp_dir, "g", 999).join("1792502739356166.jpg");
+    let original_file = rschan::model::api::client::thread_archive_dir(&temp_dir, "g", post.time, 999).join("1792502739356166.jpg");
     let _ = std::fs::create_dir_all(original_file.parent().unwrap());
     std::fs::write(&original_file, vec![0xFF; 2048]).unwrap();
 
@@ -1167,7 +1167,7 @@ async fn test_download_and_open_video_opens_local_file() {
     };
 
     // Pre-create local video file to verify it opens existing local file
-    let target = rschan::model::api::client::thread_archive_dir(&temp_dir, "wsg", 700).join("1792502739356701.webm");
+    let target = rschan::model::api::client::thread_archive_dir(&temp_dir, "wsg", post.time, 700).join("1792502739356701.webm");
     let _ = std::fs::create_dir_all(target.parent().unwrap());
     std::fs::write(&target, vec![0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x00, 0x00, 0x00]).unwrap();
 
@@ -3362,7 +3362,7 @@ fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
     let _ = app.view();
 
     // 2. Mark media download update as completed (simulating background download finishing)
-    let thumb_dir = thread_thumbnails_dir(&temp_dir, "g", 500);
+    let thumb_dir = thread_thumbnails_dir(&temp_dir, "g", post.time, 500);
     let _ = std::fs::create_dir_all(&thumb_dir);
     let thumb_file = thumb_dir.join("1700000001s.jpg");
     std::fs::write(&thumb_file, VALID_1X1_JPEG).expect("Must write valid test jpeg");
@@ -3479,11 +3479,6 @@ fn test_expanded_image_pushes_text_under_image() {
     );
     app.tab_tree.select_tab(t1);
 
-    let media_dir = thread_archive_dir(&temp_dir, "g", 800);
-    let _ = std::fs::create_dir_all(&media_dir);
-    let orig_file = media_dir.join("1700000001.jpg");
-    std::fs::write(&orig_file, VALID_1X1_JPEG).expect("Must write test image");
-
     let post = Post {
         no: 800,
         resto: 0,
@@ -3493,9 +3488,15 @@ fn test_expanded_image_pushes_text_under_image() {
         h: Some(1080),
         tn_w: Some(250),
         tn_h: Some(180),
+        time: 1700000000,
         com: Some("This is a long post comment that should be pushed under the expanded image.".to_string()),
         ..Default::default()
     };
+
+    let media_dir = thread_archive_dir(&temp_dir, "g", post.time, 800);
+    let _ = std::fs::create_dir_all(&media_dir);
+    let orig_file = media_dir.join("1700000001.jpg");
+    std::fs::write(&orig_file, VALID_1X1_JPEG).expect("Must write test image");
 
     let thread = Thread {
         posts: vec![post],
@@ -5146,6 +5147,152 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn test_container_multi_level_nested_threads_unread_badge() {
+    let mut tree = rschan::model::tab::TabTree::new();
+
+    // 1. Create a container tab
+    let c1 = tree.add_container(None, "Container".to_string());
+
+    // 2. Add Level 1 thread under container
+    let t1 = tree.add_tab(
+        Some(c1),
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+
+    // 3. Add Level 2 thread nested under Thread t1
+    let t2 = tree.add_tab(
+        Some(t1),
+        "/v/ - #200".to_string(),
+        TabKind::thread("v".to_string(), 200, "".to_string(), "4chan".to_string()),
+    );
+
+    // 4. Add Level 3 thread nested under Thread t2
+    let t3 = tree.add_tab(
+        Some(t2),
+        "/a/ - #300".to_string(),
+        TabKind::thread("a".to_string(), 300, "".to_string(), "4chan".to_string()),
+    );
+
+    // Set unread counts:
+    // t1 has 2 unread
+    tree.nodes.get_mut(&t1).unwrap().unread_count = 2;
+    // t2 has 3 unread
+    tree.nodes.get_mut(&t2).unwrap().unread_count = 3;
+    // t3 has 5 unread
+    tree.nodes.get_mut(&t3).unwrap().unread_count = 5;
+
+    // Verify total_unread_count for each node:
+    // t3 has no children -> 5
+    assert_eq!(tree.total_unread_count(t3), 5);
+    // t2 has t3 as child -> 3 + 5 = 8
+    assert_eq!(tree.total_unread_count(t2), 8);
+    // t1 has t2 as child -> 2 + 8 = 10
+    assert_eq!(tree.total_unread_count(t1), 10);
+    // Container c1 has all descendants -> 0 + 10 = 10
+    assert_eq!(tree.total_unread_count(c1), 10);
+
+    // Sidebar flattened representation check
+    let flat = tree.flatten_visible();
+    let flat_c1 = flat.iter().find(|item| item.id == c1).unwrap();
+    assert_eq!(flat_c1.total_unread_count, 10, "Container sidebar badge must show 10 across all nested levels");
+
+    let flat_t1 = flat.iter().find(|item| item.id == t1).unwrap();
+    assert_eq!(flat_t1.total_unread_count, 10);
+
+    let flat_t2 = flat.iter().find(|item| item.id == t2).unwrap();
+    assert_eq!(flat_t2.total_unread_count, 8);
+}
+
+#[test]
+fn test_container_unread_updates_when_past_child_thread_posts() {
+    let mut app = create_test_app();
+
+    // 1. Create a container tab
+    let c1 = app.tab_tree.add_container(None, "My Container".to_string());
+
+    // 2. Add two child thread tabs
+    // t1: child thread whose posts end early
+    let t1 = app.tab_tree.add_tab(
+        Some(c1),
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    // t2: child thread whose posts continue down
+    let t2 = app.tab_tree.add_tab(
+        Some(c1),
+        "/v/ - #200".to_string(),
+        TabKind::thread("v".to_string(), 200, "".to_string(), "4chan".to_string()),
+    );
+
+    // Initial unread counts on nodes (unvisited tabs: tab_states have no thread_data)
+    app.tab_tree.nodes.get_mut(&t1).unwrap().unread_count = 2;
+    app.tab_tree.nodes.get_mut(&t2).unwrap().unread_count = 4;
+    assert_eq!(app.tab_tree.total_unread_count(c1), 6);
+
+    // 3. Populate container merged posts:
+    // Posts 100, 101 belong to t1 (all posts of t1)
+    // Posts 200, 201, 202, 203 belong to t2
+    app.tab_tree.select_tab(c1);
+    let state_c1 = app.tab_states.entry(c1).or_default();
+    state_c1.merged_posts = vec![
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post { no: 100, resto: 0, ..Default::default() },
+            board_code: "g".to_string(),
+            thread_no: 100,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post { no: 101, resto: 100, ..Default::default() },
+            board_code: "g".to_string(),
+            thread_no: 100,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post { no: 200, resto: 0, ..Default::default() },
+            board_code: "v".to_string(),
+            thread_no: 200,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post { no: 201, resto: 200, ..Default::default() },
+            board_code: "v".to_string(),
+            thread_no: 200,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post { no: 202, resto: 200, ..Default::default() },
+            board_code: "v".to_string(),
+            thread_no: 200,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post { no: 203, resto: 200, ..Default::default() },
+            board_code: "v".to_string(),
+            thread_no: 200,
+        },
+    ];
+
+    // 4. Focus post index 3 (post 201 of thread 200). We are way past all posts of t1 (posts 100, 101 are not in view)
+    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::PostFocused(3)));
+
+    // t1 has no posts remaining after index 3 in the container -> unread_count MUST be 0 even if unvisited!
+    assert_eq!(app.tab_tree.nodes[&t1].unread_count, 0, "t1 unread count must update to 0 when we are past all its posts");
+
+    // t2 still has posts 202 and 203 remaining -> unread_count is 2
+    assert_eq!(app.tab_tree.nodes[&t2].unread_count, 2);
+
+    // Container cumulative unread is now 0 + 2 = 2
+    assert_eq!(app.tab_tree.total_unread_count(c1), 2);
+
+    // 5. Press 'G' to go to the bottom of the container
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateBottom));
+    app.update_container_unread_counts(c1);
+
+    // All unreads must be 0
+    assert_eq!(app.tab_tree.nodes[&t1].unread_count, 0);
+    assert_eq!(app.tab_tree.nodes[&t2].unread_count, 0);
+    assert_eq!(app.tab_tree.total_unread_count(c1), 0);
+}
+
+
 
 
 
