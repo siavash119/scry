@@ -245,7 +245,7 @@
 - **Bi-Directional Read/Unread Synchronization:** Scrolling through or focusing posts in a merged container dynamically tracks the highest post read for each originating thread, automatically decrementing unread counts on both the child thread tabs and the cumulative container badge (`[N]`). Reaching the bottom of the container clears all child unread counters.
 
 ### 10. User-Configurable Keybinding Engine
-- **Data-Driven Architecture:** All 48 application commands mapped via string keys in `settings.json`.
+- **Data-Driven Architecture:** All 52 application commands mapped via string keys in `settings.json`.
 - **Multi-Keybind Support:** Multiple shortcut chords can trigger the same action (e.g. `["j", "Down", "PageDown"]` for `navigate_next`).
 - **Key Chord Normalization:** Parses single keys, arrow keys, function keys, and modifiers (`Ctrl`, `Alt`, `Shift`, `Ctrl+]`, `Alt+Up`, `Escape`, `F2`).
 - **Conflict Resolution:** Rebinding an action removes old keys from other actions and cleanly overrides defaults without zombie fallback triggers.
@@ -254,7 +254,7 @@
   - View Scrolling: Scroll selected to top (`t`), bottom (`b`), page up (`PageUp`), page down (`PageDown`), line scroll (`ArrowUp`/`ArrowDown`).
   - Opening & Expanding: Open selected (`o`, `Enter`), Expand media (`e`), Expand all media (`E`), Open image in external viewer (`O`).
   - Tab Management: Cycle next/prev tab (`Ctrl+Tab`, `Ctrl+Shift+Tab`), New tab (`Ctrl+t`), New container (`Ctrl+Shift+t`, `Ctrl+n`), Close tab (`Ctrl+w`), Toggle sidebar (`Ctrl+b`).
-  - Tab Hierarchy: Indent (`Ctrl+]`, `Ctrl+Right`, `Alt+Right`), Outdent (`Ctrl+[`, `Ctrl+Left`, `Alt+Left`), Move tab up/down (`Ctrl+Shift+Up`/`Down`, `Alt+Up`/`Down`).
+  - Tab Hierarchy & Tree Navigation: Indent (`Ctrl+]`, `Ctrl+Right`, `Alt+Right`), Outdent (`Ctrl+[`, `Ctrl+Left`, `Alt+Left`), Move tab up/down (`Ctrl+Shift+Up`/`Down`, `Alt+Up`/`Down`), Switch to parent tab (`Alt+p`, `Alt+h`), Switch to child tab (`Alt+c`, `Alt+l`), Switch next sibling (`Alt+j`, loops), Switch prev sibling (`Alt+k`, loops).
   - Tree State: Collapse branch (`ArrowLeft`), Expand branch (`ArrowRight`), Rename tab (`F2`).
   - App Overlays: Open in-page search (`/`), Focus filter posts input (`Ctrl+f`), Search next/prev (`n`/`N`), Open settings (`Ctrl+,`), Focus URL bar (`Ctrl+l`), Close overlay (`Escape`).
   - View Toggles: Cycle catalog sort (`s`), Toggle images only (`i`), Toggle gallery (`v`), Toggle post nesting (`c`), Toggle auto-update (`u`), Video mute (`m`), Play/pause (`Space`).

@@ -59,6 +59,10 @@ pub enum AppCommand {
     FocusFilterInput,
     OpenSettings,
     CycleCatalogSort,
+    SwitchParentTab,
+    SwitchChildTab,
+    SwitchPrevSiblingTab,
+    SwitchNextSiblingTab,
 }
 
 impl AppCommand {
@@ -113,6 +117,10 @@ impl AppCommand {
             AppCommand::FocusFilterInput,
             AppCommand::OpenSettings,
             AppCommand::CycleCatalogSort,
+            AppCommand::SwitchParentTab,
+            AppCommand::SwitchChildTab,
+            AppCommand::SwitchPrevSiblingTab,
+            AppCommand::SwitchNextSiblingTab,
         ]
     }
 
@@ -167,6 +175,10 @@ impl AppCommand {
             AppCommand::FocusFilterInput => "focus_filter_input",
             AppCommand::OpenSettings => "open_settings",
             AppCommand::CycleCatalogSort => "cycle_catalog_sort",
+            AppCommand::SwitchParentTab => "switch_parent_tab",
+            AppCommand::SwitchChildTab => "switch_child_tab",
+            AppCommand::SwitchPrevSiblingTab => "switch_prev_sibling_tab",
+            AppCommand::SwitchNextSiblingTab => "switch_next_sibling_tab",
         }
     }
 
@@ -221,6 +233,10 @@ impl AppCommand {
             "focus_filter_input" => Some(AppCommand::FocusFilterInput),
             "open_settings" => Some(AppCommand::OpenSettings),
             "cycle_catalog_sort" => Some(AppCommand::CycleCatalogSort),
+            "switch_parent_tab" => Some(AppCommand::SwitchParentTab),
+            "switch_child_tab" => Some(AppCommand::SwitchChildTab),
+            "switch_prev_sibling_tab" => Some(AppCommand::SwitchPrevSiblingTab),
+            "switch_next_sibling_tab" => Some(AppCommand::SwitchNextSiblingTab),
             _ => None,
         }
     }
@@ -402,6 +418,10 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("focus_url_input".to_string(), vec!["Ctrl+l".to_string()]);
     m.insert("open_settings".to_string(), vec!["Ctrl+,".to_string()]);
     m.insert("cycle_catalog_sort".to_string(), vec!["s".to_string()]);
+    m.insert("switch_parent_tab".to_string(), vec!["Alt+p".to_string(), "Alt+h".to_string()]);
+    m.insert("switch_child_tab".to_string(), vec!["Alt+c".to_string(), "Alt+l".to_string()]);
+    m.insert("switch_prev_sibling_tab".to_string(), vec!["Alt+k".to_string()]);
+    m.insert("switch_next_sibling_tab".to_string(), vec!["Alt+j".to_string()]);
     m
 }
 

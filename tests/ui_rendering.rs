@@ -5292,6 +5292,67 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
     assert_eq!(app.tab_tree.total_unread_count(c1), 0);
 }
 
+#[test]
+fn test_tree_navigation_commands_and_looping() {
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    // Setup hierarchy:
+    // r1, r2 at root
+    // Under r1: t1, t2
+    let r1 = app.tab_tree.add_container(None, "Container 1".to_string());
+    let r2 = app.tab_tree.add_container(None, "Container 2".to_string());
+
+    let t1 = app.tab_tree.add_tab(
+        Some(r1),
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    let t2 = app.tab_tree.add_tab(
+        Some(r1),
+        "/g/ - #200".to_string(),
+        TabKind::thread("g".to_string(), 200, "".to_string(), "4chan".to_string()),
+    );
+
+    // 1. Start on r1
+    app.tab_tree.select_tab(r1);
+    assert_eq!(app.tab_tree.active_tab_id, Some(r1));
+
+    // Next sibling command loops r1 -> r2 -> r1
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchNextSiblingTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(r2));
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchNextSiblingTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(r1));
+
+    // Prev sibling command loops r1 -> r2 -> r1
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchPrevSiblingTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(r2));
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchPrevSiblingTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(r1));
+
+    // 2. Switch to child tab (r1 -> t1)
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchChildTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t1));
+
+    // 3. Next sibling loops t1 -> t2 -> t1
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchNextSiblingTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t2));
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchNextSiblingTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t1));
+
+    // Prev sibling loops t1 -> t2 -> t1
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchPrevSiblingTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t2));
+
+    // 4. Switch to parent tab (t2 -> r1)
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchParentTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(r1));
+}
+
+
 
 
 

@@ -782,6 +782,73 @@ impl TabTree {
         }
         self.active_tab_id = Some(visible[0].id);
     }
+
+    /// Selects the direct parent tab of the currently active tab.
+    pub fn select_parent(&mut self) -> bool {
+        if let Some(active) = self.active_tab_id
+            && let Some(node) = self.nodes.get(&active)
+            && let Some(parent_id) = node.parent_id
+        {
+            self.active_tab_id = Some(parent_id);
+            return true;
+        }
+        false
+    }
+
+    /// Selects the first child tab of the currently active tab, expanding the branch if collapsed.
+    pub fn select_child(&mut self) -> bool {
+        if let Some(active) = self.active_tab_id
+            && let Some(node) = self.nodes.get_mut(&active)
+            && let Some(&child_id) = node.children.first()
+        {
+            node.is_collapsed = false;
+            self.active_tab_id = Some(child_id);
+            return true;
+        }
+        false
+    }
+
+    /// Loops selection forward to the next sibling tab among tabs with the same parent (or root).
+    pub fn select_next_sibling(&mut self) -> bool {
+        let Some(active) = self.active_tab_id else { return false; };
+        let siblings = if let Some(parent_id) = self.nodes.get(&active).and_then(|n| n.parent_id) {
+            self.nodes.get(&parent_id).map(|p| p.children.clone()).unwrap_or_default()
+        } else {
+            self.root_tabs.clone()
+        };
+
+        if siblings.is_empty() {
+            return false;
+        }
+
+        if let Some(idx) = siblings.iter().position(|&id| id == active) {
+            let next_idx = (idx + 1) % siblings.len();
+            self.active_tab_id = Some(siblings[next_idx]);
+            return true;
+        }
+        false
+    }
+
+    /// Loops selection backward to the previous sibling tab among tabs with the same parent (or root).
+    pub fn select_prev_sibling(&mut self) -> bool {
+        let Some(active) = self.active_tab_id else { return false; };
+        let siblings = if let Some(parent_id) = self.nodes.get(&active).and_then(|n| n.parent_id) {
+            self.nodes.get(&parent_id).map(|p| p.children.clone()).unwrap_or_default()
+        } else {
+            self.root_tabs.clone()
+        };
+
+        if siblings.is_empty() {
+            return false;
+        }
+
+        if let Some(idx) = siblings.iter().position(|&id| id == active) {
+            let prev_idx = if idx == 0 { siblings.len() - 1 } else { idx - 1 };
+            self.active_tab_id = Some(siblings[prev_idx]);
+            return true;
+        }
+        false
+    }
 }
 
 #[cfg(test)]
@@ -1293,5 +1360,100 @@ mod tests {
 
         // Clean up
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_tab_tree_hierarchy_navigation_and_sibling_looping() {
+        let mut tree = TabTree::new();
+        // Create tree:
+        // Root: r1, r2
+        // Under r1: c1, c2, c3
+        // Under c2: g1
+        let r1 = tree.add_container(None, "Root 1".to_string());
+        let r2 = tree.add_container(None, "Root 2".to_string());
+
+        let c1 = tree.add_tab(Some(r1), "Child 1".to_string(), TabKind::Blank);
+        let c2 = tree.add_tab(Some(r1), "Child 2".to_string(), TabKind::Blank);
+        let c3 = tree.add_tab(Some(r1), "Child 3".to_string(), TabKind::Blank);
+
+        let g1 = tree.add_tab(Some(c2), "Grandchild 1".to_string(), TabKind::Blank);
+
+        // 1. Sibling navigation at root level (loops)
+        tree.select_tab(r1);
+        assert_eq!(tree.active_tab_id, Some(r1));
+
+        // Next sibling of r1 -> r2
+        assert!(tree.select_next_sibling());
+        assert_eq!(tree.active_tab_id, Some(r2));
+
+        // Next sibling of r2 -> loops back to r1!
+        assert!(tree.select_next_sibling());
+        assert_eq!(tree.active_tab_id, Some(r1));
+
+        // Previous sibling of r1 -> loops to r2!
+        assert!(tree.select_prev_sibling());
+        assert_eq!(tree.active_tab_id, Some(r2));
+
+        // Previous sibling of r2 -> r1
+        assert!(tree.select_prev_sibling());
+        assert_eq!(tree.active_tab_id, Some(r1));
+
+        // 2. Select child from r1 -> c1 (first child)
+        assert!(tree.select_child());
+        assert_eq!(tree.active_tab_id, Some(c1));
+
+        // Parent has no parent from r1:
+        tree.select_tab(r1);
+        assert!(!tree.select_parent());
+        assert_eq!(tree.active_tab_id, Some(r1));
+
+        // 3. From c1, switch to parent -> r1
+        tree.select_tab(c1);
+        assert!(tree.select_parent());
+        assert_eq!(tree.active_tab_id, Some(r1));
+
+        // 4. Sibling navigation under parent (loops among c1, c2, c3)
+        tree.select_tab(c1);
+
+        // Next sibling: c1 -> c2
+        assert!(tree.select_next_sibling());
+        assert_eq!(tree.active_tab_id, Some(c2));
+
+        // Next sibling: c2 -> c3
+        assert!(tree.select_next_sibling());
+        assert_eq!(tree.active_tab_id, Some(c3));
+
+        // Next sibling: c3 -> loops back to c1!
+        assert!(tree.select_next_sibling());
+        assert_eq!(tree.active_tab_id, Some(c1));
+
+        // Prev sibling: c1 -> loops to c3!
+        assert!(tree.select_prev_sibling());
+        assert_eq!(tree.active_tab_id, Some(c3));
+
+        // Prev sibling: c3 -> c2
+        assert!(tree.select_prev_sibling());
+        assert_eq!(tree.active_tab_id, Some(c2));
+
+        // 5. Select child from c2 -> g1
+        // Also test uncollapse on select_child:
+        tree.get_node_mut(c2).unwrap().is_collapsed = true;
+        assert!(tree.select_child());
+        assert_eq!(tree.active_tab_id, Some(g1));
+        assert!(!tree.get_node(c2).unwrap().is_collapsed, "Parent node must be uncollapsed on select_child");
+
+        // g1 has no children:
+        assert!(!tree.select_child());
+        assert_eq!(tree.active_tab_id, Some(g1));
+
+        // g1 is single child: next sibling loops to self
+        assert!(tree.select_next_sibling());
+        assert_eq!(tree.active_tab_id, Some(g1));
+        assert!(tree.select_prev_sibling());
+        assert_eq!(tree.active_tab_id, Some(g1));
+
+        // From g1, select parent -> c2
+        assert!(tree.select_parent());
+        assert_eq!(tree.active_tab_id, Some(c2));
     }
 }

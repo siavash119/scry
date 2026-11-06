@@ -29,6 +29,26 @@ impl IcedApp {
                 self.tab_tree.select_prev();
                 return self.switch_to_active_tab();
             }
+            AppCommand::SwitchParentTab => {
+                if self.tab_tree.select_parent() {
+                    return self.switch_to_active_tab();
+                }
+            }
+            AppCommand::SwitchChildTab => {
+                if self.tab_tree.select_child() {
+                    return self.switch_to_active_tab();
+                }
+            }
+            AppCommand::SwitchNextSiblingTab => {
+                if self.tab_tree.select_next_sibling() {
+                    return self.switch_to_active_tab();
+                }
+            }
+            AppCommand::SwitchPrevSiblingTab => {
+                if self.tab_tree.select_prev_sibling() {
+                    return self.switch_to_active_tab();
+                }
+            }
             AppCommand::NewTab => {
                 let parent_id = self.tab_tree.active_tab_id;
                 let tab_id = self.tab_tree.add_tab(
