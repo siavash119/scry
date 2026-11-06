@@ -57,6 +57,8 @@ pub struct IcedApp {
     pub settings_filter_inputs: HashMap<String, iced::widget::text_editor::Content>,
     pub default_editor_content: iced::widget::text_editor::Content,
     pub compiled_filters: Vec<crate::model::filter::FilterRule>,
+    pub window_width: f32,
+    pub window_height: f32,
 }
 
 impl IcedApp {
@@ -95,6 +97,8 @@ impl IcedApp {
                 let state = TabViewState {
                     unread_count: node.unread_count,
                     is_dead: node.is_dead,
+                    viewport_width: (1280.0_f32 - 250.0).max(400.0),
+                    viewport_height: (840.0_f32 - 80.0).max(300.0),
                     ..Default::default()
                 };
                 tab_states.insert(id, state);
@@ -107,7 +111,11 @@ impl IcedApp {
                 settings,
                 navbar: Navbar::new(),
                 tab_states,
-                default_state: TabViewState::default(),
+                default_state: TabViewState {
+                    viewport_width: (1280.0_f32 - 250.0).max(400.0),
+                    viewport_height: (840.0_f32 - 80.0).max(300.0),
+                    ..Default::default()
+                },
                 sidebar_url_input: String::new(),
                 is_refreshing: true,
                 sidebar_visible: true,
@@ -131,6 +139,8 @@ impl IcedApp {
                 settings_filter_inputs,
                 default_editor_content: iced::widget::text_editor::Content::new(),
                 compiled_filters,
+                window_width: 1280.0,
+                window_height: 840.0,
             },
             initial_task,
         )
@@ -177,7 +187,13 @@ impl IcedApp {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let keyboard_sub = iced::event::listen_with(|event, status, _window_id| match event {
+        let window_sub = iced::event::listen_with(|event, status, _window_id| match event {
+            iced::Event::Window(iced::window::Event::Resized(size)) => {
+                Some(Message::WindowResized {
+                    width: size.width,
+                    height: size.height,
+                })
+            }
             iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                 key,
                 physical_key,
@@ -199,7 +215,7 @@ impl IcedApp {
             _ => None,
         });
 
-        let mut subs = vec![keyboard_sub];
+        let mut subs = vec![window_sub];
 
         if self.dragged_tab.is_some() {
             subs.push(iced::event::listen_with(|event, _status, _window_id| match event {

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use iced::widget::{button, column, container, image, mouse_area, row, text, Space};
+use iced::widget::{button, column, container, image, mouse_area, row, text, Id, Space};
 use iced::{Alignment, ContentFit, Element, Length};
 
 use crate::iced_ui::gif::GifAnimation;
@@ -12,6 +12,12 @@ use crate::iced_ui::media::{
 use crate::iced_ui::theme::AppPalette;
 use crate::model::api::post::Post;
 
+/// Unique widget ID for a post's media element to allow accurate viewport targeting and auto-scrolling.
+pub fn post_media_id(path: &[u64]) -> Id {
+    let path_str = path.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("_");
+    Id::from(format!("post_media_{}", path_str))
+}
+
 /// Builds media display widgets (thumbnail, expanded image/gif/video, file info line)
 /// for a post in a thread or merged container view.
 #[allow(clippy::too_many_arguments)]
@@ -20,6 +26,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
     board_code: &'a str,
     thread_no: u64,
     post: &'a Post,
+    current_path: &[u64],
     is_expanded: bool,
     gif_cache: &'a HashMap<PathBuf, GifAnimation>,
     elapsed: Duration,
@@ -44,7 +51,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
         .color(palette.text_muted);
 
     let available_w = (viewport_width - 48.0).max(200.0);
-    let available_h = (viewport_height - 110.0).max(200.0);
+    let available_h = (viewport_height - 140.0).max(200.0);
     let (img_w, img_h) = calculate_expanded_image_size(post.w, post.h, available_w, available_h);
     let expanded_pixel_w = match img_w {
         Length::Fixed(w) => w,
@@ -113,7 +120,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                 let gif_img = image(handle.clone())
                     .width(img_w)
                     .height(img_h)
-                    .content_fit(ContentFit::ScaleDown);
+                    .content_fit(ContentFit::Contain);
 
                 button(gif_img)
                     .on_press(on_toggle_media)
@@ -124,7 +131,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                 let img_widget = image(thumb_path)
                     .width(img_w)
                     .height(img_h)
-                    .content_fit(ContentFit::ScaleDown);
+                    .content_fit(ContentFit::Contain);
 
                 button(img_widget)
                     .on_press(on_toggle_media)
@@ -138,7 +145,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
             let full_img = image(path)
                 .width(img_w)
                 .height(img_h)
-                .content_fit(ContentFit::ScaleDown);
+                .content_fit(ContentFit::Contain);
 
             button(full_img)
                 .on_press(on_toggle_media)
@@ -149,7 +156,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
             let img_widget = image(thumb_path)
                 .width(img_w)
                 .height(img_h)
-                .content_fit(ContentFit::ScaleDown);
+                .content_fit(ContentFit::Contain);
 
             button(img_widget)
                 .on_press(on_toggle_media)
@@ -186,7 +193,11 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
             .into()
     };
 
-    (Some(file_info.into()), Some(media_widget), should_push_down)
+    let media_with_id = container(media_widget)
+        .id(post_media_id(current_path))
+        .into();
+
+    (Some(file_info.into()), Some(media_with_id), should_push_down)
 }
 
 /// Builds media display widgets for an OP post on a board index page.

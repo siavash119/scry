@@ -109,4 +109,8 @@ pub enum Message {
         post_no: u64,
         result: Result<PathBuf, String>,
     },
+    WindowResized {
+        width: f32,
+        height: f32,
+    },
 }

@@ -253,10 +253,9 @@ impl IcedApp {
             TabKind::thread(clean_board.clone(), thread_no, "".to_string(), "4chan".to_string()),
         );
 
-        self.tab_states.entry(tab_id).or_default();
+        self.tab_states.entry(tab_id).or_default().scroll_y = 0.0;
         self.tab_tree.select_tab(tab_id);
-        self.is_refreshing = true;
-        fetch_thread(tab_id, &clean_board, thread_no, self.settings.storage_directory.clone())
+        self.switch_to_active_tab()
     }
 
     pub(crate) fn open_cross_thread_tab(&mut self, board_code: String, thread_no: u64, post_no: Option<u64>) -> Task<Message> {

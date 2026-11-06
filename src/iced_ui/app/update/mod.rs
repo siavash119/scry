@@ -14,15 +14,9 @@ use iced::Task;
 
 use crate::iced_ui::app::message::Message;
 use crate::iced_ui::app::IcedApp;
-use crate::iced_ui::components::board_view::{
-    thread_card_id, BOARD_SCROLLABLE_ID,
-};
-use crate::iced_ui::components::container_merged_view::{
-    container_post_card_id, CONTAINER_SCROLLABLE_ID,
-};
-use crate::iced_ui::components::thread_view::{
-    post_card_id, post_path_card_id, THREAD_SCROLLABLE_ID,
-};
+use crate::iced_ui::components::board_view::BOARD_SCROLLABLE_ID;
+use crate::iced_ui::components::container_merged_view::CONTAINER_SCROLLABLE_ID;
+use crate::iced_ui::components::thread_view::{post_card_id, THREAD_SCROLLABLE_ID};
 use crate::iced_ui::operation::find_bounds;
 use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::ChanSite;
@@ -233,34 +227,7 @@ impl IcedApp {
                 Task::none()
             }
             Message::CheckMediaExpandedBounds(path) => {
-                let target_id = if let Some(tab) = self.tab_tree.get_active_tab() {
-                    match &tab.kind {
-                        TabKind::Container => {
-                            if let Some(post_no) = path.first() {
-                                container_post_card_id(*post_no)
-                            } else {
-                                post_path_card_id(&path)
-                            }
-                        }
-                        TabKind::Board { .. } => {
-                            if let Some(post_no) = path.first() {
-                                if let Some(id) = self.tab_tree.active_tab_id
-                                    && let Some(state) = self.tab_states.get(&id)
-                                    && let Some(index) = &state.board_data
-                                    && index.threads.iter().any(|t| t.op().map(|op| op.no == *post_no).unwrap_or(false)) {
-                                        thread_card_id(*post_no)
-                                    } else {
-                                        post_card_id(*post_no)
-                                    }
-                            } else {
-                                post_path_card_id(&path)
-                            }
-                        }
-                        _ => post_path_card_id(&path),
-                    }
-                } else {
-                    post_path_card_id(&path)
-                };
+                let target_id = crate::iced_ui::components::post_card::post_media_id(&path);
                 iced::advanced::widget::operate(find_bounds(target_id))
                     .map(Message::MediaExpandedBoundsResolved)
             }
@@ -275,24 +242,25 @@ impl IcedApp {
                     } else {
                         Id::new(THREAD_SCROLLABLE_ID)
                     };
-                    let card_top = placement.card_screen_bounds.y;
-                    let card_bottom = placement.card_screen_bounds.y + placement.card_screen_bounds.height;
-                    let card_height = placement.card_screen_bounds.height;
+                    let media_top = placement.card_screen_bounds.y;
+                    let media_bottom = placement.card_screen_bounds.y + placement.card_screen_bounds.height;
+                    let media_height = placement.card_screen_bounds.height;
                     let win_top = placement.viewport_screen_bounds.y + 8.0;
                     let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 8.0;
                     let win_height = win_bottom - win_top;
 
-                    let delta = if card_height > win_height {
-                        // Card is taller than viewport: position the top of the post at win_top so the post header and top of image are fully in view
-                        card_top - win_top
-                    } else if card_top < win_top {
-                        // Card top extends above viewport (e.g. after collapsing or when scrolled down): scroll up so top of post is at win_top
-                        card_top - win_top
-                    } else if card_bottom > win_bottom {
-                        // Card bottom extends below viewport: scroll down so bottom of post is at win_bottom
-                        card_bottom - win_bottom
+                    let delta = if media_height >= win_height {
+                        // Media is as tall or taller than viewport: position top of media at win_top
+                        media_top - win_top
+                    } else if media_top < win_top {
+                        // Media extends above viewport: scroll so top of media is at win_top
+                        media_top - win_top
+                    } else if media_bottom > win_bottom {
+                        // Media extends below viewport: scroll so bottom of media is at win_bottom
+                        // This prioritizes keeping the full image in frame even if scrolling below post card header
+                        media_bottom - win_bottom
                     } else {
-                        // Post is already fully in view!
+                        // Media is already fully in view!
                         0.0
                     };
 
@@ -470,9 +438,19 @@ impl IcedApp {
                             }
                         }
 
+                        if prev_opt.is_none() {
+                            state.scroll_y = 0.0;
+                        }
                         state.thread_data = Some(remote_thread);
                         state.ensure_comment_contents();
                         self.ensure_focused_item_visible(tab_id);
+
+                        if prev_opt.is_none() {
+                            return scroll_to(
+                                Id::new(THREAD_SCROLLABLE_ID),
+                                AbsoluteOffset { x: 0.0, y: 0.0 },
+                            );
+                        }
                     }
                     Err(err_msg) => {
                         if err_msg.contains("404") || err_msg.contains("Not Found") {
@@ -553,6 +531,20 @@ impl IcedApp {
             Message::Thread(thread_msg) => self.handle_thread_message(thread_msg),
             Message::Container(container_msg) => self.handle_container_message(container_msg),
             Message::SearchBar(search_msg) => self.handle_search_message(search_msg),
+            Message::WindowResized { width, height } => {
+                self.window_width = width;
+                self.window_height = height;
+                let sidebar_w = if self.sidebar_visible { self.settings.sidebar_width } else { 0.0 };
+                let vp_w = (width - sidebar_w).max(400.0);
+                let vp_h = (height - 80.0).max(300.0);
+                for state in self.tab_states.values_mut() {
+                    state.viewport_width = vp_w;
+                    state.viewport_height = vp_h;
+                }
+                self.default_state.viewport_width = vp_w;
+                self.default_state.viewport_height = vp_h;
+                Task::none()
+            }
         }
     }
 
