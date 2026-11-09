@@ -1,3 +1,4 @@
+use iced::advanced::widget::text::Ellipsis;
 use iced::Widget;
 use iced::widget::{
     button, column, container, mouse_area, row, scrollable, text, text_input, tooltip, Container, Id,
@@ -223,7 +224,7 @@ impl Sidebar {
                 ""
             };
 
-            let (display_title, is_cut_off) = truncate_tab_title(
+            let is_cut_off = is_tab_title_cut_off(
                 &tab.title,
                 tab.depth,
                 !prefix.is_empty(),
@@ -231,7 +232,7 @@ impl Sidebar {
                 width,
             );
 
-            let label = format!("{}{}", prefix, display_title);
+            let label = format!("{}{}", prefix, tab.title);
 
             let is_target_before = drop_target == Some(DropTarget { target_id: id, position: DropPosition::Before });
             let is_target_into = drop_target == Some(DropTarget { target_id: id, position: DropPosition::Into });
@@ -267,6 +268,7 @@ impl Sidebar {
                 text(label)
                     .size(13)
                     .wrapping(iced::widget::text::Wrapping::None)
+                    .ellipsis(Ellipsis::End)
                     .color(if is_active {
                         p.text_primary
                     } else if is_drag_child {

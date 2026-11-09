@@ -1,3 +1,5 @@
+use iced::advanced::widget::text::Ellipsis;
+use iced::widget::text::Wrapping;
 use iced::Widget;
 use std::path::Path;
 use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text, text_input};
@@ -203,6 +205,10 @@ impl CatalogView {
                 text(clean_sub)
                     .size(s_title)
                     .color(p.accent)
+                    .width(Length::Fill)
+                    .align_x(iced::alignment::Horizontal::Center)
+                    .wrapping(Wrapping::WordOrGlyph)
+                    .ellipsis(Ellipsis::End)
             } else {
                 text("")
             };
@@ -210,14 +216,14 @@ impl CatalogView {
             // Teaser Comment
             let com_text = thread.com.as_deref().unwrap_or("");
             let clean_com = crate::model::api::clean_html_comment(com_text);
-            let teaser: String = clean_com.chars().take(120).collect();
-            let com_element = text(if clean_com.chars().count() > 120 {
-                format!("{}...", teaser)
-            } else {
-                teaser
-            })
-            .size(s_com)
-            .color(p.text_secondary);
+            let com_element = text(clean_com)
+                .size(s_com)
+                .color(p.text_secondary)
+                .width(Length::Fill)
+                .height(Length::Shrink.max(72.0 * scale))
+                .align_x(iced::alignment::Horizontal::Center)
+                .wrapping(Wrapping::WordOrGlyph)
+                .ellipsis(Ellipsis::End);
 
             let card_content = column![
                 media_element,
@@ -227,7 +233,8 @@ impl CatalogView {
             ]
             .spacing(4)
             .align_x(Alignment::Center)
-            .width(Length::Fixed(170.0));
+            .width(Length::Fixed(170.0))
+            .clip(true);
 
             let thread_no = thread.no;
             let b_code = board_code.to_string();
@@ -237,6 +244,7 @@ impl CatalogView {
                 .id(catalog_thread_card_id(thread_no))
                 .padding(8)
                 .width(Length::Fixed(186.0))
+                .clip(true)
                 .style(move |_theme| iced::widget::container::Style {
                     background: Some(p.bg_card.into()),
                     border: iced::Border {

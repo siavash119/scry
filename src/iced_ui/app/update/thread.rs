@@ -121,7 +121,7 @@ impl IcedApp {
                     }
                     return snap_to(
                         Id::new(THREAD_SCROLLABLE_ID),
-                        RelativeOffset::END, iced::widget::operation::Animation::default());
+                        RelativeOffset::END, iced::widget::operation::Animation::Instant);
                 }
                 Task::none()
             }
@@ -301,7 +301,7 @@ impl IcedApp {
                         let delta = (lines as f32) * 24.0;
                         return scroll_by(
                             Id::new(THREAD_SCROLLABLE_ID),
-                            AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::default());
+                            AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
                     }
                     iced::widget::text_editor::Action::Edit(_) => {}
                     action => {

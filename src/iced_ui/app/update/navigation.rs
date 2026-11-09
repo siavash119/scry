@@ -111,7 +111,7 @@ impl IcedApp {
         }
         self.update_thread_unread_count(active_id);
         self.update_container_unread_counts(active_id);
-        scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::default())
+        scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant)
     }
 
     /// Switches the active view to display the currently selected tab's content.
@@ -130,7 +130,7 @@ impl IcedApp {
                     if state.board_data.is_some() {
                         self.is_refreshing = false;
                         let scroll_y = state.scroll_y;
-                        return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::default());
+                        return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
                     }
                     if let Some(cached_text) = load_cached_file(&storage_dir, board_code, &format!("index_page_{}.json", page))
                         && let Ok(index) = parse_index_page(&cached_text) {
@@ -139,7 +139,7 @@ impl IcedApp {
                             let scroll_y = state.scroll_y;
                             self.is_refreshing = false;
                             self.ensure_focused_item_visible(tab_id);
-                            return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::default());
+                            return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
                         }
                     self.is_refreshing = true;
                     return fetch_board(tab_id, board_code, *page, storage_dir);
@@ -160,7 +160,7 @@ impl IcedApp {
                                     });
                             }
                         let scroll_y = state.scroll_y;
-                        return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::default());
+                        return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
                     }
                     if let Some(cached_text) = load_thread_archive(&storage_dir, board_code, *thread_no)
                         && let Ok(thread) = parse_thread(&cached_text) {
@@ -189,7 +189,7 @@ impl IcedApp {
                                 }
 
                             let scroll_y = state.scroll_y;
-                            return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::default());
+                            return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
                         }
                     self.is_refreshing = true;
                     return fetch_thread(tab_id, board_code, *thread_no, storage_dir);
@@ -198,7 +198,7 @@ impl IcedApp {
                     if state.catalog_data.is_some() {
                         self.is_refreshing = false;
                         let scroll_y = state.scroll_y;
-                        return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::default());
+                        return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
                     }
                     if let Some(cached_text) = load_cached_file(&storage_dir, board_code, "catalog.json")
                         && let Ok(catalog) = parse_catalog(&cached_text) {
@@ -207,7 +207,7 @@ impl IcedApp {
                             let scroll_y = state.scroll_y;
                             self.is_refreshing = false;
                             self.ensure_focused_item_visible(tab_id);
-                            return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::default());
+                            return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
                         }
                     self.is_refreshing = true;
                     return fetch_catalog(tab_id, board_code, storage_dir);
@@ -219,7 +219,7 @@ impl IcedApp {
                     if !state.merged_posts.is_empty() && state.merged_container_thread_ids == current_child_ids {
                         self.is_refreshing = false;
                         let scroll_y = state.scroll_y;
-                        return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::default());
+                        return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
                     }
                     state.merged_container_thread_ids = current_child_ids;
                     self.is_refreshing = true;
@@ -340,7 +340,7 @@ impl IcedApp {
                         state.focused_idx = 0;
                     }
                     self.ensure_focused_item_visible(tab_id);
-                    let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
+                    let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
                     let fetch_task = fetch_board(tab_id, board_code, *page, storage_dir);
                     return Task::batch(vec![scroll_task, fetch_task]);
                 }
@@ -355,7 +355,7 @@ impl IcedApp {
                         state.focused_idx = 0;
                     }
                     self.ensure_focused_item_visible(tab_id);
-                    let scroll_task = scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
+                    let scroll_task = scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
                     let fetch_task = fetch_catalog(tab_id, board_code, storage_dir);
                     return Task::batch(vec![scroll_task, fetch_task]);
                 }

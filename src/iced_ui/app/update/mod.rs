@@ -174,7 +174,7 @@ impl IcedApp {
                             if delta.abs() > 1.0 {
                                 return scroll_by(
                                     scroller_id,
-                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::default());
+                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
                             }
                         } else {
                             // Post fits inside view: ensure entire post is visible
@@ -182,13 +182,13 @@ impl IcedApp {
                                 let delta = card_bottom - win_bottom;
                                 return scroll_by(
                                     scroller_id,
-                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::default());
+                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
                             }
                             if card_top < win_top {
                                 let delta = card_top - win_top;
                                 return scroll_by(
                                     scroller_id,
-                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::default());
+                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
                             }
                         }
                     } else {
@@ -199,7 +199,7 @@ impl IcedApp {
                             if delta.abs() > 1.0 {
                                 return scroll_by(
                                     scroller_id,
-                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::default());
+                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
                             }
                         } else {
                             // Post fits inside view: ensure entire post is visible
@@ -207,13 +207,13 @@ impl IcedApp {
                                 let delta = card_top - win_top;
                                 return scroll_by(
                                     scroller_id,
-                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::default());
+                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
                             }
                             if card_bottom > win_bottom {
                                 let delta = card_bottom - win_bottom;
                                 return scroll_by(
                                     scroller_id,
-                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::default());
+                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
                             }
                         }
                     }
@@ -263,7 +263,7 @@ impl IcedApp {
                             let state = self.tab_states.entry(id).or_default();
                             state.scroll_y = (state.scroll_y + delta).max(0.0);
                         }
-                        return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::default());
+                        return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
                     }
                 }
                 Task::none()
@@ -274,7 +274,7 @@ impl IcedApp {
                     let win_top = placement.viewport_screen_bounds.y + 8.0;
                     let delta = card_top - win_top;
                     if delta.abs() > 0.5 {
-                        return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::default());
+                        return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
                     }
                 }
                 Task::none()
@@ -285,7 +285,7 @@ impl IcedApp {
                     let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 8.0;
                     let delta = card_bottom - win_bottom;
                     if delta.abs() > 0.5 {
-                        return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::default());
+                        return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
                     }
                 }
                 Task::none()
@@ -369,7 +369,7 @@ impl IcedApp {
                     state.ensure_comment_contents();
                     state.scroll_y = 0.0;
                     self.ensure_focused_item_visible(tab_id);
-                    return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
+                    return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
                 }
                 Task::none()
             }
@@ -442,7 +442,7 @@ impl IcedApp {
                         if prev_opt.is_none() {
                             return scroll_to(
                                 Id::new(THREAD_SCROLLABLE_ID),
-                                AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
+                                AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
                         }
                     }
                     Err(err_msg) => {
@@ -483,7 +483,7 @@ impl IcedApp {
                     state.ensure_comment_contents();
                     state.scroll_y = 0.0;
                     self.ensure_focused_item_visible(tab_id);
-                    return scroll_to(Id::new(crate::iced_ui::components::catalog_view::CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
+                    return scroll_to(Id::new(crate::iced_ui::components::catalog_view::CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
                 }
                 Task::none()
             }
@@ -493,7 +493,7 @@ impl IcedApp {
                     state.catalog_sort = sort;
                     state.focused_idx = 0;
                     self.ensure_focused_item_visible(id);
-                    return scroll_to(Id::new(crate::iced_ui::components::catalog_view::CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
+                    return scroll_to(Id::new(crate::iced_ui::components::catalog_view::CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
                 }
                 Task::none()
             }

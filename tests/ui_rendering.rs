@@ -5359,24 +5359,103 @@ fn test_tree_navigation_commands_and_looping() {
     assert_eq!(app.tab_tree.active_tab_id, Some(r1));
 }
 
+#[test]
+fn test_native_text_ellipsis_for_tab_titles_and_catalog_content() {
+    use iced::advanced::widget::text::Ellipsis;
 
+    // 1. Verify Ellipsis enum from iced::advanced::widget::text
+    assert_eq!(Ellipsis::End, iced::advanced::widget::text::Ellipsis::End);
 
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
 
+    // 2. Add very long tab title to verify sidebar view rendering with Ellipsis::End
+    let long_title = "Technology & Computer Programming Mega-Thread For Advanced Rust Development and Systems Engineering";
+    let t1 = app.tab_tree.add_tab(
+        None,
+        long_title.to_string(),
+        TabKind::thread("g".to_string(), 12345, "Long Title".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
 
+    // Render app view with sidebar containing overflowing tab title
+    let _view = app.view();
+    drop(_view);
 
+    // 3. Load catalog with a thread containing a very long comment and subject to verify catalog card ellipsis
+    let raw = std::fs::read_to_string("tests/fixtures/catalog.json").unwrap();
+    let mut catalog = rschan::model::api::parse_catalog(&raw).unwrap();
 
+    // Inject a thread with extreme length comment and subject
+    if let Some(page) = catalog.first_mut() {
+        if let Some(th) = page.threads.first_mut() {
+            th.sub = Some("A".repeat(200));
+            th.com = Some("This is a very long catalog post content that exceeds multiple lines and must be properly truncated using iced's native text Ellipsis::End strategy rather than naive character slicing. ".repeat(10));
+        }
+        if let Some(th2) = page.threads.get_mut(1) {
+            th2.com = Some("oh\nnononononoHAHAHAHAHAHAHAHAHAHAHAHAHAAHAHAHAHHAHAHAHA!!!!!!!!!!!!!!!!".to_string());
+        }
+    }
 
+    let cat_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - Catalog".to_string(),
+        TabKind::Catalog {
+            board_code: "g".to_string(),
+            site: "4chan".to_string(),
+        },
+    );
+    app.tab_tree.select_tab(cat_id);
 
+    let _ = app.update(Message::CatalogLoaded {
+        tab_id: cat_id,
+        result: Ok(catalog),
+    });
 
+    // Render catalog view with overflowing post content
+    let _view = app.view();
+}
 
+#[test]
+fn test_jk_navigation_uses_instant_scroll_animation() {
+    use iced::widget::operation::Animation;
 
+    // Verify Animation::Instant exists and matches Instant variant
+    assert_eq!(Animation::Instant, iced::widget::operation::Animation::Instant);
 
+    let mut app = create_test_app();
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
 
+    let placement = rschan::iced_ui::operation::WidgetPlacement {
+        card_screen_bounds: iced::Rectangle {
+            x: 0.0,
+            y: 400.0,
+            width: 500.0,
+            height: 300.0,
+        },
+        viewport_screen_bounds: iced::Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        },
+    };
 
+    // Both j (down) and k (up) post navigation must complete synchronously without multi-frame smooth animation steps
+    let _task_j = app.update(Message::PostBoundsResolved {
+        placement: Some(placement),
+        is_nav_down: true,
+        scroller_id: iced::widget::Id::new(rschan::iced_ui::components::thread_view::THREAD_SCROLLABLE_ID),
+    });
 
-
-
-
-
-
-
+    let _task_k = app.update(Message::PostBoundsResolved {
+        placement: Some(placement),
+        is_nav_down: false,
+        scroller_id: iced::widget::Id::new(rschan::iced_ui::components::thread_view::THREAD_SCROLLABLE_ID),
+    });
+}

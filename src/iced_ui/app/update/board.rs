@@ -69,7 +69,7 @@ impl IcedApp {
                         let delta = (lines as f32) * 24.0;
                         return scroll_by(
                             Id::new(BOARD_SCROLLABLE_ID),
-                            AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::default());
+                            AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
                     }
                     iced::widget::text_editor::Action::Edit(_) => {}
                     action => {
@@ -113,7 +113,7 @@ impl IcedApp {
                             state.scroll_y = 0.0;
                             self.ensure_focused_item_visible(active_id);
                             self.is_refreshing = true;
-                            let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
+                            let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
                             let fetch_task = fetch_board(active_id, &b, next_page, self.settings.storage_directory.clone());
                             return Task::batch(vec![scroll_task, fetch_task]);
                         }
@@ -145,7 +145,7 @@ impl IcedApp {
                                 state.scroll_y = 0.0;
                                 self.ensure_focused_item_visible(active_id);
                                 self.is_refreshing = true;
-                                let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
+                                let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
                                 let fetch_task = fetch_board(active_id, &b, prev_page, self.settings.storage_directory.clone());
                                 return Task::batch(vec![scroll_task, fetch_task]);
                             }

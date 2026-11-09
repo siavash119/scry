@@ -140,7 +140,7 @@ impl IcedApp {
                         let delta = (lines as f32) * 24.0;
                         return iced::widget::operation::scrollable::scroll_by(
                             iced::widget::Id::new(crate::iced_ui::components::container_merged_view::CONTAINER_SCROLLABLE_ID),
-                            iced::widget::operation::scrollable::AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::default());
+                            iced::widget::operation::scrollable::AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
                     }
                     iced::widget::text_editor::Action::Edit(_) => {}
                     action => {
