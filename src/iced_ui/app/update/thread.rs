@@ -1,4 +1,4 @@
-use iced::widget::operation::{scroll_by, snap_to, AbsoluteOffset, RelativeOffset};
+use iced::widget::operation::scrollable::{scroll_by, snap_to, AbsoluteOffset, RelativeOffset};
 use iced::widget::Id;
 use iced::Task;
 
@@ -101,10 +101,10 @@ impl IcedApp {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let state = self.tab_states.entry(id).or_default();
                     state.scroll_y = viewport.absolute_offset().y;
-                    state.viewport_y = viewport.bounds().y;
-                    state.viewport_height = viewport.bounds().height;
-                    state.viewport_width = viewport.bounds().width;
-                    state.content_height = viewport.content_bounds().height;
+                    state.viewport_y = viewport.bounds.y;
+                    state.viewport_height = viewport.bounds.height;
+                    state.viewport_width = viewport.bounds.width;
+                    state.content_height = viewport.content.height;
                     self.update_thread_unread_count(id);
                 }
                 Task::none()
@@ -121,8 +121,7 @@ impl IcedApp {
                     }
                     return snap_to(
                         Id::new(THREAD_SCROLLABLE_ID),
-                        RelativeOffset::END,
-                    );
+                        RelativeOffset::END, iced::widget::operation::Animation::default());
                 }
                 Task::none()
             }
@@ -272,7 +271,7 @@ impl IcedApp {
             }
             ThreadMessage::CommentAction { path, post_no, action } => {
                 match action {
-                    iced::widget::text_editor::Action::Click(_) => {
+                    iced::widget::text_editor::Action::Click(_, _) => {
                         if let Some(id) = self.tab_tree.active_tab_id {
                             let state = self.tab_states.entry(id).or_default();
                             if let Some(top_no) = path.first()
@@ -290,7 +289,7 @@ impl IcedApp {
                             content.perform(action);
                             let cursor = content.cursor();
                             if let Some(line) = content.line(cursor.position.line)
-                                && let Some(target) = crate::model::api::quote_target_at_col(&line.text, cursor.position.column) {
+                                && let Some(target) = crate::model::api::quote_target_at_col(&line.text, cursor.position.index) {
                                     return self.update(Message::Thread(ThreadMessage::QuoteLeftClicked {
                                         path,
                                         target,
@@ -302,8 +301,7 @@ impl IcedApp {
                         let delta = (lines as f32) * 24.0;
                         return scroll_by(
                             Id::new(THREAD_SCROLLABLE_ID),
-                            AbsoluteOffset { x: 0.0, y: delta },
-                        );
+                            AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::default());
                     }
                     iced::widget::text_editor::Action::Edit(_) => {}
                     action => {

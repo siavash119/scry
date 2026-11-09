@@ -111,7 +111,7 @@ impl IcedApp {
             }
             ContainerMessage::CommentAction { path, post_no, action } => {
                 match action {
-                    iced::widget::text_editor::Action::Click(_) => {
+                    iced::widget::text_editor::Action::Click(_, _) => {
                         if let Some(id) = self.tab_tree.active_tab_id {
                             let state = self.tab_states.entry(id).or_default();
                             if let Some(top_no) = path.first()
@@ -128,7 +128,7 @@ impl IcedApp {
                             content.perform(action);
                             let cursor = content.cursor();
                             if let Some(line) = content.line(cursor.position.line)
-                                && let Some(target) = crate::model::api::quote_target_at_col(&line.text, cursor.position.column) {
+                                && let Some(target) = crate::model::api::quote_target_at_col(&line.text, cursor.position.index) {
                                     return self.update(Message::Container(ContainerMessage::QuoteLeftClicked {
                                         path,
                                         target,
@@ -138,10 +138,9 @@ impl IcedApp {
                     }
                     iced::widget::text_editor::Action::Scroll { lines } => {
                         let delta = (lines as f32) * 24.0;
-                        return iced::widget::operation::scroll_by(
+                        return iced::widget::operation::scrollable::scroll_by(
                             iced::widget::Id::new(crate::iced_ui::components::container_merged_view::CONTAINER_SCROLLABLE_ID),
-                            iced::widget::operation::AbsoluteOffset { x: 0.0, y: delta },
-                        );
+                            iced::widget::operation::scrollable::AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::default());
                     }
                     iced::widget::text_editor::Action::Edit(_) => {}
                     action => {
@@ -176,10 +175,10 @@ impl IcedApp {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let state = self.tab_states.entry(id).or_default();
                     state.scroll_y = viewport.absolute_offset().y;
-                    state.viewport_y = viewport.bounds().y;
-                    state.viewport_height = viewport.bounds().height;
-                    state.viewport_width = viewport.bounds().width;
-                    state.content_height = viewport.content_bounds().height;
+                    state.viewport_y = viewport.bounds.y;
+                    state.viewport_height = viewport.bounds.height;
+                    state.viewport_width = viewport.bounds.width;
+                    state.content_height = viewport.content.height;
                     self.update_container_unread_counts(id);
                 }
                 Task::none()

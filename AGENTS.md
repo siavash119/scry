@@ -3,6 +3,7 @@
 - Build a high-performance, robust, panic-free desktop application in Rust using the Iced GUI library to view and interact with the 4chan.org imageboard (and compatible imageboards).
 - Provide a modern, clean, dark-mode native interface featuring a Tree Style Tab sidebar, local auto-archiving, multi-thread container merging, selective media downloading, Vim-style navigation, and complete user-configurable settings.
 - Ensure the application is 100% stable, offline-capable from local archives, and resilient against network latency or malformed remote API responses.
+- Do not make any estimations with regards to styling; always calculate exact values. e.g. do not use average height of posts, average length or width of text, etc.
 
 ---
 

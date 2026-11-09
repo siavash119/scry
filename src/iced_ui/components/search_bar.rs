@@ -1,3 +1,4 @@
+use iced::Widget;
 use iced::widget::{button, container, row, text, text_input, Id, Space};
 use iced::{Alignment, Element, Length};
 
@@ -142,6 +143,6 @@ impl SearchBar {
                 },
                 ..Default::default()
             })
-            .into()
+            .boxed()
     }
 }

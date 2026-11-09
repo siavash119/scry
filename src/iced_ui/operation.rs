@@ -25,14 +25,14 @@ pub fn find_bounds(target: Id) -> impl Operation<Option<WidgetPlacement>> {
             &mut self,
             _id: Option<&Id>,
             bounds: Rectangle,
-            _content_bounds: Rectangle,
+            _content: iced::Size,
             translation: Vector,
             _state: &mut dyn operation::Scrollable,
         ) {
             self.current_scrollable = Some((translation, bounds));
         }
 
-        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle, _viewport: &Rectangle) {
             if self.placement.is_some() {
                 return;
             }

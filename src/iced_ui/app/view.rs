@@ -1,3 +1,4 @@
+use iced::Widget;
 use iced::widget::{
     button, column, container, mouse_area, pick_list, row, scrollable, stack, text, text_editor,
     text_input, Space,
@@ -32,7 +33,8 @@ impl IcedApp {
                     width,
                     palette,
                 )
-                .map(Message::Sidebar),
+                .map(Message::Sidebar)
+                .boxed(),
             )
         } else {
             None
@@ -81,7 +83,7 @@ impl IcedApp {
             .on_release(Message::SidebarResizeEnded)
             .on_double_click(Message::SidebarResizeReset);
 
-            main_body = main_body.push(resizer);
+            main_body = main_body.push(resizer.boxed());
         }
         main_body = main_body.push(content_area);
 
@@ -104,9 +106,9 @@ impl IcedApp {
             stack![base_layout, self.view_settings_modal()]
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .into()
+                .boxed()
         } else {
-            base_layout.into()
+            base_layout.boxed()
         }
     }
 
@@ -220,7 +222,7 @@ impl IcedApp {
                     },
                     ..Default::default()
                 });
-            storage_col = storage_col.push(status_badge);
+            storage_col = storage_col.push(status_badge.boxed());
         }
 
         // Section: Theme & Colors
@@ -361,7 +363,7 @@ impl IcedApp {
                     });
 
                 let field_str = field.to_string();
-                let input = text_input("#hex", &val)
+                let input = text_input("#hex", val)
                     .on_input(move |v| Message::CustomColorInputChanged {
                         field: field_str.clone(),
                         value: v,
@@ -379,7 +381,7 @@ impl IcedApp {
                 .spacing(8)
                 .align_y(iced::Alignment::Center);
 
-                custom_items_col = custom_items_col.push(item_row);
+                custom_items_col = custom_items_col.push(item_row.boxed());
             }
 
             let custom_container = container(custom_items_col.padding(8))
@@ -394,7 +396,7 @@ impl IcedApp {
                     ..Default::default()
                 });
 
-            theme_col = theme_col.push(custom_container);
+            theme_col = theme_col.push(custom_container.boxed());
         }
 
         // Section: General Preferences
@@ -584,7 +586,7 @@ impl IcedApp {
                     self.settings.keybinds.get(action).map(|v| v.join(", ")).unwrap_or_default()
                 });
             let action_cloned = action.to_string();
-            let key_input = text_input("Keys...", &current_keys)
+            let key_input = text_input("Keys...", current_keys)
                 .on_input(move |val| Message::UpdateActionKeybinds {
                     action: action_cloned.clone(),
                     keys_str: val,
@@ -601,17 +603,17 @@ impl IcedApp {
             .spacing(8)
             .align_y(iced::Alignment::Center);
 
-            keybinds_col = keybinds_col.push(action_row);
+            keybinds_col = keybinds_col.push(action_row.boxed());
         }
 
         // Section: 4chan X Compatible Post Filters Tab
         let selected_cat = FilterCategoryDisplay::from_key(&self.settings_active_filter_category);
 
         let cat_picker = pick_list(
-            &FilterCategoryDisplay::ALL[..],
             Some(selected_cat),
-            |choice| Message::FilterCategorySelected(choice.as_key().to_string()),
-        )
+            &FilterCategoryDisplay::ALL[..],
+            |choice| choice.to_string(),
+        ).on_select(|choice| Message::FilterCategorySelected(choice.as_key().to_string()))
         .padding([6, 10])
         .width(Length::Fill)
         .style(move |_theme, _status| iced::widget::pick_list::Style {
@@ -681,7 +683,7 @@ impl IcedApp {
                     ..Default::default()
                 })
                 .on_press(Message::SettingsTabSelected(tab))
-                .into()
+                .boxed()
         };
 
         let tabs_bar = row![
@@ -699,10 +701,10 @@ impl IcedApp {
                 prefs_col,
             ]
             .spacing(8)
-            .into(),
-            SettingsTab::Theme => theme_col.into(),
-            SettingsTab::Keybinds => keybinds_col.into(),
-            SettingsTab::Filters => filters_col.into(),
+            .boxed(),
+            SettingsTab::Theme => theme_col.boxed(),
+            SettingsTab::Keybinds => keybinds_col.boxed(),
+            SettingsTab::Filters => filters_col.boxed(),
         };
 
         let scrollable_body = scrollable(
@@ -763,7 +765,7 @@ impl IcedApp {
                 background: Some(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.75).into()),
                 ..Default::default()
             })
-            .into()
+            .boxed()
     }
 }
 

@@ -1,4 +1,4 @@
-use iced::widget::operation::{scroll_by, scroll_to, AbsoluteOffset};
+use iced::widget::operation::scrollable::{scroll_by, scroll_to, AbsoluteOffset};
 use iced::widget::Id;
 use iced::Task;
 
@@ -52,7 +52,7 @@ impl IcedApp {
             }
             BoardMessage::CommentAction { path, post_no: _, action } => {
                 match action {
-                    iced::widget::text_editor::Action::Click(_) => {
+                    iced::widget::text_editor::Action::Click(_, _) => {
                         if let Some(id) = self.tab_tree.active_tab_id {
                             let state = self.tab_states.entry(id).or_default();
                             if let Some(top_no) = path.first()
@@ -69,8 +69,7 @@ impl IcedApp {
                         let delta = (lines as f32) * 24.0;
                         return scroll_by(
                             Id::new(BOARD_SCROLLABLE_ID),
-                            AbsoluteOffset { x: 0.0, y: delta },
-                        );
+                            AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::default());
                     }
                     iced::widget::text_editor::Action::Edit(_) => {}
                     action => {
@@ -88,10 +87,10 @@ impl IcedApp {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let state = self.tab_states.entry(id).or_default();
                     state.scroll_y = viewport.absolute_offset().y;
-                    state.viewport_y = viewport.bounds().y;
-                    state.viewport_height = viewport.bounds().height;
-                    state.viewport_width = viewport.bounds().width;
-                    state.content_height = viewport.content_bounds().height;
+                    state.viewport_y = viewport.bounds.y;
+                    state.viewport_height = viewport.bounds.height;
+                    state.viewport_width = viewport.bounds.width;
+                    state.content_height = viewport.content.height;
                 }
                 Task::none()
             }
@@ -114,7 +113,7 @@ impl IcedApp {
                             state.scroll_y = 0.0;
                             self.ensure_focused_item_visible(active_id);
                             self.is_refreshing = true;
-                            let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                            let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
                             let fetch_task = fetch_board(active_id, &b, next_page, self.settings.storage_directory.clone());
                             return Task::batch(vec![scroll_task, fetch_task]);
                         }
@@ -146,7 +145,7 @@ impl IcedApp {
                                 state.scroll_y = 0.0;
                                 self.ensure_focused_item_visible(active_id);
                                 self.is_refreshing = true;
-                                let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
                                 let fetch_task = fetch_board(active_id, &b, prev_page, self.settings.storage_directory.clone());
                                 return Task::batch(vec![scroll_task, fetch_task]);
                             }

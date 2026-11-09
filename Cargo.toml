@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 httpdate = "1.0.3"
-iced = { version = "0.14", features = ["image", "tokio", "svg", "advanced", "advanced-shaping", "lazy"] }
+iced = { git = "https://github.com/iced-rs/iced", branch="master", features = ["image", "tokio", "svg", "advanced", "advanced-shaping"]}
 image = { version = "0.25", default-features = false, features = ["gif"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "blocking", "rustls"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -14,8 +14,4 @@ regex = "1.13"
 tokio = { version = "1.54", features = ["rt", "time", "sync", "net", "io-util", "fs", "macros"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-
-[dev-dependencies]
-
-
 

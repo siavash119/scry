@@ -1,3 +1,4 @@
+use iced::Widget;
 use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_editor, Id, Space};
 use iced::{Alignment, Element, Length};
 use std::collections::HashMap;
@@ -111,7 +112,8 @@ impl ContainerMergedView {
                     .color(p.text_muted),
                 )
                 .padding(24)
-                .center_x(Length::Fill),
+                .center_x(Length::Fill)
+                .boxed(),
             );
         } else {
             let q = search_filter.trim().to_lowercase();
@@ -208,7 +210,7 @@ impl ContainerMergedView {
                                 post_no,
                                 action,
                             });
-                        Some(editor.into())
+                        Some(editor.boxed())
                     } else {
                         Some(render_comment_with_clickable_quotes(
                             com,
@@ -259,7 +261,7 @@ impl ContainerMergedView {
                     card_col = card_col.push(child);
                 }
 
-                post_list = post_list.push(card_col);
+                post_list = post_list.push(card_col.boxed());
             }
         }
 
@@ -267,7 +269,7 @@ impl ContainerMergedView {
             toolbar_container,
             scrollable(post_list)
                 .id(Id::new(CONTAINER_SCROLLABLE_ID))
-                .on_scroll(ContainerMessage::Scrolled)
+                .on_scroll(|scroll| ContainerMessage::Scrolled(scroll.viewport))
                 .height(Length::Fill),
         ]
         .width(Length::Fill)
@@ -280,7 +282,7 @@ impl ContainerMergedView {
                 background: Some(p.bg_base.into()),
                 ..Default::default()
             })
-            .into()
+            .boxed()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -365,23 +367,25 @@ impl ContainerMergedView {
                 nested_header = nested_header.push(
                     text(quoted_post.clean_name())
                         .size((11.0 * scale).round())
-                        .color(p.text_secondary),
+                        .color(p.text_secondary)
+                        .boxed(),
                 );
 
                 if let Some(now) = &quoted_post.now {
                     nested_header = nested_header.push(
                         text(now)
                             .size((10.0 * scale).round())
-                            .color(p.text_muted),
+                            .color(p.text_muted)
+                            .boxed(),
                     );
                 }
-                nested_header = nested_header.push(Space::new().width(Length::Fill));
-                nested_header = nested_header.push(unnest_btn);
+                nested_header = nested_header.push(Space::new().width(Length::Fill).boxed());
+                nested_header = nested_header.push(unnest_btn.boxed());
 
                 let mut nested_col = column![nested_header].spacing(4).width(Length::Fill);
 
                 if let Some(sub) = quoted_post.clean_sub() {
-                    nested_col = nested_col.push(text(sub).size(s_nested).color(p.text_primary));
+                    nested_col = nested_col.push(text(sub).size(s_nested).color(p.text_primary).boxed());
                 }
 
                 // Replies to this nested post
@@ -420,7 +424,7 @@ impl ContainerMergedView {
                                 post_no,
                                 action,
                             });
-                        nested_col = nested_col.push(editor);
+                        nested_col = nested_col.push(editor.boxed());
                     } else {
                         nested_col = nested_col.push(render_comment_with_clickable_quotes(
                             com,
@@ -460,7 +464,7 @@ impl ContainerMergedView {
                     if should_push_down {
                         nested_col = nested_col.push(media_widget);
                     } else {
-                        nested_col = nested_col.push(row![media_widget].spacing(8));
+                        nested_col = nested_col.push(row![media_widget].spacing(8).boxed());
                     }
                 }
 
@@ -506,7 +510,7 @@ impl ContainerMergedView {
                 .spacing(0)
                 .width(Length::Fill);
 
-                elements.push(nested_row.into());
+                elements.push(nested_row.boxed());
             }
         }
 

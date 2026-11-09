@@ -114,7 +114,7 @@ impl CatalogThread {
 
     pub fn display_title(&self) -> String {
         if let Some(sub) = &self.sub && !sub.trim().is_empty() {
-            sub.clone()
+            crate::model::api::post::decode_html_entities(sub.trim())
         } else if let Some(com) = &self.com && !com.trim().is_empty() {
             let clean = Post {
                 no: self.no,
@@ -123,8 +123,8 @@ impl CatalogThread {
                 com: Some(com.clone()),
                 ..Default::default()
             }.clean_comment();
-            let truncated: String = clean.chars().take(60).collect();
-            if clean.chars().count() > 60 {
+            let truncated: String = clean.chars().take(80).collect();
+            if clean.chars().count() > 80 {
                 format!("{}...", truncated)
             } else {
                 truncated

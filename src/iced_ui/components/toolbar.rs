@@ -1,3 +1,4 @@
+use iced::Widget;
 use iced::widget::{button, container, row, text, text_input, Space};
 use iced::{Alignment, Element, Length};
 use crate::iced_ui::theme::AppPalette;
@@ -20,7 +21,7 @@ pub fn toolbar_pill<'a, Message: 'a>(label: impl Into<String>, palette: &AppPale
         },
         ..Default::default()
     })
-    .into()
+    .boxed()
 }
 
 pub const FILTER_POSTS_INPUT_ID: &str = "filter_posts_input";
@@ -36,7 +37,7 @@ pub fn toolbar_search_input<'a, Message: 'a + Clone>(
         .on_input(on_change)
         .padding(6)
         .width(Length::Fixed(240.0))
-        .into()
+        .boxed()
 }
 
 /// Standard toolbar refresh button.
@@ -50,7 +51,7 @@ pub fn toolbar_refresh_button<'a, Message: 'a + Clone>(
         "🔄 Refresh"
     }))
     .on_press(on_press)
-    .into()
+    .boxed()
 }
 
 /// Standard full-width toolbar container wrapping the toolbar row.
@@ -67,7 +68,7 @@ pub fn toolbar_container<'a, Message: 'a>(content: Element<'a, Message>, palette
             },
             ..Default::default()
         })
-        .into()
+        .boxed()
 }
 
 /// Builder for constructing uniform view toolbars across BoardView, ContainerView, and ThreadView.
@@ -90,12 +91,12 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
         let t = text(title.into())
             .size(18)
             .color(self.palette.text_primary);
-        self.left_items.push(t.into());
+        self.left_items.push(t.boxed());
         self
     }
 
-    pub fn push_left(mut self, element: impl Into<Element<'a, Message>>) -> Self {
-        self.left_items.push(element.into());
+    pub fn push_left(mut self, element: impl Widget<Message> + 'a) -> Self {
+        self.left_items.push(element.boxed());
         self
     }
 
@@ -104,8 +105,8 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
         self
     }
 
-    pub fn push_right(mut self, element: impl Into<Element<'a, Message>>) -> Self {
-        self.right_items.push(element.into());
+    pub fn push_right(mut self, element: impl Widget<Message> + 'a) -> Self {
+        self.right_items.push(element.boxed());
         self
     }
 
@@ -131,12 +132,12 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
             row = row.push(item);
         }
 
-        row = row.push(Space::new().width(Length::Fill));
+        row = row.push(Space::new().width(Length::Fill).boxed());
 
         for item in self.right_items {
             row = row.push(item);
         }
 
-        toolbar_container(row.into(), self.palette)
+        toolbar_container(row.boxed(), self.palette)
     }
 }

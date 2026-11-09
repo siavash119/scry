@@ -1,3 +1,4 @@
+use iced::Widget;
 use iced::widget::{button, row, text, Container};
 use iced::{Element, Length};
 use crate::iced_ui::app::Message;
@@ -62,7 +63,7 @@ impl Navbar {
                 text_color: Some(p.text_primary),
                 ..Default::default()
             })
-            .into()
+            .boxed()
     }
 }
 

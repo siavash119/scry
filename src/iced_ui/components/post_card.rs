@@ -1,3 +1,4 @@
+use iced::Widget;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -72,14 +73,14 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                 .width(t_w)
                 .height(t_h)
                 .content_fit(ContentFit::Contain)
-                .into()
+                .boxed()
         } else {
             container(text("▶ Video").size(12).color(p.text_muted))
                 .width(t_w)
                 .height(t_h)
                 .center_x(t_w)
                 .center_y(t_h)
-                .into()
+                .boxed()
         };
 
         let thumb_btn = button(thumb_content)
@@ -110,7 +111,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
             ..Default::default()
         });
 
-        column![thumb_btn, video_tag].spacing(4).into()
+        column![thumb_btn, video_tag].spacing(4).boxed()
     } else if is_expanded {
         let (local_path, _remote_url) = resolve_thread_media(storage_dir, board_code, thread_no, post);
 
@@ -126,7 +127,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                     .on_press(on_toggle_media)
                     .padding(0)
                     .style(|_theme, _status| iced::widget::button::Style::default())
-                    .into()
+                    .boxed()
             } else if let Some(thumb_path) = resolve_thumb() {
                 let img_widget = image(thumb_path)
                     .width(img_w)
@@ -137,9 +138,9 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                     .on_press(on_toggle_media)
                     .padding(0)
                     .style(|_theme, _status| iced::widget::button::Style::default())
-                    .into()
+                    .boxed()
             } else {
-                Space::new().into()
+                Space::new().boxed()
             }
         } else if let Some(path) = local_path {
             let full_img = image(path)
@@ -151,7 +152,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                 .on_press(on_toggle_media)
                 .padding(0)
                 .style(|_theme, _status| iced::widget::button::Style::default())
-                .into()
+                .boxed()
         } else if let Some(thumb_path) = resolve_thumb() {
             let img_widget = image(thumb_path)
                 .width(img_w)
@@ -162,9 +163,9 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                 .on_press(on_toggle_media)
                 .padding(0)
                 .style(|_theme, _status| iced::widget::button::Style::default())
-                .into()
+                .boxed()
         } else {
-            Space::new().into()
+            Space::new().boxed()
         }
     } else if let Some(thumb_path) = resolve_thumb() {
         let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, max_thumbnail_size);
@@ -182,7 +183,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                 ..Default::default()
             });
 
-        thumb_btn.into()
+        thumb_btn.boxed()
     } else {
         let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, max_thumbnail_size);
         container(text("📷 Loading...").size(11).color(p.text_muted))
@@ -190,14 +191,14 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
             .height(t_h)
             .center_x(t_w)
             .center_y(t_h)
-            .into()
+            .boxed()
     };
 
     let media_with_id = container(media_widget)
         .id(post_media_id(current_path))
-        .into();
+        .boxed();
 
-    (Some(file_info.into()), Some(media_with_id), should_push_down)
+    (Some(file_info.boxed()), Some(media_with_id), should_push_down)
 }
 
 /// Builds media display widgets for an OP post on a board index page.
@@ -228,7 +229,7 @@ pub fn build_board_post_media<'a, Message: 'a>(
             .height(t_h)
             .content_fit(ContentFit::Contain);
 
-        container(img_widget).into()
+        container(img_widget).boxed()
     } else {
         container(text("📷 Loading...").size(11).color(p.text_muted))
             .width(Length::Fixed(175.0))
@@ -244,10 +245,10 @@ pub fn build_board_post_media<'a, Message: 'a>(
                 },
                 ..Default::default()
             })
-            .into()
+            .boxed()
     };
 
-    (Some(file_info.into()), Some(media_widget))
+    (Some(file_info.boxed()), Some(media_widget))
 }
 
 /// A flexible, reusable PostCard builder that unifies post presentation across
@@ -339,13 +340,13 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
         self
     }
 
-    pub fn push_leading_header(mut self, item: impl Into<Element<'a, Message>>) -> Self {
-        self.leading_header_items.push(item.into());
+    pub fn push_leading_header(mut self, item: impl Widget<Message> + 'a) -> Self {
+        self.leading_header_items.push(item.boxed());
         self
     }
 
-    pub fn push_trailing_header(mut self, item: impl Into<Element<'a, Message>>) -> Self {
-        self.trailing_header_items.push(item.into());
+    pub fn push_trailing_header(mut self, item: impl Widget<Message> + 'a) -> Self {
+        self.trailing_header_items.push(item.boxed());
         self
     }
 
@@ -370,8 +371,8 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
         self
     }
 
-    pub fn push_extra_child(mut self, child: impl Into<Element<'a, Message>>) -> Self {
-        self.extra_children.push(child.into());
+    pub fn push_extra_child(mut self, child: impl Widget<Message> + 'a) -> Self {
+        self.extra_children.push(child.boxed());
         self
     }
 
@@ -407,7 +408,7 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
         let s_meta = (12.0 * scale).round();
         let p = *self.palette;
 
-        let mut header_row = row![].spacing(8).align_y(Alignment::Center);
+        let mut header_row: iced::widget::Row<Element<'a, Message>> = row![].spacing(8).align_y(Alignment::Center);
 
         for item in self.leading_header_items {
             header_row = header_row.push(item);
@@ -422,7 +423,7 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
         let post_num_widget = text(format!("{}{}", self.number_prefix, self.post.no))
             .size(s_body)
             .color(num_color);
-        header_row = header_row.push(post_num_widget);
+        header_row = header_row.push(post_num_widget.boxed());
 
         if self.is_matched {
             header_row = header_row.push(
@@ -435,7 +436,8 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
                             ..Default::default()
                         },
                         ..Default::default()
-                    }),
+                    })
+                    .boxed(),
             );
         }
 
@@ -450,7 +452,8 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
                             ..Default::default()
                         },
                         ..Default::default()
-                    }),
+                    })
+                    .boxed(),
             );
         }
 
@@ -465,7 +468,8 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
                             ..Default::default()
                         },
                         ..Default::default()
-                    }),
+                    })
+                    .boxed(),
             );
         }
 
@@ -480,7 +484,8 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
                             ..Default::default()
                         },
                         ..Default::default()
-                    }),
+                    })
+                    .boxed(),
             );
         }
 
@@ -494,14 +499,14 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             header_row = header_row.push(flag);
         }
 
-        header_row = header_row.push(text(self.post.clean_name()).size(s_body).color(p.text_secondary));
+        header_row = header_row.push(text(self.post.clean_name()).size(s_body).color(p.text_secondary).boxed());
 
         if let Some(trip) = &self.post.trip {
-            header_row = header_row.push(text(trip).size(s_body).color(p.accent_green));
+            header_row = header_row.push(text(trip).size(s_body).color(p.accent_green).boxed());
         }
 
         if let Some(now) = &self.post.now {
-            header_row = header_row.push(text(now).size(s_meta).color(p.text_muted));
+            header_row = header_row.push(text(now).size(s_meta).color(p.text_muted).boxed());
         }
 
         for item in self.trailing_header_items {
@@ -516,14 +521,15 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
 
         let mut card_content = column![top_header_col].spacing(6);
 
-        let mut right_col = column![].spacing(4).width(Length::Fill);
+        let mut right_col: iced::widget::Column<Element<'a, Message>> = column![].spacing(4).width(Length::Fill);
 
         if let Some(sub) = self.post.clean_sub()
             && !sub.is_empty() {
                 right_col = right_col.push(
                     text(sub)
                         .size(s_sub)
-                        .color(p.text_primary),
+                        .color(p.text_primary)
+                        .boxed(),
                 );
             }
 
@@ -538,13 +544,13 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
         if let Some(media) = self.media {
             if self.should_push_down {
                 card_content = card_content.push(media);
-                card_content = card_content.push(right_col);
+                card_content = card_content.push(right_col.boxed());
             } else {
-                let body_row = row![media, right_col].spacing(8).align_y(Alignment::Start);
-                card_content = card_content.push(body_row);
+                let body_row = row![media, right_col.boxed()].spacing(8).align_y(Alignment::Start);
+                card_content = card_content.push(body_row.boxed());
             }
         } else {
-            card_content = card_content.push(right_col);
+            card_content = card_content.push(right_col.boxed());
         }
 
         for child in self.extra_children {
@@ -586,9 +592,9 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
         if let Some(msg) = self.on_press {
             mouse_area(container_widget)
                 .on_press(msg)
-                .into()
+                .boxed()
         } else {
-            container_widget.into()
+            container_widget.boxed()
         }
     }
 }

@@ -1,4 +1,5 @@
-use iced::widget::operation::{focus, scroll_to, snap_to, AbsoluteOffset, RelativeOffset};
+use iced::widget::operation::focus;
+use iced::widget::operation::scrollable::{scroll_to, snap_to, AbsoluteOffset, RelativeOffset};
 use iced::widget::Id;
 use iced::Task;
 
@@ -167,7 +168,7 @@ impl IcedApp {
                                             if let Some(node) = self.tab_tree.nodes.get_mut(&id) {
                                                 node.unread_count = 0;
                                             }
-                                            return snap_to(Id::new(THREAD_SCROLLABLE_ID), RelativeOffset::END);
+                                            return snap_to(Id::new(THREAD_SCROLLABLE_ID), RelativeOffset::END, iced::widget::operation::Animation::default());
                                         }
                                     }
                             }
@@ -197,7 +198,7 @@ impl IcedApp {
                                                     });
                                                 }
                                         } else {
-                                            return snap_to(Id::new(BOARD_SCROLLABLE_ID), RelativeOffset::END);
+                                            return snap_to(Id::new(BOARD_SCROLLABLE_ID), RelativeOffset::END, iced::widget::operation::Animation::default());
                                         }
                                     }
                             }
@@ -227,7 +228,7 @@ impl IcedApp {
                                             }
                                         });
                                     } else {
-                                        return snap_to(Id::new(CONTAINER_SCROLLABLE_ID), RelativeOffset::END);
+                                        return snap_to(Id::new(CONTAINER_SCROLLABLE_ID), RelativeOffset::END, iced::widget::operation::Animation::default());
                                     }
                                 }
                             TabKind::Catalog { board_code, .. } => {
@@ -256,7 +257,7 @@ impl IcedApp {
                                         }
                                     });
                                 } else {
-                                    return snap_to(Id::new(CATALOG_SCROLLABLE_ID), RelativeOffset::END);
+                                    return snap_to(Id::new(CATALOG_SCROLLABLE_ID), RelativeOffset::END, iced::widget::operation::Animation::default());
                                 }
                             }
                             _ => {}
@@ -290,11 +291,11 @@ impl IcedApp {
                                             });
                                         } else {
                                             state.scroll_y = 0.0;
-                                            return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                            return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
                                         }
                                     } else {
                                         state.scroll_y = 0.0;
-                                        return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                        return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
                                     }
                             }
                             TabKind::Board { board_code, .. } => {
@@ -319,11 +320,11 @@ impl IcedApp {
                                                 }
                                         } else {
                                             state.scroll_y = 0.0;
-                                            return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                            return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
                                         }
                                     } else {
                                         state.scroll_y = 0.0;
-                                        return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                        return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
                                     }
                             }
                             TabKind::Container => {
@@ -348,11 +349,11 @@ impl IcedApp {
                                         });
                                     } else {
                                         state.scroll_y = 0.0;
-                                        return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                        return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
                                     }
                                 } else {
                                     state.scroll_y = 0.0;
-                                    return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                    return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
                                 }
                             }
                             TabKind::Catalog { board_code, .. } => {
@@ -378,7 +379,7 @@ impl IcedApp {
                                     });
                                 } else {
                                     state.scroll_y = 0.0;
-                                    return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                    return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
                                 }
                             }
                             _ => {}
@@ -398,7 +399,7 @@ impl IcedApp {
                                     && let Some(first_idx) = (0..thread.posts.len()).find(|&i| is_post_visible(&thread.posts[i], board_code, state.view_mode, &state.search_filter, filters)) {
                                         state.focused_idx = first_idx;
                                     }
-                                return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
                             }
                             TabKind::Board { board_code, .. } => {
                                 let filters = &self.compiled_filters;
@@ -406,15 +407,15 @@ impl IcedApp {
                                     && let Some(first_idx) = (0..index.threads.len()).find(|&i| is_thread_visible(&index.threads[i], board_code, &state.search_filter, filters)) {
                                         state.focused_idx = first_idx;
                                     }
-                                return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
                             }
                             TabKind::Container => {
                                 state.focused_idx = 0;
-                                return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
                             }
                             TabKind::Catalog { .. } => {
                                 state.focused_idx = 0;
-                                return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
                             }
                             _ => {}
                         }
@@ -438,8 +439,7 @@ impl IcedApp {
                                     }
                                     return snap_to(
                                         Id::new(THREAD_SCROLLABLE_ID),
-                                        RelativeOffset::END,
-                                    );
+                                        RelativeOffset::END, iced::widget::operation::Animation::default());
                                 }
                             }
                             TabKind::Board { board_code, .. } => {
@@ -450,8 +450,7 @@ impl IcedApp {
                                     }
                                     return snap_to(
                                         Id::new(BOARD_SCROLLABLE_ID),
-                                        RelativeOffset::END,
-                                    );
+                                        RelativeOffset::END, iced::widget::operation::Animation::default());
                                 }
                             }
                             TabKind::Container => {
@@ -460,8 +459,7 @@ impl IcedApp {
                                 }
                                 return snap_to(
                                     Id::new(CONTAINER_SCROLLABLE_ID),
-                                    RelativeOffset::END,
-                                );
+                                    RelativeOffset::END, iced::widget::operation::Animation::default());
                             }
                             TabKind::Catalog { board_code, .. } => {
                                 let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
@@ -470,8 +468,7 @@ impl IcedApp {
                                 }
                                 return snap_to(
                                     Id::new(CATALOG_SCROLLABLE_ID),
-                                    RelativeOffset::END,
-                                );
+                                    RelativeOffset::END, iced::widget::operation::Animation::default());
                             }
                             _ => {}
                         }
@@ -883,7 +880,7 @@ impl IcedApp {
                             }
                             self.is_refreshing = true;
                             if let Some(t_id) = self.tab_tree.active_tab_id {
-                                let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
                                 let fetch_task = fetch_board(t_id, &b, next_page, self.settings.storage_directory.clone());
                                 return Task::batch(vec![scroll_task, fetch_task]);
                             }
@@ -917,7 +914,7 @@ impl IcedApp {
                                 }
                                 self.is_refreshing = true;
                                 if let Some(t_id) = self.tab_tree.active_tab_id {
-                                    let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 });
+                                    let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::default());
                                     let fetch_task = fetch_board(t_id, &b, prev_page, self.settings.storage_directory.clone());
                                     return Task::batch(vec![scroll_task, fetch_task]);
                                 }

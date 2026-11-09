@@ -1,3 +1,4 @@
+use iced::Widget;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -71,6 +72,7 @@ impl ContentArea {
                             filters,
                         )
                         .map(Message::Board)
+                        .boxed()
                     }
                     TabKind::Thread { board_code, thread_no, .. } => {
                         let effective_unread = tab_state.unread_count.max(tab.unread_count);
@@ -100,6 +102,7 @@ impl ContentArea {
                             filters,
                         )
                         .map(Message::Thread)
+                        .boxed()
                     }
                     TabKind::Container => {
                         let child_thread_count = tab_tree.collect_child_threads(tab.id).len();
@@ -123,6 +126,7 @@ impl ContentArea {
                             palette,
                         )
                         .map(Message::Container)
+                        .boxed()
                     }
                     TabKind::Catalog { board_code, .. } => {
                         let visible_threads = tab_state.visible_catalog_threads(board_code, filters);
@@ -138,13 +142,14 @@ impl ContentArea {
                             palette,
                         )
                         .map(Message::Catalog)
+                        .boxed()
                     }
-                    TabKind::Blank => text("Blank Tab").color(p.text_muted).into(),
+                    TabKind::Blank => text("Blank Tab").color(p.text_muted).boxed(),
                     TabKind::Custom { url, title } => {
-                        text(format!("Custom View: {} ({})", title, url)).color(p.text_primary).into()
+                        text(format!("Custom View: {} ({})", title, url)).color(p.text_primary).boxed()
                     }
                 },
-                None => text("No tab selected").color(p.text_muted).into(),
+                None => text("No tab selected").color(p.text_muted).boxed(),
             };
 
             let search_element: Element<'a, Message> = if is_search_open {
@@ -157,8 +162,9 @@ impl ContentArea {
                     palette,
                 )
                 .map(Message::SearchBar)
+                .boxed()
             } else {
-                iced::widget::Space::new().width(0).height(0).into()
+                iced::widget::Space::new().width(0).height(0).boxed()
             };
 
             iced::widget::column![
@@ -167,7 +173,7 @@ impl ContentArea {
             ]
             .width(Length::Fill)
             .height(Length::Fill)
-            .into()
+            .boxed()
         });
 
         Container::new(responsive_layout)
@@ -178,6 +184,6 @@ impl ContentArea {
                 text_color: Some(p.text_primary),
                 ..Default::default()
             })
-            .into()
+            .boxed()
     }
 }

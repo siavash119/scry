@@ -1,3 +1,4 @@
+use iced::Widget;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -63,13 +64,13 @@ impl BoardView {
         let scale = font_scale.clamp(0.5, 3.0);
         let s_body = (13.0 * scale).round();
 
-        let prev_btn = if page > 1 {
-            button(text("◀ Prev")).on_press(BoardMessage::PrevPage)
+        let prev_btn: Element<'_, BoardMessage> = if page > 1 {
+            button(text("◀ Prev")).on_press(BoardMessage::PrevPage).boxed()
         } else {
             button(text("◀ Prev")).style(move |_theme, _status| iced::widget::button::Style {
                 text_color: p.text_muted,
                 ..Default::default()
-            })
+            }).boxed()
         };
         let next_btn = button(text("Next ▶")).on_press(BoardMessage::NextPage);
         let catalog_btn = button(text("📋 Catalog"))
@@ -156,7 +157,7 @@ impl BoardView {
                             text(omitted_str)
                                 .size(11)
                                 .color(p.text_muted)
-                                .into(),
+                                .boxed(),
                         );
                     }
 
@@ -197,7 +198,7 @@ impl BoardView {
                                 })
                                 .on_action(move |action| BoardMessage::CommentAction { path: path_cloned.clone(), post_no, action });
 
-                            Some(editor.into())
+                            Some(editor.boxed())
                         } else {
                             Some(render_comment_static(com, font_scale, palette))
                         }
@@ -232,7 +233,8 @@ impl BoardView {
             thread_list = thread_list.push(
                 container(text("Loading board index...").size(14).color(p.text_muted))
                     .padding(24)
-                    .center_x(Length::Fill),
+                    .center_x(Length::Fill)
+                    .boxed(),
             );
         }
 
@@ -240,7 +242,7 @@ impl BoardView {
             toolbar_container,
             scrollable(thread_list)
                 .id(iced::widget::Id::new(BOARD_SCROLLABLE_ID))
-                .on_scroll(BoardMessage::Scrolled)
+                .on_scroll(|scroll| BoardMessage::Scrolled(scroll.viewport))
                 .height(Length::Fill),
         ]
         .width(Length::Fill)
@@ -253,7 +255,7 @@ impl BoardView {
                 background: Some(p.bg_base.into()),
                 ..Default::default()
             })
-            .into()
+            .boxed()
     }
 
     /// Renders an indented preview reply post under an OP on the board index.
@@ -295,14 +297,16 @@ impl BoardView {
         reply_header = reply_header.push(
             text(reply.clean_name())
                 .size(s_nested)
-                .color(p.text_secondary),
+                .color(p.text_secondary)
+                .boxed(),
         );
 
         if let Some(now) = &reply.now {
             reply_header = reply_header.push(
                 text(now)
                     .size((10.0 * scale).round())
-                    .color(p.text_muted),
+                    .color(p.text_muted)
+                    .boxed(),
             );
         }
 
@@ -353,12 +357,12 @@ impl BoardView {
                     })
                     .on_action(move |action| BoardMessage::CommentAction { path: path_cloned.clone(), post_no, action });
 
-                editor.into()
+                editor.boxed()
             } else {
                 render_comment_static(com, font_scale * 0.85, palette)
             }
         } else {
-            column![].into()
+            iced::widget::Space::new().width(0).height(0).boxed()
         };
 
         if let Some(media) = reply_media {
@@ -367,7 +371,7 @@ impl BoardView {
                 reply_card_col = reply_card_col.push(reply_com_column);
             } else {
                 let reply_body_row = row![media, reply_com_column].spacing(6).align_y(Alignment::Start);
-                reply_card_col = reply_card_col.push(reply_body_row);
+                reply_card_col = reply_card_col.push(reply_body_row.boxed());
             }
         } else {
             reply_card_col = reply_card_col.push(reply_com_column);
@@ -393,6 +397,6 @@ impl BoardView {
         ]
         .spacing(4)
         .width(Length::Fill)
-        .into()
+        .boxed()
     }
 }

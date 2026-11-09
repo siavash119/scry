@@ -1,3 +1,4 @@
+use iced::Widget;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -253,7 +254,7 @@ impl ThreadView {
                 }
             }
             let gallery_grid = row(cards).spacing(12).wrap();
-            scrollable(container(gallery_grid).padding(16)).height(Length::Fill).into()
+            scrollable(container(gallery_grid).padding(16)).height(Length::Fill).boxed()
         } else {
             let mut post_list = column![].spacing(12).padding(12);
 
@@ -320,15 +321,16 @@ impl ThreadView {
                 post_list = post_list.push(
                     container(empty_msg)
                         .padding(32)
-                        .center_x(Length::Fill),
+                        .center_x(Length::Fill)
+                        .boxed(),
                 );
             }
 
             scrollable(post_list)
                 .id(iced::widget::Id::new(THREAD_SCROLLABLE_ID))
-                .on_scroll(ThreadMessage::Scrolled)
+                .on_scroll(|scroll| ThreadMessage::Scrolled(scroll.viewport))
                 .height(Length::Fill)
-                .into()
+                .boxed()
         };
 
         let main_layout = column![
@@ -348,7 +350,7 @@ impl ThreadView {
                 background: Some(p.bg_base.into()),
                 ..Default::default()
             })
-            .into()
+            .boxed()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -415,7 +417,7 @@ impl ThreadView {
                     })
                     .on_action(move |action| ThreadMessage::CommentAction { path: path_cloned.clone(), post_no, action });
 
-                Some(editor.into())
+                Some(editor.boxed())
             } else {
                 Some(render_comment_with_clickable_quotes(
                     com,
@@ -551,23 +553,25 @@ impl ThreadView {
                     nested_header = nested_header.push(
                         text(quoted_post.clean_name())
                             .size((11.0 * scale).round())
-                            .color(p.text_secondary),
+                            .color(p.text_secondary)
+                            .boxed(),
                     );
 
                     if let Some(now) = &quoted_post.now {
                         nested_header = nested_header.push(
                             text(now)
                                 .size((10.0 * scale).round())
-                                .color(p.text_muted),
+                                .color(p.text_muted)
+                                .boxed(),
                         );
                     }
-                    nested_header = nested_header.push(Space::new().width(Length::Fill));
-                    nested_header = nested_header.push(unnest_btn);
+                    nested_header = nested_header.push(Space::new().width(Length::Fill).boxed());
+                    nested_header = nested_header.push(unnest_btn.boxed());
 
                     let mut nested_col = column![nested_header].spacing(4).width(Length::Fill);
 
                     if let Some(sub) = quoted_post.clean_sub() {
-                        nested_col = nested_col.push(text(sub).size(s_nested).color(p.text_primary));
+                        nested_col = nested_col.push(text(sub).size(s_nested).color(p.text_primary).boxed());
                     }
 
                     // Replies to this nested post
@@ -593,7 +597,7 @@ impl ThreadView {
                                 })
                                 .on_action(move |action| ThreadMessage::CommentAction { path: path_cloned.clone(), post_no, action });
 
-                            nested_col = nested_col.push(editor);
+                            nested_col = nested_col.push(editor.boxed());
                         } else {
                             nested_col = nested_col.push(render_comment_with_clickable_quotes(
                                 com,
@@ -632,14 +636,14 @@ impl ThreadView {
                     let mut nested_card_col = column![].spacing(6);
                     if let Some(media) = nested_media {
                         if should_push_down {
-                            nested_card_col = nested_card_col.push(media);
-                            nested_card_col = nested_card_col.push(nested_col);
+                            nested_card_col = nested_card_col.push(media.boxed());
+                            nested_card_col = nested_card_col.push(nested_col.boxed());
                         } else {
                             let nested_row = row![media, nested_col].spacing(6).align_y(Alignment::Start);
-                            nested_card_col = nested_card_col.push(nested_row);
+                            nested_card_col = nested_card_col.push(nested_row.boxed());
                         }
                     } else {
-                        nested_card_col = nested_card_col.push(nested_col);
+                        nested_card_col = nested_card_col.push(nested_col.boxed());
                     }
 
                     // Recursively render deeper nested replies using child_path
@@ -692,7 +696,7 @@ impl ThreadView {
                     .spacing(4)
                     .width(Length::Fill);
 
-                    elements.push(indented_nested.into());
+                    elements.push(indented_nested.boxed());
             }
         }
 
@@ -719,14 +723,14 @@ impl ThreadView {
             button(img)
                 .on_press(action)
                 .style(|_theme, _status| iced::widget::button::Style::default())
-                .into()
+                .boxed()
         } else {
             container(text("📷 Loading...").size(12).color(p.text_muted))
                 .width(Length::Fixed(150.0))
                 .height(Length::Fixed(150.0))
                 .center_x(Length::Fixed(150.0))
                 .center_y(Length::Fixed(150.0))
-                .into()
+                .boxed()
         };
 
         container(content)
@@ -740,6 +744,6 @@ impl ThreadView {
                 },
                 ..Default::default()
             })
-            .into()
+            .boxed()
     }
 }

@@ -1,3 +1,4 @@
+use iced::Widget;
 use std::path::Path;
 use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text, text_input};
 use iced::{Alignment, ContentFit, Element, Length};
@@ -105,7 +106,6 @@ impl CatalogView {
                 placeholder: p.text_muted,
                 value: p.text_primary,
                 selection: p.accent,
-                icon: p.text_muted,
             });
 
         let search_bar_container = container(search_input)
@@ -113,7 +113,7 @@ impl CatalogView {
             .width(Length::Fill);
 
         // 3. Build Card Grid
-        let mut cards = Vec::new();
+        let mut cards: Vec<Element<'a, CatalogMessage>> = Vec::new();
 
         for (idx, thread) in threads.iter().enumerate() {
             let is_focused = idx == focused_idx;
@@ -158,7 +158,7 @@ impl CatalogView {
                     .height(Length::Fixed(150.0))
                     .center_x(Length::Fixed(150.0))
                     .center_y(Length::Fixed(150.0))
-                    .into()
+                    .boxed()
                 } else {
                     container(
                         text("🖼").size(24).color(p.text_muted)
@@ -175,7 +175,7 @@ impl CatalogView {
                         },
                         ..Default::default()
                     })
-                    .into()
+                    .boxed()
                 };
 
             // Stats line: R: 123 / I: 45
@@ -190,10 +190,10 @@ impl CatalogView {
             .align_y(Alignment::Center);
 
             if thread.is_sticky() {
-                stats_row = stats_row.push(text("📌").size(10));
+                stats_row = stats_row.push(text("📌").size(10).boxed());
             }
             if thread.is_closed() {
-                stats_row = stats_row.push(text("🔒").size(10));
+                stats_row = stats_row.push(text("🔒").size(10).boxed());
             }
 
             // Subject / Title
@@ -255,7 +255,7 @@ impl CatalogView {
                 })
                 .interaction(iced::mouse::Interaction::Pointer);
 
-            cards.push(clickable_card.into());
+            cards.push(clickable_card.boxed());
         }
 
         let body_content: Element<'a, CatalogMessage> = if cards.is_empty() {
@@ -268,13 +268,13 @@ impl CatalogView {
             .padding(40)
             .center_x(Length::Fill)
             .center_y(Length::Fill)
-            .into()
+            .boxed()
         } else {
             let grid = row(cards).spacing(12).wrap();
             scrollable(container(grid).padding(16).center_x(Length::Fill))
                 .id(iced::widget::Id::new(CATALOG_SCROLLABLE_ID))
                 .height(Length::Fill)
-                .into()
+                .boxed()
         };
 
         column![
@@ -285,6 +285,6 @@ impl CatalogView {
         .spacing(4)
         .width(Length::Fill)
         .height(Length::Fill)
-        .into()
+        .boxed()
     }
 }

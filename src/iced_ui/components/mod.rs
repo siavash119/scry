@@ -11,6 +11,7 @@ pub mod rich_comment;
 pub mod toolbar;
 
 use std::path::Path;
+use iced::Widget;
 use iced::widget::{container, image, text, tooltip};
 use iced::{Element, Length};
 use crate::iced_ui::theme::AppPalette;
@@ -52,11 +53,11 @@ pub fn render_flag_badge<'a, Message: 'a>(
         image(flag_path)
             .width(Length::Fixed(16.0))
             .height(Length::Fixed(11.0))
-            .into()
+            .boxed()
     } else {
         text(country_code_to_emoji(country_code))
             .size(13)
-            .into()
+            .boxed()
     };
 
     let p = *palette;
@@ -74,5 +75,5 @@ pub fn render_flag_badge<'a, Message: 'a>(
 
     tooltip(flag_content, tooltip_content, tooltip::Position::Top)
         .gap(4.0)
-        .into()
+        .boxed()
 }

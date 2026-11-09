@@ -1,4 +1,5 @@
-use iced::advanced::text::highlighter::{self, Highlighter};
+use iced::Widget;
+use iced::advanced::text::highlighter;
 use iced::widget::{column, container, mouse_area, row, text, Space};
 use iced::{Element, Length};
 use crate::iced_ui::theme::{AppPalette, ACCENT, ACCENT_GREEN};
@@ -15,10 +16,20 @@ pub struct ChanHighlighter {
     current_line: usize,
 }
 
-impl Highlighter for ChanHighlighter {
+impl ChanHighlighter {
+    pub fn new(settings: &()) -> Self {
+        <Self as iced::advanced::text::parser::Parser>::new(settings)
+    }
+
+    pub fn highlight_line<'a>(&'a mut self, line: &'a str) -> std::vec::IntoIter<(std::ops::Range<usize>, ChanHighlight)> {
+        <Self as iced::advanced::text::parser::Parser>::parse_line(self, line)
+    }
+}
+
+impl iced::advanced::text::parser::Parser for ChanHighlighter {
     type Settings = ();
-    type Highlight = ChanHighlight;
-    type Iterator<'a> = std::vec::IntoIter<(std::ops::Range<usize>, Self::Highlight)>;
+    type Output = ChanHighlight;
+    type Iterator<'a> = std::vec::IntoIter<(std::ops::Range<usize>, Self::Output)>;
 
     fn new(_settings: &Self::Settings) -> Self {
         Self { current_line: 0 }
@@ -30,7 +41,7 @@ impl Highlighter for ChanHighlighter {
         self.current_line = line;
     }
 
-    fn highlight_line(&mut self, line: &str) -> Self::Iterator<'_> {
+    fn parse_line(&mut self, line: &str) -> Self::Iterator<'_> {
         self.current_line += 1;
         let trimmed = line.trim();
         let mut ranges = Vec::new();
@@ -88,17 +99,17 @@ impl Highlighter for ChanHighlighter {
 }
 
 pub fn chan_highlighter_format(
-    highlight: &ChanHighlight,
+    highlight: ChanHighlight,
     _theme: &iced::Theme,
-) -> highlighter::Format<iced::Font> {
+) -> highlighter::Style {
     match highlight {
-        ChanHighlight::Greentext => highlighter::Format {
+        ChanHighlight::Greentext => highlighter::Style {
             color: Some(ACCENT_GREEN),
-            font: None,
+            style: None,
         },
-        ChanHighlight::Quote | ChanHighlight::Url => highlighter::Format {
+        ChanHighlight::Quote | ChanHighlight::Url => highlighter::Style {
             color: Some(ACCENT),
-            font: None,
+            style: None,
         },
     }
 }
@@ -131,7 +142,7 @@ pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
     for line in clean.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            com_column = com_column.push(Space::new().height(Length::Fixed(6.0)));
+            com_column = com_column.push(Space::new().height(Length::Fixed(6.0)).boxed());
             continue;
         }
 
@@ -144,7 +155,7 @@ pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
                 return None;
             }
             let color = if is_green { p.accent_green } else { p.text_primary };
-            let el = text(buf.clone()).size(s_body).color(color).into();
+            let el = text(buf.clone()).size(s_body).color(color).boxed();
             buf.clear();
             Some(el)
         };
@@ -169,7 +180,7 @@ pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
                 }))
                 .interaction(iced::mouse::Interaction::Pointer);
 
-                line_row = line_row.push(quote_link);
+                line_row = line_row.push(quote_link.boxed());
             } else {
                 if !text_buffer.is_empty() {
                     text_buffer.push(' ');
@@ -182,10 +193,10 @@ pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
             line_row = line_row.push(text_el);
         }
 
-        com_column = com_column.push(line_row.wrap());
+        com_column = com_column.push(line_row.wrap().boxed());
     }
 
-    com_column.into()
+    com_column.boxed()
 }
 
 /// Renders formatted comment text without interactive quote click actions.
@@ -203,7 +214,7 @@ pub fn render_comment_static<'a, Message: 'a>(
     for line in clean.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            com_column = com_column.push(Space::new().height(Length::Fixed(4.0)));
+            com_column = com_column.push(Space::new().height(Length::Fixed(4.0)).boxed());
             continue;
         }
 
@@ -211,24 +222,27 @@ pub fn render_comment_static<'a, Message: 'a>(
             com_column = com_column.push(
                 text(line.to_string())
                     .size(s_body)
-                    .color(palette.accent_green),
+                    .color(palette.accent_green)
+                    .boxed(),
             );
         } else if trimmed.starts_with(">>") {
             com_column = com_column.push(
                 text(line.to_string())
                     .size(s_body)
-                    .color(palette.accent),
+                    .color(palette.accent)
+                    .boxed(),
             );
         } else {
             com_column = com_column.push(
                 text(line.to_string())
                     .size(s_body)
-                    .color(palette.text_primary),
+                    .color(palette.text_primary)
+                    .boxed(),
             );
         }
     }
 
-    com_column.into()
+    com_column.boxed()
 }
 
 /// Renders reply backlinks row with clickable mouse areas.
@@ -274,8 +288,8 @@ pub fn render_reply_backlinks<'a, Message: 'a + Clone>(
         }))
         .interaction(iced::mouse::Interaction::Pointer);
 
-        r_row = r_row.push(reply_btn);
+        r_row = r_row.push(reply_btn.boxed());
     }
 
-    Some(r_row.wrap().vertical_spacing(4).into())
+    Some(r_row.wrap().vertical_spacing(4).boxed())
 }

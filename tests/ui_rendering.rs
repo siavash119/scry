@@ -1769,7 +1769,7 @@ fn test_clicking_post_card_selects_it() {
     let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::CommentAction {
         path: vec![10],
         post_no: 10,
-        action: iced::widget::text_editor::Action::Click(iced::Point::ORIGIN),
+        action: iced::widget::text_editor::Action::Click(iced::Point::ORIGIN, iced::advanced::mouse::click::Kind::Single),
     }));
     assert_eq!(app.tab_states[&t1].focused_idx, 0);
 
@@ -2679,6 +2679,14 @@ fn test_tab_tooltip_when_title_cut_off_and_cutoff_calculation() {
 
     // 5. Deeply indented tabs overflow with fewer characters
     assert!(is_tab_title_cut_off("/g/ - Desktop Screenshots", 4, true, false, 200.0));
+
+    // 5b. Wide all-caps string properly truncates and avoids overflowing past badges
+    let all_caps_title = "/g/ - HAHAHAHAHHAHAHAHAHAHAHhttps://";
+    assert!(is_tab_title_cut_off(all_caps_title, 2, true, true, 300.0));
+    let (caps_display, caps_cut) = truncate_tab_title(all_caps_title, 2, true, true, 300.0);
+    assert!(caps_cut);
+    assert!(caps_display.ends_with('…'));
+    assert!(caps_display.len() < all_caps_title.len());
 
     // 6. Test in Iced App view rendering
     let mut app = create_test_app();
@@ -4839,7 +4847,6 @@ fn test_catalog_view_s_keybind_cycles_sort_options() {
 
 #[test]
 fn test_clickable_url_highlighting_and_actions() {
-    use iced::advanced::text::highlighter::Highlighter;
     use rschan::iced_ui::components::rich_comment::{ChanHighlight, ChanHighlighter};
     use rschan::model::api::post::{quote_target_at_col, QuoteTarget};
 
@@ -4963,7 +4970,7 @@ fn test_container_reply_nesting_and_actions() {
     let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::CommentAction {
         path: vec![501],
         post_no: 501,
-        action: iced::widget::text_editor::Action::Click(iced::Point::new(10.0, 0.0)),
+        action: iced::widget::text_editor::Action::Click(iced::Point::new(10.0, 0.0), iced::advanced::mouse::click::Kind::Single),
     }));
     let _view = app.view();
 }
