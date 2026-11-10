@@ -244,24 +244,16 @@ impl BoardView {
             );
         }
 
-        let main_layout = column![
-            toolbar_container,
-            scrollable(thread_list)
-                .id(iced::widget::Id::new(BOARD_SCROLLABLE_ID))
-                .on_scroll(|scroll| BoardMessage::Scrolled(scroll.viewport))
-                .height(Length::Fill),
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill);
+        let body_content = scrollable(thread_list)
+            .id(iced::widget::Id::new(BOARD_SCROLLABLE_ID))
+            .on_scroll(|scroll| BoardMessage::Scrolled(scroll.viewport))
+            .height(Length::Fill);
 
-        container(main_layout)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_theme| iced::widget::container::Style {
-                background: Some(p.bg_base.into()),
-                ..Default::default()
-            })
-            .boxed()
+        crate::iced_ui::components::page_layout::PageLayout::view(
+            toolbar_container,
+            body_content.boxed(),
+            palette,
+        )
     }
 
     /// Renders an indented preview reply post under an OP on the board index.

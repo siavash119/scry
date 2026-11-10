@@ -10,6 +10,9 @@ pub mod search_bar;
 pub mod post_card;
 pub mod rich_comment;
 pub mod toolbar;
+pub mod gallery_card;
+pub mod nested_replies;
+pub mod page_layout;
 
 use std::path::Path;
 use iced::Widget;

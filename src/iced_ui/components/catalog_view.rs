@@ -266,13 +266,10 @@ impl CatalogView {
                 .boxed()
         };
 
-        column![
+        crate::iced_ui::components::page_layout::PageLayout::view(
             toolbar,
             body_content,
-        ]
-        .spacing(4)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .boxed()
+            palette,
+        )
     }
 }

@@ -526,7 +526,11 @@ impl ArchiveView {
             .height(Length::Fill)
             .on_scroll(|s| ArchiveMessage::Scrolled(s.viewport));
 
-        column![toolbar_container, scroller].width(Length::Fill).height(Length::Fill).boxed()
+        crate::iced_ui::components::page_layout::PageLayout::view(
+            toolbar_container,
+            scroller.boxed(),
+            palette,
+        )
     }
 }
 
