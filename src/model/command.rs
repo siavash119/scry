@@ -413,8 +413,8 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("toggle_post_nesting".to_string(), vec!["c".to_string()]);
     m.insert("scroll_view_up".to_string(), vec!["ArrowUp".to_string()]);
     m.insert("scroll_view_down".to_string(), vec!["ArrowDown".to_string()]);
-    m.insert("scroll_view_page_up".to_string(), vec!["PageUp".to_string()]);
-    m.insert("scroll_view_page_down".to_string(), vec!["PageDown".to_string()]);
+    m.insert("scroll_view_page_up".to_string(), vec!["Ctrl+u".to_string(), "PageUp".to_string()]);
+    m.insert("scroll_view_page_down".to_string(), vec!["Ctrl+d".to_string(), "PageDown".to_string()]);
     m.insert("focus_url_input".to_string(), vec!["Ctrl+l".to_string()]);
     m.insert("open_settings".to_string(), vec!["Ctrl+,".to_string()]);
     m.insert("cycle_catalog_sort".to_string(), vec!["s".to_string()]);
@@ -852,6 +852,50 @@ mod tests {
         assert_eq!(
             parse_key_command(&e_key, &code_e, &ctrl_mod, false),
             Some(AppCommand::OpenFileExplorer)
+        );
+    }
+
+    #[test]
+    fn test_parse_ctrl_d_and_ctrl_u_page_scroll() {
+        let ctrl_mod = Modifiers::CTRL;
+        let empty_mod = Modifiers::empty();
+
+        // Ctrl+d -> ScrollViewPageDown
+        let d_key = Key::Character("d".into());
+        let code_d = Code::KeyD;
+        assert_eq!(
+            parse_key_command(&d_key, &code_d, &ctrl_mod, false),
+            Some(AppCommand::ScrollViewPageDown)
+        );
+
+        // PageDown -> ScrollViewPageDown
+        let pagedown_key = Key::Named(Named::PageDown);
+        let code_pagedown = Code::PageDown;
+        assert_eq!(
+            parse_key_command(&pagedown_key, &code_pagedown, &empty_mod, false),
+            Some(AppCommand::ScrollViewPageDown)
+        );
+
+        // Ctrl+u -> ScrollViewPageUp
+        let u_key = Key::Character("u".into());
+        let code_u = Code::KeyU;
+        assert_eq!(
+            parse_key_command(&u_key, &code_u, &ctrl_mod, false),
+            Some(AppCommand::ScrollViewPageUp)
+        );
+
+        // PageUp -> ScrollViewPageUp
+        let pageup_key = Key::Named(Named::PageUp);
+        let code_pageup = Code::PageUp;
+        assert_eq!(
+            parse_key_command(&pageup_key, &code_pageup, &empty_mod, false),
+            Some(AppCommand::ScrollViewPageUp)
+        );
+
+        // Plain 'u' without Ctrl triggers ToggleAutoUpdate, not ScrollViewPageUp
+        assert_eq!(
+            parse_key_command(&u_key, &code_u, &empty_mod, false),
+            Some(AppCommand::ToggleAutoUpdate)
         );
     }
 

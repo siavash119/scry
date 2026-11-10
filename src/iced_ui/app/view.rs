@@ -564,6 +564,8 @@ impl IcedApp {
             ("open_search", "Open Search"),
             ("scroll_view_up", "Scroll View Up"),
             ("scroll_view_down", "Scroll View Down"),
+            ("scroll_view_page_up", "Scroll View Page Up"),
+            ("scroll_view_page_down", "Scroll View Page Down"),
             ("rename_active_tab", "Rename Tab"),
             ("focus_url_input", "Focus URL Input"),
             ("focus_filter_input", "Focus Filter Posts Input"),

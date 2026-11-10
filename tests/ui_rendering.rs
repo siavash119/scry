@@ -2342,7 +2342,15 @@ fn test_arrows_and_page_up_down_scroll_view_not_change_tabs() {
         Some(AppCommand::ScrollViewPageDown)
     );
     assert_eq!(
+        parse_key_command(&Key::Character("d".into()), &Code::KeyD, &Modifiers::CTRL, false),
+        Some(AppCommand::ScrollViewPageDown)
+    );
+    assert_eq!(
         parse_key_command(&Key::Named(Named::PageUp), &Code::PageUp, &Modifiers::empty(), false),
+        Some(AppCommand::ScrollViewPageUp)
+    );
+    assert_eq!(
+        parse_key_command(&Key::Character("u".into()), &Code::KeyU, &Modifiers::CTRL, false),
         Some(AppCommand::ScrollViewPageUp)
     );
 
