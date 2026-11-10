@@ -5925,3 +5925,46 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
     let _ = app.update(Message::ProcessPendingScroll);
     assert!(app.tab_states[&thread_id].pending_scroll_target.is_none());
 }
+
+#[test]
+fn test_thread_view_media_right_click_opens_external() {
+    let mut app = create_test_app();
+    let thread_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #2000".to_string(),
+        TabKind::thread("g".to_string(), 2000, "Media Open Test".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(thread_id);
+
+    let p1 = rschan::model::api::post::Post {
+        no: 2000,
+        resto: 0,
+        time: 1700000000,
+        name: "OP".to_string(),
+        com: Some("Post with image".to_string()),
+        tim: Some(1700000000999),
+        ext: Some(".jpg".to_string()),
+        filename: Some("photo".to_string()),
+        w: Some(1920),
+        h: Some(1080),
+        fsize: Some(204800),
+        ..Default::default()
+    };
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![p1],
+    };
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: thread_id,
+        result: Ok(thread),
+    });
+
+    // In linear thread view, rendering builds media with right-click handler attached
+    let _view = app.view();
+    drop(_view);
+
+    // Dispatching OpenMediaExternal launches external viewer or download
+    use rschan::iced_ui::components::thread_view::ThreadMessage;
+    let _task = app.update(Message::Thread(ThreadMessage::OpenMediaExternal(2000)));
+}

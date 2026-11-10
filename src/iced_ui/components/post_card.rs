@@ -19,6 +19,20 @@ pub fn post_media_id(path: &[u64]) -> Id {
     Id::from(format!("post_media_{}", path_str))
 }
 
+fn wrap_media_interactive<'a, Message: 'a + Clone>(
+    btn: impl Widget<Message> + 'a,
+    on_open_external: Option<Message>,
+) -> Element<'a, Message> {
+    if let Some(open_msg) = on_open_external {
+        mouse_area(btn)
+            .on_right_press(open_msg)
+            .interaction(iced::mouse::Interaction::Pointer)
+            .boxed()
+    } else {
+        btn.boxed()
+    }
+}
+
 /// Builds media display widgets (thumbnail, expanded image/gif/video, file info line)
 /// for a post in a thread or merged container view.
 #[allow(clippy::too_many_arguments)]
@@ -36,6 +50,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
     max_thumbnail_size: f32,
     palette: &AppPalette,
     on_toggle_media: Message,
+    on_open_external: Option<Message>,
 ) -> (Option<Element<'a, Message>>, Option<Element<'a, Message>>, bool) {
     if !post.has_file() {
         return (None, None, false);
@@ -92,6 +107,8 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                 ..Default::default()
             });
 
+        let interactive_thumb = wrap_media_interactive(thumb_btn, on_open_external.clone());
+
         let video_tag = container(
             text(if post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".mp4")).unwrap_or(false) {
                 "▶ MP4"
@@ -111,7 +128,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
             ..Default::default()
         });
 
-        column![thumb_btn, video_tag].spacing(4).boxed()
+        column![interactive_thumb, video_tag].spacing(4).boxed()
     } else if is_expanded {
         let (local_path, _remote_url) = resolve_thread_media(storage_dir, board_code, thread_no, post);
 
@@ -123,22 +140,22 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                     .height(img_h)
                     .content_fit(ContentFit::Contain);
 
-                button(gif_img)
+                let btn = button(gif_img)
                     .on_press(on_toggle_media)
                     .padding(0)
-                    .style(|_theme, _status| iced::widget::button::Style::default())
-                    .boxed()
+                    .style(|_theme, _status| iced::widget::button::Style::default());
+                wrap_media_interactive(btn, on_open_external.clone())
             } else if let Some(thumb_path) = resolve_thumb() {
                 let img_widget = image(thumb_path)
                     .width(img_w)
                     .height(img_h)
                     .content_fit(ContentFit::Contain);
 
-                button(img_widget)
+                let btn = button(img_widget)
                     .on_press(on_toggle_media)
                     .padding(0)
-                    .style(|_theme, _status| iced::widget::button::Style::default())
-                    .boxed()
+                    .style(|_theme, _status| iced::widget::button::Style::default());
+                wrap_media_interactive(btn, on_open_external.clone())
             } else {
                 Space::new().boxed()
             }
@@ -148,22 +165,22 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                 .height(img_h)
                 .content_fit(ContentFit::Contain);
 
-            button(full_img)
+            let btn = button(full_img)
                 .on_press(on_toggle_media)
                 .padding(0)
-                .style(|_theme, _status| iced::widget::button::Style::default())
-                .boxed()
+                .style(|_theme, _status| iced::widget::button::Style::default());
+            wrap_media_interactive(btn, on_open_external.clone())
         } else if let Some(thumb_path) = resolve_thumb() {
             let img_widget = image(thumb_path)
                 .width(img_w)
                 .height(img_h)
                 .content_fit(ContentFit::Contain);
 
-            button(img_widget)
+            let btn = button(img_widget)
                 .on_press(on_toggle_media)
                 .padding(0)
-                .style(|_theme, _status| iced::widget::button::Style::default())
-                .boxed()
+                .style(|_theme, _status| iced::widget::button::Style::default());
+            wrap_media_interactive(btn, on_open_external.clone())
         } else {
             Space::new().boxed()
         }
@@ -183,7 +200,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                 ..Default::default()
             });
 
-        thumb_btn.boxed()
+        wrap_media_interactive(thumb_btn, on_open_external.clone())
     } else {
         let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, max_thumbnail_size);
         container(text("📷 Loading...").size(11).color(p.text_muted))

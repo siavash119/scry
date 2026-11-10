@@ -422,6 +422,7 @@ impl ThreadView {
             200.0,
             palette,
             ThreadMessage::ToggleExpandMedia(current_path.clone()),
+            Some(ThreadMessage::OpenMediaExternal(post.no)),
         );
 
         let empty_replies = Vec::new();
@@ -659,6 +660,7 @@ impl ThreadView {
                         110.0,
                         palette,
                         ThreadMessage::ToggleExpandMedia(child_path.clone()),
+                        Some(ThreadMessage::OpenMediaExternal(quoted_post.no)),
                     );
 
                     let mut nested_card_col = column![].spacing(6);

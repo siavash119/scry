@@ -172,6 +172,7 @@ impl ContainerMergedView {
                     175.0,
                     palette,
                     ContainerMessage::ToggleExpandMedia(current_path.clone()),
+                    None,
                 );
 
                 // Reply backlinks row for this post
@@ -458,6 +459,7 @@ impl ContainerMergedView {
                     150.0,
                     palette,
                     ContainerMessage::ToggleExpandMedia(child_path.clone()),
+                    None,
                 );
 
                 if let Some(media_widget) = nested_media {

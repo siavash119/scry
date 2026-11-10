@@ -145,6 +145,7 @@ impl BoardView {
                         175.0,
                         palette,
                         BoardMessage::ToggleExpandMedia(op.no),
+                        None,
                     );
 
                     let mut extra_children = Vec::new();
@@ -336,6 +337,7 @@ impl BoardView {
             90.0,
             palette,
             BoardMessage::ToggleExpandMedia(reply.no),
+            None,
         );
 
         if let Some(f_info) = reply_file_info {
