@@ -777,7 +777,6 @@ impl Sidebar {
         }
 
         let content = column![
-            text("OPEN URL OR BOARD").size(10).color(p.text_muted),
             nav_box,
             top_actions,
             Space::new().height(Length::Fixed(6.0)),
