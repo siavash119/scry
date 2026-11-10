@@ -344,53 +344,63 @@ impl TabViewState {
                 })
                 .collect()
         } else if !self.merged_posts.is_empty() {
-            let q_filter = self.search_filter.trim().to_lowercase();
             (0..self.merged_posts.len())
                 .filter(|&i| {
                     let item = &self.merged_posts[i];
                     let p = &item.post;
                     let b = &item.board_code;
-                    let matches_filter = if q_filter.is_empty() {
-                        true
-                    } else {
-                        p.clean_sub().unwrap_or_default().to_lowercase().contains(&q_filter)
-                            || p.clean_com().unwrap_or_default().to_lowercase().contains(&q_filter)
-                            || p.clean_name().to_lowercase().contains(&q_filter)
-                            || p.no.to_string().contains(&q_filter)
-                    };
-                    matches_filter
+                    let sub = p.clean_sub().unwrap_or_default();
+                    let com = p.clean_com().unwrap_or_default();
+                    let name = p.clean_name();
+                    let no_str = p.no.to_string();
+                    let matches = matches_filter(&self.search_filter, &[&sub, &com, &name, &no_str]);
+                    matches
                         && is_post_visible(p, b, self.view_mode, &self.search_filter, filters)
-                        && (re.is_match(&p.clean_com().unwrap_or_default())
-                            || re.is_match(&p.clean_sub().unwrap_or_default())
-                            || re.is_match(&p.clean_name())
-                            || re.is_match(&p.no.to_string()))
+                        && (re.is_match(&com)
+                            || re.is_match(&sub)
+                            || re.is_match(&name)
+                            || re.is_match(&no_str))
                 })
                 .collect()
         } else if let Some(archives) = &self.archive_threads {
-            let filter_lower = self.search_filter.trim().to_lowercase();
             (0..archives.len())
                 .filter(|&i| {
                     let r = &archives[i];
-                    if !filter_lower.is_empty() {
-                        let matches_board = r.board.to_lowercase().contains(&filter_lower);
-                        let matches_no = r.thread_no.to_string().contains(&filter_lower);
-                        let matches_sub = r.subject.as_ref().is_some_and(|s| s.to_lowercase().contains(&filter_lower));
-                        let matches_com = r.comment.as_ref().is_some_and(|c| c.to_lowercase().contains(&filter_lower));
-                        let matches_auth = r.author.as_ref().is_some_and(|a| a.to_lowercase().contains(&filter_lower));
-                        if !matches_board && !matches_no && !matches_sub && !matches_com && !matches_auth {
-                            return false;
-                        }
+                    let no_str = r.thread_no.to_string();
+                    let matches = matches_filter(&self.search_filter, &[
+                        &r.board,
+                        &no_str,
+                        r.subject.as_deref().unwrap_or_default(),
+                        r.comment.as_deref().unwrap_or_default(),
+                        r.author.as_deref().unwrap_or_default(),
+                    ]);
+                    if !matches {
+                        return false;
                     }
                     re.is_match(r.comment.as_deref().unwrap_or_default())
                         || re.is_match(r.subject.as_deref().unwrap_or_default())
                         || re.is_match(r.author.as_deref().unwrap_or_default())
-                        || re.is_match(&r.thread_no.to_string())
+                        || re.is_match(&no_str)
                         || re.is_match(&r.board)
                 })
                 .collect()
         } else {
             Vec::new()
         }
+    }
+}
+
+pub fn matches_filter(pattern: &str, fields: &[&str]) -> bool {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    if let Ok(re) = regex::RegexBuilder::new(trimmed).case_insensitive(true).build() {
+        fields.iter().any(|f| re.is_match(f))
+    } else {
+        let q = trimmed.to_lowercase();
+        fields.iter().any(|f| f.to_lowercase().contains(&q))
     }
 }
 
@@ -412,22 +422,12 @@ pub fn is_post_visible(
         }
     }
 
-    let q = search_filter.trim().to_lowercase();
-    if !q.is_empty() {
-        let sub = post.clean_sub().unwrap_or_default();
-        let com = post.clean_com().unwrap_or_default();
-        let name = post.clean_name();
+    let sub = post.clean_sub().unwrap_or_default();
+    let com = post.clean_com().unwrap_or_default();
+    let name = post.clean_name();
+    let no_str = post.no.to_string();
 
-        if !sub.to_lowercase().contains(&q)
-            && !com.to_lowercase().contains(&q)
-            && !name.to_lowercase().contains(&q)
-            && !post.no.to_string().contains(&q)
-        {
-            return false;
-        }
-    }
-
-    true
+    matches_filter(search_filter, &[&sub, &com, &name, &no_str])
 }
 
 pub fn is_thread_visible(
@@ -444,8 +444,7 @@ pub fn is_thread_visible(
         }
     }
 
-    let q = search_filter.trim().to_lowercase();
-    if q.is_empty() {
+    if search_filter.trim().is_empty() {
         return true;
     }
 
@@ -453,20 +452,18 @@ pub fn is_thread_visible(
         let sub = op.clean_sub().unwrap_or_default();
         let com = op.clean_com().unwrap_or_default();
         let name = op.clean_name();
+        let no_str = op.no.to_string();
 
-        if sub.to_lowercase().contains(&q)
-            || com.to_lowercase().contains(&q)
-            || name.to_lowercase().contains(&q)
-            || op.no.to_string().contains(&q)
-        {
+        if matches_filter(search_filter, &[&sub, &com, &name, &no_str]) {
             return true;
         }
     }
 
     thread.replies().iter().any(|r| {
-        r.clean_com().unwrap_or_default().to_lowercase().contains(&q)
-            || r.clean_name().to_lowercase().contains(&q)
-            || r.no.to_string().contains(&q)
+        let com = r.clean_com().unwrap_or_default();
+        let name = r.clean_name();
+        let no_str = r.no.to_string();
+        matches_filter(search_filter, &[&com, &name, &no_str])
     })
 }
 
@@ -524,17 +521,10 @@ pub fn is_catalog_thread_visible(
         }
     }
 
-    let q = search_filter.trim().to_lowercase();
-    if q.is_empty() {
-        return true;
-    }
-
     let sub = dummy_op.clean_sub().unwrap_or_default();
     let com = dummy_op.clean_com().unwrap_or_default();
     let name = dummy_op.clean_name();
+    let no_str = thread.no.to_string();
 
-    sub.to_lowercase().contains(&q)
-        || com.to_lowercase().contains(&q)
-        || name.to_lowercase().contains(&q)
-        || thread.no.to_string().contains(&q)
+    matches_filter(search_filter, &[&sub, &com, &name, &no_str])
 }

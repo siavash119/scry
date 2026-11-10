@@ -6115,3 +6115,104 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
     let active_now = app.tab_tree.get_active_tab().unwrap();
     assert_eq!(active_now.title, "/v/ - #200");
 }
+
+#[test]
+fn test_regex_filtering_across_views() {
+    use rschan::iced_ui::app::state::{is_catalog_thread_visible, is_post_visible, is_thread_visible, matches_filter};
+    use rschan::model::api::catalog::CatalogThread;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::index::PageThread;
+    use rschan::iced_ui::components::thread_view::ThreadViewMode;
+
+    // 1. matches_filter unit validation:
+    // Regex alternation
+    assert!(matches_filter("rust|python", &["I love Rust programming", "other"]));
+    assert!(matches_filter("rust|python", &["I love Python programming", "other"]));
+    assert!(!matches_filter("rust|python", &["I love JavaScript", "other"]));
+
+    // Regex case-insensitivity
+    assert!(matches_filter("^rUsT", &["rust is fast"]));
+
+    // Regex digits pattern
+    assert!(matches_filter(r"#\d{3,5}", &["Post #1234 in thread"]));
+    assert!(!matches_filter(r"#\d{5}", &["Post #1234 in thread"]));
+
+    // Graceful fallback on invalid regex (e.g. unclosed bracket)
+    assert!(matches_filter("[incomplete", &["This has [incomplete bracket"]));
+    assert!(!matches_filter("[incomplete", &["This does not match"]));
+
+    // 2. Thread / Container Post Visibility:
+    let post = Post {
+        no: 5001,
+        com: Some("Discussing kernel memory safety in Rust".to_string()),
+        sub: Some("Linux 6.12 Announcement".to_string()),
+        name: "Linus".to_string(),
+        ..Default::default()
+    };
+
+    assert!(is_post_visible(&post, "g", ThreadViewMode::All, r"kernel\s+memory", &[]));
+    assert!(is_post_visible(&post, "g", ThreadViewMode::All, r"\b6\.\d+\b", &[]));
+    assert!(is_post_visible(&post, "g", ThreadViewMode::All, r"linus|greg", &[]));
+    assert!(!is_post_visible(&post, "g", ThreadViewMode::All, r"windows|bsd", &[]));
+
+    // 3. Board Index Thread Visibility:
+    let page_thread = PageThread {
+        posts: vec![post.clone()],
+    };
+    assert!(is_thread_visible(&page_thread, "g", r"linux|unix", &[]));
+    assert!(!is_thread_visible(&page_thread, "g", r"solaris|aix", &[]));
+
+    // 4. Catalog Thread Visibility:
+    let cat_thread = CatalogThread {
+        no: 5001,
+        sub: Some("Linux 6.12 Announcement".to_string()),
+        com: Some("Discussing kernel memory safety in Rust".to_string()),
+        name: "Linus".to_string(),
+        ..Default::default()
+    };
+    assert!(is_catalog_thread_visible(&cat_thread, "g", r"memory.*rust", &[]));
+    assert!(!is_catalog_thread_visible(&cat_thread, "g", r"cpp.*legacy", &[]));
+
+    // 5. Archive Record Visibility:
+    let record = rschan::model::db::ArchivedThreadRecord {
+        board: "g".to_string(),
+        thread_no: 5001,
+        op_time: 1700000000,
+        last_modified: 1700000000,
+        subject: Some("Linux 6.12 Announcement".to_string()),
+        comment: Some("Discussing kernel memory safety in Rust".to_string()),
+        author: Some("Linus".to_string()),
+        tripcode: None,
+        replies_count: 50,
+        images_count: 10,
+        is_closed: false,
+        is_sticky: false,
+        is_dead: false,
+        op_media_tim: None,
+        op_media_filename: None,
+        op_media_ext: None,
+        op_media_w: None,
+        op_media_h: None,
+        op_media_size: None,
+        op_media_md5: None,
+        folder_path: "/tmp/fake".to_string(),
+        has_thumbnail: true,
+        has_original_media: true,
+        scanned_at: 1700000000,
+    };
+    let no_str = record.thread_no.to_string();
+    assert!(matches_filter(r"linux|unix", &[
+        &record.board,
+        &no_str,
+        record.subject.as_deref().unwrap_or_default(),
+        record.comment.as_deref().unwrap_or_default(),
+        record.author.as_deref().unwrap_or_default(),
+    ]));
+    assert!(!matches_filter(r"solaris|aix", &[
+        &record.board,
+        &no_str,
+        record.subject.as_deref().unwrap_or_default(),
+        record.comment.as_deref().unwrap_or_default(),
+        record.author.as_deref().unwrap_or_default(),
+    ]));
+}

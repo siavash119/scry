@@ -270,24 +270,31 @@ impl IcedApp {
                                 }
                             }
                             TabKind::Archive { .. } => {
-                                let total = state.archive_threads.as_ref().map(|t| t.len()).unwrap_or(0);
-                                if total > 0 {
-                                    let next_idx = (state.focused_idx + 1).min(total - 1);
-                                    if next_idx != state.focused_idx {
+                                if let Some(threads) = &state.archive_threads {
+                                    let next = (state.focused_idx + 1..threads.len()).find(|&i| {
+                                        let r = &threads[i];
+                                        let no_str = r.thread_no.to_string();
+                                        crate::iced_ui::app::state::matches_filter(&state.search_filter, &[
+                                            &r.board,
+                                            &no_str,
+                                            r.subject.as_deref().unwrap_or_default(),
+                                            r.comment.as_deref().unwrap_or_default(),
+                                            r.author.as_deref().unwrap_or_default(),
+                                        ])
+                                    });
+                                    if let Some(next_idx) = next {
                                         state.focused_idx = next_idx;
-                                        if let Some(record) = state.archive_threads.as_ref().and_then(|t| t.get(next_idx)) {
-                                            let target_id = archive_thread_card_id(record.thread_no);
-                                            return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                                Message::PostBoundsResolved {
-                                                    placement,
-                                                    is_nav_down: true,
-                                                    scroller_id: Id::new(ARCHIVE_SCROLLABLE_ID),
-                                                }
-                                            });
-                                        }
+                                        let target_id = archive_thread_card_id(threads[next_idx].thread_no);
+                                        return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
+                                            Message::PostBoundsResolved {
+                                                placement,
+                                                is_nav_down: true,
+                                                scroller_id: Id::new(ARCHIVE_SCROLLABLE_ID),
+                                            }
+                                        });
+                                    } else {
+                                        return snap_to(Id::new(ARCHIVE_SCROLLABLE_ID), RelativeOffset::END, iced::widget::operation::Animation::Instant);
                                     }
-                                } else {
-                                    return snap_to(Id::new(ARCHIVE_SCROLLABLE_ID), RelativeOffset::END, iced::widget::operation::Animation::Instant);
                                 }
                             }
                             _ => {}
@@ -421,11 +428,21 @@ impl IcedApp {
                                 }
                             }
                             TabKind::Archive { .. } => {
-                                if state.focused_idx > 0 {
-                                    let prev_idx = state.focused_idx - 1;
-                                    state.focused_idx = prev_idx;
-                                    if let Some(record) = state.archive_threads.as_ref().and_then(|t| t.get(prev_idx)) {
-                                        let target_id = archive_thread_card_id(record.thread_no);
+                                if let Some(threads) = &state.archive_threads {
+                                    let prev = (0..state.focused_idx).rfind(|&i| {
+                                        let r = &threads[i];
+                                        let no_str = r.thread_no.to_string();
+                                        crate::iced_ui::app::state::matches_filter(&state.search_filter, &[
+                                            &r.board,
+                                            &no_str,
+                                            r.subject.as_deref().unwrap_or_default(),
+                                            r.comment.as_deref().unwrap_or_default(),
+                                            r.author.as_deref().unwrap_or_default(),
+                                        ])
+                                    });
+                                    if let Some(prev_idx) = prev {
+                                        state.focused_idx = prev_idx;
+                                        let target_id = archive_thread_card_id(threads[prev_idx].thread_no);
                                         return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                             Message::PostBoundsResolved {
                                                 placement,
@@ -433,10 +450,10 @@ impl IcedApp {
                                                 scroller_id: Id::new(ARCHIVE_SCROLLABLE_ID),
                                             }
                                         });
+                                    } else {
+                                        state.scroll_y = 0.0;
+                                        return scroll_to(Id::new(ARCHIVE_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
                                     }
-                                } else {
-                                    state.scroll_y = 0.0;
-                                    return scroll_to(Id::new(ARCHIVE_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
                                 }
                             }
                             _ => {}

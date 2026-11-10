@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use iced::advanced::widget::text::Ellipsis;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text, text_editor, text_input, Id, Space};
+use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text, text_editor, Id, Space};
 use iced::{Alignment, ContentFit, Element, Length, Widget};
 
 pub use crate::iced_ui::components::rich_comment::{
@@ -228,28 +228,10 @@ impl ThreadView {
             .push_right(all_btn)
             .push_right(images_btn)
             .push_right(gallery_btn)
+            .search("Filter", search_filter, ThreadMessage::FilterChanged)
             .refresh(is_refreshing, ThreadMessage::Refresh)
             .push_right(auto_btn)
             .view();
-
-        let search_input = text_input("Search posts, comments, authors, or #numbers...", search_filter)
-            .id(iced::widget::Id::new(crate::iced_ui::components::toolbar::FILTER_POSTS_INPUT_ID))
-            .on_input(ThreadMessage::FilterChanged)
-            .padding(8)
-            .width(Length::Fill);
-
-        let search_row = container(search_input)
-            .padding([8, 12])
-            .width(Length::Fill)
-            .style(move |_theme| iced::widget::container::Style {
-                background: Some(p.bg_surface.into()),
-                border: iced::Border {
-                    color: p.border_color,
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                ..Default::default()
-            });
 
         // Body Content: Gallery or Posts Stream
         let body_content: Element<'a, ThreadMessage> = if view_mode == ThreadViewMode::Gallery {
@@ -363,13 +345,10 @@ impl ThreadView {
 
         let main_layout = column![
             toolbar_container,
-            search_row,
-        ];
-
-        let main_layout = main_layout
-            .push(body_content)
-            .width(Length::Fill)
-            .height(Length::Fill);
+            body_content,
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill);
 
         container(main_layout)
             .width(Length::Fill)

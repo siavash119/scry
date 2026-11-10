@@ -1,6 +1,6 @@
 use iced::advanced::widget::text::Ellipsis;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text, text_editor, text_input, Id, Space};
+use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text, text_editor, Id, Space};
 use iced::{Alignment, Element, Length, Widget};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -140,27 +140,9 @@ impl ContainerMergedView {
             .push_right(all_btn)
             .push_right(images_btn)
             .push_right(gallery_btn)
+            .search("Filter", search_filter, ContainerMessage::FilterChanged)
             .refresh(is_refreshing, ContainerMessage::Refresh)
             .view();
-
-        let search_input = text_input("Search posts, comments, authors, or #numbers...", search_filter)
-            .id(iced::widget::Id::new(crate::iced_ui::components::toolbar::FILTER_POSTS_INPUT_ID))
-            .on_input(ContainerMessage::FilterChanged)
-            .padding(8)
-            .width(Length::Fill);
-
-        let search_row = container(search_input)
-            .padding([8, 12])
-            .width(Length::Fill)
-            .style(move |_theme| iced::widget::container::Style {
-                background: Some(p.bg_surface.into()),
-                border: iced::Border {
-                    color: p.border_color,
-                    width: 1.0,
-                    radius: 0.0.into(),
-                },
-                ..Default::default()
-            });
 
         // 1. Precompute O(1) reply backlink map across all merged child posts
         let mut replies_map: HashMap<u64, Vec<u64>> = HashMap::new();
@@ -377,7 +359,6 @@ impl ContainerMergedView {
 
         let main_layout = column![
             toolbar,
-            search_row,
             body_content,
         ]
         .width(Length::Fill)

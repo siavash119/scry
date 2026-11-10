@@ -86,7 +86,7 @@ impl BoardView {
             .push_pill(format!("Page {}", page))
             .push_left(catalog_btn)
             .push_left(archive_btn)
-            .search("Filter threads on page...", search_filter, BoardMessage::FilterChanged)
+            .search("Filter", search_filter, BoardMessage::FilterChanged)
             .push_right(prev_btn)
             .push_right(next_btn)
             .refresh(is_refreshing, BoardMessage::Refresh)

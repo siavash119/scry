@@ -4,6 +4,7 @@ use std::time::Duration;
 use iced::widget::{button, column, container, image, mouse_area, pick_list, row, scrollable, text, Column, Row, Space};
 use iced::{Alignment, ContentFit, Element, Length, Widget};
 
+use crate::iced_ui::app::state::matches_filter;
 use crate::iced_ui::components::toolbar::Toolbar;
 use crate::iced_ui::gif::GifAnimation;
 use crate::iced_ui::media::{calculate_expanded_image_size, calculate_thumbnail_size};
@@ -101,7 +102,7 @@ impl ArchiveView {
             .title(title_text)
             .push_pill(format!("{} Threads", thread_count))
             .push_left(board_picker)
-            .search("Filter archived threads...", search_filter, ArchiveMessage::FilterChanged)
+            .search("Filter", search_filter, ArchiveMessage::FilterChanged)
             .push_right(rescan_btn)
             .push_right(rebuild_btn);
 
@@ -126,33 +127,18 @@ impl ArchiveView {
                 thread_list = thread_list.push(loading.boxed());
             }
             Some(records) => {
-                let filter_lower = search_filter.trim().to_lowercase();
                 let filtered: Vec<(usize, &ArchivedThreadRecord)> = records
                     .iter()
                     .enumerate()
                     .filter(|(_, r)| {
-                        if filter_lower.is_empty() {
-                            return true;
-                        }
-                        if r.board.to_lowercase().contains(&filter_lower) {
-                            return true;
-                        }
-                        if r.thread_no.to_string().contains(&filter_lower) {
-                            return true;
-                        }
-                        if let Some(ref sub) = r.subject
-                            && sub.to_lowercase().contains(&filter_lower) {
-                                return true;
-                            }
-                        if let Some(ref com) = r.comment
-                            && com.to_lowercase().contains(&filter_lower) {
-                                return true;
-                            }
-                        if let Some(ref auth) = r.author
-                            && auth.to_lowercase().contains(&filter_lower) {
-                                return true;
-                            }
-                        false
+                        let no_str = r.thread_no.to_string();
+                        matches_filter(search_filter, &[
+                            &r.board,
+                            &no_str,
+                            r.subject.as_deref().unwrap_or_default(),
+                            r.comment.as_deref().unwrap_or_default(),
+                            r.author.as_deref().unwrap_or_default(),
+                        ])
                     })
                     .collect();
 

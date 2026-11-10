@@ -2,7 +2,7 @@ use iced::advanced::widget::text::Ellipsis;
 use iced::widget::text::Wrapping;
 use iced::Widget;
 use std::path::Path;
-use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text, text_input};
+use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text};
 use iced::{Alignment, ContentFit, Element, Length};
 
 use crate::iced_ui::app::state::CatalogSort;
@@ -91,28 +91,9 @@ impl CatalogView {
             .push_right(sort_btn(CatalogSort::Date, "Creation Date"))
             .push_right(sort_btn(CatalogSort::Replies, "Reply Count"))
             .push_right(sort_btn(CatalogSort::Images, "Image Count"))
+            .search("Filter", search_filter, CatalogMessage::FilterChanged)
             .refresh(is_refreshing, CatalogMessage::Refresh)
             .view();
-
-        let search_input = text_input("Search catalog (subject, comment, #number)...", search_filter)
-            .on_input(CatalogMessage::FilterChanged)
-            .padding([4, 10])
-            .size(12)
-            .style(move |_theme, _status| iced::widget::text_input::Style {
-                background: p.bg_input.into(),
-                border: iced::Border {
-                    color: p.border_color,
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                placeholder: p.text_muted,
-                value: p.text_primary,
-                selection: p.accent,
-            });
-
-        let search_bar_container = container(search_input)
-            .padding([4, 12])
-            .width(Length::Fill);
 
         // 3. Build Card Grid
         let mut cards: Vec<Element<'a, CatalogMessage>> = Vec::new();
@@ -287,7 +268,6 @@ impl CatalogView {
 
         column![
             toolbar,
-            search_bar_container,
             body_content,
         ]
         .spacing(4)
