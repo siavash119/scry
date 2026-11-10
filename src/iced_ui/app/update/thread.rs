@@ -259,12 +259,11 @@ impl IcedApp {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let state = self.tab_states.entry(id).or_default();
                     state.view_mode = mode;
-                    if let Some(thread) = &state.thread_data {
-                        if let Some(idx) = thread.posts.iter().position(|p| p.no == post_no) {
+                    if let Some(thread) = &state.thread_data
+                        && let Some(idx) = thread.posts.iter().position(|p| p.no == post_no) {
                             state.focused_idx = idx;
                             state.pending_scroll_target = Some(post_no);
                         }
-                    }
                 }
                 Task::none()
             }

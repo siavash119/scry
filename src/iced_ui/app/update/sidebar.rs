@@ -79,7 +79,7 @@ impl IcedApp {
                 Task::none()
             }
             SidebarMessage::OpenArchives => {
-                return self.update(Message::OpenArchive { board_code: None });
+                self.update(Message::OpenArchive { board_code: None })
             }
             SidebarMessage::OpenSettings => {
                 self.is_settings_open = true;

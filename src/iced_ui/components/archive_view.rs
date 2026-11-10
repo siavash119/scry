@@ -189,7 +189,7 @@ impl ArchiveView {
                             .as_deref()
                             .or(record.comment.as_deref())
                             .unwrap_or("Thread");
-                        let single_line_title = raw_title.replace("\r\n", " ").replace('\n', " ").replace('\r', " ");
+                        let single_line_title = raw_title.replace("\r\n", " ").replace(['\n', '\r'], " ");
                         let clean_title = single_line_title.split_whitespace().collect::<Vec<_>>().join(" ");
                         let open_title = format!("/{}/ - {}", board_code, clean_title);
 

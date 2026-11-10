@@ -263,7 +263,7 @@ impl IcedApp {
 
     pub(crate) fn open_child_thread_tab(&mut self, board_code: String, thread_no: u64, title: String) -> Task<Message> {
         let clean_board = board_code.trim_matches('/').to_lowercase();
-        let clean_title = title.replace("\r\n", " ").replace('\n', " ").replace('\r', " ");
+        let clean_title = title.replace("\r\n", " ").replace(['\n', '\r'], " ");
         let normalized_title = clean_title.split_whitespace().collect::<Vec<_>>().join(" ");
 
         let existing = self.tab_tree.nodes.iter().find_map(|(tid, node)| match &node.kind {

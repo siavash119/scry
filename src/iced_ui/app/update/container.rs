@@ -18,7 +18,7 @@ impl IcedApp {
                         if is_toggling_media_mode
                             && !crate::iced_ui::app::state::is_post_visible(
                                 &state.merged_posts.get(state.focused_idx).map(|i| &i.post).cloned().unwrap_or_default(),
-                                &state.merged_posts.get(state.focused_idx).map(|i| i.board_code.as_str()).unwrap_or(""),
+                                state.merged_posts.get(state.focused_idx).map(|i| i.board_code.as_str()).unwrap_or(""),
                                 mode,
                                 &state.search_filter,
                                 filters,

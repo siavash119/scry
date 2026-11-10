@@ -381,9 +381,9 @@ impl TabViewState {
                             return false;
                         }
                     }
-                    re.is_match(&r.comment.as_deref().unwrap_or_default())
-                        || re.is_match(&r.subject.as_deref().unwrap_or_default())
-                        || re.is_match(&r.author.as_deref().unwrap_or_default())
+                    re.is_match(r.comment.as_deref().unwrap_or_default())
+                        || re.is_match(r.subject.as_deref().unwrap_or_default())
+                        || re.is_match(r.author.as_deref().unwrap_or_default())
                         || re.is_match(&r.thread_no.to_string())
                         || re.is_match(&r.board)
                 })

@@ -737,11 +737,10 @@ impl IcedApp {
                 if let Ok(db) = crate::model::db::ArchiveDatabase::open_or_create(&storage_dir) {
                     let _ = db.delete_thread(&board_code, thread_no);
                 }
-                if let Some(folder) = crate::model::api::client::find_thread_archive_dir(&storage_dir, &board_code, thread_no) {
-                    if folder.exists() {
+                if let Some(folder) = crate::model::api::client::find_thread_archive_dir(&storage_dir, &board_code, thread_no)
+                    && folder.exists() {
                         let _ = std::fs::remove_dir_all(&folder);
                     }
-                }
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let state = self.tab_states.entry(id).or_default();
                     if let Some(ref mut threads) = state.archive_threads {

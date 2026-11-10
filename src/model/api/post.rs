@@ -154,7 +154,7 @@ impl Post {
     /// - If neither subject nor comment is present, falls back to `"#<no>"`.
     pub fn tab_title(&self, max_body_len: usize) -> String {
         if let Some(sub) = self.clean_sub() {
-            let single_line = sub.replace("\r\n", " ").replace('\n', " ").replace('\r', " ");
+            let single_line = sub.replace("\r\n", " ").replace(['\n', '\r'], " ");
             let trimmed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
             if !trimmed.is_empty() {
                 return trimmed;
@@ -162,7 +162,7 @@ impl Post {
         }
 
         if let Some(com) = self.clean_com() {
-            let single_line = com.replace("\r\n", " ").replace('\n', " ").replace('\r', " ");
+            let single_line = com.replace("\r\n", " ").replace(['\n', '\r'], " ");
             let trimmed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
             if !trimmed.is_empty() {
                 let char_count = trimmed.chars().count();

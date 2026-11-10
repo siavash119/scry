@@ -752,21 +752,16 @@ impl IcedApp {
             AppCommand::OpenImageExternal => {
                 if let Some(id) = active_id {
                     let state = self.tab_states.entry(id).or_default();
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        if let TabKind::Container = &tab.kind {
-                            let target = if let Some(item) = state.merged_posts.get(state.focused_idx) {
-                                Some((item.board_code.clone(), item.thread_no, item.post.no))
-                            } else {
-                                None
-                            };
+                    if let Some(tab) = self.tab_tree.get_active_tab()
+                        && let TabKind::Container = &tab.kind {
+                            let target = state.merged_posts.get(state.focused_idx).map(|item| (item.board_code.clone(), item.thread_no, item.post.no));
                             if let Some((b_code, t_no, p_no)) = target {
                                 return self.open_cross_thread_tab(b_code, t_no, Some(p_no));
                             }
                             return Task::none();
                         }
-                    }
-                    if state.view_mode == ThreadViewMode::Gallery {
-                        if let Some(thread) = &state.thread_data
+                    if state.view_mode == ThreadViewMode::Gallery
+                        && let Some(thread) = &state.thread_data
                             && let Some(post) = thread.posts.get(state.focused_idx) {
                                 let p_no = post.no;
                                 return self.update(Message::Thread(crate::iced_ui::components::thread_view::ThreadMessage::SelectPostAndSwitchView {
@@ -774,7 +769,6 @@ impl IcedApp {
                                     mode: ThreadViewMode::All,
                                 }));
                             }
-                    }
                     let storage_dir = self.settings.storage_directory.clone();
                     if let Some(tab) = self.tab_tree.get_active_tab()
                         && let TabKind::Thread { board_code, thread_no, .. } = &tab.kind

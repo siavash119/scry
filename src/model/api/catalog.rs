@@ -115,7 +115,7 @@ impl CatalogThread {
     pub fn display_title(&self) -> String {
         if let Some(sub) = &self.sub && !sub.trim().is_empty() {
             let decoded = crate::model::api::post::decode_html_entities(sub.trim());
-            let single_line = decoded.replace("\r\n", " ").replace('\n', " ").replace('\r', " ");
+            let single_line = decoded.replace("\r\n", " ").replace(['\n', '\r'], " ");
             single_line.split_whitespace().collect::<Vec<_>>().join(" ")
         } else if let Some(com) = &self.com && !com.trim().is_empty() {
             let clean = Post {
@@ -125,7 +125,7 @@ impl CatalogThread {
                 com: Some(com.clone()),
                 ..Default::default()
             }.clean_comment();
-            let single_line = clean.replace("\r\n", " ").replace('\n', " ").replace('\r', " ");
+            let single_line = clean.replace("\r\n", " ").replace(['\n', '\r'], " ");
             let collapsed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
             let truncated: String = collapsed.chars().take(80).collect();
             if collapsed.chars().count() > 80 {
