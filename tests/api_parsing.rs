@@ -382,6 +382,32 @@ fn test_html_entity_decoding_single_quotes_and_special_chars() {
 }
 
 #[test]
+fn test_tab_title_replaces_newlines_with_space() {
+    let p1 = rschan::model::api::post::Post {
+        no: 12345,
+        sub: Some("First Line\r\nSecond Line\nThird Line".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(p1.tab_title(40), "First Line Second Line Third Line");
+
+    let p2 = rschan::model::api::post::Post {
+        no: 12346,
+        sub: None,
+        com: Some("Comment line 1<br>Comment line 2\nComment line 3".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(p2.tab_title(40), "Comment line 1 Comment line 2 Comment li…");
+
+    // CatalogThread display_title
+    let cat = rschan::model::api::catalog::CatalogThread {
+        no: 99999,
+        sub: Some("Multi\nLine\r\nCatalog\nSubject".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(cat.display_title(), "Multi Line Catalog Subject");
+}
+
+#[test]
 fn test_op_tab_title_fallback_to_body_with_ellipsis() {
     // 1. OP with subject: uses subject
     let op_with_sub = Post {

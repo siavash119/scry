@@ -5968,3 +5968,24 @@ fn test_thread_view_media_right_click_opens_external() {
     use rschan::iced_ui::components::thread_view::ThreadMessage;
     let _task = app.update(Message::Thread(ThreadMessage::OpenMediaExternal(2000)));
 }
+
+#[test]
+fn test_open_child_thread_replaces_newlines_with_space() {
+    let mut app = create_test_app();
+
+    // 1. OpenThread message with multiline title
+    use rschan::iced_ui::components::board_view::BoardMessage;
+    let _ = app.update(Message::Board(BoardMessage::OpenThread {
+        board_code: "g".to_string(),
+        thread_no: 55555,
+        title: "/g/ - Multi\nLine\r\nThread\nSubject".to_string(),
+    }));
+    let active = app.tab_tree.get_active_tab().unwrap();
+    let active_id = active.id;
+    assert_eq!(active.title, "/g/ - Multi Line Thread Subject");
+    assert_eq!(app.title(), "rschan - /g/ - Multi Line Thread Subject");
+
+    // 2. TabTree rename_tab with multiline title
+    app.tab_tree.rename_tab(active_id, "Renamed\nTab\r\nTitle".to_string());
+    assert_eq!(app.tab_tree.get_node(active_id).unwrap().title, "Renamed Tab Title");
+}

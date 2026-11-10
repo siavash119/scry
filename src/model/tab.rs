@@ -268,10 +268,12 @@ impl TabTree {
 
     /// Adds a new tab into the tree.
     pub fn add_tab(&mut self, parent_id: Option<TabId>, title: String, kind: TabKind) -> TabId {
+        let single_line_title = title.replace("\r\n", " ").replace('\n', " ").replace('\r', " ");
+        let clean_title = single_line_title.split_whitespace().collect::<Vec<_>>().join(" ");
         let id = self.next_id();
         let valid_parent = parent_id.filter(|pid| self.nodes.contains_key(pid));
 
-        let node = TabNode::new(id, valid_parent, title, kind);
+        let node = TabNode::new(id, valid_parent, clean_title, kind);
         self.nodes.insert(id, node);
 
         if let Some(pid) = valid_parent {
@@ -319,8 +321,10 @@ impl TabTree {
     }
 
     pub fn rename_tab(&mut self, id: TabId, new_title: String) {
+        let single_line_title = new_title.replace("\r\n", " ").replace('\n', " ").replace('\r', " ");
+        let clean_title = single_line_title.split_whitespace().collect::<Vec<_>>().join(" ");
         if let Some(node) = self.nodes.get_mut(&id) {
-            node.title = new_title;
+            node.title = clean_title;
         }
     }
 

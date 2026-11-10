@@ -184,15 +184,14 @@ impl ArchiveView {
                         let thread_no = record.thread_no;
                         let board_code = record.board.clone();
 
-                        let open_title = format!(
-                            "/{}/ - {}",
-                            board_code,
-                            record
-                                .subject
-                                .as_deref()
-                                .or(record.comment.as_deref())
-                                .unwrap_or("Thread")
-                        );
+                        let raw_title = record
+                            .subject
+                            .as_deref()
+                            .or(record.comment.as_deref())
+                            .unwrap_or("Thread");
+                        let single_line_title = raw_title.replace("\r\n", " ").replace('\n', " ").replace('\r', " ");
+                        let clean_title = single_line_title.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let open_title = format!("/{}/ - {}", board_code, clean_title);
 
                         // Card Header Row
                         let board_badge = container(

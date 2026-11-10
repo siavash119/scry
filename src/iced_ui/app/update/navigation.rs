@@ -263,6 +263,8 @@ impl IcedApp {
 
     pub(crate) fn open_child_thread_tab(&mut self, board_code: String, thread_no: u64, title: String) -> Task<Message> {
         let clean_board = board_code.trim_matches('/').to_lowercase();
+        let clean_title = title.replace("\r\n", " ").replace('\n', " ").replace('\r', " ");
+        let normalized_title = clean_title.split_whitespace().collect::<Vec<_>>().join(" ");
 
         let existing = self.tab_tree.nodes.iter().find_map(|(tid, node)| match &node.kind {
             TabKind::Thread { board_code: b, thread_no: t, .. } if b == &clean_board && *t == thread_no => Some(*tid),
@@ -277,7 +279,7 @@ impl IcedApp {
         let parent_id = self.tab_tree.active_tab_id;
         let tab_id = self.tab_tree.add_tab(
             parent_id,
-            title,
+            normalized_title,
             TabKind::thread(clean_board.clone(), thread_no, "".to_string(), "4chan".to_string()),
         );
 

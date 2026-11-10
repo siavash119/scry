@@ -2,7 +2,7 @@ use crate::model::api::endpoint::ChanSite;
 use crate::model::api::post::Post;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct CatalogThread {
     pub no: u64,
     #[serde(default)]
@@ -114,7 +114,9 @@ impl CatalogThread {
 
     pub fn display_title(&self) -> String {
         if let Some(sub) = &self.sub && !sub.trim().is_empty() {
-            crate::model::api::post::decode_html_entities(sub.trim())
+            let decoded = crate::model::api::post::decode_html_entities(sub.trim());
+            let single_line = decoded.replace("\r\n", " ").replace('\n', " ").replace('\r', " ");
+            single_line.split_whitespace().collect::<Vec<_>>().join(" ")
         } else if let Some(com) = &self.com && !com.trim().is_empty() {
             let clean = Post {
                 no: self.no,
@@ -123,8 +125,10 @@ impl CatalogThread {
                 com: Some(com.clone()),
                 ..Default::default()
             }.clean_comment();
-            let truncated: String = clean.chars().take(80).collect();
-            if clean.chars().count() > 80 {
+            let single_line = clean.replace("\r\n", " ").replace('\n', " ").replace('\r', " ");
+            let collapsed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
+            let truncated: String = collapsed.chars().take(80).collect();
+            if collapsed.chars().count() > 80 {
                 format!("{}...", truncated)
             } else {
                 truncated
