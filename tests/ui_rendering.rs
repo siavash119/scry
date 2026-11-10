@@ -5790,3 +5790,133 @@ fn test_dynamic_window_title_and_sidebar_archive_settings_controls() {
     // 6. View rendering succeeds without top navbar
     let _view = app.view();
 }
+
+#[test]
+fn test_gallery_mode_selection_external_open_and_keybinds() {
+    use rschan::model::api::post::Post;
+    let mut app = create_test_app();
+    let thread_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #1000".to_string(),
+        TabKind::thread("g".to_string(), 1000, "Gallery Test".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(thread_id);
+
+    // Create 3 posts:
+    // Post 1: Image (1000)
+    // Post 2: Text only (1001)
+    // Post 3: WebM Video (1002)
+    let p1 = Post {
+        no: 1000,
+        resto: 0,
+        time: 1700000000,
+        name: "OP".to_string(),
+        com: Some("First image post".to_string()),
+        tim: Some(1700000000100),
+        ext: Some(".jpg".to_string()),
+        filename: Some("wallpaper".to_string()),
+        w: Some(1920),
+        h: Some(1080),
+        fsize: Some(512000),
+        ..Default::default()
+    };
+    let p2 = Post {
+        no: 1001,
+        resto: 1000,
+        time: 1700000100,
+        name: "Anon".to_string(),
+        com: Some("Text only reply".to_string()),
+        ..Default::default()
+    };
+    let p3 = Post {
+        no: 1002,
+        resto: 1000,
+        time: 1700000200,
+        name: "Anon2".to_string(),
+        com: Some("Video reply".to_string()),
+        tim: Some(1700000200200),
+        ext: Some(".webm".to_string()),
+        filename: Some("animation".to_string()),
+        w: Some(1280),
+        h: Some(720),
+        fsize: Some(1048576),
+        ..Default::default()
+    };
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![p1, p2, p3],
+    };
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: thread_id,
+        result: Ok(thread),
+    });
+
+    // Switch to Gallery mode
+    use rschan::iced_ui::components::thread_view::{ThreadMessage, ThreadViewMode};
+    let _ = app.update(Message::Thread(ThreadMessage::ViewModeChanged(ThreadViewMode::Gallery)));
+    assert_eq!(app.tab_states[&thread_id].view_mode, ThreadViewMode::Gallery);
+
+    // Verify visibility in gallery mode: only p1 and p3 are visible
+    let filters = &app.compiled_filters;
+    let state = app.tab_states.get(&thread_id).unwrap();
+    let thread_data = state.thread_data.as_ref().unwrap();
+    assert!(rschan::iced_ui::app::state::is_post_visible(&thread_data.posts[0], "g", ThreadViewMode::Gallery, "", filters));
+    assert!(!rschan::iced_ui::app::state::is_post_visible(&thread_data.posts[1], "g", ThreadViewMode::Gallery, "", filters));
+    assert!(rschan::iced_ui::app::state::is_post_visible(&thread_data.posts[2], "g", ThreadViewMode::Gallery, "", filters));
+
+    // View renders cleanly with cards, thumbnails, and media information
+    let _view = app.view();
+    drop(_view);
+
+    // 1. Post selection in gallery mode
+    let _ = app.update(Message::Thread(ThreadMessage::PostFocused(2)));
+    assert_eq!(app.tab_states[&thread_id].focused_idx, 2);
+
+    // 2. Navigation with j/k skips non-media post (index 1)
+    use rschan::model::command::AppCommand;
+    // From index 2, NavigatePrev ('k') skips post 1 and goes directly to post 0
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigatePrev));
+    assert_eq!(app.tab_states[&thread_id].focused_idx, 0);
+
+    // From index 0, NavigateNext ('j') skips post 1 and goes directly to post 2
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNext));
+    assert_eq!(app.tab_states[&thread_id].focused_idx, 2);
+
+    // NavigateTop ('g') snaps to post 0
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateTop));
+    assert_eq!(app.tab_states[&thread_id].focused_idx, 0);
+
+    // NavigateBottom ('G') snaps to post 2
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateBottom));
+    assert_eq!(app.tab_states[&thread_id].focused_idx, 2);
+
+    // 3. OpenSelected ('o' / Enter) in gallery mode triggers external open
+    let _task = app.update(Message::CommandTriggered(AppCommand::OpenSelected));
+
+    // 4. OpenImageExternal ('Shift+o') in gallery mode switches back to linear thread view and visits post
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenImageExternal));
+    assert_eq!(app.tab_states[&thread_id].view_mode, ThreadViewMode::All);
+    assert_eq!(app.tab_states[&thread_id].focused_idx, 2);
+
+    // 5. Switch back to gallery and test direct SelectPostAndSwitchView
+    let _ = app.update(Message::Thread(ThreadMessage::ViewModeChanged(ThreadViewMode::Gallery)));
+    assert_eq!(app.tab_states[&thread_id].view_mode, ThreadViewMode::Gallery);
+
+    let _ = app.update(Message::Thread(ThreadMessage::SelectPostAndSwitchView {
+        post_no: 1000,
+        mode: ThreadViewMode::All,
+    }));
+    assert_eq!(app.tab_states[&thread_id].view_mode, ThreadViewMode::All);
+    assert_eq!(app.tab_states[&thread_id].focused_idx, 0);
+
+    // 6. Test 'v' keybind (AppCommand::ToggleGallery) to switch back to linear post view from gallery
+    let _ = app.update(Message::Thread(ThreadMessage::ViewModeChanged(ThreadViewMode::Gallery)));
+    assert_eq!(app.tab_states[&thread_id].view_mode, ThreadViewMode::Gallery);
+    let _ = app.update(Message::Thread(ThreadMessage::PostFocused(2)));
+    assert_eq!(app.tab_states[&thread_id].focused_idx, 2);
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleGallery));
+    assert_eq!(app.tab_states[&thread_id].view_mode, ThreadViewMode::All);
+    assert_eq!(app.tab_states[&thread_id].focused_idx, 2);
+}

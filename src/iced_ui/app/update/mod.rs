@@ -220,6 +220,34 @@ impl IcedApp {
                 }
                 Task::none()
             }
+            Message::CheckPostScrollAfterLayout { target_id, scroller_id, retries } => {
+                let tid = target_id.clone();
+                let sid = scroller_id.clone();
+                iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
+                    if placement.is_some() || retries >= 2 {
+                        Message::ScrollSelectedToTopResolved {
+                            placement,
+                            scroller_id: sid.clone(),
+                        }
+                    } else {
+                        Message::RetryCheckPostScroll {
+                            target_id: tid.clone(),
+                            scroller_id: sid.clone(),
+                            retries: retries + 1,
+                        }
+                    }
+                })
+            }
+            Message::RetryCheckPostScroll { target_id, scroller_id, retries } => {
+                Task::perform(
+                    async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
+                    move |_| Message::CheckPostScrollAfterLayout {
+                        target_id,
+                        scroller_id,
+                        retries,
+                    },
+                )
+            }
             Message::CheckMediaExpandedBounds(path) => {
                 let target_id = crate::iced_ui::components::post_card::post_media_id(&path);
                 iced::advanced::widget::operate(find_bounds(target_id))

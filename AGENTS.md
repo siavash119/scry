@@ -228,7 +228,11 @@
   - **Images Only (`i`):** Filters to only posts containing media.
     - Toggling ON scans forward to select the next image post and scrolls it into view.
     - Toggling OFF preserves the currently selected post in view as text posts expand back.
-  - **Gallery Mode (`v`):** Grid view displaying all thread images for rapid browsing.
+  - **Gallery Mode (`v`):** Grid view displaying all thread images with catalog-style navigation and rich media information.
+    - Card selection: clicking cards or using `j`/`k` steps through gallery cards with accent border highlights and auto-scrolling (`gallery_post_card_id`).
+    - Keybinding parity with catalog: `j`/`k` stepping, `g`/`G` top/bottom bounds, `o`/`Enter` or `O` to open media in default application.
+    - Direct actions: `↗ Open` button to launch media in system viewer (`xdg-open` / `open` / `cmd /C start`), `💬 Post` button to switch to thread view focused on that post.
+    - Rich media metadata: original filename with extension, dimensions (`WxH`), formatted filesize (`1.42 MB`), post number `#1234567`, author name, timestamp, and local cache status (`💾 Local` vs `🖼 Thumbnail`). Video (`▶ WEBM`, `▶ MP4`), GIF (`▶ GIF`), and spoiler indicators.
 - **Auto Thread Updater:**
   - Configurable periodic background auto-refresh (default 30 seconds).
   - Seamless background update without interrupting active scrolling or typing.

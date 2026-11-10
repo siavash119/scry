@@ -55,6 +55,16 @@ pub enum Message {
         is_nav_down: bool,
         scroller_id: Id,
     },
+    CheckPostScrollAfterLayout {
+        target_id: Id,
+        scroller_id: Id,
+        retries: u8,
+    },
+    RetryCheckPostScroll {
+        target_id: Id,
+        scroller_id: Id,
+        retries: u8,
+    },
     CheckMediaExpandedBounds(Vec<u64>),
     MediaExpandedBoundsResolved(Option<WidgetPlacement>),
     ScrollSelectedToTopResolved {

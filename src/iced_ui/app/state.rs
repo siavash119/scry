@@ -397,7 +397,7 @@ pub fn is_post_visible(
     search_filter: &str,
     filters: &[crate::model::filter::FilterRule],
 ) -> bool {
-    if view_mode == ThreadViewMode::ImagesOnly && !post.has_file() {
+    if (view_mode == ThreadViewMode::ImagesOnly || view_mode == ThreadViewMode::Gallery) && !post.has_file() {
         return false;
     }
 

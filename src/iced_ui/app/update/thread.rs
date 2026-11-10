@@ -37,33 +37,38 @@ impl IcedApp {
                     }).unwrap_or("");
                     let filters = &self.compiled_filters;
                     let state = self.tab_states.entry(id).or_default();
-                    let is_toggling_on_images_only = mode == ThreadViewMode::ImagesOnly;
+                    let is_toggling_media_mode = mode == ThreadViewMode::ImagesOnly || mode == ThreadViewMode::Gallery;
                     state.view_mode = mode;
                     if let Some(thread) = &state.thread_data
                         && !thread.posts.is_empty() {
-                            if is_toggling_on_images_only
+                            if is_toggling_media_mode
                                 && !is_post_visible(
                                     &thread.posts.get(state.focused_idx).cloned().unwrap_or_default(),
                                     board_code,
-                                    ThreadViewMode::ImagesOnly,
+                                    mode,
                                     &state.search_filter,
                                     filters,
                                 )
                                     && let Some(first_vis) = (state.focused_idx..thread.posts.len())
                                         .chain(0..state.focused_idx)
-                                        .find(|&i| is_post_visible(&thread.posts[i], board_code, ThreadViewMode::ImagesOnly, &state.search_filter, filters))
+                                        .find(|&i| is_post_visible(&thread.posts[i], board_code, mode, &state.search_filter, filters))
                                     {
                                         state.focused_idx = first_vis;
                                     }
                             let post_no = thread.posts[state.focused_idx.min(thread.posts.len() - 1)].no;
-                            let target_id = post_card_id(post_no);
-                            return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                Message::PostBoundsResolved {
-                                    placement,
-                                    is_nav_down: true,
+                            let target_id = if mode == ThreadViewMode::Gallery {
+                                crate::iced_ui::components::thread_view::gallery_post_card_id(post_no)
+                            } else {
+                                post_card_id(post_no)
+                            };
+                            return Task::perform(
+                                async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
+                                move |_| Message::CheckPostScrollAfterLayout {
+                                    target_id,
                                     scroller_id: Id::new(THREAD_SCROLLABLE_ID),
-                                }
-                            });
+                                    retries: 0,
+                                },
+                            );
                         }
                 }
                 Task::none()
@@ -225,6 +230,72 @@ impl IcedApp {
             ThreadMessage::StopVideo => {
                 if let Some(player) = &self.video_player {
                     let _ = player.stop();
+                }
+                Task::none()
+            }
+            ThreadMessage::OpenMediaExternal(post_no) => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    let storage_dir = self.settings.storage_directory.clone();
+                    if let Some(tab) = self.tab_tree.get_active_tab()
+                        && let TabKind::Thread { board_code, thread_no, .. } = &tab.kind
+                        && let Some(thread) = &state.thread_data
+                        && let Some(post) = thread.posts.iter().find(|p| p.no == post_no)
+                        && post.has_file() {
+                            let clean_board = board_code.trim_matches('/').to_lowercase();
+                            let tim = post.tim.unwrap_or(post.no);
+                            let ext = post.ext.as_deref().unwrap_or(".jpg");
+                            let clean_ext = if ext.starts_with('.') { ext.to_string() } else { format!(".{}", ext) };
+                            let filename = format!("{}{}", tim, clean_ext);
+                            let target = crate::model::api::client::find_thread_archive_dir(&storage_dir, &clean_board, *thread_no)
+                                .unwrap_or_else(|| crate::model::api::client::thread_archive_dir(&storage_dir, &clean_board, post.time, *thread_no))
+                                .join(&filename);
+                            if target.exists() && crate::model::api::client::is_real_media_file(&target) {
+                                let _ = crate::iced_ui::video::open_native_player(&target.to_string_lossy());
+                            } else {
+                                let b_code = board_code.clone();
+                                let t_no = *thread_no;
+                                let post_cloned = post.clone();
+                                return Task::perform(
+                                    download_thread_post_original(storage_dir, b_code, t_no, post_cloned),
+                                    move |(p_no, result)| {
+                                        if let Ok(p) = &result {
+                                            let _ = crate::iced_ui::video::open_native_player(&p.to_string_lossy());
+                                        }
+                                        Message::OriginalMediaDownloaded {
+                                            tab_id: id,
+                                            post_no: p_no,
+                                            result,
+                                        }
+                                    },
+                                );
+                            }
+                    }
+                }
+                Task::none()
+            }
+            ThreadMessage::SelectPostAndSwitchView { post_no, mode } => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.view_mode = mode;
+                    if let Some(thread) = &state.thread_data {
+                        if let Some(idx) = thread.posts.iter().position(|p| p.no == post_no) {
+                            state.focused_idx = idx;
+                            let target_id = if mode == ThreadViewMode::Gallery {
+                                crate::iced_ui::components::thread_view::gallery_post_card_id(post_no)
+                            } else {
+                                crate::iced_ui::components::thread_view::post_card_id(post_no)
+                            };
+                            return Task::perform(
+                                async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
+                                move |_| Message::CheckPostScrollAfterLayout {
+                                    target_id,
+                                    scroller_id: Id::new(crate::iced_ui::components::thread_view::THREAD_SCROLLABLE_ID),
+                                    retries: 0,
+                                },
+                            );
+                        }
+                    }
                 }
                 Task::none()
             }

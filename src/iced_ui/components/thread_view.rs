@@ -1,9 +1,10 @@
-use iced::Widget;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use iced::widget::{button, column, container, image, row, scrollable, text, text_editor, text_input, Space};
-use iced::{Alignment, ContentFit, Element, Length};
+use iced::advanced::widget::text::Ellipsis;
+use iced::widget::text::Wrapping;
+use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text, text_editor, text_input, Id, Space};
+use iced::{Alignment, ContentFit, Element, Length, Widget};
 
 pub use crate::iced_ui::components::rich_comment::{
     chan_highlighter_format, render_comment_with_clickable_quotes, ChanHighlight, ChanHighlighter, QuoteAction,
@@ -54,9 +55,18 @@ pub enum ThreadMessage {
         post_no: u64,
         action: iced::widget::text_editor::Action,
     },
+    OpenMediaExternal(u64),
+    SelectPostAndSwitchView {
+        post_no: u64,
+        mode: ThreadViewMode,
+    },
 }
 
 pub const THREAD_SCROLLABLE_ID: &str = "thread_scrollable";
+
+pub fn gallery_post_card_id(post_no: u64) -> iced::widget::Id {
+    iced::widget::Id::from(format!("gallery_post_{}", post_no))
+}
 
 pub fn post_path_card_id(path: &[u64]) -> iced::widget::Id {
     let s = format!("post_card_{}", path.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("_"));
@@ -245,16 +255,34 @@ impl ThreadView {
         let body_content: Element<'a, ThreadMessage> = if view_mode == ThreadViewMode::Gallery {
             let mut cards = Vec::new();
             if let Some(thread) = thread_data {
-                for post in &thread.posts {
+                for (orig_idx, post) in thread.posts.iter().enumerate() {
                     if !post.has_file() {
                         continue;
                     }
-                    let card = Self::view_gallery_card(board_code, thread_no, post, storage_dir, palette);
+                    if !crate::iced_ui::app::state::is_post_visible(post, board_code, view_mode, search_filter, filters) {
+                        continue;
+                    }
+                    let is_focused = orig_idx == focused_idx;
+                    let card = Self::view_gallery_card(
+                        board_code,
+                        thread_no,
+                        post,
+                        orig_idx,
+                        is_focused,
+                        storage_dir,
+                        font_scale,
+                        palette,
+                    );
                     cards.push(card);
                 }
             }
             let gallery_grid = row(cards).spacing(12).wrap();
-            scrollable(container(gallery_grid).padding(16)).height(Length::Fill).boxed()
+            scrollable(container(gallery_grid).padding(16))
+                .id(Id::new(THREAD_SCROLLABLE_ID))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .on_scroll(|s| ThreadMessage::Scrolled(s.viewport))
+                .boxed()
         } else {
             let mut post_list = column![].spacing(12).padding(12);
 
@@ -703,47 +731,232 @@ impl ThreadView {
         elements
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn view_gallery_card<'a>(
         board_code: &'a str,
         thread_no: u64,
         post: &'a Post,
+        orig_idx: usize,
+        is_focused: bool,
         storage_dir: &'a Path,
+        font_scale: f32,
         palette: &AppPalette,
     ) -> Element<'a, ThreadMessage> {
         let p = *palette;
+        let scale = font_scale.clamp(0.5, 3.0);
         let p_no = post.no;
-        let content: Element<'a, ThreadMessage> = if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, post) {
+
+        // 1. Thumbnail image & badges
+        let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, 150.0);
+        let thumb_element: Element<'a, ThreadMessage> = if let Some(thumb_path) = resolve_thread_thumbnail(storage_dir, board_code, thread_no, post) {
             let img = image(thumb_path)
-                .width(Length::Fixed(150.0))
-                .height(Length::Fixed(150.0))
+                .width(t_w)
+                .height(t_h)
                 .content_fit(ContentFit::Contain);
 
-            let action = ThreadMessage::ToggleExpandMedia(vec![p_no]);
+            let thumb_btn = button(img)
+                .on_press(ThreadMessage::OpenMediaExternal(p_no))
+                .padding(0)
+                .style(|_theme, _status| iced::widget::button::Style {
+                    background: None,
+                    border: iced::Border::default(),
+                    ..Default::default()
+                });
 
-            button(img)
-                .on_press(action)
-                .style(|_theme, _status| iced::widget::button::Style::default())
-                .boxed()
+            let thumb_interactive = mouse_area(thumb_btn)
+                .on_right_press(ThreadMessage::SelectPostAndSwitchView {
+                    post_no: p_no,
+                    mode: ThreadViewMode::All,
+                });
+
+            thumb_interactive.boxed()
         } else {
-            container(text("📷 Loading...").size(12).color(p.text_muted))
-                .width(Length::Fixed(150.0))
-                .height(Length::Fixed(150.0))
-                .center_x(Length::Fixed(150.0))
-                .center_y(Length::Fixed(150.0))
+            container(text("📷 Loading...").size(11).color(p.text_muted))
+                .width(t_w)
+                .height(t_h)
+                .center_x(t_w)
+                .center_y(t_h)
                 .boxed()
         };
 
-        container(content)
-            .padding(6)
+        let is_video = post.is_video();
+        let is_gif = post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".gif")).unwrap_or(false);
+        let is_spoiler = post.is_spoiler();
+
+        let mut has_badges = false;
+        let mut badges_row: iced::widget::Row<Element<'a, ThreadMessage>> = row![].spacing(4).align_y(Alignment::Center);
+        if is_video {
+            has_badges = true;
+            let tag = if post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".mp4")).unwrap_or(false) {
+                "▶ MP4"
+            } else {
+                "▶ WEBM"
+            };
+            badges_row = badges_row.push(
+                container(text(tag).size(10).color(p.text_primary))
+                    .padding([1, 4])
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.accent.into()),
+                        border: iced::Border { radius: 3.0.into(), ..Default::default() },
+                        ..Default::default()
+                    })
+                    .boxed(),
+            );
+        } else if is_gif {
+            has_badges = true;
+            badges_row = badges_row.push(
+                container(text("▶ GIF").size(10).color(p.text_primary))
+                    .padding([1, 4])
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.accent_green.into()),
+                        border: iced::Border { radius: 3.0.into(), ..Default::default() },
+                        ..Default::default()
+                    })
+                    .boxed(),
+            );
+        }
+        if is_spoiler {
+            has_badges = true;
+            badges_row = badges_row.push(
+                container(text("⚠️ SPOILER").size(10).color(p.text_primary))
+                    .padding([1, 4])
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.danger.into()),
+                        border: iced::Border { radius: 3.0.into(), ..Default::default() },
+                        ..Default::default()
+                    })
+                    .boxed(),
+            );
+        }
+
+        let has_local_orig = check_original_media_exists(storage_dir, board_code, thread_no, post);
+        if has_local_orig {
+            has_badges = true;
+            badges_row = badges_row.push(
+                container(text("💾 Local").size(9).color(p.accent_green))
+                    .padding([1, 3])
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.bg_input.into()),
+                        border: iced::Border { radius: 2.0.into(), ..Default::default() },
+                        ..Default::default()
+                    })
+                    .boxed(),
+            );
+        }
+
+        // 2. File information: filename, dimensions, filesize
+        let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
+        let ext = post.ext.clone().unwrap_or_default();
+        let fullname = format!("{}{}", fname, ext);
+
+        let filename_label = text(fullname)
+            .size((11.0 * scale).round())
+            .color(p.text_primary)
+            .width(Length::Fill)
+            .wrapping(Wrapping::None)
+            .ellipsis(Ellipsis::End);
+
+        let dim_str = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
+        let size_str = post.fsize.map(format_filesize).unwrap_or_default();
+        let meta_str = if size_str.is_empty() {
+            dim_str
+        } else {
+            format!("{} • {}", dim_str, size_str)
+        };
+        let meta_label = text(meta_str)
+            .size((10.0 * scale).round())
+            .color(p.text_muted)
+            .width(Length::Fill)
+            .wrapping(Wrapping::None)
+            .ellipsis(Ellipsis::End);
+
+        // 3. Post number & author header
+        let post_no_str = format!("#{}", post.no);
+        let post_no_label = text(post_no_str)
+            .size((11.0 * scale).round())
+            .color(if is_focused { p.accent } else { p.text_secondary });
+
+        let author_str = post.clean_name();
+        let author_label = text(author_str)
+            .size((10.0 * scale).round())
+            .color(p.text_muted)
+            .wrapping(Wrapping::None)
+            .ellipsis(Ellipsis::End);
+
+        let header_row = row![
+            post_no_label,
+            Space::new().width(Length::Fill),
+            author_label,
+        ]
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+
+        // 4. Card layout column
+        let mut card_col: iced::widget::Column<Element<'a, ThreadMessage>> = column![
+            header_row.boxed(),
+            container(thumb_element)
+                .width(Length::Fill)
+                .center_x(Length::Fill)
+                .boxed(),
+        ]
+        .spacing(4)
+        .align_x(Alignment::Center)
+        .width(Length::Fixed(174.0));
+
+        if has_badges {
+            card_col = card_col.push(badges_row.boxed());
+        }
+
+        card_col = card_col
+            .push(filename_label.boxed())
+            .push(meta_label.boxed());
+
+        // 5. Card container with mouse_area for selection click and right click visit post
+        let card_container = container(card_col)
+            .id(gallery_post_card_id(post.no))
+            .padding(8)
+            .width(Length::Fixed(190.0))
             .style(move |_theme| iced::widget::container::Style {
                 background: Some(p.bg_card.into()),
                 border: iced::Border {
-                    color: p.border_color,
-                    width: 1.0,
-                    radius: 4.0.into(),
+                    color: if is_focused { p.accent } else { p.border_color },
+                    width: if is_focused { 2.0 } else { 1.0 },
+                    radius: 6.0.into(),
                 },
                 ..Default::default()
+            });
+
+        mouse_area(card_container)
+            .on_press(ThreadMessage::PostFocused(orig_idx))
+            .on_right_press(ThreadMessage::SelectPostAndSwitchView {
+                post_no: p_no,
+                mode: ThreadViewMode::All,
             })
+            .interaction(iced::mouse::Interaction::Pointer)
             .boxed()
+    }
+}
+
+fn check_original_media_exists(storage_dir: &Path, board_code: &str, thread_no: u64, post: &Post) -> bool {
+    if let (Some(tim), Some(ext)) = (post.tim, &post.ext) {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        let clean_ext = if ext.starts_with('.') { ext.clone() } else { format!(".{}", ext) };
+        let filename = format!("{}{}", tim, clean_ext);
+        let path = crate::model::api::client::find_thread_archive_dir(storage_dir, &clean_board, thread_no)
+            .unwrap_or_else(|| crate::model::api::client::thread_archive_dir(storage_dir, &clean_board, post.time, thread_no))
+            .join(&filename);
+        path.exists() && crate::model::api::client::is_real_media_file(&path)
+    } else {
+        false
+    }
+}
+
+fn format_filesize(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{} B", bytes)
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
     }
 }

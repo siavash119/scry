@@ -156,7 +156,11 @@ impl IcedApp {
                                                     node.unread_count = state.unread_count;
                                                 }
                                             }
-                                            let target_id = post_card_id(post_no);
+                                            let target_id = if state.view_mode == ThreadViewMode::Gallery {
+                                                crate::iced_ui::components::thread_view::gallery_post_card_id(post_no)
+                                            } else {
+                                                post_card_id(post_no)
+                                            };
                                             return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                                 Message::PostBoundsResolved {
                                                     placement,
@@ -303,7 +307,11 @@ impl IcedApp {
                                             let post_no = thread.posts[idx].no;
                                             state.focused_idx = idx;
                                             state.ensure_comment_content_at(idx);
-                                            let target_id = post_card_id(post_no);
+                                            let target_id = if state.view_mode == ThreadViewMode::Gallery {
+                                                crate::iced_ui::components::thread_view::gallery_post_card_id(post_no)
+                                            } else {
+                                                post_card_id(post_no)
+                                            };
                                             return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                                 Message::PostBoundsResolved {
                                                     placement,
@@ -672,13 +680,22 @@ impl IcedApp {
                                 }
                             }
                             TabKind::Thread { board_code, thread_no, .. } => {
-                                let filters = &self.compiled_filters;
-                                let target = state.thread_data.as_ref()
-                                    .and_then(|t| t.posts.get(state.focused_idx))
-                                    .filter(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters))
-                                    .map(|p| (p.clone(), *thread_no, board_code.clone()));
-                                if let Some((p, t_no, b_code)) = target {
-                                    return self.toggle_media_for_post(id, p, t_no, b_code);
+                                if state.view_mode == ThreadViewMode::Gallery {
+                                    if let Some(thread) = &state.thread_data
+                                        && let Some(post) = thread.posts.get(state.focused_idx)
+                                        && post.has_file() {
+                                            let p_no = post.no;
+                                            return self.update(Message::Thread(crate::iced_ui::components::thread_view::ThreadMessage::OpenMediaExternal(p_no)));
+                                        }
+                                } else {
+                                    let filters = &self.compiled_filters;
+                                    let target = state.thread_data.as_ref()
+                                        .and_then(|t| t.posts.get(state.focused_idx))
+                                        .filter(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters))
+                                        .map(|p| (p.clone(), *thread_no, board_code.clone()));
+                                    if let Some((p, t_no, b_code)) = target {
+                                        return self.toggle_media_for_post(id, p, t_no, b_code);
+                                    }
                                 }
                             }
                             TabKind::Catalog { board_code, .. } => {
@@ -707,6 +724,16 @@ impl IcedApp {
             AppCommand::OpenImageExternal => {
                 if let Some(id) = active_id {
                     let state = self.tab_states.entry(id).or_default();
+                    if state.view_mode == ThreadViewMode::Gallery {
+                        if let Some(thread) = &state.thread_data
+                            && let Some(post) = thread.posts.get(state.focused_idx) {
+                                let p_no = post.no;
+                                return self.update(Message::Thread(crate::iced_ui::components::thread_view::ThreadMessage::SelectPostAndSwitchView {
+                                    post_no: p_no,
+                                    mode: ThreadViewMode::All,
+                                }));
+                            }
+                    }
                     let storage_dir = self.settings.storage_directory.clone();
                     if let Some(tab) = self.tab_tree.get_active_tab()
                         && let TabKind::Thread { board_code, thread_no, .. } = &tab.kind
@@ -763,10 +790,11 @@ impl IcedApp {
             AppCommand::ToggleGallery => {
                 if let Some(id) = active_id {
                     let state = self.tab_states.entry(id).or_default();
-                    state.view_mode = match state.view_mode {
+                    let new_mode = match state.view_mode {
                         ThreadViewMode::Gallery => ThreadViewMode::All,
                         _ => ThreadViewMode::Gallery,
                     };
+                    return self.update(Message::Thread(ThreadMessage::ViewModeChanged(new_mode)));
                 }
             }
             AppCommand::ToggleInlineExpand => {
