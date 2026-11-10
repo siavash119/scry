@@ -16,7 +16,7 @@ use crate::iced_ui::app::message::Message;
 use crate::iced_ui::app::IcedApp;
 use crate::iced_ui::components::board_view::BOARD_SCROLLABLE_ID;
 use crate::iced_ui::components::container_merged_view::CONTAINER_SCROLLABLE_ID;
-use crate::iced_ui::components::thread_view::{post_card_id, THREAD_SCROLLABLE_ID};
+use crate::iced_ui::components::thread_view::{post_card_id, ThreadViewMode, THREAD_SCROLLABLE_ID};
 use crate::iced_ui::operation::find_bounds;
 use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::ChanSite;
@@ -220,33 +220,48 @@ impl IcedApp {
                 }
                 Task::none()
             }
-            Message::CheckPostScrollAfterLayout { target_id, scroller_id, retries } => {
-                let tid = target_id.clone();
-                let sid = scroller_id.clone();
-                iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
-                    if placement.is_some() || retries >= 2 {
-                        Message::ScrollSelectedToTopResolved {
-                            placement,
-                            scroller_id: sid.clone(),
-                        }
-                    } else {
-                        Message::RetryCheckPostScroll {
-                            target_id: tid.clone(),
-                            scroller_id: sid.clone(),
-                            retries: retries + 1,
-                        }
+            Message::ProcessPendingFrameLifecycle => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    if let Some(post_no) = state.pending_scroll_target.take() {
+                        let target_id = if state.view_mode == ThreadViewMode::Gallery {
+                            crate::iced_ui::components::thread_view::gallery_post_card_id(post_no)
+                        } else {
+                            crate::iced_ui::components::thread_view::post_card_id(post_no)
+                        };
+                        return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
+                            Message::ScrollSelectedToTopResolved {
+                                placement,
+                                scroller_id: Id::new(crate::iced_ui::components::thread_view::THREAD_SCROLLABLE_ID),
+                            }
+                        });
                     }
-                })
+                    if let Some(path) = state.pending_media_check_path.take() {
+                        let target_id = crate::iced_ui::components::post_card::post_media_id(&path);
+                        return iced::advanced::widget::operate(find_bounds(target_id))
+                            .map(Message::MediaExpandedBoundsResolved);
+                    }
+                }
+                Task::none()
             }
-            Message::RetryCheckPostScroll { target_id, scroller_id, retries } => {
-                Task::perform(
-                    async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
-                    move |_| Message::CheckPostScrollAfterLayout {
-                        target_id,
-                        scroller_id,
-                        retries,
-                    },
-                )
+            Message::ProcessPendingScroll => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    if let Some(post_no) = state.pending_scroll_target.take() {
+                        let target_id = if state.view_mode == ThreadViewMode::Gallery {
+                            crate::iced_ui::components::thread_view::gallery_post_card_id(post_no)
+                        } else {
+                            crate::iced_ui::components::thread_view::post_card_id(post_no)
+                        };
+                        return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
+                            Message::ScrollSelectedToTopResolved {
+                                placement,
+                                scroller_id: Id::new(crate::iced_ui::components::thread_view::THREAD_SCROLLABLE_ID),
+                            }
+                        });
+                    }
+                }
+                Task::none()
             }
             Message::CheckMediaExpandedBounds(path) => {
                 let target_id = crate::iced_ui::components::post_card::post_media_id(&path);

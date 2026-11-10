@@ -5919,4 +5919,9 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
     let _ = app.update(Message::CommandTriggered(AppCommand::ToggleGallery));
     assert_eq!(app.tab_states[&thread_id].view_mode, ThreadViewMode::All);
     assert_eq!(app.tab_states[&thread_id].focused_idx, 2);
+    assert_eq!(app.tab_states[&thread_id].pending_scroll_target, Some(1002));
+
+    // ProcessPendingScroll consumes the target and scrolls deterministically
+    let _ = app.update(Message::ProcessPendingScroll);
+    assert!(app.tab_states[&thread_id].pending_scroll_target.is_none());
 }

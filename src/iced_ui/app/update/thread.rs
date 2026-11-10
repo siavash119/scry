@@ -56,19 +56,7 @@ impl IcedApp {
                                         state.focused_idx = first_vis;
                                     }
                             let post_no = thread.posts[state.focused_idx.min(thread.posts.len() - 1)].no;
-                            let target_id = if mode == ThreadViewMode::Gallery {
-                                crate::iced_ui::components::thread_view::gallery_post_card_id(post_no)
-                            } else {
-                                post_card_id(post_no)
-                            };
-                            return Task::perform(
-                                async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
-                                move |_| Message::CheckPostScrollAfterLayout {
-                                    target_id,
-                                    scroller_id: Id::new(THREAD_SCROLLABLE_ID),
-                                    retries: 0,
-                                },
-                            );
+                            state.pending_scroll_target = Some(post_no);
                         }
                 }
                 Task::none()
@@ -177,19 +165,12 @@ impl IcedApp {
 
                     if state.expanded_media.contains(&path) {
                         state.expanded_media.retain(|no| no != &path);
-                        let check_path = path;
-                        return Task::perform(
-                            async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
-                            move |_| Message::CheckMediaExpandedBounds(check_path),
-                        );
+                        state.pending_media_check_path = Some(path);
+                        return Task::none();
                     } else {
                         state.expanded_media.push(path.clone());
+                        state.pending_media_check_path = Some(path);
                         let mut tasks = Vec::new();
-                        let check_path = path;
-                        tasks.push(Task::perform(
-                            async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
-                            move |_| Message::CheckMediaExpandedBounds(check_path),
-                        ));
 
                         if let Some(tab) = self.tab_tree.get_active_tab()
                             && let TabKind::Thread { board_code, thread_no, .. } = &tab.kind
@@ -281,19 +262,7 @@ impl IcedApp {
                     if let Some(thread) = &state.thread_data {
                         if let Some(idx) = thread.posts.iter().position(|p| p.no == post_no) {
                             state.focused_idx = idx;
-                            let target_id = if mode == ThreadViewMode::Gallery {
-                                crate::iced_ui::components::thread_view::gallery_post_card_id(post_no)
-                            } else {
-                                crate::iced_ui::components::thread_view::post_card_id(post_no)
-                            };
-                            return Task::perform(
-                                async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
-                                move |_| Message::CheckPostScrollAfterLayout {
-                                    target_id,
-                                    scroller_id: Id::new(crate::iced_ui::components::thread_view::THREAD_SCROLLABLE_ID),
-                                    retries: 0,
-                                },
-                            );
+                            state.pending_scroll_target = Some(post_no);
                         }
                     }
                 }

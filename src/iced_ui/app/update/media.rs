@@ -34,29 +34,21 @@ impl IcedApp {
         let path = vec![post.no];
         if state.expanded_media.contains(&path) {
             state.expanded_media.retain(|no| no != &path);
-            Task::perform(
-                async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
-                move |_| Message::CheckMediaExpandedBounds(path),
-            )
+            state.pending_media_check_path = Some(path);
+            Task::none()
         } else {
             state.expanded_media.push(path.clone());
-            let mut tasks = Vec::new();
-            tasks.push(Task::perform(
-                async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
-                move |_| Message::CheckMediaExpandedBounds(path),
-            ));
+            state.pending_media_check_path = Some(path);
 
             let s_dir = self.settings.storage_directory.clone();
-            tasks.push(Task::perform(
+            Task::perform(
                 download_thread_post_original(s_dir, board_code, thread_no, post),
                 move |(p_no, result)| Message::OriginalMediaDownloaded {
                     tab_id,
                     post_no: p_no,
                     result,
                 },
-            ));
-
-            Task::batch(tasks)
+            )
         }
     }
 }

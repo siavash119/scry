@@ -285,6 +285,12 @@ impl IcedApp {
             subs.push(iced::time::every(std::time::Duration::from_millis(100)).map(|_| Message::MediaDownloadTick));
         }
 
+        let has_pending_scroll = self.tab_states.values().any(|s| s.pending_scroll_target.is_some());
+        let has_pending_media_check = self.tab_states.values().any(|s| s.pending_media_check_path.is_some());
+        if has_pending_scroll || has_pending_media_check {
+            subs.push(iced::window::frames().map(|_| Message::ProcessPendingFrameLifecycle));
+        }
+
         Subscription::batch(subs)
     }
 }

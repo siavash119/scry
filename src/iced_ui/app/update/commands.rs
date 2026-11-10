@@ -849,11 +849,9 @@ impl IcedApp {
                                     if all_already_expanded {
                                         state.expanded_media.clear();
                                         if let Some(p_no) = focused_post_no {
-                                            return Task::perform(
-                                                async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
-                                                move |_| Message::CheckMediaExpandedBounds(vec![p_no]),
-                                            );
+                                            state.pending_media_check_path = Some(vec![p_no]);
                                         }
+                                        return Task::none();
                                     } else {
                                         let mut to_expand = Vec::new();
                                         let mut tasks = Vec::new();
@@ -880,10 +878,7 @@ impl IcedApp {
                                         state.expanded_media = to_expand;
 
                                         if let Some(p_no) = focused_post_no {
-                                            tasks.push(Task::perform(
-                                                async { tokio::time::sleep(std::time::Duration::from_millis(48)).await; },
-                                                move |_| Message::CheckMediaExpandedBounds(vec![p_no]),
-                                            ));
+                                            state.pending_media_check_path = Some(vec![p_no]);
                                         }
 
                                         if !tasks.is_empty() {
