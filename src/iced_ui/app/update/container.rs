@@ -3,10 +3,76 @@ use iced::Task;
 use crate::iced_ui::app::message::Message;
 use crate::iced_ui::app::IcedApp;
 use crate::iced_ui::components::container_merged_view::ContainerMessage;
+use crate::iced_ui::components::thread_view::ThreadViewMode;
 
 impl IcedApp {
     pub(crate) fn handle_container_message(&mut self, msg: ContainerMessage) -> Task<Message> {
         match msg {
+            ContainerMessage::ViewModeChanged(mode) => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    let filters = &self.compiled_filters;
+                    let is_toggling_media_mode = mode == ThreadViewMode::ImagesOnly || mode == ThreadViewMode::Gallery;
+                    state.view_mode = mode;
+                    if !state.merged_posts.is_empty() {
+                        if is_toggling_media_mode
+                            && !crate::iced_ui::app::state::is_post_visible(
+                                &state.merged_posts.get(state.focused_idx).map(|i| &i.post).cloned().unwrap_or_default(),
+                                &state.merged_posts.get(state.focused_idx).map(|i| i.board_code.as_str()).unwrap_or(""),
+                                mode,
+                                &state.search_filter,
+                                filters,
+                            )
+                            && let Some(first_vis) = (state.focused_idx..state.merged_posts.len())
+                                .chain(0..state.focused_idx)
+                                .find(|&i| crate::iced_ui::app::state::is_post_visible(&state.merged_posts[i].post, &state.merged_posts[i].board_code, mode, &state.search_filter, filters))
+                            {
+                                state.focused_idx = first_vis;
+                            }
+                        let post_no = state.merged_posts[state.focused_idx.min(state.merged_posts.len() - 1)].post.no;
+                        state.pending_scroll_target = Some(post_no);
+                    }
+                }
+                Task::none()
+            }
+            ContainerMessage::OpenPostExternal(post_no) => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    let storage_dir = self.settings.storage_directory.clone();
+                    if let Some(item) = state.merged_posts.iter().find(|i| i.post.no == post_no)
+                        && item.post.has_file() {
+                            let clean_board = item.board_code.trim_matches('/').to_lowercase();
+                            let tim = item.post.tim.unwrap_or(item.post.no);
+                            let ext = item.post.ext.as_deref().unwrap_or(".jpg");
+                            let clean_ext = if ext.starts_with('.') { ext.to_string() } else { format!(".{}", ext) };
+                            let filename = format!("{}{}", tim, clean_ext);
+                            let target = crate::model::api::client::find_thread_archive_dir(&storage_dir, &clean_board, item.thread_no)
+                                .unwrap_or_else(|| crate::model::api::client::thread_archive_dir(&storage_dir, &clean_board, item.post.time, item.thread_no))
+                                .join(&filename);
+                            if target.exists() && crate::model::api::client::is_real_media_file(&target) {
+                                let _ = crate::iced_ui::video::open_native_player(&target.to_string_lossy());
+                            } else {
+                                let b_code = item.board_code.clone();
+                                let t_no = item.thread_no;
+                                let post_cloned = item.post.clone();
+                                return Task::perform(
+                                    crate::iced_ui::app::tasks::download_thread_post_original(storage_dir, b_code, t_no, post_cloned),
+                                    move |(p_no, result)| {
+                                        if let Ok(p) = &result {
+                                            let _ = crate::iced_ui::video::open_native_player(&p.to_string_lossy());
+                                        }
+                                        Message::OriginalMediaDownloaded {
+                                            tab_id: id,
+                                            post_no: p_no,
+                                            result,
+                                        }
+                                    },
+                                );
+                            }
+                    }
+                }
+                Task::none()
+            }
             ContainerMessage::FilterChanged(q) => {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     self.tab_states.entry(id).or_default().search_filter = q;
@@ -29,8 +95,10 @@ impl IcedApp {
                     let state = self.tab_states.entry(id).or_default();
                     if state.expanded_media.contains(&path) {
                         state.expanded_media.retain(|no| no != &path);
+                        state.pending_media_check_path = Some(path);
                     } else {
                         state.expanded_media.push(path.clone());
+                        state.pending_media_check_path = Some(path);
                         let target = state.merged_posts.iter().find(|i| i.post.no == p_no)
                             .map(|i| (i.post.clone(), i.thread_no, i.board_code.clone()));
                         if let Some((post, thread_no, board_code)) = target {

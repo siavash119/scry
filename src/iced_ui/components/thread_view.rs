@@ -939,7 +939,7 @@ impl ThreadView {
     }
 }
 
-fn check_original_media_exists(storage_dir: &Path, board_code: &str, thread_no: u64, post: &Post) -> bool {
+pub(crate) fn check_original_media_exists(storage_dir: &Path, board_code: &str, thread_no: u64, post: &Post) -> bool {
     if let (Some(tim), Some(ext)) = (post.tim, &post.ext) {
         let clean_board = board_code.trim_matches('/').to_lowercase();
         let clean_ext = if ext.starts_with('.') { ext.clone() } else { format!(".{}", ext) };
@@ -953,7 +953,7 @@ fn check_original_media_exists(storage_dir: &Path, board_code: &str, thread_no: 
     }
 }
 
-fn format_filesize(bytes: u64) -> String {
+pub(crate) fn format_filesize(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{} B", bytes)
     } else if bytes < 1024 * 1024 {

@@ -111,6 +111,7 @@ impl ContentArea {
                             &tab.title,
                             child_thread_count,
                             &tab_state.merged_posts,
+                            tab_state.view_mode,
                             &tab_state.search_filter,
                             is_refreshing,
                             tab_state.focused_idx,
@@ -125,6 +126,7 @@ impl ContentArea {
                             highlight_matches,
                             font_scale,
                             palette,
+                            filters,
                         )
                         .map(Message::Container)
                         .boxed()

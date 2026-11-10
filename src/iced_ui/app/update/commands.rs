@@ -224,7 +224,11 @@ impl IcedApp {
                                     if let Some(idx) = next_idx {
                                         state.focused_idx = idx;
                                         let post_no = state.merged_posts[idx].post.no;
-                                        let target_id = container_post_card_id(post_no);
+                                        let target_id = if state.view_mode == ThreadViewMode::Gallery {
+                                            crate::iced_ui::components::container_merged_view::container_gallery_post_card_id(post_no)
+                                        } else {
+                                            container_post_card_id(post_no)
+                                        };
                                         return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                             Message::PostBoundsResolved {
                                                 placement,
@@ -369,7 +373,11 @@ impl IcedApp {
                                     if let Some(idx) = prev_idx {
                                         state.focused_idx = idx;
                                         let post_no = state.merged_posts[idx].post.no;
-                                        let target_id = container_post_card_id(post_no);
+                                        let target_id = if state.view_mode == ThreadViewMode::Gallery {
+                                            crate::iced_ui::components::container_merged_view::container_gallery_post_card_id(post_no)
+                                        } else {
+                                            container_post_card_id(post_no)
+                                        };
                                         return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                             Message::PostBoundsResolved {
                                                 placement,
@@ -569,7 +577,11 @@ impl IcedApp {
                             TabKind::Container => {
                                 let filters = &self.compiled_filters;
                                 if let Some(item) = state.merged_posts.get(state.focused_idx).filter(|i| is_post_visible(&i.post, &i.board_code, state.view_mode, &state.search_filter, filters)).or_else(|| state.merged_posts.iter().find(|i| is_post_visible(&i.post, &i.board_code, state.view_mode, &state.search_filter, filters))) {
-                                    let target_id = container_post_card_id(item.post.no);
+                                    let target_id = if state.view_mode == ThreadViewMode::Gallery {
+                                        crate::iced_ui::components::container_merged_view::container_gallery_post_card_id(item.post.no)
+                                    } else {
+                                        container_post_card_id(item.post.no)
+                                    };
                                     return iced::advanced::widget::operate(find_bounds(target_id))
                                         .map(|placement| Message::ScrollSelectedToTopResolved {
                                             placement,
@@ -628,7 +640,11 @@ impl IcedApp {
                             TabKind::Container => {
                                 let filters = &self.compiled_filters;
                                 if let Some(item) = state.merged_posts.get(state.focused_idx).filter(|i| is_post_visible(&i.post, &i.board_code, state.view_mode, &state.search_filter, filters)).or_else(|| state.merged_posts.iter().rfind(|i| is_post_visible(&i.post, &i.board_code, state.view_mode, &state.search_filter, filters))) {
-                                    let target_id = container_post_card_id(item.post.no);
+                                    let target_id = if state.view_mode == ThreadViewMode::Gallery {
+                                        crate::iced_ui::components::container_merged_view::container_gallery_post_card_id(item.post.no)
+                                    } else {
+                                        container_post_card_id(item.post.no)
+                                    };
                                     return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
                                         Message::ScrollSelectedToBottomResolved {
                                             placement,
@@ -674,9 +690,21 @@ impl IcedApp {
                                         }
                             }
                             TabKind::Container => {
-                                let target = state.merged_posts.get(state.focused_idx).map(|item| (item.board_code.clone(), item.thread_no, item.post.no));
-                                if let Some((b_code, t_no, p_no)) = target {
-                                    return self.open_cross_thread_tab(b_code, t_no, Some(p_no));
+                                if state.view_mode == ThreadViewMode::Gallery {
+                                    if let Some(item) = state.merged_posts.get(state.focused_idx)
+                                        && item.post.has_file() {
+                                            let p_no = item.post.no;
+                                            return self.update(Message::Container(crate::iced_ui::components::container_merged_view::ContainerMessage::OpenPostExternal(p_no)));
+                                        }
+                                } else {
+                                    let filters = &self.compiled_filters;
+                                    let target = state.merged_posts.get(state.focused_idx)
+                                        .filter(|item| is_post_visible(&item.post, &item.board_code, state.view_mode, &state.search_filter, filters))
+                                        .or_else(|| state.merged_posts.iter().find(|item| is_post_visible(&item.post, &item.board_code, state.view_mode, &state.search_filter, filters)))
+                                        .map(|item| (item.post.clone(), item.thread_no, item.board_code.clone()));
+                                    if let Some((p, t_no, b_code)) = target {
+                                        return self.toggle_media_for_post(id, p, t_no, b_code);
+                                    }
                                 }
                             }
                             TabKind::Thread { board_code, thread_no, .. } => {
@@ -724,6 +752,19 @@ impl IcedApp {
             AppCommand::OpenImageExternal => {
                 if let Some(id) = active_id {
                     let state = self.tab_states.entry(id).or_default();
+                    if let Some(tab) = self.tab_tree.get_active_tab() {
+                        if let TabKind::Container = &tab.kind {
+                            let target = if let Some(item) = state.merged_posts.get(state.focused_idx) {
+                                Some((item.board_code.clone(), item.thread_no, item.post.no))
+                            } else {
+                                None
+                            };
+                            if let Some((b_code, t_no, p_no)) = target {
+                                return self.open_cross_thread_tab(b_code, t_no, Some(p_no));
+                            }
+                            return Task::none();
+                        }
+                    }
                     if state.view_mode == ThreadViewMode::Gallery {
                         if let Some(thread) = &state.thread_data
                             && let Some(post) = thread.posts.get(state.focused_idx) {
@@ -784,7 +825,12 @@ impl IcedApp {
                         ThreadViewMode::ImagesOnly => ThreadViewMode::All,
                         _ => ThreadViewMode::ImagesOnly,
                     };
-                    return self.update(Message::Thread(ThreadMessage::ViewModeChanged(new_mode)));
+                    if let Some(tab) = self.tab_tree.get_active_tab() {
+                        match &tab.kind {
+                            TabKind::Container => return self.update(Message::Container(crate::iced_ui::components::container_merged_view::ContainerMessage::ViewModeChanged(new_mode))),
+                            _ => return self.update(Message::Thread(ThreadMessage::ViewModeChanged(new_mode))),
+                        }
+                    }
                 }
             }
             AppCommand::ToggleGallery => {
@@ -794,7 +840,12 @@ impl IcedApp {
                         ThreadViewMode::Gallery => ThreadViewMode::All,
                         _ => ThreadViewMode::Gallery,
                     };
-                    return self.update(Message::Thread(ThreadMessage::ViewModeChanged(new_mode)));
+                    if let Some(tab) = self.tab_tree.get_active_tab() {
+                        match &tab.kind {
+                            TabKind::Container => return self.update(Message::Container(crate::iced_ui::components::container_merged_view::ContainerMessage::ViewModeChanged(new_mode))),
+                            _ => return self.update(Message::Thread(ThreadMessage::ViewModeChanged(new_mode))),
+                        }
+                    }
                 }
             }
             AppCommand::ToggleInlineExpand => {

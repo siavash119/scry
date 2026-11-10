@@ -224,15 +224,30 @@ impl IcedApp {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let state = self.tab_states.entry(id).or_default();
                     if let Some(post_no) = state.pending_scroll_target.take() {
-                        let target_id = if state.view_mode == ThreadViewMode::Gallery {
-                            crate::iced_ui::components::thread_view::gallery_post_card_id(post_no)
+                        let is_container = self.tab_tree.get_active_tab().map(|t| matches!(t.kind, TabKind::Container)).unwrap_or(false);
+                        let scroller_id = if is_container {
+                            Id::new(crate::iced_ui::components::container_merged_view::CONTAINER_SCROLLABLE_ID)
                         } else {
-                            crate::iced_ui::components::thread_view::post_card_id(post_no)
+                            Id::new(crate::iced_ui::components::thread_view::THREAD_SCROLLABLE_ID)
                         };
+                        let target_id = if is_container {
+                            if state.view_mode == ThreadViewMode::Gallery {
+                                crate::iced_ui::components::container_merged_view::container_gallery_post_card_id(post_no)
+                            } else {
+                                crate::iced_ui::components::container_merged_view::container_post_card_id(post_no)
+                            }
+                        } else {
+                            if state.view_mode == ThreadViewMode::Gallery {
+                                crate::iced_ui::components::thread_view::gallery_post_card_id(post_no)
+                            } else {
+                                crate::iced_ui::components::thread_view::post_card_id(post_no)
+                            }
+                        };
+                        let sid = scroller_id.clone();
                         return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
                             Message::ScrollSelectedToTopResolved {
                                 placement,
-                                scroller_id: Id::new(crate::iced_ui::components::thread_view::THREAD_SCROLLABLE_ID),
+                                scroller_id: sid.clone(),
                             }
                         });
                     }
@@ -248,15 +263,30 @@ impl IcedApp {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let state = self.tab_states.entry(id).or_default();
                     if let Some(post_no) = state.pending_scroll_target.take() {
-                        let target_id = if state.view_mode == ThreadViewMode::Gallery {
-                            crate::iced_ui::components::thread_view::gallery_post_card_id(post_no)
+                        let is_container = self.tab_tree.get_active_tab().map(|t| matches!(t.kind, TabKind::Container)).unwrap_or(false);
+                        let scroller_id = if is_container {
+                            Id::new(crate::iced_ui::components::container_merged_view::CONTAINER_SCROLLABLE_ID)
                         } else {
-                            crate::iced_ui::components::thread_view::post_card_id(post_no)
+                            Id::new(crate::iced_ui::components::thread_view::THREAD_SCROLLABLE_ID)
                         };
+                        let target_id = if is_container {
+                            if state.view_mode == ThreadViewMode::Gallery {
+                                crate::iced_ui::components::container_merged_view::container_gallery_post_card_id(post_no)
+                            } else {
+                                crate::iced_ui::components::container_merged_view::container_post_card_id(post_no)
+                            }
+                        } else {
+                            if state.view_mode == ThreadViewMode::Gallery {
+                                crate::iced_ui::components::thread_view::gallery_post_card_id(post_no)
+                            } else {
+                                crate::iced_ui::components::thread_view::post_card_id(post_no)
+                            }
+                        };
+                        let sid = scroller_id.clone();
                         return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
                             Message::ScrollSelectedToTopResolved {
                                 placement,
-                                scroller_id: Id::new(crate::iced_ui::components::thread_view::THREAD_SCROLLABLE_ID),
+                                scroller_id: sid.clone(),
                             }
                         });
                     }

@@ -5148,8 +5148,8 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
     // Focus post 101 (index 1) in container view
     state_c1.focused_idx = 1;
 
-    // 4. Press 'o' (OpenSelected) from container view
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
+    // 4. Press 'Shift+o' (OpenImageExternal) from container view to visit original post/thread
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenImageExternal));
 
     // 5. Active tab must now be t1
     let active = app.tab_tree.get_active_tab().unwrap();
@@ -5996,4 +5996,122 @@ fn test_open_child_thread_replaces_newlines_with_space() {
     // 2. TabTree rename_tab with multiline title
     app.tab_tree.rename_tab(active_id, "Renamed\nTab\r\nTitle".to_string());
     assert_eq!(app.tab_tree.get_node(active_id).unwrap().title, "Renamed Tab Title");
+}
+
+#[test]
+fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
+    let mut app = create_test_app();
+
+    // 1. Setup container with two child threads
+    let c1 = app.tab_tree.add_container(None, "Tech Container".to_string());
+    let t1 = app.tab_tree.add_tab(
+        Some(c1),
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    let _t2 = app.tab_tree.add_tab(
+        Some(c1),
+        "/v/ - #200".to_string(),
+        TabKind::thread("v".to_string(), 200, "".to_string(), "4chan".to_string()),
+    );
+
+    app.tab_tree.select_tab(c1);
+    let state = app.tab_states.entry(c1).or_default();
+    state.merged_posts = vec![
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post {
+                no: 100,
+                resto: 0,
+                com: Some("Post 100 with image".to_string()),
+                tim: Some(1700000000),
+                ext: Some(".jpg".to_string()),
+                w: Some(1920),
+                h: Some(1080),
+                ..Default::default()
+            },
+            board_code: "g".to_string(),
+            thread_no: 100,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post {
+                no: 101,
+                resto: 100,
+                com: Some("Post 101 text only".to_string()),
+                ..Default::default()
+            },
+            board_code: "g".to_string(),
+            thread_no: 100,
+        },
+        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            post: rschan::model::api::post::Post {
+                no: 200,
+                resto: 0,
+                com: Some("Post 200 with video".to_string()),
+                tim: Some(1700000200),
+                ext: Some(".webm".to_string()),
+                w: Some(1280),
+                h: Some(720),
+                ..Default::default()
+            },
+            board_code: "v".to_string(),
+            thread_no: 200,
+        },
+    ];
+    state.focused_idx = 0;
+
+    // View renders cleanly with toolbar and search bar
+    drop(app.view());
+
+    // 2. Keybind 'o' (OpenSelected) expands inline
+    assert!(app.tab_states[&c1].expanded_media.is_empty());
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
+    assert!(
+        app.tab_states[&c1].expanded_media.contains(&vec![100]),
+        "'o' key must expand selected post media inline in container"
+    );
+    // Pressing 'o' again collapses it
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
+    assert!(
+        !app.tab_states[&c1].expanded_media.contains(&vec![100]),
+        "'o' key must collapse expanded media inline in container"
+    );
+
+    // 3. Keybind 'Shift+o' (OpenImageExternal) visits original post/thread
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenImageExternal));
+    assert_eq!(
+        app.tab_tree.active_tab_id,
+        Some(t1),
+        "'Shift+o' must visit and switch to the original thread tab"
+    );
+    assert_eq!(
+        app.tab_states[&t1].pending_target_post,
+        Some(100),
+        "'Shift+o' must set pending target post to scroll to that post in thread view"
+    );
+
+    // Switch back to container tab
+    app.tab_tree.select_tab(c1);
+
+    // 4. Toggle Images Only ('i')
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleImagesOnly));
+    assert_eq!(app.tab_states[&c1].view_mode, ThreadViewMode::ImagesOnly);
+
+    // NavigateNext ('j') skips post 101 (text only) and steps directly to post 200 (index 2)
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+    assert_eq!(app.tab_states[&c1].focused_idx, 2);
+
+    // 5. Toggle Gallery Mode ('v')
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleGallery));
+    assert_eq!(app.tab_states[&c1].view_mode, ThreadViewMode::Gallery);
+
+    // Gallery renders cleanly
+    drop(app.view());
+
+    // In Gallery mode, 'o' (OpenSelected) opens media in external application
+    let _task = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
+
+    // In Gallery mode, 'Shift+o' visits original thread tab
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenImageExternal));
+    let active_now = app.tab_tree.get_active_tab().unwrap();
+    assert_eq!(active_now.title, "/v/ - #200");
 }
