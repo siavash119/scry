@@ -23,6 +23,9 @@ pub enum TabKind {
         board_code: String,
         site: String,
     },
+    Archive {
+        board_code: Option<String>,
+    },
     Custom {
         url: String,
         title: String,
@@ -67,6 +70,7 @@ impl TabKind {
             TabKind::Board { .. } => "📌",
             TabKind::Thread { .. } => "💬",
             TabKind::Catalog { .. } => "📋",
+            TabKind::Archive { .. } => "💾",
             TabKind::Custom { .. } => "🌐",
         }
     }
@@ -78,6 +82,7 @@ impl TabKind {
             TabKind::Board { .. } => "Board",
             TabKind::Thread { .. } => "Thread",
             TabKind::Catalog { .. } => "Catalog",
+            TabKind::Archive { .. } => "Archive",
             TabKind::Custom { .. } => "Custom",
         }
     }

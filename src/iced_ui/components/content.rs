@@ -38,6 +38,7 @@ impl ContentArea {
             let board_code = match tab_tree.get_active_tab() {
                 Some(tab) => match &tab.kind {
                     TabKind::Board { board_code, .. } | TabKind::Thread { board_code, .. } => board_code.as_str(),
+                    TabKind::Archive { board_code } => board_code.as_deref().unwrap_or(""),
                     _ => "",
                 },
                 None => "",
@@ -142,6 +143,28 @@ impl ContentArea {
                             palette,
                         )
                         .map(Message::Catalog)
+                        .boxed()
+                    }
+                    TabKind::Archive { board_code } => {
+                        crate::iced_ui::components::archive_view::ArchiveView::view(
+                            board_code.as_deref(),
+                            tab_state.archive_threads.as_deref(),
+                            &tab_state.archive_boards,
+                            &tab_state.search_filter,
+                            tab_state.is_scanning,
+                            tab_state.scan_status_message.as_deref(),
+                            storage_dir,
+                            tab_state.focused_idx,
+                            highlight_matches,
+                            font_scale,
+                            palette,
+                            &tab_state.expanded_media,
+                            gif_cache,
+                            elapsed,
+                            vp_w,
+                            vp_h,
+                        )
+                        .map(Message::Archive)
                         .boxed()
                     }
                     TabKind::Blank => text("Blank Tab").color(p.text_muted).boxed(),

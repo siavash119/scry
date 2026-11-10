@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use iced::{Subscription, Task};
 
-use crate::iced_ui::app::tasks::{fetch_board, fetch_catalog, fetch_container, fetch_thread};
+use crate::iced_ui::app::tasks::{fetch_archive_threads, fetch_board, fetch_catalog, fetch_container, fetch_thread};
 use crate::iced_ui::components::navbar::Navbar;
 use crate::iced_ui::components::sidebar::{DropTarget, SidebarMessage};
 use crate::iced_ui::video::VideoPlayer;
@@ -85,6 +85,7 @@ impl IcedApp {
                 TabKind::Catalog { board_code, .. } => fetch_catalog(tab_id, board_code, storage_dir),
                 TabKind::Thread { board_code, thread_no, .. } => fetch_thread(tab_id, board_code, *thread_no, storage_dir),
                 TabKind::Container => fetch_container(tab_id, &tab_tree, tab.id, storage_dir),
+                TabKind::Archive { board_code } => fetch_archive_threads(tab_id, board_code.clone(), storage_dir),
                 _ => Task::none(),
             }
         } else {
@@ -178,6 +179,14 @@ impl IcedApp {
                         } else {
                             storage_dir
                         }
+                }
+                TabKind::Archive { board_code } => {
+                    if let Some(b) = board_code {
+                        let clean_board = b.trim_matches('/').to_lowercase();
+                        storage_dir.join(clean_board)
+                    } else {
+                        storage_dir
+                    }
                 }
                 _ => storage_dir,
             }

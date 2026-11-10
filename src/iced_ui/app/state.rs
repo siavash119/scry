@@ -39,6 +39,11 @@ pub struct TabViewState {
     pub in_page_search_highlight: bool,
     pub is_dead: bool,
     pub merged_container_thread_ids: Vec<u64>,
+    pub archive_threads: Option<Vec<crate::model::db::ArchivedThreadRecord>>,
+    pub archive_boards: Vec<String>,
+    pub archive_expanded_media: Vec<u64>,
+    pub is_scanning: bool,
+    pub scan_status_message: Option<String>,
 }
 
 impl Default for TabViewState {
@@ -66,6 +71,11 @@ impl Default for TabViewState {
             in_page_search_highlight: false,
             is_dead: false,
             merged_container_thread_ids: Vec::new(),
+            archive_threads: None,
+            archive_boards: Vec::new(),
+            archive_expanded_media: Vec::new(),
+            is_scanning: false,
+            scan_status_message: None,
         }
     }
 }
@@ -350,6 +360,28 @@ impl TabViewState {
                             || re.is_match(&p.clean_sub().unwrap_or_default())
                             || re.is_match(&p.clean_name())
                             || re.is_match(&p.no.to_string()))
+                })
+                .collect()
+        } else if let Some(archives) = &self.archive_threads {
+            let filter_lower = self.search_filter.trim().to_lowercase();
+            (0..archives.len())
+                .filter(|&i| {
+                    let r = &archives[i];
+                    if !filter_lower.is_empty() {
+                        let matches_board = r.board.to_lowercase().contains(&filter_lower);
+                        let matches_no = r.thread_no.to_string().contains(&filter_lower);
+                        let matches_sub = r.subject.as_ref().is_some_and(|s| s.to_lowercase().contains(&filter_lower));
+                        let matches_com = r.comment.as_ref().is_some_and(|c| c.to_lowercase().contains(&filter_lower));
+                        let matches_auth = r.author.as_ref().is_some_and(|a| a.to_lowercase().contains(&filter_lower));
+                        if !matches_board && !matches_no && !matches_sub && !matches_com && !matches_auth {
+                            return false;
+                        }
+                    }
+                    re.is_match(&r.comment.as_deref().unwrap_or_default())
+                        || re.is_match(&r.subject.as_deref().unwrap_or_default())
+                        || re.is_match(&r.author.as_deref().unwrap_or_default())
+                        || re.is_match(&r.thread_no.to_string())
+                        || re.is_match(&r.board)
                 })
                 .collect()
         } else {

@@ -131,3 +131,53 @@ pub fn fetch_container(target_tab_id: TabId, tab_tree: &TabTree, container_id: T
         move |result| Message::MergedLoaded { tab_id: target_tab_id, result },
     )
 }
+
+pub fn fetch_archive_threads(
+    tab_id: TabId,
+    board_code: Option<String>,
+    storage_dir: PathBuf,
+) -> Task<Message> {
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let db = crate::model::db::ArchiveDatabase::open_or_create(&storage_dir)
+                    .map_err(|e| e.to_string())?;
+                let threads = db
+                    .list_threads(board_code.as_deref(), Some(1000), None)
+                    .map_err(|e| e.to_string())?;
+                let boards = db.list_boards().unwrap_or_default();
+                Ok((threads, boards))
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        },
+        move |result| Message::ArchiveThreadsLoaded { tab_id, result },
+    )
+}
+
+pub fn rescan_archive_task(
+    tab_id: TabId,
+    board_code: Option<String>,
+    storage_dir: PathBuf,
+    clean_rebuild: bool,
+) -> Task<Message> {
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let mut db = crate::model::db::ArchiveDatabase::open_or_create(&storage_dir)
+                    .map_err(|e| e.to_string())?;
+                let report = db
+                    .rescan_archive(&storage_dir, clean_rebuild)
+                    .map_err(|e| e.to_string())?;
+                let threads = db
+                    .list_threads(board_code.as_deref(), Some(1000), None)
+                    .map_err(|e| e.to_string())?;
+                let boards = db.list_boards().unwrap_or_default();
+                Ok((report, threads, boards))
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        },
+        move |result| Message::ArchiveRescanComplete { tab_id, result },
+    )
+}

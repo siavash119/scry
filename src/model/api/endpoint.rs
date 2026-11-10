@@ -100,6 +100,7 @@ pub enum ParsedTarget {
     Board { board_code: String },
     Catalog { board_code: String },
     Thread { board_code: String, thread_no: u64 },
+    Archive { board_code: Option<String> },
 }
 
 /// Parses an input string (full URL, shorthand `board`, or `board/thread_no`) into a board or thread target.
@@ -141,13 +142,21 @@ pub fn parse_target_url(input: &str) -> Option<ParsedTarget> {
         .collect();
 
     match segments.as_slice() {
+        // e.g. "archive" or "archives" or "local" -> Archive all boards
+        [cmd] if cmd.eq_ignore_ascii_case("archive") || cmd.eq_ignore_ascii_case("archives") || cmd.eq_ignore_ascii_case("local") => {
+            Some(ParsedTarget::Archive { board_code: None })
+        }
         // e.g. "g" -> Board
         [board] => Some(ParsedTarget::Board {
             board_code: board.to_lowercase(),
         }),
-        // e.g. "g", "catalog" -> Catalog, or "g", "12345" -> Thread
+        // e.g. "g", "catalog" -> Catalog, or "g", "archive" -> Archive, or "g", "12345" -> Thread
         [board, second] => {
-            if second.eq_ignore_ascii_case("catalog") {
+            if second.eq_ignore_ascii_case("archive") || second.eq_ignore_ascii_case("archives") {
+                Some(ParsedTarget::Archive {
+                    board_code: Some(board.to_lowercase()),
+                })
+            } else if second.eq_ignore_ascii_case("catalog") {
                 Some(ParsedTarget::Catalog {
                     board_code: board.to_lowercase(),
                 })

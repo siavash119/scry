@@ -7,6 +7,7 @@ use crate::iced_ui::app::message::Message;
 use crate::iced_ui::app::state::{is_post_visible, is_thread_visible};
 use crate::iced_ui::app::tasks::{download_thread_post_original, fetch_board};
 use crate::iced_ui::app::IcedApp;
+use crate::iced_ui::components::archive_view::{archive_thread_card_id, ARCHIVE_SCROLLABLE_ID};
 use crate::iced_ui::components::board_view::{thread_card_id, BoardMessage, BOARD_SCROLLABLE_ID};
 use crate::iced_ui::components::catalog_view::{catalog_thread_card_id, CATALOG_SCROLLABLE_ID};
 use crate::iced_ui::components::container_merged_view::{container_post_card_id, CONTAINER_SCROLLABLE_ID};
@@ -260,6 +261,27 @@ impl IcedApp {
                                     return snap_to(Id::new(CATALOG_SCROLLABLE_ID), RelativeOffset::END, iced::widget::operation::Animation::Instant);
                                 }
                             }
+                            TabKind::Archive { .. } => {
+                                let total = state.archive_threads.as_ref().map(|t| t.len()).unwrap_or(0);
+                                if total > 0 {
+                                    let next_idx = (state.focused_idx + 1).min(total - 1);
+                                    if next_idx != state.focused_idx {
+                                        state.focused_idx = next_idx;
+                                        if let Some(record) = state.archive_threads.as_ref().and_then(|t| t.get(next_idx)) {
+                                            let target_id = archive_thread_card_id(record.thread_no);
+                                            return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
+                                                Message::PostBoundsResolved {
+                                                    placement,
+                                                    is_nav_down: true,
+                                                    scroller_id: Id::new(ARCHIVE_SCROLLABLE_ID),
+                                                }
+                                            });
+                                        }
+                                    }
+                                } else {
+                                    return snap_to(Id::new(ARCHIVE_SCROLLABLE_ID), RelativeOffset::END, iced::widget::operation::Animation::Instant);
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -382,6 +404,25 @@ impl IcedApp {
                                     return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
                                 }
                             }
+                            TabKind::Archive { .. } => {
+                                if state.focused_idx > 0 {
+                                    let prev_idx = state.focused_idx - 1;
+                                    state.focused_idx = prev_idx;
+                                    if let Some(record) = state.archive_threads.as_ref().and_then(|t| t.get(prev_idx)) {
+                                        let target_id = archive_thread_card_id(record.thread_no);
+                                        return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
+                                            Message::PostBoundsResolved {
+                                                placement,
+                                                is_nav_down: false,
+                                                scroller_id: Id::new(ARCHIVE_SCROLLABLE_ID),
+                                            }
+                                        });
+                                    }
+                                } else {
+                                    state.scroll_y = 0.0;
+                                    return scroll_to(Id::new(ARCHIVE_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -416,6 +457,10 @@ impl IcedApp {
                             TabKind::Catalog { .. } => {
                                 state.focused_idx = 0;
                                 return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
+                            }
+                            TabKind::Archive { .. } => {
+                                state.focused_idx = 0;
+                                return scroll_to(Id::new(ARCHIVE_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
                             }
                             _ => {}
                         }
@@ -468,6 +513,14 @@ impl IcedApp {
                                 }
                                 return snap_to(
                                     Id::new(CATALOG_SCROLLABLE_ID),
+                                    RelativeOffset::END, iced::widget::operation::Animation::Instant);
+                            }
+                            TabKind::Archive { .. } => {
+                                if let Some(threads) = &state.archive_threads && !threads.is_empty() {
+                                    state.focused_idx = threads.len() - 1;
+                                }
+                                return snap_to(
+                                    Id::new(ARCHIVE_SCROLLABLE_ID),
                                     RelativeOffset::END, iced::widget::operation::Animation::Instant);
                             }
                             _ => {}
@@ -637,6 +690,15 @@ impl IcedApp {
                                     return self.open_child_thread_tab(b_code, thread_no, title);
                                 }
                             }
+                            TabKind::Archive { .. } => {
+                                if let Some(threads) = &state.archive_threads
+                                    && let Some(record) = threads.get(state.focused_idx) {
+                                        let b_code = record.board.clone();
+                                        let t_no = record.thread_no;
+                                        let title = format!("/{}/ - {}", b_code, record.subject.as_deref().or(record.comment.as_deref()).unwrap_or("Thread"));
+                                        return self.open_child_thread_tab(b_code, t_no, title);
+                                    }
+                            }
                             _ => {}
                         }
                     }
@@ -726,6 +788,10 @@ impl IcedApp {
                                 .filter(|thread| is_thread_visible(thread, board_code, &state.search_filter, filters))
                                 .and_then(|thread| thread.op())
                                 .map(|op| (op.clone(), op.no, board_code.clone()))
+                        } else if let TabKind::Archive { .. } = &tab.kind {
+                            state.archive_threads.as_ref()
+                                .and_then(|threads| threads.get(state.focused_idx))
+                                .map(|record| (record.to_op_post(), record.thread_no, record.board.clone()))
                         } else {
                             None
                         }
@@ -830,6 +896,51 @@ impl IcedApp {
 
                                     if !tasks.is_empty() {
                                         return Task::batch(tasks);
+                                    }
+                                }
+                            }
+                            TabKind::Archive { .. } => {
+                                if let Some(threads) = &state.archive_threads {
+                                    let all_images: Vec<u64> = threads
+                                        .iter()
+                                        .filter(|r| {
+                                            r.op_media_tim.is_some()
+                                                && r.op_media_ext
+                                                    .as_deref()
+                                                    .map(|e| !e.eq_ignore_ascii_case(".webm") && !e.eq_ignore_ascii_case(".mp4"))
+                                                    .unwrap_or(false)
+                                        })
+                                        .map(|r| r.thread_no)
+                                        .collect();
+                                    let all_already_expanded = !all_images.is_empty()
+                                        && all_images.iter().all(|no| state.expanded_media.contains(&vec![*no]));
+
+                                    if all_already_expanded {
+                                        state.expanded_media.clear();
+                                    } else {
+                                        let mut to_expand = Vec::new();
+                                        let mut tasks = Vec::new();
+                                        for record in threads {
+                                            let post = record.to_op_post();
+                                            if post.has_file() && !post.is_video() {
+                                                to_expand.push(vec![post.no]);
+                                                let s_dir = storage_dir.clone();
+                                                let b_code = record.board.clone();
+                                                let t_no = record.thread_no;
+                                                tasks.push(Task::perform(
+                                                    download_thread_post_original(s_dir, b_code, t_no, post),
+                                                    move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                                        tab_id: id,
+                                                        post_no: p_no,
+                                                        result,
+                                                    },
+                                                ));
+                                            }
+                                        }
+                                        state.expanded_media = to_expand;
+                                        if !tasks.is_empty() {
+                                            return Task::batch(tasks);
+                                        }
                                     }
                                 }
                             }

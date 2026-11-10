@@ -3,7 +3,7 @@ use iced::widget::Id;
 use iced::Task;
 
 use crate::iced_ui::app::message::Message;
-use crate::iced_ui::app::tasks::{fetch_board, fetch_catalog, fetch_thread};
+use crate::iced_ui::app::tasks::{fetch_archive_threads, fetch_board, fetch_catalog, fetch_thread};
 use crate::iced_ui::app::IcedApp;
 use crate::iced_ui::components::sidebar::{DropPosition, SidebarMessage, TAB_RENAME_INPUT_ID};
 use crate::model::api::client::list_archived_threads;
@@ -58,6 +58,22 @@ impl IcedApp {
                             self.tab_tree.select_tab(tab_id);
                             self.is_refreshing = true;
                             return fetch_thread(tab_id, &board_code, thread_no, self.settings.storage_directory.clone());
+                        }
+                        ParsedTarget::Archive { board_code } => {
+                            let clean = board_code.as_deref().map(|b| b.trim_matches('/').to_lowercase());
+                            let title = if let Some(ref b) = clean {
+                                format!("/{}/ - Archive", b)
+                            } else {
+                                "Local Archive".to_string()
+                            };
+                            let tab_id = self.tab_tree.add_tab(
+                                parent_id,
+                                title,
+                                TabKind::Archive { board_code: clean.clone() },
+                            );
+                            self.tab_tree.select_tab(tab_id);
+                            self.is_refreshing = true;
+                            return fetch_archive_threads(tab_id, clean, self.settings.storage_directory.clone());
                         }
                     }
                 }

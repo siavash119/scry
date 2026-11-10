@@ -519,7 +519,67 @@ impl IcedApp {
                 self.tab_tree.select_tab(tab_id);
                 self.switch_to_active_tab()
             }
+            Message::OpenArchive { board_code } => {
+                let clean_board = board_code.map(|b| b.trim_matches('/').to_lowercase());
+                let title = if let Some(ref b) = clean_board {
+                    format!("/{}/ - Archive", b)
+                } else {
+                    "Local Archive".to_string()
+                };
+                let existing = self.tab_tree.nodes.iter().find_map(|(tid, node)| match &node.kind {
+                    TabKind::Archive { board_code: bc } if bc == &clean_board => Some(*tid),
+                    _ => None,
+                });
+                let tab_id = if let Some(id) = existing {
+                    id
+                } else {
+                    self.tab_tree.add_tab(
+                        None,
+                        title,
+                        TabKind::Archive {
+                            board_code: clean_board,
+                        },
+                    )
+                };
+                self.tab_tree.select_tab(tab_id);
+                self.switch_to_active_tab()
+            }
+            Message::ArchiveThreadsLoaded { tab_id, result } => {
+                self.is_refreshing = false;
+                match result {
+                    Ok((threads, boards)) => {
+                        let state = self.tab_states.entry(tab_id).or_default();
+                        state.archive_threads = Some(threads);
+                        state.archive_boards = boards;
+                    }
+                    Err(e) => {
+                        tracing::error!(tab_id, error = %e, "Failed to load archive threads");
+                    }
+                }
+                Task::none()
+            }
+            Message::ArchiveRescanComplete { tab_id, result } => {
+                self.is_refreshing = false;
+                let state = self.tab_states.entry(tab_id).or_default();
+                state.is_scanning = false;
+                match result {
+                    Ok((report, threads, boards)) => {
+                        state.archive_threads = Some(threads);
+                        state.archive_boards = boards;
+                        state.scan_status_message = Some(format!(
+                            "Scan complete: {} threads indexed in {:.2?}",
+                            report.threads_found, report.duration
+                        ));
+                    }
+                    Err(e) => {
+                        tracing::error!(tab_id, error = %e, "Archive rescan failed");
+                        state.scan_status_message = Some(format!("Scan error: {}", e));
+                    }
+                }
+                Task::none()
+            }
             Message::Catalog(cat_msg) => self.handle_catalog_message(cat_msg),
+            Message::Archive(archive_msg) => self.handle_archive_message(archive_msg),
             Message::Board(board_msg) => self.handle_board_message(board_msg),
             Message::Thread(thread_msg) => self.handle_thread_message(thread_msg),
             Message::Container(container_msg) => self.handle_container_message(container_msg),
@@ -588,6 +648,118 @@ impl IcedApp {
                         self.tab_tree.select_tab(tab_id);
                         return self.switch_to_active_tab();
                     }
+                Task::none()
+            }
+        }
+    }
+
+    pub(crate) fn handle_archive_message(&mut self, msg: crate::iced_ui::components::archive_view::ArchiveMessage) -> Task<Message> {
+        use crate::iced_ui::components::archive_view::ArchiveMessage;
+        match msg {
+            ArchiveMessage::OpenThread { board_code, thread_no, title } => {
+                self.open_child_thread_tab(board_code, thread_no, title)
+            }
+            ArchiveMessage::DeleteThread { board_code, thread_no } => {
+                let storage_dir = self.settings.storage_directory.clone();
+                if let Ok(db) = crate::model::db::ArchiveDatabase::open_or_create(&storage_dir) {
+                    let _ = db.delete_thread(&board_code, thread_no);
+                }
+                if let Some(folder) = crate::model::api::client::find_thread_archive_dir(&storage_dir, &board_code, thread_no) {
+                    if folder.exists() {
+                        let _ = std::fs::remove_dir_all(&folder);
+                    }
+                }
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    if let Some(ref mut threads) = state.archive_threads {
+                        threads.retain(|t| !(t.board == board_code && t.thread_no == thread_no));
+                    }
+                    state.scan_status_message = Some(format!("Deleted /{}/#{} and local files", board_code, thread_no));
+                }
+                Task::none()
+            }
+            ArchiveMessage::FilterChanged(q) => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.search_filter = q;
+                }
+                Task::none()
+            }
+            ArchiveMessage::BoardSelected(selected) => {
+                let board_code = if selected == "All Boards" {
+                    None
+                } else {
+                    Some(selected.trim_start_matches('/').to_lowercase())
+                };
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    if let Some(node) = self.tab_tree.nodes.get_mut(&id) {
+                        node.kind = TabKind::Archive { board_code: board_code.clone() };
+                        node.title = if let Some(ref b) = board_code {
+                            format!("/{}/ - Archive", b)
+                        } else {
+                            "Local Archive".to_string()
+                        };
+                    }
+                    let state = self.tab_states.entry(id).or_default();
+                    state.archive_threads = None;
+                    self.is_refreshing = true;
+                    return crate::iced_ui::app::tasks::fetch_archive_threads(id, board_code, self.settings.storage_directory.clone());
+                }
+                Task::none()
+            }
+            ArchiveMessage::RescanArchive => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let board_code = if let Some(tab) = self.tab_tree.get_active_tab()
+                        && let TabKind::Archive { board_code } = &tab.kind {
+                            board_code.clone()
+                    } else {
+                        None
+                    };
+                    let state = self.tab_states.entry(id).or_default();
+                    state.is_scanning = true;
+                    state.scan_status_message = Some("Scanning archive directory...".to_string());
+                    return crate::iced_ui::app::tasks::rescan_archive_task(id, board_code, self.settings.storage_directory.clone(), false);
+                }
+                Task::none()
+            }
+            ArchiveMessage::RebuildDatabase => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let board_code = if let Some(tab) = self.tab_tree.get_active_tab()
+                        && let TabKind::Archive { board_code } = &tab.kind {
+                            board_code.clone()
+                    } else {
+                        None
+                    };
+                    let state = self.tab_states.entry(id).or_default();
+                    state.is_scanning = true;
+                    state.scan_status_message = Some("Rebuilding archive database...".to_string());
+                    return crate::iced_ui::app::tasks::rescan_archive_task(id, board_code, self.settings.storage_directory.clone(), true);
+                }
+                Task::none()
+            }
+            ArchiveMessage::ThreadFocused(idx) => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.focused_idx = idx;
+                }
+                Task::none()
+            }
+            ArchiveMessage::ToggleExpandMedia(thread_no) => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    if let Some(record) = state.archive_threads.as_ref().and_then(|t| t.iter().find(|r| r.thread_no == thread_no)) {
+                        let post = record.to_op_post();
+                        let board_code = record.board.clone();
+                        return self.toggle_media_for_post(id, post, thread_no, board_code);
+                    }
+                }
+                Task::none()
+            }
+            ArchiveMessage::Scrolled(viewport) => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.scroll_y = viewport.absolute_offset().y;
+                }
                 Task::none()
             }
         }

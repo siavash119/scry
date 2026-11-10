@@ -3,8 +3,9 @@ use iced::widget::Id;
 use iced::Task;
 
 use crate::iced_ui::app::message::Message;
-use crate::iced_ui::app::tasks::{fetch_board, fetch_catalog, fetch_container, fetch_thread};
+use crate::iced_ui::app::tasks::{fetch_archive_threads, fetch_board, fetch_catalog, fetch_container, fetch_thread};
 use crate::iced_ui::app::IcedApp;
+use crate::iced_ui::components::archive_view::ARCHIVE_SCROLLABLE_ID;
 use crate::iced_ui::components::board_view::{thread_card_id, BOARD_SCROLLABLE_ID};
 use crate::iced_ui::components::catalog_view::CATALOG_SCROLLABLE_ID;
 use crate::iced_ui::components::container_merged_view::{container_post_card_id, CONTAINER_SCROLLABLE_ID};
@@ -83,6 +84,19 @@ impl IcedApp {
                                 });
                             }
                 }
+                TabKind::Archive { .. } => {
+                    if let Some(archives) = &state.archive_threads
+                        && let Some(r) = archives.get(target_idx) {
+                            let target_id = crate::iced_ui::components::archive_view::archive_thread_card_id(r.thread_no);
+                            return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
+                                Message::PostBoundsResolved {
+                                    placement,
+                                    is_nav_down: is_forward,
+                                    scroller_id: Id::new(ARCHIVE_SCROLLABLE_ID),
+                                }
+                            });
+                        }
+                }
                 _ => {}
             }
         }
@@ -100,6 +114,7 @@ impl IcedApp {
                 TabKind::Board { .. } => Id::new(BOARD_SCROLLABLE_ID),
                 TabKind::Catalog { .. } => Id::new(CATALOG_SCROLLABLE_ID),
                 TabKind::Container => Id::new(CONTAINER_SCROLLABLE_ID),
+                TabKind::Archive { .. } => Id::new(ARCHIVE_SCROLLABLE_ID),
                 _ => return Task::none(),
             }
         } else {
@@ -224,6 +239,19 @@ impl IcedApp {
                     state.merged_container_thread_ids = current_child_ids;
                     self.is_refreshing = true;
                     return fetch_container(tab_id, &self.tab_tree, tab_id, storage_dir);
+                }
+                TabKind::Archive { board_code } => {
+                    if state.archive_threads.is_some() {
+                        self.is_refreshing = false;
+                        let scroll_y = state.scroll_y;
+                        return scroll_to(
+                            Id::new(ARCHIVE_SCROLLABLE_ID),
+                            AbsoluteOffset { x: 0.0, y: scroll_y },
+                            iced::widget::operation::Animation::Instant,
+                        );
+                    }
+                    self.is_refreshing = true;
+                    return fetch_archive_threads(tab_id, board_code.clone(), storage_dir);
                 }
                 _ => {
                     self.is_refreshing = false;
@@ -362,6 +390,10 @@ impl IcedApp {
                 TabKind::Container => {
                     self.is_refreshing = true;
                     return fetch_container(tab_id, &self.tab_tree, tab_id, storage_dir);
+                }
+                TabKind::Archive { board_code } => {
+                    self.is_refreshing = true;
+                    return fetch_archive_threads(tab_id, board_code.clone(), storage_dir);
                 }
                 _ => {}
             }

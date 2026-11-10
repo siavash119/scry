@@ -17,6 +17,9 @@ impl IcedApp {
             BoardMessage::OpenCatalog(board_code) => {
                 self.update(Message::OpenCatalog { board_code })
             }
+            BoardMessage::OpenArchive(board_code) => {
+                self.update(Message::OpenArchive { board_code: Some(board_code) })
+            }
             BoardMessage::FilterChanged(q) => {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     self.tab_states.entry(id).or_default().search_filter = q;

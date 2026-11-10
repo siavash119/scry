@@ -81,6 +81,7 @@ pub enum Message {
     Sidebar(SidebarMessage),
     Board(BoardMessage),
     Catalog(crate::iced_ui::components::catalog_view::CatalogMessage),
+    Archive(crate::iced_ui::components::archive_view::ArchiveMessage),
     Thread(ThreadMessage),
     Container(ContainerMessage),
     SearchBar(SearchBarMessage),
@@ -99,6 +100,17 @@ pub enum Message {
     CatalogLoaded {
         tab_id: TabId,
         result: Result<crate::model::api::catalog::CatalogResponse, String>,
+    },
+    ArchiveThreadsLoaded {
+        tab_id: TabId,
+        result: Result<(Vec<crate::model::db::ArchivedThreadRecord>, Vec<String>), String>,
+    },
+    ArchiveRescanComplete {
+        tab_id: TabId,
+        result: Result<(crate::model::db::ScanReport, Vec<crate::model::db::ArchivedThreadRecord>, Vec<String>), String>,
+    },
+    OpenArchive {
+        board_code: Option<String>,
     },
     CatalogSortChanged(crate::iced_ui::app::state::CatalogSort),
     OpenCatalog {

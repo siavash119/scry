@@ -5459,3 +5459,298 @@ fn test_jk_navigation_uses_instant_scroll_animation() {
         scroller_id: iced::widget::Id::new(rschan::iced_ui::components::thread_view::THREAD_SCROLLABLE_ID),
     });
 }
+
+#[test]
+fn test_archive_view_rendering_and_filtering() {
+    let mut app = create_test_app();
+    let tab_id = app.tab_tree.add_tab(
+        None,
+        "Local Archive".to_string(),
+        TabKind::Archive { board_code: None },
+    );
+    app.tab_tree.select_tab(tab_id);
+
+    let records = vec![
+        rschan::model::db::ArchivedThreadRecord {
+            board: "g".to_string(),
+            thread_no: 1111,
+            op_time: 1700000000,
+            last_modified: 1700001000,
+            subject: Some("Daily Programming".to_string()),
+            comment: Some("Welcome to the thread".to_string()),
+            author: Some("Anon".to_string()),
+            tripcode: None,
+            replies_count: 10,
+            images_count: 2,
+            is_closed: false,
+            is_sticky: true,
+            is_dead: false,
+            op_media_tim: Some(1700000000100),
+            op_media_filename: Some("prog".to_string()),
+            op_media_ext: Some(".jpg".to_string()),
+            op_media_w: Some(800),
+            op_media_h: Some(600),
+            op_media_size: Some(123456),
+            op_media_md5: None,
+            folder_path: "g/2023-11/1111".to_string(),
+            has_thumbnail: false,
+            has_original_media: false,
+            scanned_at: 1700002000,
+        },
+        rschan::model::db::ArchivedThreadRecord {
+            board: "v".to_string(),
+            thread_no: 2222,
+            op_time: 1700005000,
+            last_modified: 1700006000,
+            subject: Some("Retro Games".to_string()),
+            comment: Some("What classic game are you playing?".to_string()),
+            author: Some("Player".to_string()),
+            tripcode: Some("!abc".to_string()),
+            replies_count: 25,
+            images_count: 8,
+            is_closed: true,
+            is_sticky: false,
+            is_dead: true,
+            op_media_tim: None,
+            op_media_filename: None,
+            op_media_ext: None,
+            op_media_w: None,
+            op_media_h: None,
+            op_media_size: None,
+            op_media_md5: None,
+            folder_path: "v/2023-11/2222".to_string(),
+            has_thumbnail: false,
+            has_original_media: false,
+            scanned_at: 1700007000,
+        },
+    ];
+
+    let _ = app.update(Message::ArchiveThreadsLoaded {
+        tab_id,
+        result: Ok((records, vec!["g".to_string(), "v".to_string()])),
+    });
+
+    // Verify view renders with loaded threads
+    let _view = app.view();
+    drop(_view);
+
+    // Verify filter changed
+    use rschan::iced_ui::components::archive_view::ArchiveMessage;
+    let _ = app.update(Message::Archive(ArchiveMessage::FilterChanged("Retro".to_string())));
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert_eq!(state.search_filter, "Retro");
+
+    // Verify toggle expand media
+    let _ = app.update(Message::Archive(ArchiveMessage::ToggleExpandMedia(1111)));
+    let state2 = app.tab_states.get(&tab_id).unwrap();
+    assert!(state2.expanded_media.contains(&vec![1111]));
+
+    let _ = app.update(Message::Archive(ArchiveMessage::ToggleExpandMedia(1111)));
+    let state3 = app.tab_states.get(&tab_id).unwrap();
+    assert!(!state3.expanded_media.contains(&vec![1111]));
+}
+
+#[test]
+fn test_archive_view_in_page_search_and_keyboard_expansion() {
+    let mut app = create_test_app();
+    let tab_id = app.tab_tree.add_tab(
+        None,
+        "Local Archive".to_string(),
+        TabKind::Archive { board_code: None },
+    );
+    app.tab_tree.select_tab(tab_id);
+
+    let records = vec![
+        rschan::model::db::ArchivedThreadRecord {
+            board: "g".to_string(),
+            thread_no: 3001,
+            op_time: 1700000000,
+            last_modified: 1700001000,
+            subject: Some("Rust GUI frameworks discussion".to_string()),
+            comment: Some("Testing in-page search in archive".to_string()),
+            author: Some("Anon".to_string()),
+            tripcode: None,
+            replies_count: 5,
+            images_count: 1,
+            is_closed: false,
+            is_sticky: false,
+            is_dead: false,
+            op_media_tim: Some(1700000000111),
+            op_media_filename: Some("screenshot".to_string()),
+            op_media_ext: Some(".png".to_string()),
+            op_media_w: Some(1920),
+            op_media_h: Some(1080),
+            op_media_size: Some(100000),
+            op_media_md5: None,
+            folder_path: "g/2023-11/3001".to_string(),
+            has_thumbnail: true,
+            has_original_media: false,
+            scanned_at: 1700002000,
+        },
+        rschan::model::db::ArchivedThreadRecord {
+            board: "v".to_string(),
+            thread_no: 3002,
+            op_time: 1700005000,
+            last_modified: 1700006000,
+            subject: Some("Video Games".to_string()),
+            comment: Some("Other discussion".to_string()),
+            author: Some("Anon2".to_string()),
+            tripcode: None,
+            replies_count: 2,
+            images_count: 0,
+            is_closed: false,
+            is_sticky: false,
+            is_dead: false,
+            op_media_tim: None,
+            op_media_filename: None,
+            op_media_ext: None,
+            op_media_w: None,
+            op_media_h: None,
+            op_media_size: None,
+            op_media_md5: None,
+            folder_path: "v/2023-11/3002".to_string(),
+            has_thumbnail: false,
+            has_original_media: false,
+            scanned_at: 1700007000,
+        },
+    ];
+
+    let _ = app.update(Message::ArchiveThreadsLoaded {
+        tab_id,
+        result: Ok((records, vec!["g".to_string(), "v".to_string()])),
+    });
+
+    // 1. In-page search via bottom search bar ('/')
+    use rschan::iced_ui::components::search_bar::SearchBarMessage;
+    use rschan::model::command::AppCommand;
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenSearch));
+    assert!(app.is_search_open);
+
+    let _ = app.update(Message::SearchBar(SearchBarMessage::QueryChanged("frameworks".to_string())));
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert_eq!(state.in_page_search_query, "frameworks");
+
+    let matches = state.matching_visible_post_indices("", &app.compiled_filters);
+    assert_eq!(matches, vec![0]);
+
+    // View should render with highlight matches and match tags
+    let _view = app.view();
+    drop(_view);
+
+    // Navigate to next search match ('n')
+    let _ = app.update(Message::CommandTriggered(AppCommand::FindNext));
+    assert_eq!(app.tab_states.get(&tab_id).unwrap().focused_idx, 0);
+
+    // 2. Keyboard toggle expand media ('e')
+    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleInlineExpand));
+    let state_exp = app.tab_states.get(&tab_id).unwrap();
+    assert!(state_exp.expanded_media.contains(&vec![3001]));
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleInlineExpand));
+    let state_unexp = app.tab_states.get(&tab_id).unwrap();
+    assert!(!state_unexp.expanded_media.contains(&vec![3001]));
+}
+
+#[test]
+fn test_archive_view_delete_thread_and_files() {
+    let temp_dir = std::env::temp_dir().join(format!("rschan_ui_del_test_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&temp_dir);
+
+    let thread_dir = temp_dir.join("g").join("2024-05").join("8888");
+    std::fs::create_dir_all(&thread_dir).unwrap();
+    std::fs::write(thread_dir.join("thread.json"), r#"{"posts":[{"no":8888,"time":1715000000,"name":"Anon","com":"Test"}]}"#).unwrap();
+
+    let mut app = create_test_app();
+    app.settings.storage_directory = temp_dir.clone();
+
+    // Upsert into db
+    let db = rschan::model::db::ArchiveDatabase::open_or_create(&temp_dir).unwrap();
+    let record = rschan::model::db::ArchivedThreadRecord {
+        board: "g".to_string(),
+        thread_no: 8888,
+        op_time: 1715000000,
+        last_modified: 1715000000,
+        subject: Some("To Be Deleted".to_string()),
+        comment: Some("Test".to_string()),
+        author: Some("Anon".to_string()),
+        tripcode: None,
+        replies_count: 0,
+        images_count: 0,
+        is_closed: false,
+        is_sticky: false,
+        is_dead: false,
+        op_media_tim: None,
+        op_media_filename: None,
+        op_media_ext: None,
+        op_media_w: None,
+        op_media_h: None,
+        op_media_size: None,
+        op_media_md5: None,
+        folder_path: "g/2024-05/8888".to_string(),
+        has_thumbnail: false,
+        has_original_media: false,
+        scanned_at: 1715000000,
+    };
+    db.upsert_thread(&record).unwrap();
+    drop(db);
+
+    let tab_id = app.tab_tree.add_tab(
+        None,
+        "Local Archive".to_string(),
+        TabKind::Archive { board_code: None },
+    );
+    app.tab_tree.select_tab(tab_id);
+    app.tab_states.entry(tab_id).or_default().archive_threads = Some(vec![record]);
+
+    assert!(thread_dir.exists());
+
+    // Dispatch DeleteThread
+    use rschan::iced_ui::components::archive_view::ArchiveMessage;
+    let _ = app.update(Message::Archive(ArchiveMessage::DeleteThread {
+        board_code: "g".to_string(),
+        thread_no: 8888,
+    }));
+
+    // Verify folder deleted from disk
+    assert!(!thread_dir.exists());
+
+    // Verify record deleted from database
+    let db2 = rschan::model::db::ArchiveDatabase::open_or_create(&temp_dir).unwrap();
+    assert!(db2.get_thread("g", 8888).unwrap().is_none());
+
+    // Verify thread removed from active tab state
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert!(state.archive_threads.as_ref().unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_archive_url_shorthand_and_navbar_routing() {
+    let mut app = create_test_app();
+
+    // 1. URL bar shorthand "archive"
+    use rschan::iced_ui::components::sidebar::SidebarMessage;
+    app.sidebar_url_input = "archive".to_string();
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
+    let active = app.tab_tree.get_active_tab().unwrap();
+    assert!(matches!(active.kind, TabKind::Archive { board_code: None }));
+
+    // 2. URL bar shorthand "/g/archive"
+    app.sidebar_url_input = "/g/archive".to_string();
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
+    let active2 = app.tab_tree.get_active_tab().unwrap();
+    assert!(matches!(&active2.kind, TabKind::Archive { board_code: Some(b) } if b == "g"));
+
+    // 3. Navbar OpenArchive message
+    let _ = app.update(Message::OpenArchive { board_code: Some("pol".to_string()) });
+    let active3 = app.tab_tree.get_active_tab().unwrap();
+    assert!(matches!(&active3.kind, TabKind::Archive { board_code: Some(b) } if b == "pol"));
+
+    // 4. BoardView OpenArchive
+    use rschan::iced_ui::components::board_view::BoardMessage;
+    let _ = app.update(Message::Board(BoardMessage::OpenArchive("v".to_string())));
+    let active4 = app.tab_tree.get_active_tab().unwrap();
+    assert!(matches!(&active4.kind, TabKind::Archive { board_code: Some(b) } if b == "v"));
+}

@@ -13,6 +13,7 @@ pub struct CliArgs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliCommand {
     Download { target: String },
+    Rescan { rebuild: bool },
     Help,
 }
 
@@ -44,6 +45,7 @@ impl CliArgs {
         let mut config_file = None;
         let mut directory = None;
         let mut command = None;
+        let mut rebuild = false;
         let mut positional = Vec::new();
 
         let mut iter = slice.iter();
@@ -54,6 +56,8 @@ impl CliArgs {
                     config_file,
                     directory,
                 });
+            } else if arg == "--rebuild" {
+                rebuild = true;
             } else if arg == "-c" || arg == "--config" {
                 if let Some(val) = iter.next() {
                     config_file = Some(PathBuf::from(val));
@@ -76,17 +80,28 @@ impl CliArgs {
         }
 
         if !positional.is_empty() {
-            if positional[0] == "download" {
-                if positional.len() > 1 {
-                    command = Some(CliCommand::Download {
-                        target: positional[1].clone(),
-                    });
-                } else {
-                    return Err("Missing thread target for 'download' command. Example: ./rschan download https://boards.4chan.org/g/thread/110203754".to_string());
+            match positional[0].as_str() {
+                "download" => {
+                    if positional.len() > 1 {
+                        command = Some(CliCommand::Download {
+                            target: positional[1].clone(),
+                        });
+                    } else {
+                        return Err("Missing thread target for 'download' command. Example: ./rschan download https://boards.4chan.org/g/thread/110203754".to_string());
+                    }
                 }
-            } else {
-                return Err(format!("Unknown command '{}'. Supported commands: 'download', '--help'", positional[0]));
+                "rescan" | "rebuild-db" | "scan" => {
+                    let is_rebuild = rebuild || positional.iter().any(|p| p == "--rebuild" || p == "rebuild") || positional[0] == "rebuild-db";
+                    command = Some(CliCommand::Rescan {
+                        rebuild: is_rebuild,
+                    });
+                }
+                cmd => {
+                    return Err(format!("Unknown command '{}'. Supported commands: 'download', 'rescan', 'rebuild-db', '--help'", cmd));
+                }
             }
+        } else if rebuild {
+            command = Some(CliCommand::Rescan { rebuild: true });
         }
 
         Ok(CliArgs {
@@ -104,6 +119,8 @@ pub fn print_help() {
 USAGE:
     rschan [OPTIONS]
     rschan download <TARGET> [OPTIONS]
+    rschan rescan [OPTIONS]
+    rschan rebuild-db [OPTIONS]
 
 COMMANDS:
     download <TARGET>    Download a thread, all its thumbnails, and all original media
@@ -111,13 +128,36 @@ COMMANDS:
                            - https://boards.4chan.org/g/thread/110203754
                            - /g/110203754 or g/110203754
                            - /g/thread/110203754
+    rescan, rebuild-db   Scan the local archive directory and build/update the local SQLite database.
     help, -h, --help     Print this help message
 
 OPTIONS:
+    --rebuild                 Wipe existing database records and perform a complete clean rebuild
     -c, --config <FILE>       Load settings from a specific config file instead of default
     -d, --directory <DIR>     Override the local archive storage directory
 "#
     );
+}
+
+/// Executes the CLI rescan / rebuild-db command to scan local archives and update the SQLite database.
+pub fn run_cli_rescan(args: CliArgs) -> Result<crate::model::db::ScanReport, String> {
+    let rebuild = match args.command {
+        Some(CliCommand::Rescan { rebuild }) => rebuild,
+        _ => false,
+    };
+
+    let settings = if let Some(ref config_path) = args.config_file {
+        AppSettings::load_from(config_path)
+            .ok_or_else(|| format!("Failed to load configuration from {}", config_path.display()))?
+    } else {
+        AppSettings::load_or_default()
+    };
+
+    let storage_dir = args.directory.unwrap_or(settings.storage_directory);
+    let mut db = crate::model::db::ArchiveDatabase::open_or_create(&storage_dir)
+        .map_err(|e| format!("Failed to open or create archive database in {}: {}", storage_dir.display(), e))?;
+
+    db.rescan_archive(&storage_dir, rebuild)
 }
 
 /// Executes the CLI download command for the specified target.
@@ -128,6 +168,7 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
             print_help();
             return Err("Help displayed".to_string());
         }
+        Some(CliCommand::Rescan { .. }) => return Err("Command 'rescan' cannot be used with run_cli_download".to_string()),
         None => return Err("No command specified".to_string()),
     };
 
@@ -169,6 +210,9 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
                 "Target '/{}/' is a board. Please specify a specific thread to download (e.g. '/{}/<thread_no>').",
                 board_code, board_code
             ));
+        }
+        ParsedTarget::Archive { .. } => {
+            return Err("Target is an archive. Please specify a specific thread to download (e.g. '/<board>/<thread_no>').".to_string());
         }
     };
 
@@ -493,6 +537,99 @@ mod tests {
 
         let err = run_cli_download(args).await.unwrap_err();
         assert!(err.contains("Target '/g/' is a board"));
+    }
+
+    #[test]
+    fn test_parse_cli_rescan_and_rebuild_commands() {
+        let args = vec!["rschan".to_string(), "rescan".to_string()];
+        let parsed = CliArgs::parse(args).unwrap();
+        assert_eq!(parsed.command, Some(CliCommand::Rescan { rebuild: false }));
+
+        let args_rebuild = vec!["rschan".to_string(), "rescan".to_string(), "--rebuild".to_string()];
+        let parsed_rebuild = CliArgs::parse(args_rebuild).unwrap();
+        assert_eq!(parsed_rebuild.command, Some(CliCommand::Rescan { rebuild: true }));
+
+        let args_rebuild_db = vec!["rschan".to_string(), "rebuild-db".to_string()];
+        let parsed_rebuild_db = CliArgs::parse(args_rebuild_db).unwrap();
+        assert_eq!(parsed_rebuild_db.command, Some(CliCommand::Rescan { rebuild: true }));
+
+        let args_dir = vec![
+            "rschan".to_string(),
+            "rescan".to_string(),
+            "-d".to_string(),
+            "/custom/archive".to_string(),
+        ];
+        let parsed_dir = CliArgs::parse(args_dir).unwrap();
+        assert_eq!(parsed_dir.command, Some(CliCommand::Rescan { rebuild: false }));
+        assert_eq!(parsed_dir.directory, Some(PathBuf::from("/custom/archive")));
+    }
+
+    #[test]
+    fn test_run_cli_rescan_end_to_end() {
+        let temp_dir = std::env::temp_dir().join(format!("rschan_cli_rescan_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+
+        // Populate mock thread archive
+        let thread_dir = temp_dir.join("g").join("2024-03").join("5005");
+        std::fs::create_dir_all(thread_dir.join("thumbnails")).unwrap();
+        let raw_json = r#"{
+            "posts": [
+                {
+                    "no": 5005,
+                    "time": 1710000000,
+                    "name": "Dev",
+                    "sub": "CLI Rescan Test Thread",
+                    "com": "Testing local SQLite database rebuild",
+                    "tim": 1710000000123,
+                    "ext": ".png",
+                    "filename": "screenshot",
+                    "w": 1920,
+                    "h": 1080,
+                    "fsize": 512000
+                },
+                {
+                    "no": 5006,
+                    "time": 1710000500,
+                    "name": "Anonymous",
+                    "com": "Looks great!"
+                }
+            ]
+        }"#;
+        std::fs::write(thread_dir.join("thread.json"), raw_json).unwrap();
+        std::fs::write(thread_dir.join("thumbnails").join("1710000000123s.jpg"), "thumb_bytes").unwrap();
+
+        let args = CliArgs {
+            command: Some(CliCommand::Rescan { rebuild: false }),
+            config_file: None,
+            directory: Some(temp_dir.clone()),
+        };
+
+        let report = run_cli_rescan(args).expect("run_cli_rescan should succeed");
+        assert_eq!(report.threads_found, 1);
+        assert_eq!(report.threads_inserted, 1);
+        assert_eq!(report.errors, 0);
+        assert!(temp_dir.join("archive.db").exists());
+
+        // Verify record in database
+        let db = crate::model::db::ArchiveDatabase::open_or_create(&temp_dir).unwrap();
+        let record = db.get_thread("g", 5005).unwrap().expect("Thread 5005 should exist in SQLite database");
+        assert_eq!(record.subject, Some("CLI Rescan Test Thread".to_string()));
+        assert_eq!(record.comment, Some("Testing local SQLite database rebuild".to_string()));
+        assert_eq!(record.author, Some("Dev".to_string()));
+        assert_eq!(record.replies_count, 1);
+        assert!(record.has_thumbnail);
+
+        // Run rebuild
+        let rebuild_args = CliArgs {
+            command: Some(CliCommand::Rescan { rebuild: true }),
+            config_file: None,
+            directory: Some(temp_dir.clone()),
+        };
+        let report2 = run_cli_rescan(rebuild_args).expect("rebuild should succeed");
+        assert_eq!(report2.threads_found, 1);
+        assert_eq!(report2.threads_inserted, 1);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
 

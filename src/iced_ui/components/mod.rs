@@ -1,6 +1,7 @@
 pub mod navbar;
 pub mod sidebar;
 pub mod content;
+pub mod archive_view;
 pub mod board_view;
 pub mod catalog_view;
 pub mod thread_view;

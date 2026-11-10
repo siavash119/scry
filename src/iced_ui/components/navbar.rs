@@ -23,6 +23,24 @@ impl Navbar {
 
         let nav_controls = row![back_btn, forward_btn, refresh_btn].spacing(4);
 
+        let archive_btn = button(
+            row![text("💾").size(13), text("Archive").size(12)]
+                .spacing(4)
+                .align_y(iced::Alignment::Center),
+        )
+        .padding([4, 8])
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.bg_card.into()),
+            border: iced::Border {
+                color: p.border_color,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            text_color: p.text_primary,
+            ..Default::default()
+        })
+        .on_press(Message::OpenArchive { board_code: None });
+
         let settings_btn = button(
             row![text("⚙").size(13), text("Settings").size(12)]
                 .spacing(4)
@@ -45,6 +63,7 @@ impl Navbar {
             nav_controls,
             text("rschan").size(16).color(p.text_primary),
             iced::widget::Space::new().width(Length::Fill),
+            archive_btn,
             settings_btn,
         ]
         .spacing(12)

@@ -47,6 +47,33 @@ fn main() -> iced::Result {
                                 }
                             }
                         }
+                        rschan::cli::CliCommand::Rescan { rebuild } => {
+                            let rescan_args = rschan::cli::CliArgs {
+                                command: Some(rschan::cli::CliCommand::Rescan { rebuild }),
+                                config_file: cli_args.config_file,
+                                directory: cli_args.directory,
+                            };
+                            match rschan::cli::run_cli_rescan(rescan_args) {
+                                Ok(report) => {
+                                    println!(
+                                        "Local archive database scan complete:\n  Storage dir: {}\n  Database:    {}\n  Threads:     {} found ({} inserted, {} updated, {} errors)\n  Duration:    {:.2?}",
+                                        report.storage_dir.display(),
+                                        report.db_path.display(),
+                                        report.threads_found,
+                                        report.threads_inserted,
+                                        report.threads_updated,
+                                        report.errors,
+                                        report.duration
+                                    );
+                                    return Ok(());
+                                }
+                                Err(e) => {
+                                    tracing::error!(error = %e, "rescan failed");
+                                    eprintln!("Error: {}", e);
+                                    std::process::exit(1);
+                                }
+                            }
+                        }
                     }
                 }
             }

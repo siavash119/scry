@@ -161,6 +161,10 @@
   - Original Media: `{storage}/{board}/{YYYY-MM of OP}/{thread_no}/{tim}{ext}`.
   - Board Index Archives: `{storage}/{board}/{year-month}/index/`.
   - Country Flag Icons: `{storage}/flags/{code}.gif`.
+- **Local SQLite Archive Database (`archive.db`):**
+  - High-performance SQLite database (`rusqlite`) storing metadata for all locally archived threads in WAL mode.
+  - Indexed fields: board, thread_no, OP creation timestamp, last modified / bump timestamp, subject, clean comment, author, tripcode, replies count, images count, sticky, closed, dead, OP media information (tim, filename, ext, dimensions, size, md5), relative folder path, thumbnail existence flag, and full-resolution media existence flag.
+  - CLI rebuild/rescan command (`rschan rescan` / `rschan rebuild-db`) to scan storage directories, parse JSON archives, verify media files on disk, and update the database with transaction batching.
 - **Preservation of Deleted Posts:** Merging remote thread updates into local archives preserves posts that were deleted on the remote imageboard.
 - **Selective On-Demand Media Downloading:**
   - Automatically downloads lightweight thumbnails for fast scanning.
