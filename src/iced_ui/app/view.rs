@@ -14,7 +14,6 @@ impl IcedApp {
     pub fn view(&self) -> Element<'_, Message> {
         let palette = &self.active_palette;
         let p = *palette;
-        let navbar = self.navbar.view(palette);
         let sidebar = if self.sidebar_visible {
             let width = if self.settings.sidebar_width < 100.0 {
                 250.0
@@ -87,14 +86,7 @@ impl IcedApp {
         }
         main_body = main_body.push(content_area);
 
-        let layout = column![
-            navbar,
-            main_body,
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-        let base_layout = container(layout)
+        let base_layout = container(main_body)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(move |_theme| iced::widget::container::Style {

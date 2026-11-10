@@ -132,35 +132,51 @@ impl Sidebar {
             .spacing(4)
             .align_y(Alignment::Center);
 
-        let archives_btn = button(text("📁 Archives").size(11))
-            .on_press(SidebarMessage::OpenArchives)
-            .width(Length::FillPortion(1))
-            .padding([4, 6])
-            .style(move |_theme, _status| iced::widget::button::Style {
-                background: Some(p.bg_card.into()),
-                text_color: p.text_secondary,
-                border: iced::Border {
-                    color: p.border_color,
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                ..Default::default()
-            });
+        let archives_btn = button(
+            row![text("💾").size(12), text("Archive").size(11)]
+                .spacing(4)
+                .align_y(Alignment::Center),
+        )
+        .on_press(SidebarMessage::OpenArchives)
+        .width(Length::FillPortion(1))
+        .padding([4, 6])
+        .style(move |_theme, status| iced::widget::button::Style {
+            background: if matches!(status, iced::widget::button::Status::Hovered) {
+                Some(p.bg_input.into())
+            } else {
+                Some(p.bg_card.into())
+            },
+            text_color: p.text_primary,
+            border: iced::Border {
+                color: p.border_color,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        });
 
-        let settings_btn = button(text("⚙ Settings").size(11))
-            .on_press(SidebarMessage::OpenSettings)
-            .width(Length::FillPortion(1))
-            .padding([4, 6])
-            .style(move |_theme, _status| iced::widget::button::Style {
-                background: Some(p.bg_card.into()),
-                text_color: p.text_secondary,
-                border: iced::Border {
-                    color: p.border_color,
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                ..Default::default()
-            });
+        let settings_btn = button(
+            row![text("⚙").size(12), text("Settings").size(11)]
+                .spacing(4)
+                .align_y(Alignment::Center),
+        )
+        .on_press(SidebarMessage::OpenSettings)
+        .width(Length::FillPortion(1))
+        .padding([4, 6])
+        .style(move |_theme, status| iced::widget::button::Style {
+            background: if matches!(status, iced::widget::button::Status::Hovered) {
+                Some(p.bg_input.into())
+            } else {
+                Some(p.bg_card.into())
+            },
+            text_color: p.text_primary,
+            border: iced::Border {
+                color: p.border_color,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        });
 
         let top_actions = row![archives_btn, settings_btn]
             .spacing(4)

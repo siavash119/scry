@@ -98,6 +98,10 @@
 
 ### 1. Tab Tree & Sidebar Navigation
 - **Hierarchical Tree Style Tabs:** Vertical tab sidebar on the left supporting unlimited parent-child nesting depth (visual depth indentation at 12px per level).
+- **Sidebar Header Controls:**
+  - URL / Board input at top of sidebar (`Ctrl+l`) with enter button.
+  - Quick action buttons directly beneath the URL input: `💾 Archive` (opens local archive explorer) and `⚙ Settings` (opens user preferences modal).
+- **Dynamic Window Title:** Window title automatically synchronizes to `rschan - {current tab title}` based on the active tab.
 - **Container / Folder Tabs:** Dedicated container tabs that group related threads or boards, displaying folder icons (`📁 ▶` / `📁 ▼`) and uncollapsing on new child additions.
 - **Branch Collapse & Expand:** Collapse or expand any tab subtree via arrow icons or keyboard shortcuts (`ArrowLeft` to collapse, `ArrowRight` to expand).
 - **Tab Hierarchy Manipulation:**

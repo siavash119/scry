@@ -25,7 +25,7 @@ fn create_test_app() -> IcedApp {
 #[test]
 fn test_iced_app_initialization_and_default_tab() {
     let app = create_test_app();
-    assert_eq!(app.title(), "rschan");
+    assert_eq!(app.title(), "rschan - /g/ - Technology");
     assert_eq!(app.tab_tree.nodes.len(), 1);
 
     let active_tab = app.tab_tree.get_active_tab().unwrap();
@@ -5753,4 +5753,40 @@ fn test_archive_url_shorthand_and_navbar_routing() {
     let _ = app.update(Message::Board(BoardMessage::OpenArchive("v".to_string())));
     let active4 = app.tab_tree.get_active_tab().unwrap();
     assert!(matches!(&active4.kind, TabKind::Archive { board_code: Some(b) } if b == "v"));
+}
+
+#[test]
+fn test_dynamic_window_title_and_sidebar_archive_settings_controls() {
+    let mut app = create_test_app();
+
+    // 1. Initial title matches active tab title: "rschan - /g/ - Technology"
+    assert_eq!(app.title(), "rschan - /g/ - Technology");
+
+    // 2. Add and switch to another tab
+    let t2 = app.tab_tree.add_tab(
+        None,
+        "/v/ - Video Games".to_string(),
+        TabKind::board("v".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t2);
+    assert_eq!(app.title(), "rschan - /v/ - Video Games");
+
+    // 3. Rename tab
+    app.tab_tree.rename_tab(t2, "Custom Tab Name".to_string());
+    assert_eq!(app.title(), "rschan - Custom Tab Name");
+
+    // 4. Sidebar OpenArchives button opens Local Archive tab and updates window title
+    use rschan::iced_ui::components::sidebar::SidebarMessage;
+    let _ = app.update(Message::Sidebar(SidebarMessage::OpenArchives));
+    let active = app.tab_tree.get_active_tab().unwrap();
+    assert!(matches!(active.kind, TabKind::Archive { board_code: None }));
+    assert_eq!(app.title(), "rschan - Local Archive");
+
+    // 5. Sidebar OpenSettings button opens settings modal
+    assert!(!app.is_settings_open);
+    let _ = app.update(Message::Sidebar(SidebarMessage::OpenSettings));
+    assert!(app.is_settings_open);
+
+    // 6. View rendering succeeds without top navbar
+    let _view = app.view();
 }

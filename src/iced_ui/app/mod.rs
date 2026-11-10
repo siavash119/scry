@@ -148,7 +148,16 @@ impl IcedApp {
     }
 
     pub fn title(&self) -> String {
-        String::from("rschan")
+        if let Some(tab) = self.tab_tree.get_active_tab() {
+            let tab_title = tab.title.trim();
+            if tab_title.is_empty() {
+                "rschan".to_string()
+            } else {
+                format!("rschan - {}", tab_title)
+            }
+        } else {
+            "rschan".to_string()
+        }
     }
 
     /// Resolves the archive target directory corresponding to the active view:
