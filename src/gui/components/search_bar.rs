@@ -29,7 +29,7 @@ impl SearchBar {
         let p = *palette;
         let icon = text("🔍").size(14).color(p.text_muted);
 
-        let input = text_input("Find in page (regex supported)...", query)
+        let input = text_input("Search", query)
             .id(Id::new(BOTTOM_SEARCH_INPUT_ID))
             .on_input(SearchBarMessage::QueryChanged)
             .on_submit(SearchBarMessage::Submit)
