@@ -73,6 +73,37 @@ fn test_iced_app_session_saving_and_restoring() {
 }
 
 #[test]
+fn test_open_application_with_empty_tab_tree_does_not_add_tabs() {
+    let temp_session = std::env::temp_dir().join(format!("rschan_empty_tree_test_{}.json", std::process::id()));
+
+    // 1. Save an empty tab tree to session file
+    let empty_tree = TabTree::new();
+    assert_eq!(empty_tree.nodes.len(), 0);
+    empty_tree.save_session_to(&temp_session).unwrap();
+
+    // 2. Load session from file - must preserve empty state without adding defaults
+    let loaded_tree = TabTree::load_session_from(&temp_session).expect("Empty session file must load successfully");
+    assert_eq!(loaded_tree.nodes.len(), 0);
+    assert_eq!(loaded_tree.root_tabs.len(), 0);
+    assert_eq!(loaded_tree.active_tab_id, None);
+
+    // 3. Launch application with the empty tree
+    let (app, task) = IcedApp::new_with_tree(loaded_tree);
+    let _ = task;
+    assert_eq!(app.tab_tree.nodes.len(), 0, "Application must not add new tabs when tab tree is empty");
+    assert_eq!(app.tab_tree.root_tabs.len(), 0);
+    assert_eq!(app.tab_tree.active_tab_id, None);
+    assert!(!app.is_refreshing, "Should not be refreshing on empty tree");
+    assert_eq!(app.title(), "rschan");
+
+    // 4. View renders cleanly without errors or panics
+    let _view = app.view();
+    drop(_view);
+
+    let _ = std::fs::remove_file(&temp_session);
+}
+
+#[test]
 fn test_switching_tabs_does_not_auto_refresh() {
     let mut app = create_test_app();
 

@@ -249,17 +249,13 @@ impl TabTree {
     /// Deserializes and loads tab tree state from the specified file path.
     pub fn load_session_from(path: &Path) -> Option<Self> {
         let content = std::fs::read_to_string(path).ok()?;
-        let tree: Self = serde_json::from_str(&content).ok()?;
-        if tree.nodes.is_empty() || tree.root_tabs.is_empty() {
-            return None;
-        }
-        Some(tree)
+        serde_json::from_str(&content).ok()
     }
 
-    /// Loads tab tree state from the default session file path, falling back to defaults if not found.
+    /// Loads tab tree state from the default session file path, falling back to an empty tree if not found.
     pub fn load_or_default() -> Self {
         let path = Self::session_file_path();
-        Self::load_session_from(&path).unwrap_or_else(Self::new_with_defaults)
+        Self::load_session_from(&path).unwrap_or_default()
     }
 
     fn next_id(&mut self) -> TabId {

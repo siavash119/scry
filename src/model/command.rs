@@ -448,10 +448,10 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("focus_url_input".to_string(), vec!["Ctrl+l".to_string()]);
     m.insert("open_settings".to_string(), vec!["Ctrl+,".to_string()]);
     m.insert("cycle_catalog_sort".to_string(), vec!["s".to_string()]);
-    m.insert("switch_parent_tab".to_string(), vec!["Alt+p".to_string(), "Alt+h".to_string()]);
-    m.insert("switch_child_tab".to_string(), vec!["Alt+c".to_string(), "Alt+l".to_string()]);
-    m.insert("switch_prev_sibling_tab".to_string(), vec!["Alt+k".to_string()]);
-    m.insert("switch_next_sibling_tab".to_string(), vec!["Alt+j".to_string()]);
+    m.insert("switch_parent_tab".to_string(), vec!["Alt+p".to_string(), "Alt+h".to_string(), "Ctrl+1".to_string()]);
+    m.insert("switch_child_tab".to_string(), vec!["Alt+c".to_string(), "Alt+l".to_string(), "Ctrl+4".to_string()]);
+    m.insert("switch_prev_sibling_tab".to_string(), vec!["Alt+k".to_string(), "Ctrl+2".to_string()]);
+    m.insert("switch_next_sibling_tab".to_string(), vec!["Alt+j".to_string(), "Ctrl+3".to_string()]);
     m
 }
 

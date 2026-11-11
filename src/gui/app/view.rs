@@ -687,7 +687,7 @@ impl IcedApp {
             ("jump_backward", "Jump Backward in Jump List"),
             ("jump_forward", "Jump Forward in Jump List"),
             ("open_selected", "Open Selected"),
-            ("open_thread_background", "Open Thread in Background (Ctrl+g)"),
+            ("open_thread_background", "Open Thread in Background"),
             ("toggle_images_only", "Toggle Images Only Mode"),
             ("toggle_gallery", "Toggle Gallery Mode"),
             ("toggle_inline_expand", "Expand Selected Media"),
