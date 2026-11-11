@@ -898,3 +898,92 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
     }));
     assert_eq!(app.tab_blink.as_ref().unwrap().tab_id, thread_2001_id);
 }
+
+#[test]
+fn test_catalog_in_page_search_and_filter() {
+    let mut app = create_test_app();
+    let catalog_tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - Catalog".to_string(),
+        TabKind::Catalog { board_code: "g".to_string(), site: "4chan".to_string() },
+    );
+    app.tab_tree.select_tab(catalog_tab_id);
+
+    let catalog_response: rschan::model::api::catalog::CatalogResponse = vec![
+        rschan::model::api::catalog::CatalogPage {
+            page: 1,
+            threads: vec![
+                rschan::model::api::catalog::CatalogThread {
+                    no: 101,
+                    sub: Some("Rust Programming".to_string()),
+                    com: Some("Learn memory safety".to_string()),
+                    filename: Some("rust".to_string()),
+                    ..Default::default()
+                },
+                rschan::model::api::catalog::CatalogThread {
+                    no: 102,
+                    sub: Some("Cooking Recipes".to_string()),
+                    com: Some("How to bake sourdough bread".to_string()),
+                    filename: Some("bread".to_string()),
+                    ..Default::default()
+                },
+                rschan::model::api::catalog::CatalogThread {
+                    no: 103,
+                    sub: Some("Python 3.12".to_string()),
+                    com: Some("New typing syntax".to_string()),
+                    filename: Some("python".to_string()),
+                    ..Default::default()
+                },
+            ],
+        },
+    ];
+    let _ = app.update(Message::CatalogLoaded {
+        tab_id: catalog_tab_id,
+        result: Ok(catalog_response),
+    });
+
+    // 1. Top toolbar filter test
+    let _ = app.update(Message::Catalog(rschan::gui::components::catalog_view::CatalogMessage::FilterChanged("bread".to_string())));
+    let state = app.tab_states.get(&catalog_tab_id).unwrap();
+    let visible = state.visible_catalog_threads("g", &app.compiled_filters);
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].no, 102);
+    assert_eq!(state.focused_idx, 0);
+
+    // Clear filter
+    let _ = app.update(Message::Catalog(rschan::gui::components::catalog_view::CatalogMessage::FilterChanged("".to_string())));
+    let state = app.tab_states.get(&catalog_tab_id).unwrap();
+    let visible = state.visible_catalog_threads("g", &app.compiled_filters);
+    assert_eq!(visible.len(), 3);
+
+    // 2. In-page search ('/' keybind)
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSearch));
+    assert!(app.is_search_open);
+
+    let state = app.tab_states.get_mut(&catalog_tab_id).unwrap();
+    state.in_page_search_query = "bread".to_string();
+    state.in_page_search_highlight = true;
+
+    // Verify matching indices
+    let matches = state.matching_visible_post_indices("g", &app.compiled_filters);
+    assert_eq!(matches, vec![1], "Thread 102 should match index 1");
+
+    // Navigate to next search match ('n')
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::FindNext));
+    let state = app.tab_states.get(&catalog_tab_id).unwrap();
+    assert_eq!(state.focused_idx, 1);
+
+    // Verify view renders with match highlighting without panics
+    let _view = app.view();
+    drop(_view);
+
+    // Search for "typing" -> matches thread 103 (index 2)
+    let state = app.tab_states.get_mut(&catalog_tab_id).unwrap();
+    state.in_page_search_query = "typing".to_string();
+    let matches = state.matching_visible_post_indices("g", &app.compiled_filters);
+    assert_eq!(matches, vec![2], "Thread 103 should match index 2");
+
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::FindNext));
+    let state = app.tab_states.get(&catalog_tab_id).unwrap();
+    assert_eq!(state.focused_idx, 2);
+}

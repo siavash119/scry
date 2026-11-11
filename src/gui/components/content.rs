@@ -143,6 +143,7 @@ impl ContentArea {
                             tab_state.catalog_sort,
                             is_refreshing,
                             tab_state.focused_idx,
+                            highlight_matches,
                             font_scale,
                             palette,
                         )

@@ -47,6 +47,7 @@ impl CatalogView {
         active_sort: CatalogSort,
         is_refreshing: bool,
         focused_idx: usize,
+        highlight_matches: Option<&[usize]>,
         font_scale: f32,
         palette: &'a AppPalette,
     ) -> Element<'a, CatalogMessage> {
@@ -107,6 +108,7 @@ impl CatalogView {
 
         for (idx, thread) in threads.iter().enumerate() {
             let is_focused = idx == focused_idx;
+            let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
 
             // Thumbnail resolution: {storage}/{board}/{year-month}/index/thumbnails/{tim}s.jpg (primary)
             // with fallback to {storage}/{board}/{thread_no}/thumbnails/{tim}s.jpg
@@ -185,6 +187,21 @@ impl CatalogView {
             if thread.is_closed() {
                 stats_row = stats_row.push(text("🔒").size(10).boxed());
             }
+            if is_matched {
+                stats_row = stats_row.push(
+                    container(text("MATCH").size(9).color(p.bg_base))
+                        .padding([1, 4])
+                        .style(move |_theme| iced::widget::container::Style {
+                            background: Some(p.match_highlight.into()),
+                            border: iced::Border {
+                                radius: 2.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        })
+                        .boxed(),
+                );
+            }
 
             // Subject / Title
             let clean_sub = thread.clean_sub();
@@ -234,8 +251,14 @@ impl CatalogView {
                 .style(move |_theme| iced::widget::container::Style {
                     background: Some(p.bg_card.into()),
                     border: iced::Border {
-                        color: if is_focused { p.accent } else { p.border_color },
-                        width: if is_focused { 2.0 } else { 1.0 },
+                        color: if is_matched {
+                            p.match_highlight
+                        } else if is_focused {
+                            p.accent
+                        } else {
+                            p.border_color
+                        },
+                        width: if is_matched || is_focused { 2.0 } else { 1.0 },
                         radius: 6.0.into(),
                     },
                     ..Default::default()

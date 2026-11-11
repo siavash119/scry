@@ -7,7 +7,7 @@ use crate::gui::app::tasks::{fetch_archive_threads, fetch_board, fetch_catalog, 
 use crate::gui::app::IcedApp;
 use crate::gui::components::archive_view::ARCHIVE_SCROLLABLE_ID;
 use crate::gui::components::board_view::{thread_card_id, BOARD_SCROLLABLE_ID};
-use crate::gui::components::catalog_view::CATALOG_SCROLLABLE_ID;
+use crate::gui::components::catalog_view::{catalog_thread_card_id, CATALOG_SCROLLABLE_ID};
 use crate::gui::components::container_merged_view::{container_post_card_id, CONTAINER_SCROLLABLE_ID};
 use crate::gui::components::thread_view::{post_card_id, THREAD_SCROLLABLE_ID};
 use crate::gui::operation::find_bounds;
@@ -23,7 +23,9 @@ impl IcedApp {
         };
         let board_code = match self.tab_tree.get_active_tab() {
             Some(tab) => match &tab.kind {
-                TabKind::Board { board_code, .. } | TabKind::Thread { board_code, .. } => board_code.as_str(),
+                TabKind::Board { board_code, .. }
+                | TabKind::Thread { board_code, .. }
+                | TabKind::Catalog { board_code, .. } => board_code.as_str(),
                 _ => "",
             },
             None => "",
@@ -96,6 +98,19 @@ impl IcedApp {
                                 }
                             });
                         }
+                }
+                TabKind::Catalog { board_code, .. } => {
+                    let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
+                    if let Some(thread) = visible.get(target_idx) {
+                        let target_id = catalog_thread_card_id(thread.no);
+                        return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
+                            Message::PostBoundsResolved {
+                                placement,
+                                is_nav_down: is_forward,
+                                scroller_id: Id::new(CATALOG_SCROLLABLE_ID),
+                            }
+                        });
+                    }
                 }
                 _ => {}
             }
