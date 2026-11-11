@@ -95,6 +95,7 @@ impl IcedApp {
             settings_filter_inputs.insert(cat.clone(), iced::widget::text_editor::Content::with_text(text));
         }
 
+        let has_active_tab = tab_tree.get_active_tab().is_some();
         let initial_task = if let Some(tab) = tab_tree.get_active_tab() {
             let tab_id = tab.id;
             match &tab.kind {
@@ -135,7 +136,7 @@ impl IcedApp {
                     ..Default::default()
                 },
                 sidebar_url_input: String::new(),
-                is_refreshing: true,
+                is_refreshing: has_active_tab,
                 sidebar_visible: true,
                 is_search_open: false,
                 video_player,
