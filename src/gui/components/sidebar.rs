@@ -552,7 +552,7 @@ impl Sidebar {
                 let rename_btn = button(
                     row![
                         text("✏").size(11).color(p.accent),
-                        text("Rename Tab (F2)").size(11).color(p.text_primary),
+                        text("Rename Tab").size(11).color(p.text_primary),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
