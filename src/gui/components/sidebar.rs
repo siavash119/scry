@@ -113,7 +113,8 @@ impl Sidebar {
             .on_submit(SidebarMessage::UrlSubmitted)
             .padding([5, 8])
             .size(12)
-            .width(Length::Fill);
+            .width(Length::Fill)
+            .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
 
         let go_btn = button(text("→").size(12))
             .on_press(SidebarMessage::UrlSubmitted)
@@ -360,7 +361,8 @@ impl Sidebar {
                     .on_submit(SidebarMessage::RenameSubmitted)
                     .padding([3, 6])
                     .size(12)
-                    .width(Length::Fill);
+                    .width(Length::Fill)
+                    .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
 
                 let save_btn = button(text("✓").size(11).color(p.accent_green))
                     .padding([2, 5])

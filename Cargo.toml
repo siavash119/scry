@@ -15,6 +15,7 @@ tokio = { version = "1.54", features = ["rt", "time", "sync", "net", "io-util", 
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
+dirs = "7.0.0"
 
 [profile.release]
 strip = true

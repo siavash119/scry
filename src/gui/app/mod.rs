@@ -23,6 +23,7 @@ use crate::model::tab::{TabId, TabKind, TabTree};
 pub enum SettingsTab {
     #[default]
     General,
+    Storage,
     Theme,
     Keybinds,
     Filters,
@@ -52,6 +53,8 @@ pub struct IcedApp {
     pub settings_active_tab: SettingsTab,
     pub settings_active_filter_category: String,
     pub settings_storage_input: String,
+    pub settings_config_input: String,
+    pub settings_session_input: String,
     pub settings_status_message: Option<String>,
     pub settings_keybind_inputs: HashMap<String, String>,
     pub settings_filter_inputs: HashMap<String, iced::widget::text_editor::Content>,
@@ -72,6 +75,12 @@ impl IcedApp {
         let video_player = VideoPlayer::new().ok();
         let storage_dir = settings.storage_directory.clone();
         let initial_storage_input = storage_dir.to_string_lossy().to_string();
+        let initial_config_input = settings.config_path.as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| AppSettings::settings_file_path().to_string_lossy().to_string());
+        let initial_session_input = settings.session_path.as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| TabTree::session_file_path().to_string_lossy().to_string());
         let compiled_filters = settings.compile_filters();
         let mut settings_filter_inputs = HashMap::new();
         for (cat, text) in &settings.post_filters {
@@ -135,6 +144,8 @@ impl IcedApp {
                 settings_active_tab: SettingsTab::General,
                 settings_active_filter_category: "comment".to_string(),
                 settings_storage_input: initial_storage_input,
+                settings_config_input: initial_config_input,
+                settings_session_input: initial_session_input,
                 settings_status_message: None,
                 settings_keybind_inputs: HashMap::new(),
                 settings_filter_inputs,

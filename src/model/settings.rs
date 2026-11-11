@@ -101,6 +101,10 @@ pub struct AppSettings {
     pub keybinds: HashMap<String, Vec<String>>,
     #[serde(default)]
     pub post_filters: HashMap<String, String>,
+    #[serde(default)]
+    pub config_path: Option<PathBuf>,
+    #[serde(default)]
+    pub session_path: Option<PathBuf>,
 }
 
 fn default_post_font_scale() -> f32 {
@@ -125,21 +129,15 @@ impl Default for AppSettings {
             sidebar_width: 250.0,
             keybinds: default_keybinds(),
             post_filters: HashMap::new(),
+            config_path: None,
+            session_path: None,
         }
     }
 }
 
-/// Resolves the user's home directory across Unix (HOME) and Windows (USERPROFILE).
+/// Resolves the user's home directory across Unix (HOME) and Windows (USERPROFILE) using `dirs::home_dir()`.
 pub fn get_user_home_dir() -> Option<PathBuf> {
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty() {
-            return Some(PathBuf::from(home));
-        }
-    if let Ok(userprofile) = std::env::var("USERPROFILE")
-        && !userprofile.trim().is_empty() {
-            return Some(PathBuf::from(userprofile));
-        }
-    None
+    dirs::home_dir()
 }
 
 impl AppSettings {
@@ -152,13 +150,24 @@ impl AppSettings {
         }
     }
 
-    /// Default file path for persisting application settings: `~/.rschan/settings.json`.
-    pub fn settings_file_path() -> PathBuf {
-        if let Some(home) = get_user_home_dir() {
-            home.join(".rschan").join("settings.json")
+    /// Default file path for persisting application settings: `dirs::preference_dir()/rschan/settings.json`.
+    pub fn default_settings_file_path() -> PathBuf {
+        if let Ok(custom) = std::env::var("RSCHAN_CONFIG_PATH")
+            .or_else(|_| std::env::var("RSCHAN_SETTINGS_PATH"))
+            && !custom.trim().is_empty() {
+                return PathBuf::from(custom);
+            }
+        if let Some(pref) = dirs::preference_dir() {
+            pref.join("rschan").join("settings.json")
+        } else if let Some(home) = dirs::home_dir() {
+            home.join(".config").join("rschan").join("settings.json")
         } else {
-            PathBuf::from(".rschan_settings.json")
+            PathBuf::from("settings.json")
         }
+    }
+
+    pub fn settings_file_path() -> PathBuf {
+        Self::default_settings_file_path()
     }
 
     /// Serializes and saves application settings to the specified file path.
@@ -171,9 +180,9 @@ impl AppSettings {
         std::fs::write(path, json)
     }
 
-    /// Serializes and saves application settings to the default settings file path.
+    /// Serializes and saves application settings to the configured or default settings file path.
     pub fn save(&self) -> std::io::Result<()> {
-        let path = Self::settings_file_path();
+        let path = self.config_path.clone().unwrap_or_else(Self::settings_file_path);
         self.save_to(&path)
     }
 
@@ -189,7 +198,7 @@ impl AppSettings {
         Self::load_from(&path).unwrap_or_default()
     }
 
-    /// Returns the default storage directory: `~/.rschan/archives` (or `.rschan_data`).
+    /// Returns the default storage directory: `dirs::data_dir()/rschan/`.
     pub fn default_storage_dir() -> PathBuf {
         dirs_storage_dir()
     }
@@ -212,10 +221,17 @@ impl AppSettings {
 }
 
 fn dirs_storage_dir() -> PathBuf {
-    if let Some(home) = get_user_home_dir() {
-        home.join(".rschan").join("archives")
+    if let Ok(custom) = std::env::var("RSCHAN_ARCHIVE_PATH")
+        .or_else(|_| std::env::var("RSCHAN_STORAGE_PATH"))
+        && !custom.trim().is_empty() {
+            return PathBuf::from(custom);
+        }
+    if let Some(data) = dirs::data_dir() {
+        data.join("rschan").join("archives")
+    } else if let Some(home) = dirs::home_dir() {
+        home.join(".local").join("share").join("rschan").join("archives")
     } else {
-        PathBuf::from(".rschan_data")
+        PathBuf::from("rschan").join("archives")
     }
 }
 
@@ -251,7 +267,32 @@ mod tests {
     fn test_cross_platform_home_dir_resolution() {
         assert!(get_user_home_dir().is_some(), "Must resolve home directory on current OS");
         let path = AppSettings::settings_file_path();
-        assert!(path.ends_with("settings.json"));
+        assert!(path.ends_with(std::path::Path::new("rschan").join("settings.json")));
+
+        let storage = AppSettings::default_storage_dir();
+        assert!(storage.ends_with(std::path::Path::new("rschan").join("archives")));
+    }
+
+    #[test]
+    fn test_env_var_paths_overrides() {
+        let test_custom_config = "/tmp/test_custom_config_rschan.json";
+        let test_custom_archive = "/tmp/test_custom_archive_rschan";
+
+        unsafe {
+            std::env::set_var("RSCHAN_CONFIG_PATH", test_custom_config);
+        }
+        assert_eq!(AppSettings::settings_file_path(), PathBuf::from(test_custom_config));
+        unsafe {
+            std::env::remove_var("RSCHAN_CONFIG_PATH");
+        }
+
+        unsafe {
+            std::env::set_var("RSCHAN_ARCHIVE_PATH", test_custom_archive);
+        }
+        assert_eq!(AppSettings::default_storage_dir(), PathBuf::from(test_custom_archive));
+        unsafe {
+            std::env::remove_var("RSCHAN_ARCHIVE_PATH");
+        }
     }
 
     #[test]

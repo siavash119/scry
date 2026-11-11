@@ -34,7 +34,8 @@ impl SearchBar {
             .on_input(SearchBarMessage::QueryChanged)
             .on_submit(SearchBarMessage::Submit)
             .padding([4, 8])
-            .width(Length::Fixed(280.0));
+            .width(Length::Fixed(280.0))
+            .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
 
         let indicator_str = if query.trim().is_empty() {
             String::new()

@@ -2869,7 +2869,36 @@ fn test_user_settings_storage_directory_workflow() {
     // Clean up created custom directory
     let _ = std::fs::remove_dir_all(&custom_dir);
 
-    // 6. Reset storage directory to default
+    // 6. Switch to new Storage settings tab
+    let _ = app.update(Message::SettingsTabSelected(rschan::gui::app::SettingsTab::Storage));
+    assert_eq!(app.settings_active_tab, rschan::gui::app::SettingsTab::Storage);
+    let _ = app.view();
+
+    // 6b. Test custom config path workflow
+    let custom_config = std::env::temp_dir().join(format!("rschan_custom_cfg_{}.json", std::process::id()));
+    let custom_cfg_str = custom_config.to_string_lossy().to_string();
+    let _ = app.update(Message::SettingsConfigInputChanged(custom_cfg_str.clone()));
+    let _ = app.update(Message::SaveConfigPath);
+    assert_eq!(app.settings.config_path, Some(custom_config.clone()));
+    assert!(app.settings_status_message.as_ref().unwrap().contains("✓ Config Path Saved"));
+    let _ = app.update(Message::ResetConfigPathToDefault);
+    assert_eq!(app.settings.config_path, None);
+    assert!(app.settings_status_message.as_ref().unwrap().contains("✓ Config Path Reset"));
+    let _ = std::fs::remove_file(&custom_config);
+
+    // 6c. Test custom session path workflow
+    let custom_session = std::env::temp_dir().join(format!("rschan_custom_sess_{}.json", std::process::id()));
+    let custom_sess_str = custom_session.to_string_lossy().to_string();
+    let _ = app.update(Message::SettingsSessionInputChanged(custom_sess_str.clone()));
+    let _ = app.update(Message::SaveSessionPath);
+    assert_eq!(app.settings.session_path, Some(custom_session.clone()));
+    assert!(app.settings_status_message.as_ref().unwrap().contains("✓ Session Path Saved"));
+    let _ = app.update(Message::ResetSessionPathToDefault);
+    assert_eq!(app.settings.session_path, None);
+    assert!(app.settings_status_message.as_ref().unwrap().contains("✓ Session Path Reset"));
+    let _ = std::fs::remove_file(&custom_session);
+
+    // 6d. Reset storage directory to default
     let default_dir = AppSettings::default_storage_dir();
     let _ = app.update(Message::ResetStorageDirectoryToDefault);
     assert_eq!(app.settings.storage_directory, default_dir);
@@ -3842,6 +3871,10 @@ fn test_app_theme_switching_lifecycle() {
 
     // View renders cleanly with custom theme
     let _ = app.view();
+
+    // Restore dark theme
+    let _ = app.update(Message::ThemeSelected("dark".to_string()));
+    assert_eq!(app.settings.theme, "dark");
 }
 
 #[test]
@@ -6573,4 +6606,52 @@ fn test_container_shift_o_jumps_in_same_merged_view() {
     let _ = app.update(Message::CommandTriggered(AppCommand::JumpForward));
     let state = &app.tab_states[&c_id];
     assert_eq!(state.focused_idx, 1, "Must jump forward to post 205");
+}
+
+#[test]
+fn test_text_input_fields_theme_styling() {
+    use rschan::gui::theme::{text_input_style, DARK_PALETTE, LIGHT_PALETTE};
+    use iced::widget::text_input::Status;
+    use iced::Background;
+
+    // 1. Dark theme checks
+    let dark_style = text_input_style(&DARK_PALETTE, Status::Active);
+    assert_eq!(dark_style.background, Background::Color(DARK_PALETTE.bg_input));
+    assert_eq!(dark_style.placeholder, DARK_PALETTE.text_muted);
+    assert_eq!(dark_style.value, DARK_PALETTE.text_primary);
+    assert_eq!(dark_style.border.color, DARK_PALETTE.border_subtle);
+
+    let dark_focused = text_input_style(&DARK_PALETTE, Status::Focused { is_hovered: false });
+    assert_eq!(dark_focused.border.color, DARK_PALETTE.accent);
+
+    let dark_hovered = text_input_style(&DARK_PALETTE, Status::Hovered);
+    assert_eq!(dark_hovered.border.color, DARK_PALETTE.border_color);
+
+    // 2. Light theme checks
+    let light_style = text_input_style(&LIGHT_PALETTE, Status::Active);
+    assert_eq!(light_style.background, Background::Color(LIGHT_PALETTE.bg_input));
+    assert_eq!(light_style.placeholder, LIGHT_PALETTE.text_muted);
+    assert_eq!(light_style.value, LIGHT_PALETTE.text_primary);
+    assert_eq!(light_style.border.color, LIGHT_PALETTE.border_subtle);
+
+    let light_focused = text_input_style(&LIGHT_PALETTE, Status::Focused { is_hovered: false });
+    assert_eq!(light_focused.border.color, LIGHT_PALETTE.accent);
+
+    // 3. Render app views with inputs in both themes
+    let mut app = create_test_app();
+    let _ = app.view();
+
+    // Open settings and switch to Storage tab
+    let _ = app.update(Message::OpenSettings);
+    let _ = app.update(Message::SettingsTabSelected(rschan::gui::app::SettingsTab::Storage));
+    let _ = app.view();
+
+    // Switch theme to Light and verify inputs render cleanly
+    let _ = app.update(Message::ThemeSelected("light".to_string()));
+    assert_eq!(app.settings.theme, "light");
+    let _ = app.view();
+
+    // Restore dark theme
+    let _ = app.update(Message::ThemeSelected("dark".to_string()));
+    assert_eq!(app.settings.theme, "dark");
 }

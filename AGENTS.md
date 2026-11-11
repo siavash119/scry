@@ -89,7 +89,7 @@
 4. **Vim-Style & Configurable Keybindings:** Maintain comprehensive Vim-style keybindings for all navigation, expanding, posting, filtering, and tab management. All keybindings must be user-configurable in `settings.json` and support multiple triggers per action.
 5. **Rigorous Testing:** Every endpoint parser, model function, command mapper, and UI component workflow must have automated tests using real reference data saved in `tests/fixtures/`. Run `cargo test` and `cargo check --all-targets` before declaring any task complete.
 6. **Preserve UI Scroll State & Layout:** Never reset scroll position or collapse tree branches unless explicitly commanded by the user or upon board page navigation/refresh.
-7. **Progress Documentation:** Record detailed technical progress reports in the `progress_reports/` directory for all major architectural changes and bug fixes.
+7. **Progress Documentation:** Record detailed technical progress reports in the `progress_reports/{YYYYMMDD}-{title}.md` directory for all major architectural changes and bug fixes.
 8. **Asynchronous Non-Blocking I/O:** All HTTP requests, media downloads, and disk writes must run in background threads or Tokio tasks without ever freezing the main GUI thread.
 
 ---
@@ -135,7 +135,7 @@
   - Cumulative unread badge on collapsed container tabs (`[N]`).
   - Scrolling to the bottom of a thread clears the unread counter automatically.
 - **Session Persistence:**
-  - Automatically saves the complete tab tree structure, active tab ID, and collapse states to `tab_tree_session.json`.
+  - Automatically saves the complete tab tree structure, active tab ID, and collapse states to `dirs::data_local_dir()/rschan/tab_tree_session.json`.
   - Restores the entire session seamlessly on application launch.
 
 ### 2. Navigation Bar & Quick URL Bar
@@ -159,7 +159,7 @@
 
 ### 4. Local Storage & Thread Archiving
 - **Offline-First Storage Engine:**
-  - Defaults to `~/.rschan/archives/` (configurable in settings).
+  - Defaults to `dirs::data_dir()/rschan/archives/` for `archive.db` and local archive folders (configurable in settings).
   - Thread JSON: `{storage}/{board}/{YYYY-MM of OP}/{thread_no}/thread.json`.
   - Thumbnails: `{storage}/{board}/{YYYY-MM of OP}/{thread_no}/thumbnails/{tim}s.jpg`.
   - Original Media: `{storage}/{board}/{YYYY-MM of OP}/{thread_no}/{tim}{ext}`.
@@ -287,7 +287,7 @@
 - **4chan X Post Filters UI:**
   - Dropdown selector (`pick_list`) covering all 14 filter types: General, Comment, Subject, Name, Tripcode, Unique ID, Post Number, Pass Date, Capcode, Country Flag, Filename, Dimensions, Filesize, and Image MD5.
   - Full multiline text editor (`text_editor`) with line-by-line parsing, cursor positioning, and `#` comment support.
-- **Auto-Persistence:** All settings and filter rules immediately serialize to `~/.rschan/settings.json`.
+- **Auto-Persistence:** All settings and filter rules immediately serialize to `dirs::preference_dir()/rschan/settings.json`.
 
 ### 12. In-Page Search & Post Filtering
 - **Bottom Search Overlay (`/`):**

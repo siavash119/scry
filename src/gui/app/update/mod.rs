@@ -419,6 +419,18 @@ impl IcedApp {
             Message::SaveStorageDirectory => self.save_storage_directory(),
             Message::ResetStorageDirectoryToDefault => self.reset_storage_directory_to_default(),
             Message::OpenStorageDirectoryInFileManager => self.open_storage_directory_in_file_manager(),
+            Message::SettingsConfigInputChanged(val) => {
+                self.settings_config_input = val;
+                Task::none()
+            }
+            Message::SaveConfigPath => self.save_config_path(),
+            Message::ResetConfigPathToDefault => self.reset_config_path_to_default(),
+            Message::SettingsSessionInputChanged(val) => {
+                self.settings_session_input = val;
+                Task::none()
+            }
+            Message::SaveSessionPath => self.save_session_path(),
+            Message::ResetSessionPathToDefault => self.reset_session_path_to_default(),
             Message::ToggleSettingsAutoArchive => self.toggle_settings_auto_archive(),
             Message::ToggleSettingsAutoUpdate => self.toggle_settings_auto_update(),
             Message::IncreaseFontSize => self.increase_font_size(),

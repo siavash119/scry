@@ -211,16 +211,23 @@ impl TabTree {
         tree
     }
 
-    /// Default file path used to persist the tab tree state across app restarts.
-    pub fn session_file_path() -> PathBuf {
-        if let Ok(custom) = std::env::var("RSCHAN_SESSION_PATH") {
-            return PathBuf::from(custom);
-        }
-        if let Some(home) = crate::model::settings::get_user_home_dir() {
-            home.join(".rschan").join("tab_tree_session.json")
+    /// Default file path used to persist the tab tree state across app restarts: `dirs::data_local_dir()/rschan/tab_tree_session.json`.
+    pub fn default_session_file_path() -> PathBuf {
+        if let Ok(custom) = std::env::var("RSCHAN_SESSION_PATH")
+            && !custom.trim().is_empty() {
+                return PathBuf::from(custom);
+            }
+        if let Some(data_dir) = dirs::data_local_dir() {
+            data_dir.join("rschan").join("tab_tree_session.json")
+        } else if let Some(home) = dirs::home_dir() {
+            home.join(".local").join("share").join("rschan").join("tab_tree_session.json")
         } else {
-            PathBuf::from(".rschan_tab_tree_session.json")
+            PathBuf::from("tab_tree_session.json")
         }
+    }
+
+    pub fn session_file_path() -> PathBuf {
+        Self::default_session_file_path()
     }
 
     /// Serializes and saves tab tree state to the specified file path.
@@ -1464,5 +1471,23 @@ mod tests {
         // From g1, select parent -> c2
         assert!(tree.select_parent());
         assert_eq!(tree.active_tab_id, Some(c2));
+    }
+
+    #[test]
+    fn test_session_file_path() {
+        let path = TabTree::session_file_path();
+        assert!(path.ends_with(std::path::Path::new("rschan").join("tab_tree_session.json")));
+    }
+
+    #[test]
+    fn test_session_file_path_env_var() {
+        let test_custom_session = "/tmp/test_custom_session_rschan.json";
+        unsafe {
+            std::env::set_var("RSCHAN_SESSION_PATH", test_custom_session);
+        }
+        assert_eq!(TabTree::session_file_path(), PathBuf::from(test_custom_session));
+        unsafe {
+            std::env::remove_var("RSCHAN_SESSION_PATH");
+        }
     }
 }
