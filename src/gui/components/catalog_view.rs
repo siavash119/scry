@@ -2,11 +2,11 @@ use iced::advanced::widget::text::Ellipsis;
 use iced::widget::text::Wrapping;
 use iced::Widget;
 use std::path::Path;
-use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text};
+use iced::widget::{column, container, image, mouse_area, row, scrollable, text};
 use iced::{Alignment, ContentFit, Element, Length};
 
 use crate::gui::app::state::CatalogSort;
-use crate::gui::components::toolbar::Toolbar;
+use crate::gui::components::toolbar::{toolbar_button, toolbar_toggle_button, Toolbar};
 use crate::gui::theme::AppPalette;
 use crate::model::api::catalog::CatalogThread;
 
@@ -59,28 +59,12 @@ impl CatalogView {
 
         // 1. Sort buttons in toolbar
         let sort_btn = |sort_type: CatalogSort, label: &'static str| {
-            let is_active = active_sort == sort_type;
-            button(text(label).size(11))
-                .padding([4, 8])
-                .style(move |_theme, _status| iced::widget::button::Style {
-                    background: if is_active {
-                        Some(p.accent.into())
-                    } else {
-                        Some(p.bg_card.into())
-                    },
-                    text_color: if is_active {
-                        p.text_primary
-                    } else {
-                        p.text_muted
-                    },
-                    border: iced::Border {
-                        color: if is_active { p.accent } else { p.border_color },
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                })
-                .on_press(CatalogMessage::SortChanged(sort_type))
+            toolbar_toggle_button(
+                label,
+                active_sort == sort_type,
+                palette,
+                CatalogMessage::SortChanged(sort_type),
+            )
         };
 
         let total_count = threads.len();
@@ -88,11 +72,7 @@ impl CatalogView {
         let toolbar = Toolbar::new(palette)
             .title(format!("/{}/ - Catalog", board_code))
             .push_pill(format!("{} threads", total_count))
-            .push_left(
-                button(text("📌 Index").size(11))
-                    .padding([4, 8])
-                    .on_press(CatalogMessage::BackToBoard),
-            )
+            .push_left(toolbar_button("📌 Index", palette, CatalogMessage::BackToBoard))
             .push_right(sort_btn(CatalogSort::BumpOrder, "Bump Order"))
             .push_right(sort_btn(CatalogSort::Date, "Creation Date"))
             .push_right(sort_btn(CatalogSort::Replies, "Reply Count"))

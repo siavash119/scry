@@ -43,18 +43,134 @@ pub fn toolbar_search_input<'a, Message: 'a + Clone>(
         .boxed()
 }
 
+/// Standard toolbar button style for normal/clickable buttons with hover support.
+pub fn toolbar_button_style(palette: &AppPalette, status: iced::widget::button::Status) -> iced::widget::button::Style {
+    let p = *palette;
+    let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
+    iced::widget::button::Style {
+        background: if is_hovered {
+            Some(p.bg_card_hover.into())
+        } else {
+            Some(p.bg_card.into())
+        },
+        text_color: p.text_primary,
+        border: iced::Border {
+            color: if is_hovered { p.accent } else { p.border_color },
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// Standard toolbar button style for toggleable/active state buttons with hover support.
+pub fn toolbar_toggle_button_style(
+    palette: &AppPalette,
+    is_active: bool,
+    status: iced::widget::button::Status,
+) -> iced::widget::button::Style {
+    let p = *palette;
+    let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
+    if is_active {
+        iced::widget::button::Style {
+            background: if is_hovered {
+                Some(p.accent_hover.into())
+            } else {
+                Some(p.accent.into())
+            },
+            text_color: p.text_primary,
+            border: iced::Border {
+                color: if is_hovered { p.accent_hover } else { p.accent },
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        }
+    } else {
+        iced::widget::button::Style {
+            background: if is_hovered {
+                Some(p.bg_card_hover.into())
+            } else {
+                Some(p.bg_card.into())
+            },
+            text_color: if is_hovered { p.text_primary } else { p.text_secondary },
+            border: iced::Border {
+                color: if is_hovered { p.accent } else { p.border_color },
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// Standard toolbar button style for disabled/non-clickable buttons.
+pub fn toolbar_disabled_button_style(palette: &AppPalette) -> iced::widget::button::Style {
+    let p = *palette;
+    iced::widget::button::Style {
+        background: Some(p.bg_input.into()),
+        text_color: p.text_muted,
+        border: iced::Border {
+            color: p.border_subtle,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// Standard toolbar button with consistent padding, font size, and hover style.
+pub fn toolbar_button<'a, Message: 'a + Clone>(
+    label: impl Into<String>,
+    palette: &AppPalette,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let p = *palette;
+    button(text(label.into()).size(12))
+        .padding([4, 8])
+        .style(move |_theme, status| toolbar_button_style(&p, status))
+        .on_press(on_press)
+        .boxed()
+}
+
+/// Standard toolbar toggle button with consistent padding, font size, active highlight, and hover style.
+pub fn toolbar_toggle_button<'a, Message: 'a + Clone>(
+    label: impl Into<String>,
+    is_active: bool,
+    palette: &AppPalette,
+    on_press: Message,
+) -> Element<'a, Message> {
+    let p = *palette;
+    button(text(label.into()).size(12))
+        .padding([4, 8])
+        .style(move |_theme, status| toolbar_toggle_button_style(&p, is_active, status))
+        .on_press(on_press)
+        .boxed()
+}
+
 /// Standard toolbar refresh button.
 pub fn toolbar_refresh_button<'a, Message: 'a + Clone>(
     is_refreshing: bool,
+    palette: &AppPalette,
     on_press: Message,
 ) -> Element<'a, Message> {
-    button(text(if is_refreshing {
+    let p = *palette;
+    let label = if is_refreshing {
         "🔄 Refreshing..."
     } else {
         "🔄 Refresh"
-    }))
-    .on_press(on_press)
-    .boxed()
+    };
+    button(text(label).size(12))
+        .padding([4, 8])
+        .style(move |_theme, status| {
+            if is_refreshing {
+                toolbar_toggle_button_style(&p, true, status)
+            } else {
+                toolbar_button_style(&p, status)
+            }
+        })
+        .on_press(on_press)
+        .boxed()
 }
 
 /// Standard full-width toolbar container wrapping the toolbar row.
@@ -123,8 +239,28 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
         self
     }
 
+    pub fn push_button(mut self, label: impl Into<String>, on_press: Message) -> Self {
+        self.left_items.push(toolbar_button(label, self.palette, on_press));
+        self
+    }
+
+    pub fn push_right_button(mut self, label: impl Into<String>, on_press: Message) -> Self {
+        self.right_items.push(toolbar_button(label, self.palette, on_press));
+        self
+    }
+
+    pub fn push_toggle_button(
+        mut self,
+        label: impl Into<String>,
+        is_active: bool,
+        on_press: Message,
+    ) -> Self {
+        self.right_items.push(toolbar_toggle_button(label, is_active, self.palette, on_press));
+        self
+    }
+
     pub fn refresh(mut self, is_refreshing: bool, on_press: Message) -> Self {
-        self.right_items.push(toolbar_refresh_button(is_refreshing, on_press));
+        self.right_items.push(toolbar_refresh_button(is_refreshing, self.palette, on_press));
         self
     }
 

@@ -1,6 +1,6 @@
 use iced::advanced::widget::text::Ellipsis;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_editor, Id};
+use iced::widget::{column, container, mouse_area, row, scrollable, text, text_editor, Id};
 use iced::{Element, Length, Widget};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use crate::gui::components::rich_comment::{
     render_comment_with_clickable_quotes, render_reply_backlinks, QuoteAction,
 };
 use crate::gui::components::thread_view::ThreadViewMode;
-use crate::gui::components::toolbar::Toolbar;
+use crate::gui::components::toolbar::{toolbar_toggle_button, Toolbar};
 use crate::gui::gif::GifAnimation;
 use crate::gui::theme::AppPalette;
 use crate::model::api::post::{Post, QuoteTarget};
@@ -94,41 +94,26 @@ impl ContainerMergedView {
         let total_posts = merged_posts.len();
         let total_images = merged_posts.iter().filter(|i| i.post.has_file()).count();
 
-        let all_btn = button(text("All Posts"))
-            .on_press(ContainerMessage::ViewModeChanged(ThreadViewMode::All))
-            .style(move |_theme, _status| iced::widget::button::Style {
-                background: if view_mode == ThreadViewMode::All { Some(p.accent.into()) } else { None },
-                text_color: p.text_primary,
-                border: iced::Border {
-                    radius: 4.0.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
+        let all_btn = toolbar_toggle_button(
+            "All Posts",
+            view_mode == ThreadViewMode::All,
+            palette,
+            ContainerMessage::ViewModeChanged(ThreadViewMode::All),
+        );
 
-        let images_btn = button(text("📷 Images"))
-            .on_press(ContainerMessage::ViewModeChanged(ThreadViewMode::ImagesOnly))
-            .style(move |_theme, _status| iced::widget::button::Style {
-                background: if view_mode == ThreadViewMode::ImagesOnly { Some(p.accent.into()) } else { None },
-                text_color: p.text_primary,
-                border: iced::Border {
-                    radius: 4.0.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
+        let images_btn = toolbar_toggle_button(
+            "📷 Images",
+            view_mode == ThreadViewMode::ImagesOnly,
+            palette,
+            ContainerMessage::ViewModeChanged(ThreadViewMode::ImagesOnly),
+        );
 
-        let gallery_btn = button(text("🖼 Gallery"))
-            .on_press(ContainerMessage::ViewModeChanged(ThreadViewMode::Gallery))
-            .style(move |_theme, _status| iced::widget::button::Style {
-                background: if view_mode == ThreadViewMode::Gallery { Some(p.accent.into()) } else { None },
-                text_color: p.text_primary,
-                border: iced::Border {
-                    radius: 4.0.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
+        let gallery_btn = toolbar_toggle_button(
+            "🖼 Gallery",
+            view_mode == ThreadViewMode::Gallery,
+            palette,
+            ContainerMessage::ViewModeChanged(ThreadViewMode::Gallery),
+        );
 
         let toolbar = Toolbar::new(palette)
             .title(format!("📁 {}", container_title))

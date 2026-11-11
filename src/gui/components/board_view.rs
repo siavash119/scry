@@ -7,7 +7,7 @@ use iced::{Alignment, Element, Length};
 
 use crate::gui::components::post_card::{build_thread_post_media, PostCard};
 use crate::gui::components::rich_comment::{chan_highlighter_format, render_comment_static, ChanHighlighter};
-use crate::gui::components::toolbar::Toolbar;
+use crate::gui::components::toolbar::{toolbar_button, toolbar_disabled_button_style, Toolbar};
 use crate::gui::gif::GifAnimation;
 use crate::gui::theme::AppPalette;
 use crate::model::api::index::IndexPage;
@@ -67,20 +67,16 @@ impl BoardView {
         let s_body = (13.0 * scale).round();
 
         let prev_btn: Element<'_, BoardMessage> = if page > 1 {
-            button(text("◀ Prev")).on_press(BoardMessage::PrevPage).boxed()
+            toolbar_button("◀ Prev", palette, BoardMessage::PrevPage)
         } else {
-            button(text("◀ Prev")).style(move |_theme, _status| iced::widget::button::Style {
-                text_color: p.text_muted,
-                ..Default::default()
-            }).boxed()
+            button(text("◀ Prev").size(12))
+                .padding([4, 8])
+                .style(move |_theme, _status| toolbar_disabled_button_style(&p))
+                .boxed()
         };
-        let next_btn = button(text("Next ▶")).on_press(BoardMessage::NextPage);
-        let catalog_btn = button(text("📋 Catalog"))
-            .padding([4, 8])
-            .on_press(BoardMessage::OpenCatalog(board_code.to_string()));
-        let archive_btn = button(text("💾 Archive"))
-            .padding([4, 8])
-            .on_press(BoardMessage::OpenArchive(board_code.to_string()));
+        let next_btn = toolbar_button("Next ▶", palette, BoardMessage::NextPage);
+        let catalog_btn = toolbar_button("📋 Catalog", palette, BoardMessage::OpenCatalog(board_code.to_string()));
+        let archive_btn = toolbar_button("💾 Archive", palette, BoardMessage::OpenArchive(board_code.to_string()));
 
         let toolbar_container = Toolbar::new(palette)
             .title(format!("/{}/ - Board Index", board_code))

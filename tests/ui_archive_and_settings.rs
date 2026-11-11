@@ -712,26 +712,87 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
 
 #[test]
 fn test_refactored_toolbar_builder() {
-    use rschan::gui::components::toolbar::Toolbar;
-    use rschan::gui::theme::DARK_PALETTE;
+    use rschan::gui::components::toolbar::{
+        toolbar_button, toolbar_button_style, toolbar_disabled_button_style,
+        toolbar_refresh_button, toolbar_toggle_button, toolbar_toggle_button_style, Toolbar,
+    };
+    use rschan::gui::theme::{DARK_PALETTE, LIGHT_PALETTE};
 
     #[derive(Debug, Clone)]
     #[allow(dead_code)]
     enum TestMsg {
         Filter(String),
         Refresh,
+        Toggle,
+        Action,
     }
 
+    // 1. Verify Toolbar builder with standard buttons and toggle buttons
     let toolbar: iced::Element<TestMsg> = Toolbar::new(&DARK_PALETTE)
         .title("Test Board")
         .push_pill("Page 1")
         .push_pill("10 posts")
+        .push_button("Action", TestMsg::Action)
+        .push_toggle_button("View Mode", true, TestMsg::Toggle)
+        .push_right_button("Right Action", TestMsg::Action)
         .search("Search...", "", TestMsg::Filter)
         .refresh(false, TestMsg::Refresh)
         .view();
 
-    // Verify it constructs an Element without panic
     let _ = toolbar;
+
+    // 2. Test refresh button states (refreshing vs idle)
+    let btn_idle: iced::Element<TestMsg> = toolbar_refresh_button(false, &DARK_PALETTE, TestMsg::Refresh);
+    let btn_refreshing: iced::Element<TestMsg> = toolbar_refresh_button(true, &DARK_PALETTE, TestMsg::Refresh);
+    let _ = btn_idle;
+    let _ = btn_refreshing;
+
+    // 3. Test standalone helper constructors
+    let btn_regular: iced::Element<TestMsg> = toolbar_button("Click", &DARK_PALETTE, TestMsg::Action);
+    let btn_active: iced::Element<TestMsg> = toolbar_toggle_button("Active", true, &DARK_PALETTE, TestMsg::Toggle);
+    let btn_inactive: iced::Element<TestMsg> = toolbar_toggle_button("Inactive", false, &DARK_PALETTE, TestMsg::Toggle);
+    let _ = btn_regular;
+    let _ = btn_active;
+    let _ = btn_inactive;
+
+    // 4. Test button styling assertions
+    for palette in [&DARK_PALETTE, &LIGHT_PALETTE] {
+        // Normal button style
+        let style_normal = toolbar_button_style(palette, iced::widget::button::Status::Active);
+        assert_eq!(style_normal.background, Some(palette.bg_card.into()));
+        assert_eq!(style_normal.text_color, palette.text_primary);
+        assert_eq!(style_normal.border.color, palette.border_color);
+
+        let style_hovered = toolbar_button_style(palette, iced::widget::button::Status::Hovered);
+        assert_eq!(style_hovered.background, Some(palette.bg_card_hover.into()));
+        assert_eq!(style_hovered.border.color, palette.accent);
+
+        // Toggle button style (active)
+        let toggle_active = toolbar_toggle_button_style(palette, true, iced::widget::button::Status::Active);
+        assert_eq!(toggle_active.background, Some(palette.accent.into()));
+        assert_eq!(toggle_active.text_color, palette.text_primary);
+        assert_eq!(toggle_active.border.color, palette.accent);
+
+        let toggle_active_hover = toolbar_toggle_button_style(palette, true, iced::widget::button::Status::Hovered);
+        assert_eq!(toggle_active_hover.background, Some(palette.accent_hover.into()));
+        assert_eq!(toggle_active_hover.border.color, palette.accent_hover);
+
+        // Toggle button style (inactive)
+        let toggle_inactive = toolbar_toggle_button_style(palette, false, iced::widget::button::Status::Active);
+        assert_eq!(toggle_inactive.background, Some(palette.bg_card.into()));
+        assert_eq!(toggle_inactive.text_color, palette.text_secondary);
+        assert_eq!(toggle_inactive.border.color, palette.border_color);
+
+        let toggle_inactive_hover = toolbar_toggle_button_style(palette, false, iced::widget::button::Status::Hovered);
+        assert_eq!(toggle_inactive_hover.background, Some(palette.bg_card_hover.into()));
+        assert_eq!(toggle_inactive_hover.border.color, palette.accent);
+
+        // Disabled button style
+        let disabled_style = toolbar_disabled_button_style(palette);
+        assert_eq!(disabled_style.background, Some(palette.bg_input.into()));
+        assert_eq!(disabled_style.text_color, palette.text_muted);
+        assert_eq!(disabled_style.border.color, palette.border_subtle);
+    }
 }
 
 #[test]
