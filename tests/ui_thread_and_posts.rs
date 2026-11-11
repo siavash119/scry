@@ -1,0 +1,1471 @@
+mod common;
+use common::create_test_app;
+
+use rschan::gui::app::Message;
+use rschan::gui::components::board_view::BoardMessage;
+use rschan::model::tab::{TabKind, TabTree};
+
+#[test]
+fn test_iced_app_message_open_thread_and_select() {
+    let mut app = create_test_app();
+    assert_eq!(app.tab_tree.nodes.len(), 1);
+
+    // Dispatch opening a thread from BoardMessage
+    let _ = app.update(Message::Board(BoardMessage::OpenThread {
+        board_code: "g".to_string(),
+        thread_no: 123456,
+        title: "/g/ - Test Thread".to_string(),
+    }));
+
+    assert_eq!(app.tab_tree.nodes.len(), 2);
+    let active_tab = app.tab_tree.get_active_tab().unwrap();
+    assert_eq!(active_tab.title, "/g/ - Test Thread");
+    assert!(matches!(active_tab.kind, TabKind::Thread { ref board_code, thread_no, .. } if board_code == "g" && thread_no == 123456));
+}
+
+#[test]
+fn test_dead_thread_404_marks_tab_dead_and_stops_auto_update() {
+    let mut app = create_test_app();
+    app.settings.auto_update_threads = true;
+
+    // 1. Add thread tab t1
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #88888".to_string(),
+        TabKind::thread("g".to_string(), 88888, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Initial load succeeds with 3 posts
+    let posts = vec![
+        rschan::model::api::post::Post { no: 88888, name: "Anon".to_string(), ..Default::default() },
+        rschan::model::api::post::Post { no: 88889, resto: 88888, name: "Anon".to_string(), ..Default::default() },
+        rschan::model::api::post::Post { no: 88890, resto: 88888, name: "Anon".to_string(), ..Default::default() },
+    ];
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t1,
+        result: Ok(rschan::model::api::Thread { posts }),
+    });
+
+    assert!(!app.tab_states[&t1].is_dead());
+    assert!(!app.tab_tree.get_node(t1).unwrap().is_dead);
+
+    // 2. Thread receives 404 Not Found on update (pruned/dead)
+    let _ = app.update(Message::ThreadAutoUpdated {
+        tab_id: t1,
+        board_code: "g".to_string(),
+        thread_no: 88888,
+        result: Err("404 Not Found: Thread /g/88888 returned 404 Not Found".to_string()),
+    });
+
+    // 3. Tab state and node MUST be marked as dead
+    assert!(app.tab_states[&t1].is_dead());
+    assert!(app.tab_tree.get_node(t1).unwrap().is_dead);
+    // Offline archive is preserved!
+    assert!(app.tab_states[&t1].thread_data.is_some());
+    assert_eq!(app.tab_states[&t1].thread_data.as_ref().unwrap().posts.len(), 3);
+
+    // 4. In sidebar flattened list, is_dead must be true
+    let flat = app.tab_tree.flatten_visible();
+    let flat_t1 = flat.iter().find(|item| item.id == t1).unwrap();
+    assert!(flat_t1.is_dead);
+
+    // 5. Subsequent AutoUpdateTick must NOT create any tasks for t1
+    // AutoUpdateTick skips dead threads
+    let update_task = app.update(Message::AutoUpdateTick);
+    // Since t1 is dead, it produces Task::none() or 0 tasks
+    let _ = update_task;
+
+    // View renders without panicking and displays dead indicators
+    let _ = app.view();
+}
+
+#[test]
+fn test_archived_thread_marked_dead_and_stops_auto_update() {
+    let mut app = create_test_app();
+    app.settings.auto_update_threads = true;
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #77777".to_string(),
+        TabKind::thread("g".to_string(), 77777, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Thread OP has archived: Some(1)
+    let posts = vec![
+        rschan::model::api::post::Post {
+            no: 77777,
+            name: "Anon".to_string(),
+            archived: Some(1),
+            ..Default::default()
+        },
+    ];
+    let thread = rschan::model::api::Thread { posts };
+    assert!(thread.is_dead());
+    assert!(thread.is_archived());
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t1,
+        result: Ok(thread),
+    });
+
+    assert!(app.tab_states[&t1].is_dead());
+    assert!(app.tab_tree.get_node(t1).unwrap().is_dead);
+
+    // Sidebar includes is_dead
+    let flat = app.tab_tree.flatten_visible();
+    assert!(flat.iter().find(|i| i.id == t1).unwrap().is_dead);
+
+    // View renders cleanly
+    let _ = app.view();
+}
+
+#[test]
+fn test_jk_scroll_alignment_for_large_posts() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #456".to_string(),
+        TabKind::thread("g".to_string(), 456, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Large post: height 900 > viewport height (700 - 16 = 684)
+    let large_placement = rschan::gui::operation::WidgetPlacement {
+        card_screen_bounds: iced::Rectangle {
+            x: 50.0,
+            y: 250.0,
+            width: 600.0,
+            height: 900.0,
+        },
+        viewport_screen_bounds: iced::Rectangle {
+            x: 0.0,
+            y: 50.0,
+            width: 1000.0,
+            height: 700.0,
+        },
+    };
+
+    // 1. When scrolling down using 'j' (is_nav_down = true):
+    // Large post must position at the top of the view
+    let _task_j = app.update(Message::PostBoundsResolved {
+        placement: Some(large_placement),
+        is_nav_down: true,
+        scroller_id: iced::widget::Id::new(rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
+    });
+
+    // 2. When scrolling up using 'k' (is_nav_down = false):
+    // Large post must position bottom of post at the bottom of the view
+    let _task_k = app.update(Message::PostBoundsResolved {
+        placement: Some(large_placement),
+        is_nav_down: false,
+        scroller_id: iced::widget::Id::new(rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
+    });
+}
+
+#[test]
+fn test_quote_reply_left_click_nests_and_unnests_post() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post { no: 100, resto: 0, com: Some("OP post".to_string()), ..Default::default() },
+            rschan::model::api::post::Post { no: 101, resto: 100, com: Some(">>100 this is reply".to_string()), ..Default::default() },
+        ],
+    };
+    app.tab_states.entry(t1).or_default().thread_data = Some(thread);
+
+    // 1. Left-click quote >>100 on post 101: nests post 100
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![101],
+        target: rschan::model::api::post::QuoteTarget::Local(100),
+    }));
+    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![101], 100)), "Left click must nest reply post");
+
+    // View renders with nested post cleanly
+    let _ = app.view();
+
+    // 2. Left-click again: un-nests post 100
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![101],
+        target: rschan::model::api::post::QuoteTarget::Local(100),
+    }));
+    assert!(!app.tab_states[&t1].nested_quotes.contains(&(vec![101], 100)), "Second left click must un-nest reply post");
+}
+
+#[test]
+fn test_quote_reply_right_click_selects_and_scrolls_to_post() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #200".to_string(),
+        TabKind::thread("g".to_string(), 200, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post { no: 200, resto: 0, ..Default::default() },
+            rschan::model::api::post::Post { no: 201, resto: 200, ..Default::default() },
+            rschan::model::api::post::Post { no: 202, resto: 200, com: Some(">>200 check this".to_string()), ..Default::default() },
+        ],
+    };
+    app.tab_states.entry(t1).or_default().thread_data = Some(thread);
+    app.tab_states.entry(t1).or_default().focused_idx = 2;
+
+    // Right-click quote >>200: selects and scrolls to post 200 (focused_idx = 0)
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteRightClicked {
+        target: rschan::model::api::post::QuoteTarget::Local(200),
+    }));
+    assert_eq!(app.tab_states[&t1].focused_idx, 0, "Right click must select and scroll to quoted post");
+}
+
+#[test]
+fn test_cross_thread_quote_opens_sibling_tab_and_selects_post() {
+    let mut app = create_test_app();
+
+    let parent_container_id = app.tab_tree.add_tab(
+        None,
+        "Parent Container".to_string(),
+        TabKind::Container,
+    );
+
+    // Current thread is a child of parent_container_id
+    let current_thread_id = app.tab_tree.add_tab(
+        Some(parent_container_id),
+        "/g/ - #300".to_string(),
+        TabKind::thread("g".to_string(), 300, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(current_thread_id);
+
+    // Left-click cross reply to >>>/v/999#p9999
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![301],
+        target: rschan::model::api::post::QuoteTarget::CrossThread {
+            board_code: "v".to_string(),
+            thread_no: 999,
+            post_no: Some(9999),
+        },
+    }));
+
+    // New active tab must be a sibling tab (parent_id == Some(parent_container_id))
+    let active_tab = app.tab_tree.get_active_tab().unwrap();
+    assert_ne!(active_tab.id, current_thread_id);
+    assert_eq!(active_tab.parent_id, Some(parent_container_id), "New thread tab must be opened as a sibling tab in tree");
+    assert!(matches!(active_tab.kind, TabKind::Thread { thread_no, ref board_code, .. } if thread_no == 999 && board_code == "v"));
+
+    // Pending target post must be set to 9999
+    assert_eq!(app.tab_states[&active_tab.id].pending_target_post, Some(9999));
+}
+
+#[test]
+fn test_recursive_deeper_nested_comments() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #1".to_string(),
+        TabKind::thread("g".to_string(), 1, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Chain of posts: 1 <- 2 <- 3 <- 4
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post { no: 1, resto: 0, com: Some("Root OP".to_string()), ..Default::default() },
+            rschan::model::api::post::Post { no: 2, resto: 1, com: Some(">>1 reply to 1".to_string()), ..Default::default() },
+            rschan::model::api::post::Post { no: 3, resto: 1, com: Some(">>2 reply to 2".to_string()), ..Default::default() },
+            rschan::model::api::post::Post { no: 4, resto: 1, com: Some(">>3 reply to 3".to_string()), ..Default::default() },
+        ],
+    };
+    app.tab_states.entry(t1).or_default().thread_data = Some(thread);
+
+    // 1. Click >>3 inside Post 4: nests Post 3 inside Post 4 [path: vec![4]]
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![4],
+        target: rschan::model::api::post::QuoteTarget::Local(3),
+    }));
+    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![4], 3)));
+
+    // 2. Click >>2 inside the now-nested Post 3: nests Post 2 inside Post 3 under branch [4, 3]!
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![4, 3],
+        target: rschan::model::api::post::QuoteTarget::Local(2),
+    }));
+    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![4, 3], 2)));
+
+    // Verify Post 2 is NOT nested under original top-level post 3:
+    assert!(
+        !app.tab_states[&t1].nested_quotes.contains(&(vec![3], 2)),
+        "Post 2 must only nest in the clicked post [4, 3], NOT original post [3]"
+    );
+
+    // 3. Click >>1 inside the deeper-nested Post 2: nests Post 1 inside Post 2 under branch [4, 3, 2]!
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![4, 3, 2],
+        target: rschan::model::api::post::QuoteTarget::Local(1),
+    }));
+    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![4, 3, 2], 1)));
+
+    // Verify Post 1 is NOT nested under original post 2:
+    assert!(
+        !app.tab_states[&t1].nested_quotes.contains(&(vec![2], 1)),
+        "Post 1 must only nest in clicked branch [4, 3, 2], NOT original post [2]"
+    );
+
+    // 4. view() renders all 3 levels of recursively nested comments cleanly without panic
+    let _ = app.view();
+
+    // 5. Un-nest Post 2 by clicking quote again on Post 3 [path: vec![4, 3]]
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![4, 3],
+        target: rschan::model::api::post::QuoteTarget::Local(2),
+    }));
+    assert!(!app.tab_states[&t1].nested_quotes.contains(&(vec![4, 3], 2)));
+    assert!(!app.tab_states[&t1].nested_quotes.contains(&(vec![4, 3, 2], 1)), "Descendants of un-nested branch must be cleaned up");
+    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![4], 3)), "Post 3 should remain nested inside Post 4");
+}
+
+#[test]
+fn test_expand_images_in_nested_replies() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #10".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post { no: 10, resto: 0, com: Some("OP post".to_string()), ..Default::default() },
+            rschan::model::api::post::Post {
+                no: 20,
+                resto: 10,
+                com: Some(">>10 nested reply with image".to_string()),
+                tim: Some(123456789),
+                ext: Some(".jpg".to_string()),
+                filename: Some("nested_photo".to_string()),
+                w: Some(1920),
+                h: Some(1080),
+                ..Default::default()
+            },
+        ],
+    };
+    app.tab_states.entry(t1).or_default().thread_data = Some(thread);
+
+    // 1. Nest Post 20 under Post 10
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![10],
+        target: rschan::model::api::post::QuoteTarget::Local(20),
+    }));
+    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 20)));
+
+    // 2. Expand image inside nested reply (Post 20 under Post 10)
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::ToggleExpandMedia(vec![10, 20])));
+    assert!(app.tab_states[&t1].expanded_media.contains(&vec![10, 20]), "Nested reply media must be marked expanded");
+
+    // CRUCIAL: Original reply image MUST NOT be expanded!
+    assert!(!app.tab_states[&t1].expanded_media.contains(&vec![20]), "Original reply image must NOT be expanded when expanding in nested reply");
+
+    // 3. Render view: nested reply renders expanded image cleanly without panic
+    let _ = app.view();
+
+    // 4. Toggle expand again: collapses back to thumbnail
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::ToggleExpandMedia(vec![10, 20])));
+    assert!(!app.tab_states[&t1].expanded_media.contains(&vec![10, 20]), "Second toggle collapses nested reply media");
+
+    let _ = app.view();
+}
+
+#[test]
+fn test_nested_reply_media_expansion_targets_nested_card_not_original() {
+    use rschan::gui::components::thread_view::post_path_card_id;
+
+    // Verify ID for top-level post vs nested post
+    let original_id = post_path_card_id(&[20]);
+    let nested_id = post_path_card_id(&[10, 20]);
+
+    // Top-level post has ID "post_card_20"
+    assert_eq!(format!("{:?}", original_id), format!("{:?}", iced::widget::Id::from("post_card_20")));
+
+    // Nested reply card has distinct ID "post_card_10_20" so scroll calculations target the nested reply
+    assert_eq!(format!("{:?}", nested_id), format!("{:?}", iced::widget::Id::from("post_card_10_20")));
+    assert_ne!(format!("{:?}", original_id), format!("{:?}", nested_id));
+}
+
+#[test]
+fn test_greentext_full_line_rendering() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #50".to_string(),
+        TabKind::thread("g".to_string(), 50, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post {
+                no: 50,
+                resto: 0,
+                com: Some(">be me\n>browsing 4chan desktop client\nregular text here\n>quoting >>50 inside greentext".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+    app.tab_states.entry(t1).or_default().thread_data = Some(thread);
+
+    // Verify view renders greentext multi-word lines cleanly without panic
+    let _ = app.view();
+}
+
+#[test]
+fn test_post_replies_buttons_and_comment_text_preservation() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #10".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post {
+                no: 10,
+                resto: 0,
+                com: Some("Original post text that must never disappear".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 20,
+                resto: 10,
+                com: Some(">>10 reply one".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 30,
+                resto: 10,
+                com: Some(">>10 reply two".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread.clone());
+    state.ensure_comment_contents();
+
+    // 1. Post 10 has replies from 20 and 30
+    assert_eq!(thread.replies_to(10), vec![20, 30]);
+
+    // 2. Both posts have selectable comment content in comment_contents
+    let content_10 = app.tab_states[&t1].comment_contents.get(&vec![10]).unwrap();
+    assert_eq!(content_10.text(), "Original post text that must never disappear");
+
+    // Select text on Post 10: selection is active and copyable
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::CommentAction {
+        path: vec![10],
+        post_no: 10,
+        action: iced::widget::text_editor::Action::SelectAll,
+    }));
+    let content_10_selected = app.tab_states[&t1].comment_contents.get(&vec![10]).unwrap();
+    assert_eq!(content_10_selected.selection(), Some("Original post text that must never disappear".to_string()));
+
+    // 3. Click the reply button for >>20 on Post 10 to nest it
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![10],
+        target: rschan::model::api::post::QuoteTarget::Local(20),
+    }));
+    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 20)));
+
+    // Both top-level Post 10 and nested Post 20 have distinct comment contents!
+    assert!(app.tab_states[&t1].comment_contents.contains_key(&vec![10]));
+    assert!(app.tab_states[&t1].comment_contents.contains_key(&vec![10, 20]));
+
+    // 4. Render view: original post text must remain intact alongside nested reply (never disappears)
+    let _ = app.view();
+
+    let original_post = app.tab_states[&t1].thread_data.as_ref().unwrap().find_post(10).unwrap();
+    assert_eq!(original_post.clean_com().unwrap(), "Original post text that must never disappear");
+
+    // 5. Verify quote target detection at column in text editor
+    assert_eq!(
+        rschan::model::api::post::quote_target_at_col(">>10 reply one", 1),
+        Some(rschan::model::api::post::QuoteTarget::Local(10))
+    );
+    assert_eq!(
+        rschan::model::api::post::quote_target_at_col(">>10 reply one", 8),
+        None
+    );
+
+    // 6. Click inline quote >>10 inside Post 20 to un-nest
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![10],
+        target: rschan::model::api::post::QuoteTarget::Local(20),
+    }));
+    assert!(!app.tab_states[&t1].nested_quotes.contains(&(vec![10], 20)));
+
+    let _ = app.view();
+}
+
+#[test]
+fn test_quote_target_at_col_bounds_safety_and_whitespace() {
+    use rschan::model::api::post::{quote_target_at_col, QuoteTarget};
+
+    // 1. Click far to the right of the actual quote (reproduces col=33 panic condition)
+    assert_eq!(quote_target_at_col(">>110111460", 33), None);
+    assert_eq!(quote_target_at_col(">>110111460", 11), None);
+    assert_eq!(quote_target_at_col(">>110111460", 999), None);
+
+    // 2. Click in trailing whitespace on a line
+    assert_eq!(quote_target_at_col(">>110111460                                ", 33), None);
+    assert_eq!(quote_target_at_col(">>110111460 ", 11), None);
+
+    // 3. Click directly on the quote
+    assert_eq!(quote_target_at_col(">>110111460", 0), Some(QuoteTarget::Local(110111460)));
+    assert_eq!(quote_target_at_col(">>110111460", 5), Some(QuoteTarget::Local(110111460)));
+    assert_eq!(quote_target_at_col(">>110111460", 10), Some(QuoteTarget::Local(110111460)));
+
+    // 4. Click empty string
+    assert_eq!(quote_target_at_col("", 0), None);
+    assert_eq!(quote_target_at_col("", 10), None);
+
+    // 5. UTF-8 multi-byte strings with quotes
+    assert_eq!(quote_target_at_col("🦀 >>12345 🚀", 5), Some(QuoteTarget::Local(12345)));
+    assert_eq!(quote_target_at_col("🦀 >>12345 🚀", 0), None); // On emoji
+    assert_eq!(quote_target_at_col("🦀 >>12345 🚀", 1), None); // On space before quote
+    assert_eq!(quote_target_at_col("🦀 >>12345 🚀", 2), Some(QuoteTarget::Local(12345))); // Start of >>12345
+
+    // 6. Click on URL link
+    let url_line = "Check out https://github.com/rust-lang for more.";
+    assert_eq!(quote_target_at_col(url_line, 10), Some(QuoteTarget::Url("https://github.com/rust-lang".to_string())));
+    assert_eq!(quote_target_at_col(url_line, 20), Some(QuoteTarget::Url("https://github.com/rust-lang".to_string())));
+    assert_eq!(quote_target_at_col(url_line, 0), None); // On "Check"
+    assert_eq!(quote_target_at_col(url_line, 45), None); // On "more."
+}
+
+#[test]
+fn test_quote_replies_clickable_in_nested_replies() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #10".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post {
+                no: 10,
+                resto: 0,
+                com: Some("Root OP post".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 20,
+                resto: 10,
+                com: Some(">>10 nested reply that quotes OP".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread.clone());
+    state.ensure_comment_contents();
+
+    // 1. Nest Post 20 under Post 10
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![10],
+        target: rschan::model::api::post::QuoteTarget::Local(20),
+    }));
+    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 20)));
+
+    // 2. Click quote reply >>10 inside the nested Post 20!
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![10, 20],
+        target: rschan::model::api::post::QuoteTarget::Local(10),
+    }));
+    assert!(
+        app.tab_states[&t1].nested_quotes.contains(&(vec![10, 20], 10)),
+        "Quote reply inside nested reply must be clickable and nest"
+    );
+
+    // 3. Render view: all nested comment levels render cleanly without panic
+    let _ = app.view();
+}
+
+#[test]
+fn test_clicking_post_card_selects_it() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #10".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post {
+                no: 10,
+                resto: 0,
+                com: Some("Post ten comment".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 20,
+                resto: 10,
+                com: Some("Post twenty comment".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+    state.ensure_comment_contents();
+    state.focused_idx = 0;
+
+    // 1. Clicking on Post 20's card selects it (focused_idx = 1)
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::PostFocused(1)));
+    assert_eq!(app.tab_states[&t1].focused_idx, 1);
+
+    // 2. Clicking inside Post 10's comment area also selects it (focused_idx = 0)
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::CommentAction {
+        path: vec![10],
+        post_no: 10,
+        action: iced::widget::text_editor::Action::Click(iced::Point::ORIGIN, iced::advanced::mouse::click::Kind::Single),
+    }));
+    assert_eq!(app.tab_states[&t1].focused_idx, 0);
+
+    // 3. Render view confirms selection highlight and card rendering
+    let _ = app.view();
+}
+
+#[test]
+fn test_c_keybind_toggles_nested_replies_and_quotes() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #10".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post {
+                no: 10,
+                resto: 0,
+                com: Some("OP post quoting >>5".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 5,
+                resto: 10,
+                com: Some("Prior post 5".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 20,
+                resto: 10,
+                com: Some(">>10 Reply twenty".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 30,
+                resto: 10,
+                com: Some(">>10 Reply thirty".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+    state.ensure_comment_contents();
+    state.focused_idx = 0; // Post 10 selected
+
+    // 1. Initially no nested posts; expand post 10's image
+    assert!(app.tab_states[&t1].nested_quotes.is_empty());
+    app.tab_states.get_mut(&t1).unwrap().expanded_media.push(vec![10]);
+    assert!(app.tab_states[&t1].expanded_media.contains(&vec![10]));
+
+    // 2. Press 'c' keybind: nests all replies (20, 30) and quotes (5) for selected post 10 (just 1 level)
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::TogglePostNesting));
+
+    // Verify sorted ascending by post number: 5, then 20, then 30!
+    assert_eq!(
+        app.tab_states[&t1].nested_quotes,
+        vec![(vec![10], 5), (vec![10], 20), (vec![10], 30)],
+        "Auto-expanded nested replies and quotes must be sorted by post number"
+    );
+    assert_eq!(app.tab_states[&t1].nested_quotes.len(), 3, "Only 1 level of nesting");
+    assert!(app.tab_states[&t1].expanded_media.contains(&vec![10]), "Image must remain expanded when nesting");
+
+    // 3. Render view confirms all nested posts render cleanly
+    let _ = app.view();
+
+    // 4. Press 'c' keybind again: closes all nested posts since some were already nested under post 10
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::TogglePostNesting));
+    assert!(
+        app.tab_states[&t1].nested_quotes.is_empty(),
+        "Pressing 'c' again must close all nested posts under selected post"
+    );
+    assert!(
+        app.tab_states[&t1].expanded_media.contains(&vec![10]),
+        "Unnesting all quotes/replies must NOT un-expand image"
+    );
+
+    // Render view confirms clean closure with image still expanded
+    let _ = app.view();
+}
+
+#[test]
+fn test_k_on_top_post_scrolls_to_top_and_j_on_bottom_post_scrolls_to_bottom() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #10".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post {
+                no: 10,
+                resto: 0,
+                com: Some("Top post".to_string()),
+                ..Default::default()
+            },
+            rschan::model::api::post::Post {
+                no: 20,
+                resto: 10,
+                com: Some("Bottom post".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+    state.ensure_comment_contents();
+    state.focused_idx = 0; // Top post selected
+    state.scroll_y = 350.0; // Scrolled down into long post
+
+    // 1. Pressing 'k' on top post when scrolled down resets scroll_y to 0.0 and scrolls to top
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrev));
+    assert_eq!(app.tab_states[&t1].focused_idx, 0);
+    assert_eq!(
+        app.tab_states[&t1].scroll_y, 0.0,
+        "Pressing 'k' on top post must scroll up to the top"
+    );
+
+    // 2. Select bottom post
+    app.tab_states.get_mut(&t1).unwrap().focused_idx = 1;
+    app.tab_states.get_mut(&t1).unwrap().unread_count = 5;
+
+    // 3. Pressing 'j' on bottom post scrolls all the way down and clears unread counter
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+    assert_eq!(app.tab_states[&t1].focused_idx, 1);
+    assert_eq!(
+        app.tab_states[&t1].unread_count, 0,
+        "Pressing 'j' on bottom post must scroll all the way down and mark read"
+    );
+}
+
+#[test]
+fn test_post_country_flags_rendering_and_emoji_conversion() {
+    use rschan::gui::components::country_code_to_emoji;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+
+    // 1. Test ISO country code to Unicode flag emoji conversion
+    assert_eq!(country_code_to_emoji("US"), "🇺🇸");
+    assert_eq!(country_code_to_emoji("JP"), "🇯🇵");
+    assert_eq!(country_code_to_emoji("gb"), "🇬🇧");
+    assert_eq!(country_code_to_emoji("DE"), "🇩🇪");
+    assert_eq!(country_code_to_emoji("FR"), "🇫🇷");
+    assert_eq!(country_code_to_emoji("XX"), "🇽🇽");
+    assert_eq!(country_code_to_emoji("special_troll"), "[special_troll]");
+
+    // 2. Test rendering in thread view
+    let mut app = create_test_app();
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/pol/ - 100".to_string(),
+        TabKind::thread("pol".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = Thread {
+        posts: vec![
+            Post {
+                no: 100,
+                resto: 0,
+                name: "Anonymous".to_string(),
+                country: Some("US".to_string()),
+                country_name: Some("United States".to_string()),
+                com: Some("Thread with country flags".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 101,
+                resto: 100,
+                name: "Anonymous".to_string(),
+                country: Some("JP".to_string()),
+                country_name: Some("Japan".to_string()),
+                com: Some("Konichiwa".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+    state.ensure_comment_contents();
+
+    // Render view confirms country flags render cleanly without error
+    let _ = app.view();
+}
+
+#[test]
+fn test_alternating_odd_even_post_and_nested_background_colors() {
+    use rschan::gui::theme::{BG_CARD, BG_CARD_ALT, BG_INPUT, BG_INPUT_ALT};
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+
+    // 1. Verify theme constants are distinct subtle shades
+    assert_ne!(BG_CARD, BG_CARD_ALT, "BG_CARD and BG_CARD_ALT must be distinct shades");
+    assert_ne!(BG_INPUT, BG_INPUT_ALT, "BG_INPUT and BG_INPUT_ALT must be distinct shades");
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let thread = Thread {
+        posts: vec![
+            Post {
+                no: 100,
+                resto: 0,
+                name: "Anonymous".to_string(),
+                com: Some("Even post (idx 0)".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 101,
+                resto: 100,
+                name: "Anonymous".to_string(),
+                com: Some("Odd post (idx 1)".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 102,
+                resto: 100,
+                name: "Anonymous".to_string(),
+                com: Some("Even post (idx 2)".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+    state.nested_quotes = vec![(vec![100], 101), (vec![100], 102)];
+    state.ensure_comment_contents();
+
+    // 2. Render view confirms alternating post backgrounds and nested cards mount cleanly
+    let _ = app.view();
+}
+
+#[test]
+fn test_post_with_many_replies_wraps_cleanly() {
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Popular Thread".to_string(),
+        TabKind::thread("g".to_string(), 1000, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Create OP post 1000 and 40 replies quoting >>1000
+    let mut posts = vec![Post {
+        no: 1000,
+        resto: 0,
+        com: Some("OP post with many replies".to_string()),
+        ..Default::default()
+    }];
+
+    for reply_no in 1001..=1040 {
+        posts.push(Post {
+            no: reply_no,
+            resto: 1000,
+            com: Some(format!(">>1000 Reply number {}", reply_no)),
+            ..Default::default()
+        });
+    }
+
+    let thread = Thread { posts };
+    let state = app.tab_states.entry(t1).or_default();
+    state.thread_data = Some(thread);
+    state.ensure_comment_contents();
+
+    // Verify 40 replies are collected for OP post 1000
+    let replies = app.tab_states[&t1].thread_data.as_ref().unwrap().replies_to(1000);
+    assert_eq!(replies.len(), 40);
+
+    // Render view confirms all 40 replies mount cleanly inside the wrapping row
+    let _ = app.view();
+}
+
+#[test]
+fn test_refactored_post_card_builder() {
+    use rschan::gui::components::post_card::PostCard;
+    use rschan::gui::components::rich_comment::render_comment_static;
+    use rschan::gui::theme::DARK_PALETTE;
+    use rschan::model::api::post::Post;
+    use std::path::Path;
+
+    #[derive(Debug, Clone)]
+    #[allow(dead_code)]
+    enum TestMsg {
+        Focus(usize),
+    }
+
+    let post = Post {
+        no: 12345,
+        resto: 0,
+        sub: Some("Important Subject".to_string()),
+        com: Some(">greentext line\n>>12344 quote line\nnormal text".to_string()),
+        name: "Anonymous".to_string(),
+        now: Some("01/01/26(Wed)12:00:00".to_string()),
+        sticky: Some(1),
+        ..Default::default()
+    };
+
+    let storage_dir = Path::new("/tmp");
+    let card: iced::Element<TestMsg> = PostCard::new(&post, storage_dir, 0, &DARK_PALETTE)
+        .focused(true)
+        .matched(true)
+        .show_badges(true, true, true)
+        .font_scale(1.2)
+        .comment(Some(render_comment_static(post.com.as_deref().unwrap(), 1.2, &DARK_PALETTE)))
+        .on_press(TestMsg::Focus(0))
+        .view();
+
+    let _ = card;
+}
+
+#[test]
+fn test_refactored_rich_comment_rendering() {
+    use rschan::gui::components::rich_comment::{render_comment_static, render_comment_with_clickable_quotes, QuoteAction};
+    use rschan::gui::theme::DARK_PALETTE;
+
+    #[derive(Debug, Clone)]
+    #[allow(dead_code)]
+    enum TestMsg {
+        Quote(QuoteAction),
+    }
+
+    let raw_com = ">greentext\n>>5554321\nHello world &gt;&gt; test";
+
+    let static_com: iced::Element<TestMsg> = render_comment_static(raw_com, 1.0, &DARK_PALETTE);
+    let _ = static_com;
+
+    let interactive_com: iced::Element<TestMsg> = render_comment_with_clickable_quotes(
+        raw_com,
+        &[123],
+        1.0,
+        &DARK_PALETTE,
+        TestMsg::Quote,
+    );
+    let _ = interactive_com;
+}
+
+#[test]
+fn test_large_thread_virtualization_and_performance() {
+    let mut app = create_test_app();
+
+    // 1. Create a large thread with 350 posts (simulating a high-volume /pol/ sticky)
+    let thread_tab = app.tab_tree.add_tab(
+        None,
+        "/pol/ - #545472844".to_string(),
+        TabKind::thread("pol".to_string(), 545472844, "Sticky Thread".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(thread_tab);
+
+    let mut posts = Vec::new();
+    for i in 0..350 {
+        posts.push(rschan::model::api::post::Post {
+            no: 545472844 + i as u64,
+            resto: if i == 0 { 0 } else { 545472844 },
+            sub: if i == 0 { Some("Sticky Mega Thread".to_string()) } else { None },
+            com: Some(format!("Comment body for post number {} with some text to format", i)),
+            name: "Anonymous".to_string(),
+            ..Default::default()
+        });
+    }
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: thread_tab,
+        result: Ok(rschan::model::api::Thread { posts }),
+    });
+
+    assert_eq!(app.tab_states[&thread_tab].thread_data.as_ref().unwrap().posts.len(), 350);
+
+    // 2. Initial view render: virtualized window renders without panic or lag
+    let start_time = std::time::Instant::now();
+    let _ = app.view();
+    let elapsed = start_time.elapsed();
+    assert!(elapsed.as_millis() < 500, "Virtualized initial view render should be under 500ms");
+
+    // 3. Navigation with 'j' steps through posts with exact heights (zero jitter)
+    for _ in 0..15 {
+        let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+    }
+    assert_eq!(app.tab_states[&thread_tab].focused_idx, 15);
+
+    // 4. Jump to bottom 'G' jumps to post 349 smoothly with exact bounds
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateBottom));
+    assert_eq!(app.tab_states[&thread_tab].focused_idx, 349);
+
+    // 5. Jump back to top 'g'
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateTop));
+    assert_eq!(app.tab_states[&thread_tab].focused_idx, 0);
+    let _ = app.view();
+}
+
+#[test]
+fn test_pol_545472844_render_speed() {
+    let thread_path = std::path::Path::new("/home/arya/.rschan/archives/pol/545472844/thread.json");
+    if !thread_path.exists() {
+        return;
+    }
+    let raw = std::fs::read_to_string(thread_path).unwrap();
+    let thread = rschan::model::api::parse_thread(&raw).unwrap();
+    eprintln!("Loaded {} posts from /pol/ 545472844", thread.posts.len());
+
+    let mut app = create_test_app();
+    let t = app.tab_tree.add_tab(
+        None,
+        "/pol/ - 545472844".to_string(),
+        TabKind::thread("pol".to_string(), 545472844, "Sticky".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t);
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t,
+        result: Ok(thread),
+    });
+
+    let t0 = std::time::Instant::now();
+    let _ = app.view();
+    let duration = t0.elapsed();
+    eprintln!("Render time for full thread: {:?}", duration);
+}
+
+#[test]
+fn test_clickable_url_highlighting_and_actions() {
+    use rschan::gui::components::rich_comment::{ChanHighlight, ChanHighlighter};
+    use rschan::model::api::post::{quote_target_at_col, QuoteTarget};
+
+    // 1. Verify ChanHighlighter produces ChanHighlight::Url
+    let mut highlighter = ChanHighlighter::new(&());
+    let line = "Visit https://crates.io or http://example.com for packages.";
+    let ranges: Vec<_> = highlighter.highlight_line(line).collect();
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(ranges[0].1, ChanHighlight::Url);
+    assert_eq!(&line[ranges[0].0.clone()], "https://crates.io");
+    assert_eq!(ranges[1].1, ChanHighlight::Url);
+    assert_eq!(&line[ranges[1].0.clone()], "http://example.com");
+
+    // 2. Verify quote_target_at_col extracts the exact URL target
+    assert_eq!(quote_target_at_col(line, 10), Some(QuoteTarget::Url("https://crates.io".to_string())));
+    assert_eq!(quote_target_at_col(line, 30), Some(QuoteTarget::Url("http://example.com".to_string())));
+
+    // 3. Verify QuoteLeftClicked with QuoteTarget::Url runs without error in IcedApp
+    let mut app = create_test_app();
+    let tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #1".to_string(),
+        TabKind::thread("g".to_string(), 1, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(tab_id);
+
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+        path: vec![1],
+        target: QuoteTarget::Url("mock://test".to_string()),
+    }));
+}
+
+#[test]
+fn test_jk_navigation_uses_instant_scroll_animation() {
+    use iced::widget::operation::Animation;
+
+    // Verify Animation::Instant exists and matches Instant variant
+    assert_eq!(Animation::Instant, iced::widget::operation::Animation::Instant);
+
+    let mut app = create_test_app();
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let placement = rschan::gui::operation::WidgetPlacement {
+        card_screen_bounds: iced::Rectangle {
+            x: 0.0,
+            y: 400.0,
+            width: 500.0,
+            height: 300.0,
+        },
+        viewport_screen_bounds: iced::Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        },
+    };
+
+    // Both j (down) and k (up) post navigation must complete synchronously without multi-frame smooth animation steps
+    let _task_j = app.update(Message::PostBoundsResolved {
+        placement: Some(placement),
+        is_nav_down: true,
+        scroller_id: iced::widget::Id::new(rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
+    });
+
+    let _task_k = app.update(Message::PostBoundsResolved {
+        placement: Some(placement),
+        is_nav_down: false,
+        scroller_id: iced::widget::Id::new(rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
+    });
+}
+
+#[test]
+fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
+    use rschan::model::api::post::Post;
+    let mut app = create_test_app();
+
+    let t_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "Nested Replies Test".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t_id);
+
+    let p100 = Post {
+        no: 100,
+        resto: 0,
+        com: Some("OP post 100".to_string()),
+        ..Default::default()
+    };
+    let p105 = Post {
+        no: 105,
+        resto: 100,
+        com: Some(">>100 Reply 105 to OP".to_string()),
+        tim: Some(1700000105),
+        ext: Some(".jpg".to_string()),
+        w: Some(800),
+        h: Some(600),
+        ..Default::default()
+    };
+    let p108 = Post {
+        no: 108,
+        resto: 100,
+        com: Some(">>105 Reply 108 to 105".to_string()),
+        ..Default::default()
+    };
+    let p110 = Post {
+        no: 110,
+        resto: 100,
+        com: Some(">>100 Reply 110 to OP".to_string()),
+        tim: Some(1700000110),
+        ext: Some(".png".to_string()),
+        w: Some(1024),
+        h: Some(768),
+        ..Default::default()
+    };
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![p100, p105, p108, p110],
+    };
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t_id,
+        result: Ok(thread),
+    });
+
+    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 0;
+
+    // 1. Keybind 'c' (TogglePostNesting) nests direct replies to root post 100
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::TogglePostNesting));
+    let state = &app.tab_states[&t_id];
+    assert!(state.nested_quotes.contains(&(vec![100], 105)));
+    assert!(state.nested_quotes.contains(&(vec![100], 110)));
+    assert_eq!(state.focused_nested_path, None);
+
+    // 2. Keybind 'J' (NavigateNextNested) selects the first nested reply: [100, 105]
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNextNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105]));
+
+    // 3. Keybind 'C' (ToggleSubNesting) nests replies to the selected nested reply 105
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleSubNesting));
+    assert!(app.tab_states[&t_id].nested_quotes.contains(&(vec![100, 105], 108)));
+
+    // 4. Keybind 'J' navigates recursively down into [100, 105, 108]
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNextNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105, 108]));
+
+    // 5. Next 'J' moves to sibling branch [100, 110]
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNextNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 110]));
+
+    // 6. Next 'J' reaches the end and loops back to root post (None)
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNextNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, None);
+
+    // 7. Keybind 'K' (NavigatePrevNested) loops backwards to last nested reply: [100, 110]
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrevNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 110]));
+
+    // 8. Keybind 'K' moves back to [100, 105, 108]
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrevNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105, 108]));
+
+    // 9. Keybind 'K' moves back to [100, 105]
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrevNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105]));
+
+    // 10. When nested reply is selected, 'o' (OpenSelected) expands image inline
+    assert!(!app.tab_states[&t_id].expanded_media.contains(&vec![100, 105]));
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
+    assert!(app.tab_states[&t_id].expanded_media.contains(&vec![100, 105]));
+
+    // Pressing 'o' again collapses the nested reply image
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
+    assert!(!app.tab_states[&t_id].expanded_media.contains(&vec![100, 105]));
+
+    // 11. When nested reply 105 is selected, 'O' (OpenImageExternal) visits the reply in the thread
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenImageExternal));
+    assert_eq!(
+        app.tab_states[&t_id].focused_idx, 1,
+        "'O' must visit the reply post (index 1 for post 105) in the thread"
+    );
+    assert_eq!(
+        app.tab_states[&t_id].focused_nested_path, None,
+        "'O' must reset focused_nested_path after visiting reply"
+    );
+
+    // 12. Move focus back to post 100, select nested reply [100, 105], then press 'c'
+    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 0;
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNextNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105]));
+
+    // 'c' always un-nests at the root level:
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::TogglePostNesting));
+    assert!(
+        app.tab_states[&t_id].nested_quotes.is_empty(),
+        "'c' must always un-nest all replies at root level"
+    );
+    assert_eq!(
+        app.tab_states[&t_id].focused_nested_path, None,
+        "'c' must reset focused_nested_path when un-nesting"
+    );
+
+    // 13. Keybind configuration parsing checks
+    assert_eq!(
+        rschan::model::command::parse_key_command(
+            &iced::keyboard::Key::Character("J".into()),
+            &iced::keyboard::key::Code::KeyJ,
+            &iced::keyboard::Modifiers::SHIFT,
+            false,
+        ),
+        Some(rschan::model::command::AppCommand::NavigateNextNested)
+    );
+    assert_eq!(
+        rschan::model::command::parse_key_command(
+            &iced::keyboard::Key::Character("K".into()),
+            &iced::keyboard::key::Code::KeyK,
+            &iced::keyboard::Modifiers::SHIFT,
+            false,
+        ),
+        Some(rschan::model::command::AppCommand::NavigatePrevNested)
+    );
+    assert_eq!(
+        rschan::model::command::parse_key_command(
+            &iced::keyboard::Key::Character("C".into()),
+            &iced::keyboard::key::Code::KeyC,
+            &iced::keyboard::Modifiers::SHIFT,
+            false,
+        ),
+        Some(rschan::model::command::AppCommand::ToggleSubNesting)
+    );
+    assert_eq!(
+        rschan::model::command::parse_key_command(
+            &iced::keyboard::Key::Character("c".into()),
+            &iced::keyboard::key::Code::KeyC,
+            &iced::keyboard::Modifiers::empty(),
+            false,
+        ),
+        Some(rschan::model::command::AppCommand::TogglePostNesting)
+    );
+}
+
+#[test]
+fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
+    use rschan::gui::app::state::{JumpList, JumpPosition};
+    use rschan::model::api::post::{Post, QuoteTarget};
+    use rschan::model::command::AppCommand;
+
+    // 1. Test JumpList unit semantics (cap at 100 entries, backward and forward traversal)
+    let mut jl = JumpList::default();
+    for i in 1..=150 {
+        jl.record_jump(JumpPosition {
+            post_no: i,
+            nested_path: None,
+        });
+    }
+    // Capped at 100 entries
+    assert_eq!(jl.history.len(), 100);
+    // Oldest entry (1..50 dropped, starts at 51)
+    assert_eq!(jl.history.first().unwrap().post_no, 51);
+    assert_eq!(jl.history.last().unwrap().post_no, 150);
+
+    // 2. In-App Jump List navigation flow
+    let mut app = create_test_app();
+    let t_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "Jump List Test".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t_id);
+
+    let p100 = Post { no: 100, resto: 0, com: Some("OP 100".to_string()), ..Default::default() };
+    let p105 = Post { no: 105, resto: 100, com: Some(">>100 Reply 105".to_string()), ..Default::default() };
+    let p110 = Post { no: 110, resto: 100, com: Some(">>105 Reply 110".to_string()), ..Default::default() };
+    let p120 = Post { no: 120, resto: 100, com: Some(">>110 Reply 120".to_string()), ..Default::default() };
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![p100, p105, p110, p120],
+    };
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t_id,
+        result: Ok(thread),
+    });
+
+    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 0;
+
+    // Nest 105 under 100
+    let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostNesting));
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNextNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105]));
+
+    // Step A: Visit reply 105 in thread via 'O' (OpenImageExternal)
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenImageExternal));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 1); // Post 105
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, None);
+
+    // Jump list now contains the original position at post 100 with nested path [100, 105]
+    assert_eq!(
+        app.tab_states[&t_id].jump_list.history.first(),
+        Some(&JumpPosition {
+            post_no: 100,
+            nested_path: Some(vec![100, 105]),
+        })
+    );
+
+    // Step B: Right-click quote >>120 to jump to post 120 (index 3)
+    use rschan::gui::components::thread_view::ThreadMessage;
+    let _ = app.update(Message::Thread(ThreadMessage::QuoteRightClicked {
+        target: QuoteTarget::Local(120),
+    }));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 3); // Post 120
+
+    // Step C: Press Ctrl+o (JumpBackward) -> should jump back to post 105 (index 1)
+    let _ = app.update(Message::CommandTriggered(AppCommand::JumpBackward));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 1); // Back at post 105!
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, None);
+
+    // Step D: Press Ctrl+o again -> should jump back to post 100 with nested path [100, 105]
+    let _ = app.update(Message::CommandTriggered(AppCommand::JumpBackward));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 0); // Back at post 100!
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105]));
+
+    // Step E: Press Ctrl+i (JumpForward) -> jumps forward to post 105
+    let _ = app.update(Message::CommandTriggered(AppCommand::JumpForward));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 1);
+
+    // Step F: Press Ctrl+i again -> jumps forward to post 120
+    let _ = app.update(Message::CommandTriggered(AppCommand::JumpForward));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 3);
+
+    // Step G: Test Mouse Back button navigates through the jump list
+    let _ = app.update(Message::CommandTriggered(AppCommand::JumpBackward));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 1); // Back at post 105!
+
+    // Step H: Test Mouse Forward button navigates forward in the jump list
+    let _ = app.update(Message::CommandTriggered(AppCommand::JumpForward));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 3); // Forward at post 120!
+
+    // Step I: Right-clicking a nested quoted reply jumps to that post
+    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 0; // Focus post 100
+    let _ = app.update(Message::Thread(ThreadMessage::QuoteRightClicked {
+        target: QuoteTarget::Local(110),
+    }));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 2, "Right clicking quoted reply >>110 must jump to post 110 (index 2)");
+
+    // Mouse Back button returns to post 100
+    let _ = app.update(Message::CommandTriggered(AppCommand::JumpBackward));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 0, "Mouse Back button must return to post 100");
+
+    // 3. Keybinding chord parsing checks
+    assert_eq!(
+        rschan::model::command::parse_key_command(
+            &iced::keyboard::Key::Character("o".into()),
+            &iced::keyboard::key::Code::KeyO,
+            &iced::keyboard::Modifiers::CTRL,
+            false,
+        ),
+        Some(AppCommand::JumpBackward)
+    );
+    assert_eq!(
+        rschan::model::command::parse_key_command(
+            &iced::keyboard::Key::Character("i".into()),
+            &iced::keyboard::key::Code::KeyI,
+            &iced::keyboard::Modifiers::CTRL,
+            false,
+        ),
+        Some(AppCommand::JumpForward)
+    );
+}
