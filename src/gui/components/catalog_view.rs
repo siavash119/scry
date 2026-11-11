@@ -101,26 +101,28 @@ impl CatalogView {
             .view();
 
         // 3. Build Card Grid
-        let mut cards: Vec<Element<'a, CatalogMessage>> = Vec::new();
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        let board_base_dir = storage_dir.join(&clean_board);
+        let mut cards: Vec<Element<'a, CatalogMessage>> = Vec::with_capacity(threads.len());
 
         for (idx, thread) in threads.iter().enumerate() {
             let is_focused = idx == focused_idx;
 
             // Thumbnail resolution: {storage}/{board}/{year-month}/index/thumbnails/{tim}s.jpg (primary)
             // with fallback to {storage}/{board}/{thread_no}/thumbnails/{tim}s.jpg
-            let clean_board = board_code.trim_matches('/').to_lowercase();
             let ym = crate::model::api::client::year_month_from_timestamp(thread.time);
-            let board_thumb_dir = crate::model::api::client::board_index_thumbnails_dir(storage_dir, &clean_board, &ym);
-            let thread_thumb_dir = crate::model::api::client::thread_thumbnails_dir(storage_dir, &clean_board, thread.time, thread.no);
+            let ym_dir = board_base_dir.join(&ym);
+            let board_thumb_dir = ym_dir.join("index").join("thumbnails");
+            let thread_thumb_dir = ym_dir.join(thread.no.to_string()).join("thumbnails");
 
             let thumb_path = thread.tim.and_then(|tim| {
                 let fname = format!("{}s.jpg", tim);
                 let p1 = board_thumb_dir.join(&fname);
-                if crate::model::api::client::is_real_media_file(&p1) {
+                if p1.is_file() {
                     Some(p1)
                 } else {
                     let p2 = thread_thumb_dir.join(&fname);
-                    if crate::model::api::client::is_real_media_file(&p2) {
+                    if p2.is_file() {
                         Some(p2)
                     } else {
                         None
@@ -185,9 +187,8 @@ impl CatalogView {
             }
 
             // Subject / Title
-            let sub_text = thread.sub.as_deref().unwrap_or("");
-            let subject_element = if !sub_text.is_empty() {
-                let clean_sub = crate::model::api::clean_html_comment(sub_text);
+            let clean_sub = thread.clean_sub();
+            let subject_element = if !clean_sub.is_empty() {
                 text(clean_sub)
                     .size(s_title)
                     .color(p.accent)
@@ -200,8 +201,7 @@ impl CatalogView {
             };
 
             // Teaser Comment
-            let com_text = thread.com.as_deref().unwrap_or("");
-            let clean_com = crate::model::api::clean_html_comment(com_text);
+            let clean_com = thread.clean_com();
             let com_element = text(clean_com)
                 .size(s_com)
                 .color(p.text_secondary)

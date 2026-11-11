@@ -218,10 +218,8 @@ impl IcedApp {
                     if let Some(cached_text) = load_cached_file(&storage_dir, board_code, "catalog.json")
                         && let Ok(catalog) = parse_catalog(&cached_text) {
                             state.catalog_data = Some(catalog.all_threads().into_iter().cloned().collect());
-                            state.ensure_comment_contents();
                             let scroll_y = state.scroll_y;
                             self.is_refreshing = false;
-                            self.ensure_focused_item_visible(tab_id);
                             return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
                         }
                     self.is_refreshing = true;

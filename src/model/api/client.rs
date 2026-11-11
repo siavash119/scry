@@ -1181,25 +1181,31 @@ pub const VALID_1X1_GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xf
 
 /// Returns true if a local media file exists, has content, is not an unpopulated dummy placeholder, and possesses valid media magic bytes.
 pub fn is_real_media_file(path: &Path) -> bool {
-    if let Ok(meta) = path.metadata()
-        && meta.len() > 0
-            && let Ok(bytes) = std::fs::read(path)
-        {
-            if bytes.windows(4).any(|w| w == b"Mock") {
-                return false;
-            }
-            // Strict magic byte validation to reject HTML/Cloudflare error pages
-            if bytes.starts_with(b"\xFF\xD8\xFF") // JPEG
-                || bytes.starts_with(b"\x89PNG\r\n\x1a\n") // PNG
-                || bytes.starts_with(b"GIF87a") // GIF
-                || bytes.starts_with(b"GIF89a") // GIF
-                || bytes.starts_with(b"\x1A\x45\xDF\xA3") // WebM (MKV)
-                || (bytes.len() >= 12 && &bytes[4..12] == b"ftypmp42") // MP4
-                || (bytes.len() >= 12 && &bytes[4..8] == b"ftyp") // MP4/MOV generic
-            {
-                return true;
-            }
+    use std::io::Read;
+    if let Ok(mut file) = std::fs::File::open(path)
+        && let Ok(meta) = file.metadata()
+    {
+        if meta.len() == 0 {
+            return false;
         }
+        let mut buf = [0u8; 16];
+        let n = file.read(&mut buf).unwrap_or(0);
+        let bytes = &buf[..n];
+        if bytes.windows(4).any(|w| w == b"Mock") {
+            return false;
+        }
+        // Strict magic byte validation to reject HTML/Cloudflare error pages
+        if bytes.starts_with(b"\xFF\xD8\xFF") // JPEG
+            || bytes.starts_with(b"\x89PNG\r\n\x1a\n") // PNG
+            || bytes.starts_with(b"GIF87a") // GIF
+            || bytes.starts_with(b"GIF89a") // GIF
+            || bytes.starts_with(b"\x1A\x45\xDF\xA3") // WebM (MKV)
+            || (bytes.len() >= 12 && &bytes[4..12] == b"ftypmp42") // MP4
+            || (bytes.len() >= 8 && &bytes[4..8] == b"ftyp") // MP4/MOV generic
+        {
+            return true;
+        }
+    }
     false
 }
 
