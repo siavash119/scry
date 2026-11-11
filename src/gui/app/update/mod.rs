@@ -811,11 +811,11 @@ impl IcedApp {
                     if state.archive_board_picker_open {
                         let mut options = vec!["All Boards".to_string()];
                         for b in &state.archive_boards {
-                            options.push(format!("/{}", b));
+                            options.push(b.trim_start_matches('/').to_string());
                         }
                         let current_display = if let Some(tab) = self.tab_tree.get_active_tab() {
                             if let TabKind::Archive { board_code } = &tab.kind {
-                                board_code.as_ref().map(|b| format!("/{}", b)).unwrap_or_else(|| "All Boards".to_string())
+                                board_code.as_ref().map(|b| b.trim_start_matches('/').to_string()).unwrap_or_else(|| "All Boards".to_string())
                             } else {
                                 "All Boards".to_string()
                             }

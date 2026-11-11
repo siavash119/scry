@@ -707,7 +707,7 @@ impl IcedApp {
                     if state.archive_board_picker_open {
                         let mut options = vec!["All Boards".to_string()];
                         for b in &state.archive_boards {
-                            options.push(format!("/{}", b));
+                            options.push(b.trim_start_matches('/').to_string());
                         }
                         if let Some(choice) = options.get(state.archive_board_picker_idx).cloned() {
                             return self.handle_archive_message(crate::gui::components::archive_view::ArchiveMessage::BoardSelected(choice));
@@ -1345,9 +1345,9 @@ impl IcedApp {
                         if state.archive_board_picker_open {
                             let mut options = vec!["All Boards".to_string()];
                             for b in &state.archive_boards {
-                                options.push(format!("/{}", b));
+                                options.push(b.trim_start_matches('/').to_string());
                             }
-                            let current_display = board_code.as_ref().map(|b| format!("/{}", b)).unwrap_or_else(|| "All Boards".to_string());
+                            let current_display = board_code.as_ref().map(|b| b.trim_start_matches('/').to_string()).unwrap_or_else(|| "All Boards".to_string());
                             state.archive_board_picker_idx = options.iter().position(|o| o == &current_display).unwrap_or(0);
                         }
                     }

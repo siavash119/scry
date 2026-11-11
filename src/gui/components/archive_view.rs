@@ -76,11 +76,11 @@ impl ArchiveView {
 
         let mut board_options = vec!["All Boards".to_string()];
         for b in all_boards {
-            board_options.push(format!("/{}", b));
+            board_options.push(b.trim_start_matches('/').to_string());
         }
 
         let selected_board_display = if let Some(b) = board_filter {
-            format!("/{}", b)
+            b.trim_start_matches('/').to_string()
         } else {
             "All Boards".to_string()
         };
