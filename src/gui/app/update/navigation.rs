@@ -1,138 +1,166 @@
-use iced::widget::operation::scrollable::{scroll_by, scroll_to, AbsoluteOffset};
+use iced::widget::operation::scrollable::{scroll_by, scroll_to, snap_to, AbsoluteOffset, RelativeOffset};
 use iced::widget::Id;
 use iced::Task;
 
 use crate::gui::app::message::Message;
 use crate::gui::app::tasks::{fetch_archive_threads, fetch_board, fetch_catalog, fetch_container, fetch_thread};
 use crate::gui::app::IcedApp;
-use crate::gui::components::archive_view::ARCHIVE_SCROLLABLE_ID;
+use crate::gui::components::archive_view::{archive_thread_card_id, ARCHIVE_SCROLLABLE_ID};
 use crate::gui::components::board_view::{thread_card_id, BOARD_SCROLLABLE_ID};
 use crate::gui::components::catalog_view::{catalog_thread_card_id, CATALOG_SCROLLABLE_ID};
-use crate::gui::components::container_merged_view::{container_post_card_id, CONTAINER_SCROLLABLE_ID};
-use crate::gui::components::thread_view::{post_card_id, THREAD_SCROLLABLE_ID};
+use crate::gui::components::container_merged_view::{
+    container_gallery_post_card_id, container_post_card_id, CONTAINER_SCROLLABLE_ID,
+};
+use crate::gui::components::thread_view::{
+    gallery_post_card_id, post_card_id, post_path_card_id, ThreadViewMode, THREAD_SCROLLABLE_ID,
+};
 use crate::gui::operation::find_bounds;
 use crate::model::api::{parse_catalog, parse_index_page, CatalogExt};
 use crate::model::archive_store::ArchiveStore;
+use crate::model::session::NavTarget;
 use crate::model::tab::TabKind;
 
 impl IcedApp {
-    pub(crate) fn navigate_search_match(&mut self, is_forward: bool) -> Task<Message> {
-        let active_id = match self.tab_tree.active_tab_id {
-            Some(id) => id,
-            None => return Task::none(),
-        };
-        let board_code = match self.tab_tree.get_active_tab() {
-            Some(tab) => match &tab.kind {
-                TabKind::Board { board_code, .. }
-                | TabKind::Thread { board_code, .. }
-                | TabKind::Catalog { board_code, .. } => board_code.as_str(),
-                _ => "",
-            },
-            None => "",
-        };
-        let state = self.tab_states.entry(active_id).or_default();
-        let matches = state.matching_visible_post_indices(board_code, &self.compiled_filters);
-        if matches.is_empty() {
-            return Task::none();
+    pub(crate) fn scroller_id_for_kind(tab_kind: &TabKind) -> Option<Id> {
+        match tab_kind {
+            TabKind::Thread { .. } => Some(Id::new(THREAD_SCROLLABLE_ID)),
+            TabKind::Board { .. } => Some(Id::new(BOARD_SCROLLABLE_ID)),
+            TabKind::Catalog { .. } => Some(Id::new(CATALOG_SCROLLABLE_ID)),
+            TabKind::Container => Some(Id::new(CONTAINER_SCROLLABLE_ID)),
+            TabKind::Archive { .. } => Some(Id::new(ARCHIVE_SCROLLABLE_ID)),
+            _ => None,
         }
+    }
 
-        let curr_focused = state.focused_idx;
-        let target_idx = if is_forward {
-            matches.iter().copied().find(|&i| i > curr_focused).unwrap_or(matches[0])
-        } else {
-            matches.iter().copied().rfind(|&i| i < curr_focused).unwrap_or(*matches.last().unwrap())
+    pub(crate) fn card_id_for_kind(
+        tab_kind: &TabKind,
+        view_mode: ThreadViewMode,
+        item_no: u64,
+        nested_path: Option<&[u64]>,
+    ) -> Option<Id> {
+        if let Some(path) = nested_path {
+            return Some(post_path_card_id(path));
+        }
+        match tab_kind {
+            TabKind::Thread { .. } => Some(if view_mode == ThreadViewMode::Gallery {
+                gallery_post_card_id(item_no)
+            } else {
+                post_card_id(item_no)
+            }),
+            TabKind::Container => Some(if view_mode == ThreadViewMode::Gallery {
+                container_gallery_post_card_id(item_no)
+            } else {
+                container_post_card_id(item_no)
+            }),
+            TabKind::Board { .. } => Some(thread_card_id(item_no)),
+            TabKind::Catalog { .. } => Some(catalog_thread_card_id(item_no)),
+            TabKind::Archive { .. } => Some(archive_thread_card_id(item_no)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn scroll_to_nav_target(
+        &self,
+        tab_kind: &TabKind,
+        view_mode: ThreadViewMode,
+        nav: NavTarget,
+    ) -> Task<Message> {
+        let Some(scroller_id) = Self::scroller_id_for_kind(tab_kind) else {
+            return Task::none();
         };
-
-        state.focused_idx = target_idx;
-
-        if let Some(tab) = self.tab_tree.get_active_tab() {
-            match &tab.kind {
-                TabKind::Thread { .. } => {
-                    if let Some(thread) = &state.thread_data
-                        && let Some(p) = thread.posts.get(target_idx) {
-                            let target_id = post_card_id(p.no);
-                            return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
-                                Message::PostBoundsResolved {
-                                    placement,
-                                    is_nav_down: is_forward,
-                                    scroller_id: Id::new(THREAD_SCROLLABLE_ID),
-                                }
-                            });
-                        }
-                }
-                TabKind::Container => {
-                    if let Some(item) = state.merged_posts.get(target_idx) {
-                        let target_id = container_post_card_id(item.post.no);
-                        return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
-                            Message::PostBoundsResolved {
-                                placement,
-                                is_nav_down: is_forward,
-                                scroller_id: Id::new(CONTAINER_SCROLLABLE_ID),
-                            }
-                        });
+        match nav {
+            NavTarget::None => Task::none(),
+            NavTarget::SnapStart => scroll_to(
+                scroller_id,
+                AbsoluteOffset { x: 0.0, y: 0.0 },
+                iced::widget::operation::Animation::Instant,
+            ),
+            NavTarget::SnapEnd => snap_to(
+                scroller_id,
+                RelativeOffset::END,
+                iced::widget::operation::Animation::Instant,
+            ),
+            NavTarget::FocusCard {
+                item_no,
+                nested_path,
+                is_down,
+            } => {
+                let Some(target_id) = Self::card_id_for_kind(
+                    tab_kind,
+                    view_mode,
+                    item_no,
+                    nested_path.as_deref(),
+                ) else {
+                    return Task::none();
+                };
+                iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
+                    Message::PostBoundsResolved {
+                        placement,
+                        is_nav_down: is_down,
+                        scroller_id: scroller_id.clone(),
                     }
-                }
-                TabKind::Board { .. } => {
-                    if let Some(index) = &state.board_data
-                        && let Some(thread) = index.threads.get(target_idx)
-                            && let Some(op) = thread.op() {
-                                let target_id = thread_card_id(op.no);
-                                return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
-                                    Message::PostBoundsResolved {
-                                        placement,
-                                        is_nav_down: is_forward,
-                                        scroller_id: Id::new(BOARD_SCROLLABLE_ID),
-                                    }
-                                });
-                            }
-                }
-                TabKind::Archive { .. } => {
-                    if let Some(archives) = &state.archive_threads
-                        && let Some(r) = archives.get(target_idx) {
-                            let target_id = crate::gui::components::archive_view::archive_thread_card_id(r.thread_no);
-                            return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
-                                Message::PostBoundsResolved {
-                                    placement,
-                                    is_nav_down: is_forward,
-                                    scroller_id: Id::new(ARCHIVE_SCROLLABLE_ID),
-                                }
-                            });
+                })
+            }
+            NavTarget::AlignCard {
+                item_no,
+                nested_path,
+                align_top,
+            } => {
+                let Some(target_id) = Self::card_id_for_kind(
+                    tab_kind,
+                    view_mode,
+                    item_no,
+                    nested_path.as_deref(),
+                ) else {
+                    return Task::none();
+                };
+                iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
+                    if align_top {
+                        Message::ScrollSelectedToTopResolved {
+                            placement,
+                            scroller_id: scroller_id.clone(),
                         }
-                }
-                TabKind::Catalog { board_code, .. } => {
-                    let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
-                    if let Some(thread) = visible.get(target_idx) {
-                        let target_id = catalog_thread_card_id(thread.no);
-                        return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
-                            Message::PostBoundsResolved {
-                                placement,
-                                is_nav_down: is_forward,
-                                scroller_id: Id::new(CATALOG_SCROLLABLE_ID),
-                            }
-                        });
+                    } else {
+                        Message::ScrollSelectedToBottomResolved {
+                            placement,
+                            scroller_id: scroller_id.clone(),
+                        }
                     }
-                }
-                _ => {}
+                })
             }
         }
-        Task::none()
+    }
+
+    pub(crate) fn navigate_search_match(&mut self, is_forward: bool) -> Task<Message> {
+        let Some(active_id) = self.tab_tree.active_tab_id else {
+            return Task::none();
+        };
+        let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone()) else {
+            return Task::none();
+        };
+        let state = self.tab_states.entry(active_id).or_default();
+        let nav = state.step_search_match(&tab_kind, &self.compiled_filters, is_forward);
+        if let NavTarget::FocusCard { item_no, .. } = &nav {
+            if matches!(tab_kind, TabKind::Catalog { .. }) {
+                state.ensure_comment_content_for_post_no(*item_no);
+            } else {
+                let idx = state.focused_idx;
+                state.ensure_comment_content_at(idx);
+            }
+        }
+        let view_mode = state.view_mode;
+        self.scroll_to_nav_target(&tab_kind, view_mode, nav)
     }
 
     pub(crate) fn scroll_active_view(&mut self, delta: f32) -> Task<Message> {
-        let active_id = match self.tab_tree.active_tab_id {
-            Some(id) => id,
-            None => return Task::none(),
+        let Some(active_id) = self.tab_tree.active_tab_id else {
+            return Task::none();
         };
-        let scroller_id = if let Some(tab) = self.tab_tree.get_active_tab() {
-            match &tab.kind {
-                TabKind::Thread { .. } => Id::new(THREAD_SCROLLABLE_ID),
-                TabKind::Board { .. } => Id::new(BOARD_SCROLLABLE_ID),
-                TabKind::Catalog { .. } => Id::new(CATALOG_SCROLLABLE_ID),
-                TabKind::Container => Id::new(CONTAINER_SCROLLABLE_ID),
-                TabKind::Archive { .. } => Id::new(ARCHIVE_SCROLLABLE_ID),
-                _ => return Task::none(),
-            }
-        } else {
+        let Some(scroller_id) = self
+            .tab_tree
+            .get_active_tab()
+            .and_then(|t| Self::scroller_id_for_kind(&t.kind))
+        else {
             return Task::none();
         };
 
@@ -281,12 +309,7 @@ impl IcedApp {
         let clean_title = title.replace("\r\n", " ").replace(['\n', '\r'], " ");
         let normalized_title = clean_title.split_whitespace().collect::<Vec<_>>().join(" ");
 
-        let existing = self.tab_tree.nodes.iter().find_map(|(tid, node)| match &node.kind {
-            TabKind::Thread { board_code: b, thread_no: t, .. } if b == &clean_board && *t == thread_no => Some(*tid),
-            _ => None,
-        });
-
-        if let Some(existing_tab_id) = existing {
+        if let Some(existing_tab_id) = self.tab_tree.find_thread_tab(&clean_board, thread_no) {
             self.tab_tree.select_tab(existing_tab_id);
             return self.switch_to_active_tab();
         }
@@ -307,13 +330,7 @@ impl IcedApp {
         let clean_board = board_code.trim_matches('/').to_lowercase();
         let target_post = post_no.unwrap_or(thread_no);
 
-        // Check if thread tab already exists
-        let existing = self.tab_tree.nodes.iter().find_map(|(tid, node)| match &node.kind {
-            TabKind::Thread { board_code: b, thread_no: t, .. } if b == &clean_board && *t == thread_no => Some(*tid),
-            _ => None,
-        });
-
-        if let Some(existing_tab_id) = existing {
+        if let Some(existing_tab_id) = self.tab_tree.find_thread_tab(&clean_board, thread_no) {
             self.tab_tree.select_tab(existing_tab_id);
             let state = self.tab_states.entry(existing_tab_id).or_default();
             if let Some(thread) = &state.thread_data {
@@ -333,7 +350,6 @@ impl IcedApp {
             return self.switch_to_active_tab();
         }
 
-        // Open thread view of other thread as SIBLING tab in tree (same parent as current tab)
         let sibling_parent_id = self.tab_tree.get_active_tab().and_then(|t| t.parent_id);
         let title = format!("/{}/ - #{}", clean_board, thread_no);
         let tab_id = self.tab_tree.add_tab(
@@ -352,13 +368,9 @@ impl IcedApp {
 
     pub(crate) fn open_cross_board_tab(&mut self, board_code: String) -> Task<Message> {
         let clean_board = board_code.trim_matches('/').to_lowercase();
-        let existing = self.tab_tree.nodes.iter().find_map(|(tid, node)| match &node.kind {
-            TabKind::Board { board_code: b, .. } if b == &clean_board => Some(*tid),
-            _ => None,
-        });
-
-        if let Some(existing_tab_id) = existing {
+        if let Some(existing_tab_id) = self.tab_tree.find_board_tab(&clean_board) {
             self.tab_tree.select_tab(existing_tab_id);
+            self.trigger_tab_blink(existing_tab_id);
             return self.switch_to_active_tab();
         }
 
@@ -420,67 +432,10 @@ impl IcedApp {
 
     /// Ensures that state.focused_idx is pointing to a visible post/thread rather than one filtered by user settings.
     pub(crate) fn ensure_focused_item_visible(&mut self, tab_id: crate::model::tab::TabId) {
-        let node = match self.tab_tree.nodes.get(&tab_id) {
-            Some(n) => n,
-            None => return,
+        let Some(tab_kind) = self.tab_tree.nodes.get(&tab_id).map(|n| n.kind.clone()) else {
+            return;
         };
-        let filters = &self.compiled_filters;
         let state = self.tab_states.entry(tab_id).or_default();
-
-        match &node.kind {
-            TabKind::Board { board_code, .. } => {
-                if let Some(index) = &state.board_data
-                    && !index.threads.is_empty() {
-                        let is_current_visible = index.threads.get(state.focused_idx)
-                            .map(|t| crate::gui::app::state::is_thread_visible(t, board_code, &state.search_filter, filters))
-                            .unwrap_or(false);
-
-                        if !is_current_visible {
-                            let first_vis = (0..index.threads.len())
-                                .find(|&i| crate::gui::app::state::is_thread_visible(&index.threads[i], board_code, &state.search_filter, filters))
-                                .unwrap_or(0);
-                            state.focused_idx = first_vis;
-                        }
-                    }
-            }
-            TabKind::Thread { board_code, .. } => {
-                if let Some(thread) = &state.thread_data
-                    && !thread.posts.is_empty() {
-                        let is_current_visible = thread.posts.get(state.focused_idx)
-                            .map(|p| crate::gui::app::state::is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters))
-                            .unwrap_or(false);
-
-                        if !is_current_visible {
-                            let first_vis = (0..thread.posts.len())
-                                .find(|&i| crate::gui::app::state::is_post_visible(&thread.posts[i], board_code, state.view_mode, &state.search_filter, filters))
-                                .unwrap_or(0);
-                            state.focused_idx = first_vis;
-                        }
-                    }
-            }
-            TabKind::Container
-                if !state.merged_posts.is_empty() => {
-                    let is_current_visible = state.merged_posts.get(state.focused_idx)
-                        .map(|item| crate::gui::app::state::is_post_visible(&item.post, &item.board_code, state.view_mode, &state.search_filter, filters))
-                        .unwrap_or(false);
-
-                    if !is_current_visible {
-                        let first_vis = (0..state.merged_posts.len())
-                            .find(|&i| {
-                                let item = &state.merged_posts[i];
-                                crate::gui::app::state::is_post_visible(&item.post, &item.board_code, state.view_mode, &state.search_filter, filters)
-                            })
-                            .unwrap_or(0);
-                        state.focused_idx = first_vis;
-                    }
-                }
-            TabKind::Catalog { board_code, .. } => {
-                let count = state.visible_catalog_threads(board_code, filters).len();
-                if count > 0 && state.focused_idx >= count {
-                    state.focused_idx = count - 1;
-                }
-            }
-            _ => {}
-        }
+        state.ensure_focused_visible(&tab_kind, &self.compiled_filters);
     }
 }

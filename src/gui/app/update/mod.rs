@@ -80,49 +80,25 @@ impl IcedApp {
             Message::ThreadAutoUpdated { tab_id, result, .. } => {
                 match result {
                     Ok(remote_thread) => {
-                        let is_dead = remote_thread.is_dead();
-                        let state = self.tab_states.entry(tab_id).or_default();
-                        if is_dead {
-                            state.is_dead = true;
-                            if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                        let is_active = self.tab_tree.active_tab_id == Some(tab_id);
+                        let node_unread = self
+                            .tab_tree
+                            .nodes
+                            .get(&tab_id)
+                            .map(|n| n.unread_count)
+                            .unwrap_or(0);
+                        let (is_dead, unread, _, _) = {
+                            let state = self.tab_states.entry(tab_id).or_default();
+                            let out = state.apply_loaded_thread(remote_thread, is_active, node_unread);
+                            state.ensure_comment_contents();
+                            out
+                        };
+                        if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                            if is_dead {
                                 node.is_dead = true;
                             }
+                            node.unread_count = unread;
                         }
-                        let prev_opt = state.thread_data.as_ref().map(|t| t.posts.len());
-                        let new_total = remote_thread.posts.len();
-
-                        if let Some(prev) = prev_opt {
-                            let new_posts = new_total.saturating_sub(prev);
-                            if new_posts > 0 {
-                                let is_active = self.tab_tree.active_tab_id == Some(tab_id);
-                                let was_at_bottom = is_active
-                                    && (state.focused_idx + 1 >= prev
-                                        || (state.content_height > state.viewport_height
-                                            && state.scroll_y > 0.0
-                                            && state.scroll_y >= state.content_height - state.viewport_height - 60.0));
-
-                                if was_at_bottom {
-                                    state.unread_count = 0;
-                                    if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-                                        node.unread_count = 0;
-                                    }
-                                    state.focused_idx = new_total.saturating_sub(1);
-                                } else {
-                                    state.unread_count += new_posts;
-                                    if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-                                        node.unread_count += new_posts;
-                                    }
-                                }
-                            }
-                        } else {
-                            let node_unread = self.tab_tree.nodes.get(&tab_id).map(|n| n.unread_count).unwrap_or(0);
-                            if node_unread > 0 {
-                                state.unread_count = node_unread;
-                            }
-                        }
-
-                        state.thread_data = Some(remote_thread);
-                        state.ensure_comment_contents();
                         self.ensure_focused_item_visible(tab_id);
                     }
                     Err(err_msg) => {
@@ -435,42 +411,7 @@ impl IcedApp {
                 let _ = self.settings.save();
                 Task::none()
             }
-            Message::OpenSettings => self.open_settings(),
-            Message::CloseSettings => self.close_settings(),
-            Message::ThemeSelected(theme) => self.select_theme(theme),
-            Message::CustomColorInputChanged { field, value } => self.update_custom_color(field, value),
-            Message::ResetCustomColors(base) => self.reset_custom_colors(base),
-            Message::SettingsStorageInputChanged(val) => {
-                self.settings_storage_input = val;
-                Task::none()
-            }
-            Message::SaveStorageDirectory => self.save_storage_directory(),
-            Message::ResetStorageDirectoryToDefault => self.reset_storage_directory_to_default(),
-            Message::OpenStorageDirectoryInFileManager => self.open_storage_directory_in_file_manager(),
-            Message::SettingsConfigInputChanged(val) => {
-                self.settings_config_input = val;
-                Task::none()
-            }
-            Message::SaveConfigPath => self.save_config_path(),
-            Message::ResetConfigPathToDefault => self.reset_config_path_to_default(),
-            Message::SettingsSessionInputChanged(val) => {
-                self.settings_session_input = val;
-                Task::none()
-            }
-            Message::SaveSessionPath => self.save_session_path(),
-            Message::ResetSessionPathToDefault => self.reset_session_path_to_default(),
-            Message::ToggleSettingsAutoArchive => self.toggle_settings_auto_archive(),
-            Message::ToggleSettingsAutoUpdate => self.toggle_settings_auto_update(),
-            Message::IncreaseFontSize => self.increase_font_size(),
-            Message::DecreaseFontSize => self.decrease_font_size(),
-            Message::ResetFontSize => self.reset_font_size(),
-            Message::ResetKeybindsToDefault => self.reset_keybinds_to_default(),
-            Message::UpdateActionKeybinds { action, keys_str } => self.update_action_keybinds(action, keys_str),
-            Message::SettingsTabSelected(tab) => self.select_settings_tab(tab),
-            Message::FilterCategorySelected(cat) => self.select_filter_category(cat),
-            Message::FilterAction(action) => self.handle_filter_action(action),
-            Message::UpdatePostFilter { category, filter_text } => self.update_post_filter(category, filter_text),
-            Message::SavePostFilters => Task::none(),
+            Message::Settings(settings_msg) => self.handle_settings_message(settings_msg),
             Message::NavigateBack => Task::none(),
             Message::NavigateForward => Task::none(),
             Message::RefreshCurrentTab => self.manual_refresh_active_tab(),
@@ -490,72 +431,51 @@ impl IcedApp {
                 self.is_refreshing = false;
                 match result {
                     Ok(remote_thread) => {
-                        let is_dead = remote_thread.is_dead();
-                        let state = self.tab_states.entry(tab_id).or_default();
-                        if is_dead {
-                            state.is_dead = true;
-                            if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                        let is_active = self.tab_tree.active_tab_id == Some(tab_id);
+                        let node_unread = self
+                            .tab_tree
+                            .nodes
+                            .get(&tab_id)
+                            .map(|n| n.unread_count)
+                            .unwrap_or(0);
+
+                        let (is_dead, unread, target_post, is_initial_load) = {
+                            let state = self.tab_states.entry(tab_id).or_default();
+                            let out = state.apply_loaded_thread(
+                                remote_thread,
+                                is_active,
+                                node_unread,
+                            );
+                            state.ensure_comment_contents();
+                            out
+                        };
+
+                        if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                            if is_dead {
                                 node.is_dead = true;
                             }
-                        }
-                        let prev_opt = state.thread_data.as_ref().map(|t| t.posts.len());
-                        let new_total = remote_thread.posts.len();
-
-                        if let Some(target_post) = state.pending_target_post.take()
-                            && let Some(idx) = remote_thread.posts.iter().position(|p| p.no == target_post) {
-                                state.focused_idx = idx;
-                                let target_id = post_card_id(target_post);
-                                state.thread_data = Some(remote_thread);
-                                state.ensure_comment_contents();
-                                return iced::advanced::widget::operate(find_bounds(target_id))
-                                    .map(|placement| Message::PostBoundsResolved {
-                                        placement,
-                                        is_nav_down: false,
-                                        scroller_id: Id::new(THREAD_SCROLLABLE_ID),
-                                    });
-                            }
-
-                        if let Some(prev) = prev_opt {
-                            let new_posts = new_total.saturating_sub(prev);
-                            if new_posts > 0 {
-                                let is_active = self.tab_tree.active_tab_id == Some(tab_id);
-                                let was_at_bottom = is_active
-                                    && (state.focused_idx + 1 >= prev
-                                        || (state.content_height > state.viewport_height
-                                            && state.scroll_y > 0.0
-                                            && state.scroll_y >= state.content_height - state.viewport_height - 60.0));
-
-                                if was_at_bottom {
-                                    state.unread_count = 0;
-                                    if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-                                        node.unread_count = 0;
-                                    }
-                                    state.focused_idx = new_total.saturating_sub(1);
-                                } else {
-                                    state.unread_count += new_posts;
-                                    if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-                                        node.unread_count += new_posts;
-                                    }
-                                }
-                            }
-                        } else {
-                            let node_unread = self.tab_tree.nodes.get(&tab_id).map(|n| n.unread_count).unwrap_or(0);
-                            if node_unread > 0 {
-                                state.unread_count = node_unread;
-                            }
+                            node.unread_count = unread;
                         }
 
-                        if prev_opt.is_none() {
-                            state.scroll_y = 0.0;
+                        if let Some(item_no) = target_post {
+                            let target_id = post_card_id(item_no);
+                            return iced::advanced::widget::operate(find_bounds(target_id)).map(
+                                |placement| Message::PostBoundsResolved {
+                                    placement,
+                                    is_nav_down: false,
+                                    scroller_id: Id::new(THREAD_SCROLLABLE_ID),
+                                },
+                            );
                         }
-                        state.thread_data = Some(remote_thread);
-                        state.ensure_comment_contents();
+
                         self.ensure_focused_item_visible(tab_id);
 
-                        if prev_opt.is_none() {
+                        if is_initial_load {
                             return scroll_to(
                                 Id::new(THREAD_SCROLLABLE_ID),
-                                AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
+                                AbsoluteOffset { x: 0.0, y: 0.0 },
+                                iced::widget::operation::Animation::Instant,
+                            );
                         }
                     }
                     Err(err_msg) => {
@@ -615,11 +535,7 @@ impl IcedApp {
             Message::OpenCatalog { board_code } => {
                 let clean_board = board_code.trim_matches('/').to_lowercase();
                 let title = format!("/{}/ - Catalog", clean_board);
-                let existing = self.tab_tree.nodes.iter().find_map(|(tid, node)| match &node.kind {
-                    TabKind::Catalog { board_code: b, .. } if b == &clean_board => Some(*tid),
-                    _ => None,
-                });
-                let tab_id = if let Some(id) = existing {
+                let tab_id = if let Some(id) = self.tab_tree.find_catalog_tab(&clean_board) {
                     id
                 } else {
                     self.tab_tree.add_tab(
@@ -641,11 +557,7 @@ impl IcedApp {
                 } else {
                     "Local Archive".to_string()
                 };
-                let existing = self.tab_tree.nodes.iter().find_map(|(tid, node)| match &node.kind {
-                    TabKind::Archive { board_code: bc } if bc == &clean_board => Some(*tid),
-                    _ => None,
-                });
-                let tab_id = if let Some(id) = existing {
+                let tab_id = if let Some(id) = self.tab_tree.find_archive_tab(clean_board.as_deref()) {
                     id
                 } else {
                     self.tab_tree.add_tab(
@@ -756,11 +668,7 @@ impl IcedApp {
                 if let Some(tab) = self.tab_tree.get_active_tab()
                     && let TabKind::Catalog { board_code, .. } = &tab.kind {
                         let b = board_code.clone();
-                        let existing = self.tab_tree.nodes.iter().find_map(|(tid, node)| match &node.kind {
-                            TabKind::Board { board_code: bc, .. } if bc == &b => Some(*tid),
-                            _ => None,
-                        });
-                        let tab_id = if let Some(id) = existing {
+                        let tab_id = if let Some(id) = self.tab_tree.find_board_tab(&b) {
                             id
                         } else {
                             self.tab_tree.add_tab(
@@ -921,50 +829,26 @@ impl IcedApp {
                 Task::none()
             }
             ArchiveMessage::CommentAction { path, thread_no, action } => {
-                match action {
-                    iced::widget::text_editor::Action::Click(_, kind) => {
-                        if let Some(id) = self.tab_tree.active_tab_id {
-                            let state = self.tab_states.entry(id).or_default();
-                            if let Some(threads) = &state.archive_threads
-                                && let Some(idx) = threads.iter().position(|t| t.thread_no == thread_no) {
-                                    state.focused_idx = idx;
-                                }
-                            let clean_fallback = state.archive_threads.as_ref().and_then(|threads| {
-                                threads.iter().find(|t| t.thread_no == thread_no).and_then(|t| t.to_op_post().clean_com())
-                            });
-                            let content = state.comment_contents.entry(path).or_insert_with(|| {
-                                iced::widget::text_editor::Content::with_text(&clean_fallback.unwrap_or_default())
-                            });
-                            content.perform(action);
-                            if kind == iced::advanced::mouse::click::Kind::Single {
-                                let cursor = content.cursor();
-                                if let Some(line) = content.line(cursor.position.line)
-                                    && let Some(crate::model::api::post::QuoteTarget::Url(url)) =
-                                        crate::model::api::quote_target_at_col(&line.text, cursor.position.index)
-                                {
-                                    let _ = crate::gui::video::open_native_player(&url);
-                                }
-                            }
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let active_kind = self.tab_tree.get_active_tab().map(|t| t.kind.clone());
+                    let outcome = {
+                        let state = self.tab_states.entry(id).or_default();
+                        state.apply_comment_action(active_kind.as_ref(), path, thread_no, action)
+                    };
+                    match outcome {
+                        crate::gui::app::state::CommentInteractionOutcome::QuoteClicked(
+                            crate::model::api::post::QuoteTarget::Url(url),
+                        ) => {
+                            let _ = crate::gui::video::open_native_player(&url);
                         }
-                    }
-                    iced::widget::text_editor::Action::Scroll { lines } => {
-                        let delta = (lines as f32) * 24.0;
-                        return scroll_by(
-                            Id::new(crate::gui::components::archive_view::ARCHIVE_SCROLLABLE_ID),
-                            AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
-                    }
-                    iced::widget::text_editor::Action::Edit(_) => {}
-                    action => {
-                        if let Some(id) = self.tab_tree.active_tab_id {
-                            let state = self.tab_states.entry(id).or_default();
-                            let clean_fallback = state.archive_threads.as_ref().and_then(|threads| {
-                                threads.iter().find(|t| t.thread_no == thread_no).and_then(|t| t.to_op_post().clean_com())
-                            });
-                            let content = state.comment_contents.entry(path).or_insert_with(|| {
-                                iced::widget::text_editor::Content::with_text(&clean_fallback.unwrap_or_default())
-                            });
-                            content.perform(action);
+                        crate::gui::app::state::CommentInteractionOutcome::ScrollDelta(delta) => {
+                            return scroll_by(
+                                Id::new(crate::gui::components::archive_view::ARCHIVE_SCROLLABLE_ID),
+                                AbsoluteOffset { x: 0.0, y: delta },
+                                iced::widget::operation::Animation::Instant,
+                            );
                         }
+                        _ => {}
                     }
                 }
                 Task::none()
@@ -998,13 +882,8 @@ impl IcedApp {
         title: String,
     ) -> Task<Message> {
         let clean_board = board_code.trim_matches('/').to_lowercase();
-        let existing = self.tab_tree.nodes.iter().find_map(|(id, node)| match &node.kind {
-            TabKind::Thread { board_code: b, thread_no: t, .. }
-                if b.trim_matches('/').to_lowercase() == clean_board && *t == thread_no => Some(*id),
-            _ => None,
-        });
 
-        if let Some(existing_id) = existing {
+        if let Some(existing_id) = self.tab_tree.find_thread_tab(&clean_board, thread_no) {
             self.trigger_tab_blink(existing_id);
             Task::none()
         } else {

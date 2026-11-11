@@ -26,6 +26,10 @@ _Avoid_: ScrollHistory, BackStack
 A scrollable sequence of post cards (Thread, Merged Container, Board Index preview, or Archive Explorer) sharing focus navigation, selectable comments, inline quote nesting, and media expansion.
 _Avoid_: PostList, FeedView
 
+**SettingsModal**:
+The four-tab configuration overlay (Storage & General, Theme & Colors, Keybindings, and Post Filters) holding transient editor buffers before changes are persisted to user settings.
+_Avoid_: PreferencesDialog, ConfigWindow, OptionsPopup
+
 ### Archiving & Media
 
 **ArchiveStore**:

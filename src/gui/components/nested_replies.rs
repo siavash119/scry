@@ -10,44 +10,13 @@ use crate::gui::components::thread_view::post_path_card_id;
 use crate::gui::components::{PostStreamMessage, ViewContext};
 use crate::model::api::post::{Post, QuoteTarget};
 
+pub use crate::model::session::collect_nested_paths_in_order;
+
 pub struct NestedPostInfo<'a> {
     pub post: &'a Post,
     pub board_code: &'a str,
     pub thread_no: u64,
     pub show_board_code: bool,
-}
-
-/// Recursively collects all active nested post paths under `root_post_no` in visual pre-order depth-first traversal.
-pub fn collect_nested_paths_in_order(
-    root_post_no: u64,
-    nested_quotes: &[(Vec<u64>, u64)],
-) -> Vec<Vec<u64>> {
-    let mut result = Vec::new();
-
-    fn dfs(current_path: Vec<u64>, nested_quotes: &[(Vec<u64>, u64)], result: &mut Vec<Vec<u64>>) {
-        let mut children = Vec::new();
-        for (parent_path, quoted_no) in nested_quotes {
-            if parent_path == &current_path {
-                if current_path.len() > 12 || current_path.last() == Some(quoted_no) {
-                    continue;
-                }
-                if !children.contains(quoted_no) {
-                    children.push(*quoted_no);
-                }
-            }
-        }
-        children.sort_unstable();
-
-        for child_no in children {
-            let mut next_path = current_path.clone();
-            next_path.push(child_no);
-            result.push(next_path.clone());
-            dfs(next_path, nested_quotes, result);
-        }
-    }
-
-    dfs(vec![root_post_no], nested_quotes, &mut result);
-    result
 }
 
 pub fn render_nested_replies<'a>(

@@ -13,6 +13,7 @@ pub mod toolbar;
 pub mod gallery_card;
 pub mod nested_replies;
 pub mod page_layout;
+pub mod settings_modal;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

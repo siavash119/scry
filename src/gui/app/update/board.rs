@@ -63,55 +63,26 @@ impl IcedApp {
                 Task::none()
             }
             BoardMessage::CommentAction { path, post_no, action } => {
-                match action {
-                    iced::widget::text_editor::Action::Click(_, kind) => {
-                        if let Some(id) = self.tab_tree.active_tab_id {
-                            let state = self.tab_states.entry(id).or_default();
-                            if let Some(top_no) = path.first()
-                                && let Some(index) = &state.board_data
-                                && let Some(idx) = index.threads.iter().position(|t| t.op().map(|op| op.no == *top_no).unwrap_or(false)) {
-                                    state.focused_idx = idx;
-                                }
-                            let clean_fallback = state.board_data.as_ref().and_then(|index| {
-                                index.threads.iter().find_map(|t| {
-                                    t.posts.iter().find(|p| p.no == post_no).and_then(|p| p.clean_com())
-                                })
-                            });
-                            let content = state.comment_contents.entry(path).or_insert_with(|| {
-                                iced::widget::text_editor::Content::with_text(&clean_fallback.unwrap_or_default())
-                            });
-                            content.perform(action);
-                            if kind == iced::advanced::mouse::click::Kind::Single {
-                                let cursor = content.cursor();
-                                if let Some(line) = content.line(cursor.position.line)
-                                    && let Some(crate::model::api::post::QuoteTarget::Url(url)) =
-                                        crate::model::api::quote_target_at_col(&line.text, cursor.position.index)
-                                {
-                                    let _ = crate::gui::video::open_native_player(&url);
-                                }
-                            }
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let active_kind = self.tab_tree.get_active_tab().map(|t| t.kind.clone());
+                    let outcome = {
+                        let state = self.tab_states.entry(id).or_default();
+                        state.apply_comment_action(active_kind.as_ref(), path, post_no, action)
+                    };
+                    match outcome {
+                        crate::gui::app::state::CommentInteractionOutcome::QuoteClicked(
+                            crate::model::api::post::QuoteTarget::Url(url),
+                        ) => {
+                            let _ = crate::gui::video::open_native_player(&url);
                         }
-                    }
-                    iced::widget::text_editor::Action::Scroll { lines } => {
-                        let delta = (lines as f32) * 24.0;
-                        return scroll_by(
-                            Id::new(BOARD_SCROLLABLE_ID),
-                            AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
-                    }
-                    iced::widget::text_editor::Action::Edit(_) => {}
-                    action => {
-                        if let Some(id) = self.tab_tree.active_tab_id {
-                            let state = self.tab_states.entry(id).or_default();
-                            let clean_fallback = state.board_data.as_ref().and_then(|index| {
-                                index.threads.iter().find_map(|t| {
-                                    t.posts.iter().find(|p| p.no == post_no).and_then(|p| p.clean_com())
-                                })
-                            });
-                            let content = state.comment_contents.entry(path).or_insert_with(|| {
-                                iced::widget::text_editor::Content::with_text(&clean_fallback.unwrap_or_default())
-                            });
-                            content.perform(action);
+                        crate::gui::app::state::CommentInteractionOutcome::ScrollDelta(delta) => {
+                            return scroll_by(
+                                Id::new(BOARD_SCROLLABLE_ID),
+                                AbsoluteOffset { x: 0.0, y: delta },
+                                iced::widget::operation::Animation::Instant,
+                            );
                         }
+                        _ => {}
                     }
                 }
                 Task::none()

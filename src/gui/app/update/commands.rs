@@ -1,23 +1,21 @@
 use iced::widget::operation::focus;
-use iced::widget::operation::scrollable::{scroll_to, snap_to, AbsoluteOffset, RelativeOffset};
+use iced::widget::operation::scrollable::{scroll_to, AbsoluteOffset};
 use iced::widget::Id;
 use iced::Task;
 
 use crate::gui::app::message::Message;
-use crate::gui::app::state::{is_post_visible, is_thread_visible};
+use crate::gui::app::state::is_post_visible;
 use crate::gui::app::tasks::{download_thread_post_original, fetch_board};
 use crate::gui::app::IcedApp;
-use crate::gui::components::archive_view::{archive_thread_card_id, ARCHIVE_SCROLLABLE_ID};
-use crate::gui::components::board_view::{thread_card_id, BoardMessage, BOARD_SCROLLABLE_ID};
-use crate::gui::components::catalog_view::{catalog_thread_card_id, CATALOG_SCROLLABLE_ID};
+use crate::gui::components::board_view::{BoardMessage, BOARD_SCROLLABLE_ID};
 use crate::gui::components::container_merged_view::{container_post_card_id, CONTAINER_SCROLLABLE_ID};
 use crate::gui::components::search_bar::BOTTOM_SEARCH_INPUT_ID;
 use crate::gui::components::sidebar::{SIDEBAR_URL_INPUT_ID, TAB_RENAME_INPUT_ID};
-use crate::gui::components::thread_view::{post_card_id, post_path_card_id, ThreadViewMode, THREAD_SCROLLABLE_ID};
+use crate::gui::components::thread_view::{post_card_id, ThreadViewMode, THREAD_SCROLLABLE_ID};
 use crate::gui::components::PostStreamMessage;
 use crate::gui::operation::find_bounds;
-use crate::model::api::post::QuoteTarget;
 use crate::model::command::AppCommand;
+use crate::model::session::NavTarget;
 use crate::model::tab::TabKind;
 
 impl IcedApp {
@@ -129,577 +127,112 @@ impl IcedApp {
             }
             AppCommand::NavigateNext => {
                 if let Some(id) = active_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    if state.archive_board_picker_open {
-                        let total = 1 + state.archive_boards.len();
-                        state.archive_board_picker_idx = (state.archive_board_picker_idx + 1) % total;
-                        return Task::none();
-                    }
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        match &tab.kind {
-                            TabKind::Thread { board_code, .. } => {
-                                let filters = &self.compiled_filters;
-                                if let Some(thread) = &state.thread_data
-                                    && !thread.posts.is_empty() {
-                                        let start_idx = if is_post_visible(&thread.posts[state.focused_idx.min(thread.posts.len() - 1)], board_code, state.view_mode, &state.search_filter, filters) {
-                                            state.focused_idx + 1
-                                        } else {
-                                            state.focused_idx
-                                        };
-                                        let next_idx = (start_idx..thread.posts.len())
-                                            .find(|&i| is_post_visible(&thread.posts[i], board_code, state.view_mode, &state.search_filter, filters));
-
-                                        if let Some(idx) = next_idx {
-                                            let post_no = thread.posts[idx].no;
-                                            let total_posts = thread.posts.len();
-                                            state.focused_idx = idx;
-                                            state.focused_nested_path = None;
-                                            state.ensure_comment_content_at(idx);
-                                            let first_unread = total_posts.saturating_sub(state.unread_count);
-                                            if idx >= first_unread {
-                                                let remaining = total_posts.saturating_sub(idx + 1);
-                                                state.unread_count = state.unread_count.min(remaining);
-                                                if let Some(node) = self.tab_tree.nodes.get_mut(&id) {
-                                                    node.unread_count = state.unread_count;
-                                                }
-                                            }
-                                            let target_id = if state.view_mode == ThreadViewMode::Gallery {
-                                                crate::gui::components::thread_view::gallery_post_card_id(post_no)
-                                            } else {
-                                                post_card_id(post_no)
-                                            };
-                                            return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                                Message::PostBoundsResolved {
-                                                    placement,
-                                                    is_nav_down: true,
-                                                    scroller_id: Id::new(THREAD_SCROLLABLE_ID),
-                                                }
-                                            });
-                                        } else {
-                                            state.unread_count = 0;
-                                            if let Some(node) = self.tab_tree.nodes.get_mut(&id) {
-                                                node.unread_count = 0;
-                                            }
-                                            return snap_to(Id::new(THREAD_SCROLLABLE_ID), RelativeOffset::END, iced::widget::operation::Animation::Instant);
-                                        }
-                                    }
+                    let tab_kind = match self.tab_tree.get_active_tab() {
+                        Some(tab) => tab.kind.clone(),
+                        None => return Task::none(),
+                    };
+                    let (nav, view_mode, unread) = {
+                        let state = self.tab_states.entry(id).or_default();
+                        let nav = state.navigate_next(&tab_kind, &self.compiled_filters);
+                        if let NavTarget::FocusCard { item_no, .. } = nav {
+                            if matches!(tab_kind, TabKind::Catalog { .. }) {
+                                state.ensure_comment_content_for_post_no(item_no);
+                            } else {
+                                let idx = state.focused_idx;
+                                state.ensure_comment_content_at(idx);
                             }
-                            TabKind::Board { board_code, .. } => {
-                                let filters = &self.compiled_filters;
-                                if let Some(index) = &state.board_data
-                                    && !index.threads.is_empty() {
-                                        let start_idx = if is_thread_visible(&index.threads[state.focused_idx.min(index.threads.len() - 1)], board_code, &state.search_filter, filters) {
-                                            state.focused_idx + 1
-                                        } else {
-                                            state.focused_idx
-                                        };
-                                        let next_idx = (start_idx..index.threads.len())
-                                            .find(|&i| is_thread_visible(&index.threads[i], board_code, &state.search_filter, filters));
-
-                                        if let Some(idx) = next_idx {
-                                            state.focused_idx = idx;
-                                            if let Some(thread) = index.threads.get(idx)
-                                                && let Some(op) = thread.op() {
-                                                    let target_id = thread_card_id(op.no);
-                                                    return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                                        Message::PostBoundsResolved {
-                                                            placement,
-                                                            is_nav_down: true,
-                                                            scroller_id: Id::new(BOARD_SCROLLABLE_ID),
-                                                        }
-                                                    });
-                                                }
-                                        } else {
-                                            return snap_to(Id::new(BOARD_SCROLLABLE_ID), RelativeOffset::END, iced::widget::operation::Animation::Instant);
-                                        }
-                                    }
-                            }
-                            TabKind::Container
-                                if !state.merged_posts.is_empty() => {
-                                    let filters = &self.compiled_filters;
-                                    let start_idx = if is_post_visible(&state.merged_posts[state.focused_idx.min(state.merged_posts.len() - 1)].post, &state.merged_posts[state.focused_idx.min(state.merged_posts.len() - 1)].board_code, state.view_mode, &state.search_filter, filters) {
-                                        state.focused_idx + 1
-                                    } else {
-                                        state.focused_idx
-                                    };
-                                    let next_idx = (start_idx..state.merged_posts.len())
-                                        .find(|&i| {
-                                            let item = &state.merged_posts[i];
-                                            is_post_visible(&item.post, &item.board_code, state.view_mode, &state.search_filter, filters)
-                                        });
-
-                                    if let Some(idx) = next_idx {
-                                        state.focused_idx = idx;
-                                        state.focused_nested_path = None;
-                                        let post_no = state.merged_posts[idx].post.no;
-                                        let target_id = if state.view_mode == ThreadViewMode::Gallery {
-                                            crate::gui::components::container_merged_view::container_gallery_post_card_id(post_no)
-                                        } else {
-                                            container_post_card_id(post_no)
-                                        };
-                                        return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                            Message::PostBoundsResolved {
-                                                placement,
-                                                is_nav_down: true,
-                                                scroller_id: Id::new(CONTAINER_SCROLLABLE_ID),
-                                            }
-                                        });
-                                    } else {
-                                        return snap_to(Id::new(CONTAINER_SCROLLABLE_ID), RelativeOffset::END, iced::widget::operation::Animation::Instant);
-                                    }
-                                }
-                            TabKind::Catalog { board_code, .. } => {
-                                let target_info = {
-                                    let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
-                                    if visible.is_empty() {
-                                        None
-                                    } else {
-                                        let next_idx = (state.focused_idx + 1).min(visible.len() - 1);
-                                        if next_idx != state.focused_idx {
-                                            Some((next_idx, visible[next_idx].no))
-                                        } else {
-                                            None
-                                        }
-                                    }
-                                };
-                                if let Some((next_idx, thread_no)) = target_info {
-                                    state.focused_idx = next_idx;
-                                    state.ensure_comment_content_for_post_no(thread_no);
-                                    let target_id = catalog_thread_card_id(thread_no);
-                                    return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                        Message::PostBoundsResolved {
-                                            placement,
-                                            is_nav_down: true,
-                                            scroller_id: Id::new(CATALOG_SCROLLABLE_ID),
-                                        }
-                                    });
-                                } else {
-                                    return snap_to(Id::new(CATALOG_SCROLLABLE_ID), RelativeOffset::END, iced::widget::operation::Animation::Instant);
-                                }
-                            }
-                            TabKind::Archive { .. } => {
-                                if let Some(threads) = &state.archive_threads {
-                                    let next = (state.focused_idx + 1..threads.len()).find(|&i| {
-                                        let r = &threads[i];
-                                        let no_str = r.thread_no.to_string();
-                                        crate::gui::app::state::matches_filter(&state.search_filter, &[
-                                            &r.board,
-                                            &no_str,
-                                            r.subject.as_deref().unwrap_or_default(),
-                                            r.comment.as_deref().unwrap_or_default(),
-                                            r.author.as_deref().unwrap_or_default(),
-                                        ])
-                                    });
-                                    if let Some(next_idx) = next {
-                                        state.focused_idx = next_idx;
-                                        let target_id = archive_thread_card_id(threads[next_idx].thread_no);
-                                        return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                            Message::PostBoundsResolved {
-                                                placement,
-                                                is_nav_down: true,
-                                                scroller_id: Id::new(ARCHIVE_SCROLLABLE_ID),
-                                            }
-                                        });
-                                    } else {
-                                        return snap_to(Id::new(ARCHIVE_SCROLLABLE_ID), RelativeOffset::END, iced::widget::operation::Animation::Instant);
-                                    }
-                                }
-                            }
-                            _ => {}
                         }
+                        (nav, state.view_mode, state.unread_count)
+                    };
+                    if matches!(tab_kind, TabKind::Thread { .. })
+                        && let Some(node) = self.tab_tree.nodes.get_mut(&id)
+                    {
+                        node.unread_count = unread;
                     }
+                    return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
                 }
             }
             AppCommand::NavigatePrev => {
                 if let Some(id) = active_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    if state.archive_board_picker_open {
-                        let total = 1 + state.archive_boards.len();
-                        state.archive_board_picker_idx = state.archive_board_picker_idx.checked_sub(1).unwrap_or(total.saturating_sub(1));
-                        return Task::none();
-                    }
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        match &tab.kind {
-                            TabKind::Thread { board_code, .. } => {
-                                let filters = &self.compiled_filters;
-                                if let Some(thread) = &state.thread_data
-                                    && !thread.posts.is_empty() && state.focused_idx > 0 {
-                                        let prev_idx = (0..state.focused_idx)
-                                            .rfind(|&i| is_post_visible(&thread.posts[i], board_code, state.view_mode, &state.search_filter, filters));
-
-                                        if let Some(idx) = prev_idx {
-                                            let post_no = thread.posts[idx].no;
-                                            state.focused_idx = idx;
-                                            state.focused_nested_path = None;
-                                            state.ensure_comment_content_at(idx);
-                                            let target_id = if state.view_mode == ThreadViewMode::Gallery {
-                                                crate::gui::components::thread_view::gallery_post_card_id(post_no)
-                                            } else {
-                                                post_card_id(post_no)
-                                            };
-                                            return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                                Message::PostBoundsResolved {
-                                                    placement,
-                                                    is_nav_down: false,
-                                                    scroller_id: Id::new(THREAD_SCROLLABLE_ID),
-                                                }
-                                            });
-                                        } else {
-                                            state.scroll_y = 0.0;
-                                            return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                                        }
-                                    } else {
-                                        state.scroll_y = 0.0;
-                                        return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                                    }
+                    let tab_kind = match self.tab_tree.get_active_tab() {
+                        Some(tab) => tab.kind.clone(),
+                        None => return Task::none(),
+                    };
+                    let (nav, view_mode) = {
+                        let state = self.tab_states.entry(id).or_default();
+                        let nav = state.navigate_prev(&tab_kind, &self.compiled_filters);
+                        if let NavTarget::FocusCard { item_no, .. } = nav {
+                            if matches!(tab_kind, TabKind::Catalog { .. }) {
+                                state.ensure_comment_content_for_post_no(item_no);
+                            } else {
+                                let idx = state.focused_idx;
+                                state.ensure_comment_content_at(idx);
                             }
-                            TabKind::Board { board_code, .. } => {
-                                let filters = &self.compiled_filters;
-                                if let Some(index) = &state.board_data
-                                    && !index.threads.is_empty() && state.focused_idx > 0 {
-                                        let prev_idx = (0..state.focused_idx)
-                                            .rfind(|&i| is_thread_visible(&index.threads[i], board_code, &state.search_filter, filters));
-
-                                        if let Some(idx) = prev_idx {
-                                            state.focused_idx = idx;
-                                            if let Some(thread) = index.threads.get(idx)
-                                                && let Some(op) = thread.op() {
-                                                    let target_id = thread_card_id(op.no);
-                                                    return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                                        Message::PostBoundsResolved {
-                                                            placement,
-                                                            is_nav_down: false,
-                                                            scroller_id: Id::new(BOARD_SCROLLABLE_ID),
-                                                        }
-                                                    });
-                                                }
-                                        } else {
-                                            state.scroll_y = 0.0;
-                                            return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                                        }
-                                    } else {
-                                        state.scroll_y = 0.0;
-                                        return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                                    }
-                            }
-                            TabKind::Container => {
-                                let filters = &self.compiled_filters;
-                                if !state.merged_posts.is_empty() && state.focused_idx > 0 {
-                                    let prev_idx = (0..state.focused_idx)
-                                        .rfind(|&i| {
-                                            let item = &state.merged_posts[i];
-                                            is_post_visible(&item.post, &item.board_code, state.view_mode, &state.search_filter, filters)
-                                        });
-
-                                    if let Some(idx) = prev_idx {
-                                        state.focused_idx = idx;
-                                        state.focused_nested_path = None;
-                                        let post_no = state.merged_posts[idx].post.no;
-                                        let target_id = if state.view_mode == ThreadViewMode::Gallery {
-                                            crate::gui::components::container_merged_view::container_gallery_post_card_id(post_no)
-                                        } else {
-                                            container_post_card_id(post_no)
-                                        };
-                                        return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                            Message::PostBoundsResolved {
-                                                placement,
-                                                is_nav_down: false,
-                                                scroller_id: Id::new(CONTAINER_SCROLLABLE_ID),
-                                            }
-                                        });
-                                    } else {
-                                        state.scroll_y = 0.0;
-                                        return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                                    }
-                                } else {
-                                    state.scroll_y = 0.0;
-                                    return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                                }
-                            }
-                            TabKind::Catalog { board_code, .. } => {
-                                let target_info = {
-                                    let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
-                                    if !visible.is_empty() && state.focused_idx > 0 {
-                                        let prev_idx = state.focused_idx - 1;
-                                        Some((prev_idx, visible[prev_idx].no))
-                                    } else {
-                                        None
-                                    }
-                                };
-                                if let Some((prev_idx, thread_no)) = target_info {
-                                    state.focused_idx = prev_idx;
-                                    state.ensure_comment_content_for_post_no(thread_no);
-                                    let target_id = catalog_thread_card_id(thread_no);
-                                    return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                        Message::PostBoundsResolved {
-                                            placement,
-                                            is_nav_down: false,
-                                            scroller_id: Id::new(CATALOG_SCROLLABLE_ID),
-                                        }
-                                    });
-                                } else {
-                                    state.scroll_y = 0.0;
-                                    return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                                }
-                            }
-                            TabKind::Archive { .. } => {
-                                if let Some(threads) = &state.archive_threads {
-                                    let prev = (0..state.focused_idx).rfind(|&i| {
-                                        let r = &threads[i];
-                                        let no_str = r.thread_no.to_string();
-                                        crate::gui::app::state::matches_filter(&state.search_filter, &[
-                                            &r.board,
-                                            &no_str,
-                                            r.subject.as_deref().unwrap_or_default(),
-                                            r.comment.as_deref().unwrap_or_default(),
-                                            r.author.as_deref().unwrap_or_default(),
-                                        ])
-                                    });
-                                    if let Some(prev_idx) = prev {
-                                        state.focused_idx = prev_idx;
-                                        let target_id = archive_thread_card_id(threads[prev_idx].thread_no);
-                                        return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                            Message::PostBoundsResolved {
-                                                placement,
-                                                is_nav_down: false,
-                                                scroller_id: Id::new(ARCHIVE_SCROLLABLE_ID),
-                                            }
-                                        });
-                                    } else {
-                                        state.scroll_y = 0.0;
-                                        return scroll_to(Id::new(ARCHIVE_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                                    }
-                                }
-                            }
-                            _ => {}
                         }
-                    }
+                        (nav, state.view_mode)
+                    };
+                    return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
                 }
             }
             AppCommand::NavigateTop => {
                 if let Some(id) = active_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    state.scroll_y = 0.0;
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        match &tab.kind {
-                            TabKind::Thread { board_code, .. } => {
-                                let filters = &self.compiled_filters;
-                                if let Some(thread) = &state.thread_data
-                                    && let Some(first_idx) = (0..thread.posts.len()).find(|&i| is_post_visible(&thread.posts[i], board_code, state.view_mode, &state.search_filter, filters)) {
-                                        state.focused_idx = first_idx;
-                                    }
-                                return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                            }
-                            TabKind::Board { board_code, .. } => {
-                                let filters = &self.compiled_filters;
-                                if let Some(index) = &state.board_data
-                                    && let Some(first_idx) = (0..index.threads.len()).find(|&i| is_thread_visible(&index.threads[i], board_code, &state.search_filter, filters)) {
-                                        state.focused_idx = first_idx;
-                                    }
-                                return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                            }
-                            TabKind::Container => {
-                                state.focused_idx = 0;
-                                return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                            }
-                            TabKind::Catalog { .. } => {
-                                state.focused_idx = 0;
-                                return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                            }
-                            TabKind::Archive { .. } => {
-                                state.focused_idx = 0;
-                                return scroll_to(Id::new(ARCHIVE_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                            }
-                            _ => {}
-                        }
-                    }
+                    let tab_kind = match self.tab_tree.get_active_tab() {
+                        Some(tab) => tab.kind.clone(),
+                        None => return Task::none(),
+                    };
+                    let (nav, view_mode) = {
+                        let state = self.tab_states.entry(id).or_default();
+                        let nav = state.navigate_top(&tab_kind, &self.compiled_filters);
+                        (nav, state.view_mode)
+                    };
+                    return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
                 }
             }
             AppCommand::NavigateBottom => {
                 if let Some(id) = active_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        match &tab.kind {
-                            TabKind::Thread { board_code, .. } => {
-                                let filters = &self.compiled_filters;
-                                if let Some(thread) = &state.thread_data {
-                                    if let Some(last_idx) = (0..thread.posts.len()).rfind(|&i| is_post_visible(&thread.posts[i], board_code, state.view_mode, &state.search_filter, filters)) {
-                                        state.focused_idx = last_idx;
-                                    }
-                                    state.unread_count = 0;
-                                    if let Some(node) = self.tab_tree.nodes.get_mut(&id) {
-                                        node.unread_count = 0;
-                                    }
-                                    return snap_to(
-                                        Id::new(THREAD_SCROLLABLE_ID),
-                                        RelativeOffset::END, iced::widget::operation::Animation::Instant);
-                                }
-                            }
-                            TabKind::Board { board_code, .. } => {
-                                let filters = &self.compiled_filters;
-                                if let Some(index) = &state.board_data {
-                                    if let Some(last_idx) = (0..index.threads.len()).rfind(|&i| is_thread_visible(&index.threads[i], board_code, &state.search_filter, filters)) {
-                                        state.focused_idx = last_idx;
-                                    }
-                                    return snap_to(
-                                        Id::new(BOARD_SCROLLABLE_ID),
-                                        RelativeOffset::END, iced::widget::operation::Animation::Instant);
-                                }
-                            }
-                            TabKind::Container => {
-                                if !state.merged_posts.is_empty() {
-                                    state.focused_idx = state.merged_posts.len().saturating_sub(1);
-                                }
-                                return snap_to(
-                                    Id::new(CONTAINER_SCROLLABLE_ID),
-                                    RelativeOffset::END, iced::widget::operation::Animation::Instant);
-                            }
-                            TabKind::Catalog { board_code, .. } => {
-                                let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
-                                if !visible.is_empty() {
-                                    state.focused_idx = visible.len() - 1;
-                                }
-                                return snap_to(
-                                    Id::new(CATALOG_SCROLLABLE_ID),
-                                    RelativeOffset::END, iced::widget::operation::Animation::Instant);
-                            }
-                            TabKind::Archive { .. } => {
-                                if let Some(threads) = &state.archive_threads && !threads.is_empty() {
-                                    state.focused_idx = threads.len() - 1;
-                                }
-                                return snap_to(
-                                    Id::new(ARCHIVE_SCROLLABLE_ID),
-                                    RelativeOffset::END, iced::widget::operation::Animation::Instant);
-                            }
-                            _ => {}
-                        }
+                    let tab_kind = match self.tab_tree.get_active_tab() {
+                        Some(tab) => tab.kind.clone(),
+                        None => return Task::none(),
+                    };
+                    let (nav, view_mode, unread) = {
+                        let state = self.tab_states.entry(id).or_default();
+                        let nav = state.navigate_bottom(&tab_kind, &self.compiled_filters);
+                        (nav, state.view_mode, state.unread_count)
+                    };
+                    if matches!(tab_kind, TabKind::Thread { .. })
+                        && let Some(node) = self.tab_tree.nodes.get_mut(&id)
+                    {
+                        node.unread_count = unread;
                     }
+                    return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
                 }
             }
             AppCommand::ScrollSelectedToTop => {
                 if let Some(id) = active_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        match &tab.kind {
-                            TabKind::Thread { board_code, .. } => {
-                                let filters = &self.compiled_filters;
-                                if let Some(thread) = &state.thread_data
-                                    && let Some(post) = thread.posts.get(state.focused_idx).filter(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters)).or_else(|| thread.posts.iter().find(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters))) {
-                                        let target_id = post_card_id(post.no);
-                                        return iced::advanced::widget::operate(find_bounds(target_id))
-                                            .map(|placement| Message::ScrollSelectedToTopResolved {
-                                                placement,
-                                                scroller_id: Id::new(THREAD_SCROLLABLE_ID),
-                                            });
-                                    }
-                            }
-                            TabKind::Board { board_code, .. } => {
-                                let filters = &self.compiled_filters;
-                                if let Some(index) = &state.board_data
-                                    && let Some(thread) = index.threads.get(state.focused_idx).filter(|t| is_thread_visible(t, board_code, &state.search_filter, filters)).or_else(|| index.threads.iter().find(|t| is_thread_visible(t, board_code, &state.search_filter, filters)))
-                                        && let Some(op) = thread.op() {
-                                            let target_id = thread_card_id(op.no);
-                                            return iced::advanced::widget::operate(find_bounds(target_id))
-                                                .map(|placement| Message::ScrollSelectedToTopResolved {
-                                                    placement,
-                                                    scroller_id: Id::new(BOARD_SCROLLABLE_ID),
-                                                });
-                                        }
-                            }
-                            TabKind::Container => {
-                                let filters = &self.compiled_filters;
-                                if let Some(item) = state.merged_posts.get(state.focused_idx).filter(|i| is_post_visible(&i.post, &i.board_code, state.view_mode, &state.search_filter, filters)).or_else(|| state.merged_posts.iter().find(|i| is_post_visible(&i.post, &i.board_code, state.view_mode, &state.search_filter, filters))) {
-                                    let target_id = if state.view_mode == ThreadViewMode::Gallery {
-                                        crate::gui::components::container_merged_view::container_gallery_post_card_id(item.post.no)
-                                    } else {
-                                        container_post_card_id(item.post.no)
-                                    };
-                                    return iced::advanced::widget::operate(find_bounds(target_id))
-                                        .map(|placement| Message::ScrollSelectedToTopResolved {
-                                            placement,
-                                            scroller_id: Id::new(CONTAINER_SCROLLABLE_ID),
-                                        });
-                                }
-                            }
-                            TabKind::Catalog { board_code, .. } => {
-                                let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
-                                if let Some(thread) = visible.get(state.focused_idx).or_else(|| visible.first()) {
-                                    let target_id = catalog_thread_card_id(thread.no);
-                                    return iced::advanced::widget::operate(find_bounds(target_id))
-                                        .map(|placement| Message::ScrollSelectedToTopResolved {
-                                            placement,
-                                            scroller_id: Id::new(CATALOG_SCROLLABLE_ID),
-                                        });
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
+                    let tab_kind = match self.tab_tree.get_active_tab() {
+                        Some(tab) => tab.kind.clone(),
+                        None => return Task::none(),
+                    };
+                    let (nav, view_mode) = {
+                        let state = self.tab_states.entry(id).or_default();
+                        let nav = state.selected_scroll_target(&tab_kind, &self.compiled_filters, true);
+                        (nav, state.view_mode)
+                    };
+                    return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
                 }
             }
             AppCommand::ScrollSelectedToBottom => {
                 if let Some(id) = active_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        match &tab.kind {
-                            TabKind::Thread { board_code, .. } => {
-                                let filters = &self.compiled_filters;
-                                if let Some(thread) = &state.thread_data
-                                    && let Some(post) = thread.posts.get(state.focused_idx).filter(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters)).or_else(|| thread.posts.iter().rfind(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters))) {
-                                        let target_id = post_card_id(post.no);
-                                        return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                            Message::ScrollSelectedToBottomResolved {
-                                                placement,
-                                                scroller_id: Id::new(THREAD_SCROLLABLE_ID),
-                                            }
-                                        });
-                                    }
-                            }
-                            TabKind::Board { board_code, .. } => {
-                                let filters = &self.compiled_filters;
-                                if let Some(index) = &state.board_data
-                                    && let Some(thread) = index.threads.get(state.focused_idx).filter(|t| is_thread_visible(t, board_code, &state.search_filter, filters)).or_else(|| index.threads.iter().rfind(|t| is_thread_visible(t, board_code, &state.search_filter, filters)))
-                                        && let Some(op) = thread.op() {
-                                            let target_id = thread_card_id(op.no);
-                                            return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                                Message::ScrollSelectedToBottomResolved {
-                                                    placement,
-                                                    scroller_id: Id::new(BOARD_SCROLLABLE_ID),
-                                                }
-                                            });
-                                        }
-                            }
-                            TabKind::Container => {
-                                let filters = &self.compiled_filters;
-                                if let Some(item) = state.merged_posts.get(state.focused_idx).filter(|i| is_post_visible(&i.post, &i.board_code, state.view_mode, &state.search_filter, filters)).or_else(|| state.merged_posts.iter().rfind(|i| is_post_visible(&i.post, &i.board_code, state.view_mode, &state.search_filter, filters))) {
-                                    let target_id = if state.view_mode == ThreadViewMode::Gallery {
-                                        crate::gui::components::container_merged_view::container_gallery_post_card_id(item.post.no)
-                                    } else {
-                                        container_post_card_id(item.post.no)
-                                    };
-                                    return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                        Message::ScrollSelectedToBottomResolved {
-                                            placement,
-                                            scroller_id: Id::new(CONTAINER_SCROLLABLE_ID),
-                                        }
-                                    });
-                                }
-                            }
-                            TabKind::Catalog { board_code, .. } => {
-                                let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
-                                if let Some(thread) = visible.get(state.focused_idx).or_else(|| visible.last()) {
-                                    let target_id = catalog_thread_card_id(thread.no);
-                                    return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                        Message::ScrollSelectedToBottomResolved {
-                                            placement,
-                                            scroller_id: Id::new(CATALOG_SCROLLABLE_ID),
-                                        }
-                                    });
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
+                    let tab_kind = match self.tab_tree.get_active_tab() {
+                        Some(tab) => tab.kind.clone(),
+                        None => return Task::none(),
+                    };
+                    let (nav, view_mode) = {
+                        let state = self.tab_states.entry(id).or_default();
+                        let nav = state.selected_scroll_target(&tab_kind, &self.compiled_filters, false);
+                        (nav, state.view_mode)
+                    };
+                    return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
                 }
             }
             AppCommand::OpenSelected => {
@@ -1232,9 +765,8 @@ impl IcedApp {
                         return Task::none();
                     }
                 }
-                if self.is_settings_open {
-                    self.is_settings_open = false;
-                    self.settings_status_message = None;
+                if self.settings_modal.is_open {
+                    self.settings_modal.close();
                     return Task::none();
                 }
                 if self.renaming_tab.is_some() {
@@ -1283,282 +815,53 @@ impl IcedApp {
             }
             AppCommand::TogglePostNesting => {
                 if let Some(id) = active_id {
+                    let tab_kind = match self.tab_tree.get_active_tab() {
+                        Some(tab) => tab.kind.clone(),
+                        None => return Task::none(),
+                    };
                     let state = self.tab_states.entry(id).or_default();
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        match &tab.kind {
-                            TabKind::Thread { .. } => {
-                                if let Some(thread) = &state.thread_data
-                                    && let Some(post) = thread.posts.get(state.focused_idx) {
-                                        let post_no = post.no;
-                                        let has_nested = state.nested_quotes.iter().any(|(p, _)| p.first() == Some(&post_no));
-
-                                        if has_nested {
-                                            state.nested_quotes.retain(|(p, _)| p.first() != Some(&post_no));
-                                            state.expanded_media.retain(|p| p == &vec![post_no] || p.first() != Some(&post_no));
-                                            state.comment_contents.retain(|p, _| p == &vec![post_no] || p.first() != Some(&post_no));
-                                            state.focused_nested_path = None;
-                                        } else {
-                                            let mut targets = Vec::new();
-
-                                            for reply_no in thread.replies_to(post_no) {
-                                                if reply_no != post_no && thread.find_post(reply_no).is_some() && !targets.contains(&reply_no) {
-                                                    targets.push(reply_no);
-                                                }
-                                            }
-
-                                            for target in post.extract_quote_targets() {
-                                                if let QuoteTarget::Local(q_no) = target
-                                                    && q_no != post_no && thread.find_post(q_no).is_some() && !targets.contains(&q_no) {
-                                                        targets.push(q_no);
-                                                    }
-                                            }
-
-                                            targets.sort_unstable();
-                                            for target_no in targets {
-                                                state.nested_quotes.push((vec![post_no], target_no));
-                                            }
-                                            state.ensure_comment_contents();
-                                        }
-                                    }
-                            }
-                            TabKind::Container => {
-                                if let Some(item) = state.merged_posts.get(state.focused_idx) {
-                                    let post_no = item.post.no;
-                                    let has_nested = state.nested_quotes.iter().any(|(p, _)| p.first() == Some(&post_no));
-
-                                    if has_nested {
-                                        state.nested_quotes.retain(|(p, _)| p.first() != Some(&post_no));
-                                        state.expanded_media.retain(|p| p == &vec![post_no] || p.first() != Some(&post_no));
-                                        state.comment_contents.retain(|p, _| p == &vec![post_no] || p.first() != Some(&post_no));
-                                        state.focused_nested_path = None;
-                                    } else {
-                                        let mut targets = Vec::new();
-
-                                        for other in &state.merged_posts {
-                                            for target in other.post.extract_quote_targets() {
-                                                if let QuoteTarget::Local(q_no) = target
-                                                    && q_no == post_no && other.post.no != post_no && !targets.contains(&other.post.no) {
-                                                        targets.push(other.post.no);
-                                                    }
-                                            }
-                                        }
-
-                                        for target in item.post.extract_quote_targets() {
-                                            if let QuoteTarget::Local(q_no) = target
-                                                && q_no != post_no && !targets.contains(&q_no) {
-                                                    targets.push(q_no);
-                                                }
-                                        }
-
-                                        targets.sort_unstable();
-                                        for target_no in targets {
-                                            state.nested_quotes.push((vec![post_no], target_no));
-                                        }
-                                        state.ensure_comment_contents();
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
+                    if state.toggle_root_post_nesting(&tab_kind) {
+                        state.ensure_comment_contents();
                     }
                 }
             }
             AppCommand::NavigateNextNested => {
                 if let Some(id) = active_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        let (root_post_no, scroller_id) = match &tab.kind {
-                            TabKind::Thread { .. } => {
-                                let no = state.thread_data.as_ref()
-                                    .and_then(|t| t.posts.get(state.focused_idx))
-                                    .map(|p| p.no);
-                                (no, Id::new(THREAD_SCROLLABLE_ID))
-                            }
-                            TabKind::Container => {
-                                let no = state.merged_posts.get(state.focused_idx).map(|i| i.post.no);
-                                (no, Id::new(CONTAINER_SCROLLABLE_ID))
-                            }
-                            _ => (None, Id::new(THREAD_SCROLLABLE_ID)),
-                        };
-
-                        if let Some(root_no) = root_post_no {
-                            let nested_paths = crate::gui::components::nested_replies::collect_nested_paths_in_order(
-                                root_no,
-                                &state.nested_quotes,
-                            );
-
-                            if !nested_paths.is_empty() {
-                                let next_target = match &state.focused_nested_path {
-                                    None => Some(nested_paths[0].clone()),
-                                    Some(cur_path) => {
-                                        if let Some(pos) = nested_paths.iter().position(|p| p == cur_path) {
-                                            if pos + 1 < nested_paths.len() {
-                                                Some(nested_paths[pos + 1].clone())
-                                            } else {
-                                                None // Loop back to root post
-                                            }
-                                        } else {
-                                            Some(nested_paths[0].clone())
-                                        }
-                                    }
-                                };
-
-                                let target_id = if let Some(ref path) = next_target {
-                                    state.focused_nested_path = Some(path.clone());
-                                    post_path_card_id(path)
-                                } else {
-                                    state.focused_nested_path = None;
-                                    post_card_id(root_no)
-                                };
-
-                                return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
-                                    Message::PostBoundsResolved {
-                                        placement,
-                                        is_nav_down: true,
-                                        scroller_id: scroller_id.clone(),
-                                    }
-                                });
-                            }
-                        }
-                    }
+                    let tab_kind = match self.tab_tree.get_active_tab() {
+                        Some(tab) => tab.kind.clone(),
+                        None => return Task::none(),
+                    };
+                    let (nav, view_mode) = {
+                        let state = self.tab_states.entry(id).or_default();
+                        let nav = state.navigate_nested(&tab_kind, true);
+                        (nav, state.view_mode)
+                    };
+                    return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
                 }
             }
             AppCommand::NavigatePrevNested => {
                 if let Some(id) = active_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        let (root_post_no, scroller_id) = match &tab.kind {
-                            TabKind::Thread { .. } => {
-                                let no = state.thread_data.as_ref()
-                                    .and_then(|t| t.posts.get(state.focused_idx))
-                                    .map(|p| p.no);
-                                (no, Id::new(THREAD_SCROLLABLE_ID))
-                            }
-                            TabKind::Container => {
-                                let no = state.merged_posts.get(state.focused_idx).map(|i| i.post.no);
-                                (no, Id::new(CONTAINER_SCROLLABLE_ID))
-                            }
-                            _ => (None, Id::new(THREAD_SCROLLABLE_ID)),
-                        };
-
-                        if let Some(root_no) = root_post_no {
-                            let nested_paths = crate::gui::components::nested_replies::collect_nested_paths_in_order(
-                                root_no,
-                                &state.nested_quotes,
-                            );
-
-                            if !nested_paths.is_empty() {
-                                let prev_target = match &state.focused_nested_path {
-                                    None => Some(nested_paths.last().unwrap().clone()), // Loop to last nested
-                                    Some(cur_path) => {
-                                        if let Some(pos) = nested_paths.iter().position(|p| p == cur_path) {
-                                            if pos > 0 {
-                                                Some(nested_paths[pos - 1].clone())
-                                            } else {
-                                                None // Loop to root post
-                                            }
-                                        } else {
-                                            None
-                                        }
-                                    }
-                                };
-
-                                let target_id = if let Some(ref path) = prev_target {
-                                    state.focused_nested_path = Some(path.clone());
-                                    post_path_card_id(path)
-                                } else {
-                                    state.focused_nested_path = None;
-                                    post_card_id(root_no)
-                                };
-
-                                return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
-                                    Message::PostBoundsResolved {
-                                        placement,
-                                        is_nav_down: false,
-                                        scroller_id: scroller_id.clone(),
-                                    }
-                                });
-                            }
-                        }
-                    }
+                    let tab_kind = match self.tab_tree.get_active_tab() {
+                        Some(tab) => tab.kind.clone(),
+                        None => return Task::none(),
+                    };
+                    let (nav, view_mode) = {
+                        let state = self.tab_states.entry(id).or_default();
+                        let nav = state.navigate_nested(&tab_kind, false);
+                        (nav, state.view_mode)
+                    };
+                    return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
                 }
             }
             AppCommand::ToggleSubNesting => {
                 if let Some(id) = active_id {
+                    let tab_kind = match self.tab_tree.get_active_tab() {
+                        Some(tab) => tab.kind.clone(),
+                        None => return Task::none(),
+                    };
                     let state = self.tab_states.entry(id).or_default();
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        match &tab.kind {
-                            TabKind::Thread { .. } => {
-                                if let Some(thread) = &state.thread_data {
-                                    let root_no = thread.posts.get(state.focused_idx).map(|p| p.no);
-                                    if let Some(r_no) = root_no {
-                                        let target_path = state.focused_nested_path.clone().unwrap_or_else(|| vec![r_no]);
-                                        let target_no = *target_path.last().unwrap();
-                                        let has_sub = state.nested_quotes.iter().any(|(p, _)| p == &target_path);
-
-                                        if has_sub {
-                                            state.nested_quotes.retain(|(p, _)| !p.starts_with(&target_path));
-                                            state.expanded_media.retain(|p| !p.starts_with(&target_path) || p == &target_path);
-                                            state.comment_contents.retain(|p, _| !p.starts_with(&target_path) || p == &target_path);
-                                        } else if let Some(post) = thread.find_post(target_no) {
-                                            let mut targets = Vec::new();
-                                            for reply_no in thread.replies_to(target_no) {
-                                                if !target_path.contains(&reply_no) && thread.find_post(reply_no).is_some() && !targets.contains(&reply_no) {
-                                                    targets.push(reply_no);
-                                                }
-                                            }
-                                            for target in post.extract_quote_targets() {
-                                                if let QuoteTarget::Local(q_no) = target
-                                                    && !target_path.contains(&q_no) && thread.find_post(q_no).is_some() && !targets.contains(&q_no) {
-                                                        targets.push(q_no);
-                                                    }
-                                            }
-                                            targets.sort_unstable();
-                                            for target_item in targets {
-                                                state.nested_quotes.push((target_path.clone(), target_item));
-                                            }
-                                            state.ensure_comment_contents();
-                                        }
-                                    }
-                                }
-                            }
-                            TabKind::Container => {
-                                let root_no = state.merged_posts.get(state.focused_idx).map(|i| i.post.no);
-                                if let Some(r_no) = root_no {
-                                    let target_path = state.focused_nested_path.clone().unwrap_or_else(|| vec![r_no]);
-                                    let target_no = *target_path.last().unwrap();
-                                    let has_sub = state.nested_quotes.iter().any(|(p, _)| p == &target_path);
-
-                                    if has_sub {
-                                        state.nested_quotes.retain(|(p, _)| !p.starts_with(&target_path));
-                                        state.expanded_media.retain(|p| !p.starts_with(&target_path) || p == &target_path);
-                                        state.comment_contents.retain(|p, _| !p.starts_with(&target_path) || p == &target_path);
-                                    } else if let Some(item) = state.merged_posts.iter().find(|i| i.post.no == target_no) {
-                                        let mut targets = Vec::new();
-                                        for other in &state.merged_posts {
-                                            for target in other.post.extract_quote_targets() {
-                                                if let QuoteTarget::Local(q_no) = target
-                                                    && q_no == target_no && !target_path.contains(&other.post.no) && !targets.contains(&other.post.no) {
-                                                        targets.push(other.post.no);
-                                                    }
-                                            }
-                                        }
-                                        for target in item.post.extract_quote_targets() {
-                                            if let QuoteTarget::Local(q_no) = target
-                                                && !target_path.contains(&q_no) && !targets.contains(&q_no) {
-                                                    targets.push(q_no);
-                                                }
-                                        }
-                                        targets.sort_unstable();
-                                        for target_item in targets {
-                                            state.nested_quotes.push((target_path.clone(), target_item));
-                                        }
-                                        state.ensure_comment_contents();
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
+                    if state.toggle_sub_post_nesting(&tab_kind) {
+                        state.ensure_comment_contents();
                     }
                 }
             }
@@ -1603,41 +906,30 @@ impl IcedApp {
             }
             AppCommand::JumpBackward => {
                 if let Some(id) = active_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    let cur_pos = if let Some(tab) = self.tab_tree.get_active_tab() {
-                        match &tab.kind {
-                            TabKind::Thread { .. } => {
-                                state.thread_data.as_ref()
-                                    .and_then(|t| t.posts.get(state.focused_idx))
-                                    .map(|p| crate::gui::app::state::JumpPosition {
-                                        post_no: p.no,
-                                        nested_path: state.focused_nested_path.clone(),
-                                    })
-                            }
-                            TabKind::Container => {
-                                state.merged_posts.get(state.focused_idx).map(|i| crate::gui::app::state::JumpPosition {
-                                    post_no: i.post.no,
-                                    nested_path: state.focused_nested_path.clone(),
-                                })
-                            }
-                            _ => None,
-                        }
-                    } else {
-                        None
+                    let tab_kind = match self.tab_tree.get_active_tab() {
+                        Some(tab) => tab.kind.clone(),
+                        None => return Task::none(),
                     };
-
-                    if let Some(cur) = cur_pos
-                        && let Some(target) = state.jump_list.jump_backward(cur) {
-                            return self.jump_to_position(id, target);
-                        }
+                    let (nav, view_mode) = {
+                        let state = self.tab_states.entry(id).or_default();
+                        let nav = state.jump_backward_in_tab(&tab_kind);
+                        (nav, state.view_mode)
+                    };
+                    return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
                 }
             }
             AppCommand::JumpForward => {
                 if let Some(id) = active_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    if let Some(target) = state.jump_list.jump_forward() {
-                        return self.jump_to_position(id, target);
-                    }
+                    let tab_kind = match self.tab_tree.get_active_tab() {
+                        Some(tab) => tab.kind.clone(),
+                        None => return Task::none(),
+                    };
+                    let (nav, view_mode) = {
+                        let state = self.tab_states.entry(id).or_default();
+                        let nav = state.jump_forward_in_tab(&tab_kind);
+                        (nav, state.view_mode)
+                    };
+                    return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
                 }
             }
             AppCommand::CopyPostText => {
@@ -1692,59 +984,6 @@ impl IcedApp {
                         }
                     }
                 }
-            }
-        }
-        Task::none()
-    }
-
-    pub(crate) fn jump_to_position(
-        &mut self,
-        tab_id: crate::model::tab::TabId,
-        pos: crate::gui::app::state::JumpPosition,
-    ) -> Task<Message> {
-        let state = self.tab_states.entry(tab_id).or_default();
-        if let Some(tab) = self.tab_tree.get_active_tab() {
-            match &tab.kind {
-                TabKind::Thread { .. } => {
-                    if let Some(thread) = &state.thread_data
-                        && let Some(idx) = thread.posts.iter().position(|p| p.no == pos.post_no) {
-                            state.focused_idx = idx;
-                            state.focused_nested_path = pos.nested_path.clone();
-                            let target_id = if let Some(ref path) = pos.nested_path {
-                                post_path_card_id(path)
-                            } else if state.view_mode == ThreadViewMode::Gallery {
-                                crate::gui::components::thread_view::gallery_post_card_id(pos.post_no)
-                            } else {
-                                post_card_id(pos.post_no)
-                            };
-                            return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                Message::ScrollSelectedToTopResolved {
-                                    placement,
-                                    scroller_id: Id::new(THREAD_SCROLLABLE_ID),
-                                }
-                            });
-                        }
-                }
-                TabKind::Container => {
-                    if let Some(idx) = state.merged_posts.iter().position(|i| i.post.no == pos.post_no) {
-                        state.focused_idx = idx;
-                        state.focused_nested_path = pos.nested_path.clone();
-                        let target_id = if let Some(ref path) = pos.nested_path {
-                            post_path_card_id(path)
-                        } else if state.view_mode == ThreadViewMode::Gallery {
-                            crate::gui::components::container_merged_view::container_gallery_post_card_id(pos.post_no)
-                        } else {
-                            container_post_card_id(pos.post_no)
-                        };
-                        return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                            Message::ScrollSelectedToTopResolved {
-                                placement,
-                                scroller_id: Id::new(CONTAINER_SCROLLABLE_ID),
-                            }
-                        });
-                    }
-                }
-                _ => {}
             }
         }
         Task::none()

@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use iced::widget::operation::scrollable::{scroll_by, snap_to, AbsoluteOffset, RelativeOffset};
 use iced::widget::Id;
 use iced::Task;
@@ -37,54 +36,13 @@ impl IcedApp {
     }
 
     pub fn update_container_unread_counts(&mut self, container_id: TabId) {
-        let state = match self.tab_states.get(&container_id) {
-            Some(s) => s,
-            None => return,
-        };
-
-        let total_posts = state.merged_posts.len();
-        if total_posts == 0 {
+        let Some(progress) = self
+            .tab_states
+            .get(&container_id)
+            .and_then(|s| s.compute_container_unread_progress())
+        else {
             return;
-        }
-
-        let is_at_bottom = state.content_height > state.viewport_height
-            && state.scroll_y > 0.0
-            && state.scroll_y >= state.content_height - state.viewport_height - 60.0;
-
-        let max_reached = if is_at_bottom {
-            total_posts.saturating_sub(1)
-        } else {
-            let mut reached = state.focused_idx;
-            if state.scroll_y > 0.0
-                && state.content_height > state.viewport_height
-                && state.viewport_height > 0.0
-            {
-                let scroll_bottom = state.scroll_y + state.viewport_height;
-                let progress = (scroll_bottom / state.content_height).clamp(0.0, 1.0);
-                let passed_posts = ((total_posts as f32) * progress).floor() as usize;
-                if passed_posts > 0 {
-                    reached = reached.max(passed_posts - 1);
-                }
-            }
-            reached.min(total_posts.saturating_sub(1))
         };
-
-        let mut remaining_in_container: HashMap<(String, u64), usize> = HashMap::new();
-        if max_reached + 1 < total_posts {
-            for item in &state.merged_posts[(max_reached + 1)..] {
-                let key = (item.board_code.clone(), item.thread_no);
-                *remaining_in_container.entry(key).or_insert(0) += 1;
-            }
-        }
-
-        let mut max_seen_per_thread: HashMap<(String, u64), u64> = HashMap::new();
-        for item in &state.merged_posts[..=max_reached] {
-            let key = (item.board_code.clone(), item.thread_no);
-            let entry = max_seen_per_thread.entry(key).or_insert(item.post.no);
-            if item.post.no > *entry {
-                *entry = item.post.no;
-            }
-        }
 
         let child_threads = self.tab_tree.collect_child_threads(container_id);
         for child_info in child_threads {
@@ -96,38 +54,31 @@ impl IcedApp {
                 .get(&child_id)
                 .map(|n| n.unread_count)
                 .unwrap_or(0);
-            let container_remaining = remaining_in_container.get(&key).copied().unwrap_or(0);
+            let container_remaining = progress
+                .remaining_in_container
+                .get(&key)
+                .copied()
+                .unwrap_or(0);
+            let max_seen_post_no = progress.max_seen_per_thread.get(&key).copied();
 
-            if let Some(&max_post_no) = max_seen_per_thread.get(&key) {
-                if let Some(child_state) = self.tab_states.get_mut(&child_id) {
-                    if child_state.unread_count == 0 && child_node_unread > 0 {
-                        child_state.unread_count = child_node_unread;
-                    }
-
-                    if let Some(thread) = &child_state.thread_data {
-                        if let Some(pos) = thread.posts.iter().position(|p| p.no == max_post_no) {
-                            let total = thread.posts.len();
-                            let remaining = total.saturating_sub(pos + 1);
-                            child_state.unread_count = child_state.unread_count.min(remaining);
-                        }
-                    } else {
-                        child_state.unread_count = child_state.unread_count.min(container_remaining);
-                    }
-
-                    let new_unread = child_state.unread_count;
-                    if let Some(node) = self.tab_tree.nodes.get_mut(&child_id) {
-                        node.unread_count = new_unread;
-                    }
-                } else if let Some(node) = self.tab_tree.nodes.get_mut(&child_id) {
+            if let Some(child_state) = self.tab_states.get_mut(&child_id) {
+                let new_unread = child_state.reconcile_child_unread(
+                    child_node_unread,
+                    max_seen_post_no,
+                    container_remaining,
+                    progress.is_at_bottom,
+                );
+                if let Some(node) = self.tab_tree.nodes.get_mut(&child_id) {
+                    node.unread_count = new_unread;
+                }
+            } else if max_seen_post_no.is_some() {
+                if let Some(node) = self.tab_tree.nodes.get_mut(&child_id) {
                     node.unread_count = node.unread_count.min(container_remaining);
                 }
-            } else if is_at_bottom {
-                if let Some(child_state) = self.tab_states.get_mut(&child_id) {
-                    child_state.unread_count = 0;
-                }
-                if let Some(node) = self.tab_tree.nodes.get_mut(&child_id) {
-                    node.unread_count = 0;
-                }
+            } else if progress.is_at_bottom
+                && let Some(node) = self.tab_tree.nodes.get_mut(&child_id)
+            {
+                node.unread_count = 0;
             }
         }
     }
@@ -238,6 +189,11 @@ impl IcedApp {
             }
             PostStreamMessage::BackToBoard => {
                 if let Some(TabKind::Thread { board_code, .. }) = active_kind {
+                    if let Some(existing_id) = self.tab_tree.find_board_tab(&board_code) {
+                        self.tab_tree.select_tab(existing_id);
+                        self.trigger_tab_blink(existing_id);
+                        return self.switch_to_active_tab();
+                    }
                     let tab_id = self.tab_tree.add_tab(
                         None,
                         format!("/{}/ - Board", board_code),
@@ -408,81 +364,30 @@ impl IcedApp {
                 post_no,
                 action,
             } => {
-                match action {
-                    iced::widget::text_editor::Action::Click(_, kind) => {
-                        if let Some(id) = active_id {
-                            let state = self.tab_states.entry(id).or_default();
-                            if let Some(&top_no) = path.first() {
-                                if let Some(thread) = &state.thread_data
-                                    && let Some(idx) =
-                                        thread.posts.iter().position(|p| p.no == top_no)
-                                {
-                                    state.focused_idx = idx;
-                                } else if let Some(idx) =
-                                    state.merged_posts.iter().position(|i| i.post.no == top_no)
-                                {
-                                    state.focused_idx = idx;
-                                }
-                            }
-                            if path.len() > 1 {
-                                state.focused_nested_path = Some(path.clone());
+                if let Some(id) = active_id {
+                    let outcome = {
+                        let state = self.tab_states.entry(id).or_default();
+                        state.apply_comment_action(active_kind.as_ref(), path.clone(), post_no, action)
+                    };
+                    match outcome {
+                        crate::gui::app::state::CommentInteractionOutcome::QuoteClicked(target) => {
+                            return self.update(Message::PostStream(
+                                PostStreamMessage::QuoteLeftClicked { path, target },
+                            ));
+                        }
+                        crate::gui::app::state::CommentInteractionOutcome::ScrollDelta(delta) => {
+                            let scroller_id = if is_container {
+                                Id::new(CONTAINER_SCROLLABLE_ID)
                             } else {
-                                state.focused_nested_path = None;
-                            }
-                            let clean = active_kind
-                                .as_ref()
-                                .and_then(|k| state.post_with_context_by_no(k, post_no))
-                                .and_then(|(p, _, _)| p.clean_com())
-                                .unwrap_or_default();
-                            let content = state
-                                .comment_contents
-                                .entry(path.clone())
-                                .or_insert_with(|| {
-                                    iced::widget::text_editor::Content::with_text(&clean)
-                                });
-                            content.perform(action);
-                            if kind == iced::advanced::mouse::click::Kind::Single {
-                                let cursor = content.cursor();
-                                if let Some(line) = content.line(cursor.position.line)
-                                    && let Some(target) = crate::model::api::quote_target_at_col(
-                                        &line.text,
-                                        cursor.position.index,
-                                    )
-                                {
-                                    return self.update(Message::PostStream(
-                                        PostStreamMessage::QuoteLeftClicked { path, target },
-                                    ));
-                                }
-                            }
+                                Id::new(THREAD_SCROLLABLE_ID)
+                            };
+                            return scroll_by(
+                                scroller_id,
+                                AbsoluteOffset { x: 0.0, y: delta },
+                                iced::widget::operation::Animation::Instant,
+                            );
                         }
-                    }
-                    iced::widget::text_editor::Action::Scroll { lines } => {
-                        let delta = (lines as f32) * 24.0;
-                        let scroller_id = if is_container {
-                            Id::new(CONTAINER_SCROLLABLE_ID)
-                        } else {
-                            Id::new(THREAD_SCROLLABLE_ID)
-                        };
-                        return scroll_by(
-                            scroller_id,
-                            AbsoluteOffset { x: 0.0, y: delta },
-                            iced::widget::operation::Animation::Instant,
-                        );
-                    }
-                    iced::widget::text_editor::Action::Edit(_) => {}
-                    action => {
-                        if let Some(id) = active_id {
-                            let state = self.tab_states.entry(id).or_default();
-                            let clean = active_kind
-                                .as_ref()
-                                .and_then(|k| state.post_with_context_by_no(k, post_no))
-                                .and_then(|(p, _, _)| p.clean_com())
-                                .unwrap_or_default();
-                            let content = state.comment_contents.entry(path).or_insert_with(|| {
-                                iced::widget::text_editor::Content::with_text(&clean)
-                            });
-                            content.perform(action);
-                        }
+                        crate::gui::app::state::CommentInteractionOutcome::None => {}
                     }
                 }
                 Task::none()
@@ -493,26 +398,11 @@ impl IcedApp {
                 point,
             } => {
                 if let Some(id) = active_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    let clean = active_kind
-                        .as_ref()
-                        .and_then(|k| state.post_with_context_by_no(k, post_no))
-                        .and_then(|(p, _, _)| p.clean_com())
-                        .unwrap_or_default();
-                    let content = state.comment_contents.entry(path).or_insert_with(|| {
-                        iced::widget::text_editor::Content::with_text(&clean)
-                    });
-                    content.perform(iced::widget::text_editor::Action::Click(
-                        point,
-                        iced::advanced::mouse::click::Kind::Single,
-                    ));
-                    let cursor = content.cursor();
-                    if let Some(line) = content.line(cursor.position.line)
-                        && let Some(target) = crate::model::api::quote_target_at_col(
-                            &line.text,
-                            cursor.position.index,
-                        )
-                    {
+                    let target_opt = {
+                        let state = self.tab_states.entry(id).or_default();
+                        state.apply_comment_right_click(active_kind.as_ref(), path, post_no, point)
+                    };
+                    if let Some(target) = target_opt {
                         return self.update(Message::PostStream(
                             PostStreamMessage::QuoteRightClicked { target },
                         ));

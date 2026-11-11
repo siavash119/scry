@@ -2,7 +2,6 @@ use std::path::PathBuf;
 use iced::Task;
 
 use crate::gui::app::message::Message;
-use crate::gui::components::container_merged_view::MergedPostItem;
 use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::ChanSite;
 use crate::model::api::post::Post;
@@ -174,24 +173,16 @@ pub fn fetch_container(
     Task::perform(
         async move {
             let client = ChanClient::new(ChanSite::four_chan());
-            let mut combined: Vec<MergedPostItem> = Vec::new();
+            let mut fetched = Vec::new();
             for t in threads {
                 if let Ok(thread) = client
                     .fetch_thread(&t.board_code, t.thread_no, Some(&storage_dir))
                     .await
                 {
-                    for post in thread.posts {
-                        combined.push(MergedPostItem {
-                            post,
-                            board_code: t.board_code.clone(),
-                            thread_no: t.thread_no,
-                        });
-                    }
+                    fetched.push((t.board_code, t.thread_no, thread));
                 }
             }
-            combined.sort_by_key(|i| i.post.time);
-            combined.dedup_by_key(|i| (i.board_code.clone(), i.thread_no, i.post.no));
-            Ok(combined)
+            Ok(crate::model::session::TabSession::<()>::build_merged_posts(fetched))
         },
         move |result| Message::MergedLoaded {
             tab_id: target_tab_id,

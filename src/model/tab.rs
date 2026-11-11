@@ -697,6 +697,59 @@ impl TabTree {
         threads
     }
 
+    /// Finds an existing `TabKind::Thread` tab matching `(board_code, thread_no)` (case-insensitive board code).
+    pub fn find_thread_tab(&self, board_code: &str, thread_no: u64) -> Option<TabId> {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        self.nodes.iter().find_map(|(tid, node)| match &node.kind {
+            TabKind::Thread {
+                board_code: b,
+                thread_no: t,
+                ..
+            } if b.trim_matches('/').eq_ignore_ascii_case(&clean_board) && *t == thread_no => {
+                Some(*tid)
+            }
+            _ => None,
+        })
+    }
+
+    /// Finds an existing `TabKind::Board` tab matching `board_code`.
+    pub fn find_board_tab(&self, board_code: &str) -> Option<TabId> {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        self.nodes.iter().find_map(|(tid, node)| match &node.kind {
+            TabKind::Board { board_code: b, .. }
+                if b.trim_matches('/').eq_ignore_ascii_case(&clean_board) =>
+            {
+                Some(*tid)
+            }
+            _ => None,
+        })
+    }
+
+    /// Finds an existing `TabKind::Catalog` tab matching `board_code`.
+    pub fn find_catalog_tab(&self, board_code: &str) -> Option<TabId> {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        self.nodes.iter().find_map(|(tid, node)| match &node.kind {
+            TabKind::Catalog { board_code: b, .. }
+                if b.trim_matches('/').eq_ignore_ascii_case(&clean_board) =>
+            {
+                Some(*tid)
+            }
+            _ => None,
+        })
+    }
+
+    /// Finds an existing `TabKind::Archive` tab matching `board_code`.
+    pub fn find_archive_tab(&self, board_code: Option<&str>) -> Option<TabId> {
+        let clean_board = board_code.map(|b| b.trim_matches('/').to_lowercase());
+        self.nodes.iter().find_map(|(tid, node)| match &node.kind {
+            TabKind::Archive { board_code: bc } => {
+                let node_clean = bc.as_deref().map(|b| b.trim_matches('/').to_lowercase());
+                (node_clean == clean_board).then_some(*tid)
+            }
+            _ => None,
+        })
+    }
+
     /// Returns breadcrumb trail from root to the specified tab.
     pub fn get_path(&self, id: TabId) -> Vec<TabId> {
         if !self.nodes.contains_key(&id) {
@@ -1497,5 +1550,51 @@ mod tests {
         unsafe {
             std::env::remove_var("RSCHAN_SESSION_PATH");
         }
+    }
+
+    #[test]
+    fn test_tab_deduplication_find_helpers() {
+        let mut tree = TabTree::new();
+        let b_id = tree.add_tab(None, "/g/ - Board".to_string(), TabKind::board("G", "4chan"));
+        let c_id = tree.add_tab(
+            None,
+            "/g/ - Catalog".to_string(),
+            TabKind::Catalog {
+                board_code: "/g/".to_string(),
+                site: "4chan".to_string(),
+            },
+        );
+        let t_id = tree.add_tab(
+            Some(b_id),
+            "/g/ - #12345".to_string(),
+            TabKind::thread("g", 12345, "Title", "4chan"),
+        );
+        let a_all_id = tree.add_tab(
+            None,
+            "Local Archive".to_string(),
+            TabKind::Archive { board_code: None },
+        );
+        let a_g_id = tree.add_tab(
+            None,
+            "/g/ - Archive".to_string(),
+            TabKind::Archive {
+                board_code: Some("g".to_string()),
+            },
+        );
+
+        assert_eq!(tree.find_board_tab("/g/"), Some(b_id));
+        assert_eq!(tree.find_board_tab("G"), Some(b_id));
+        assert_eq!(tree.find_board_tab("v"), None);
+
+        assert_eq!(tree.find_catalog_tab("g"), Some(c_id));
+        assert_eq!(tree.find_catalog_tab("/G/"), Some(c_id));
+        assert_eq!(tree.find_catalog_tab("v"), None);
+
+        assert_eq!(tree.find_thread_tab("/G/", 12345), Some(t_id));
+        assert_eq!(tree.find_thread_tab("g", 99999), None);
+
+        assert_eq!(tree.find_archive_tab(None), Some(a_all_id));
+        assert_eq!(tree.find_archive_tab(Some("/G/")), Some(a_g_id));
+        assert_eq!(tree.find_archive_tab(Some("v")), None);
     }
 }

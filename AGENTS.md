@@ -86,7 +86,8 @@ rschan/
 │           ├── nested_replies.rs     # Infinite recursive inline quote/reply nesting
 │           ├── rich_comment.rs       # Selectable comment editor, syntax highlighter & clickable backlinks
 │           ├── page_layout.rs        # Standard page wrapper (Toolbar + Scrollable)
-│           └── search_bar.rs         # Bottom floating regex search bar
+│           ├── search_bar.rs         # Bottom floating regex search bar
+│           └── settings_modal.rs     # Self-contained SettingsModal, SettingsModalState & SettingsMessage
 ├── tests/                            # Unit & integration tests + real JSON fixtures
 └── progress_reports/                 # Technical progress reports
 ```
