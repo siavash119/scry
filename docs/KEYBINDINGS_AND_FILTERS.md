@@ -1,0 +1,162 @@
+# Keybindings & 4chan X Filter Engine Specification
+
+This document specifies the keyboard command registry, chord parsing rules, navigation state machines, and the 4chan X-compatible post filtering engine in `rschan`.
+
+---
+
+## 1. Keybinding Engine (`model::command`)
+
+### Chord Format & Normalization (`KeybindChord`)
+- Stored in `settings.json` under `"keybinds": HashMap<String, Vec<String>>`.
+- Each action maps to a list of chord strings (e.g., `"navigate_next": ["j", "Down"]`).
+- **Modifier Parsing:** Case-insensitive `Ctrl`, `Shift`, `Alt` prefixes separated by `+`.
+- **Single-Character Uppercase:** A single uppercase ASCII letter `"G"` or `"J"` automatically implies `shift = true` and normalizes `key = "g"` or `"j"`.
+- **Key Aliases:**
+  - `esc` / `escape` -> `"escape"`
+  - `up` / `arrowup` -> `"arrowup"`, `down` / `arrowdown` -> `"arrowdown"`
+  - `left` / `arrowleft` -> `"arrowleft"`, `right` / `arrowright` -> `"arrowright"`
+  - `pgup` / `pageup` -> `"pageup"`, `pgdn` / `pagedown` -> `"pagedown"`
+  - `return` / `enter` -> `"enter"`, `slash` -> `"/"`
+- **Input Focus Guard:**
+  - When a text input or text editor has focus (`is_input_focused == true`), single-character Vim keys and unmodified navigation keys are **ignored** so the user can type normally.
+  - `Escape` (`AppCommand::CloseOverlay`) **always** triggers even when an input is focused.
+- **Conflict Resolution:**
+  - Updating an action's keybindings in Settings removes any conflicting chords from all other actions so each chord maps deterministically to a single `AppCommand`.
+
+---
+
+## 2. Complete Registry of `AppCommand` Actions (52 Commands)
+
+### Post & Grid Navigation
+| Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
+| :--- | :--- | :--- | :--- |
+| `navigate_next` | `NavigateNext` | `["j"]` | Selects next visible (non-filtered) post/card and scrolls into view (`Animation::Instant`) |
+| `navigate_prev` | `NavigatePrev` | `["k"]` | Selects previous visible post/card and scrolls into view (scrolls to `0.0` when on first post) |
+| `navigate_top` | `NavigateTop` | `["g"]` | Selects first visible post/card and snaps viewport to top (`0.0`) |
+| `navigate_bottom` | `NavigateBottom` | `["G", "Shift+g"]` | Selects last visible post/card and snaps viewport to bottom |
+| `navigate_next_nested` | `NavigateNextNested` | `["J", "Shift+j", "Shift+Down"]` | Steps forward through inline nested replies (`focused_nested_path`) in depth-first order |
+| `navigate_prev_nested` | `NavigatePrevNested` | `["K", "Shift+k", "Shift+Up"]` | Steps backward through inline nested replies (`focused_nested_path`) |
+| `jump_backward` | `JumpBackward` | `["Ctrl+o"]` (+ Mouse Back) | Pops previous post/scroll position from the per-tab Jump List (max 100 entries) |
+| `jump_forward` | `JumpForward` | `["Ctrl+i"]` (+ Mouse Forward) | Moves forward in the per-tab Jump List |
+
+### Viewport Scrolling
+| Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
+| :--- | :--- | :--- | :--- |
+| `scroll_selected_to_top` | `ScrollSelectedToTop` | `["t"]` | Aligns top edge of currently selected post card with top of viewport |
+| `scroll_selected_to_bottom` | `ScrollSelectedToBottom` | `["b"]` | Aligns bottom edge of currently selected post card with bottom of viewport |
+| `scroll_view_up` | `ScrollViewUp` | `["ArrowUp"]` | Scrolls active view up by `60px` without changing post selection |
+| `scroll_view_down` | `ScrollViewDown` | `["ArrowDown"]` | Scrolls active view down by `60px` without changing post selection |
+| `scroll_view_page_up` | `ScrollViewPageUp` | `["Ctrl+u", "PageUp"]` | Scrolls active view up by `0.8 * viewport_height` |
+| `scroll_view_page_down` | `ScrollViewPageDown` | `["Ctrl+d", "PageDown"]` | Scrolls active view down by `0.8 * viewport_height` |
+
+### Opening, Media Expansion & Nesting
+| Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
+| :--- | :--- | :--- | :--- |
+| `open_selected` | `OpenSelected` | `["o", "Enter"]` | Opens selected thread (Board/Catalog/Archive); in Thread/Container, downloads & expands image inline (or launches video externally) |
+| `open_thread_background` | `OpenThreadBackground` | `["Ctrl+g"]` | Opens selected thread in a background child/sibling tab (or blinks existing tab if already open) |
+| `toggle_inline_expand` | `ToggleInlineExpand` | `["e"]` | Toggles inline image/GIF expansion on focused post (or focused nested reply); skips videos |
+| `toggle_all_inline_expand` | `ToggleAllInlineExpand` | `["E", "Shift+e"]` | Expands all images in thread/container if any are unexpanded; otherwise collapses all |
+| `expand_image` | `ExpandImage` | `["x"]` | Alias for inline image expansion |
+| `open_image_external` | `OpenImageExternal` | `["O", "Shift+o"]` | Downloads original media (if needed) and opens in OS default viewer (`xdg-open`/`open`/`start`); if focused on a nested reply, jumps to that reply's root post |
+| `open_file_explorer` | `OpenFileExplorer` | `["Ctrl+e"]` | Opens the active thread/board local archive folder in the system file manager |
+| `toggle_post_nesting` | `TogglePostNesting` | `["c"]` | Nests all direct replies and outgoing quotes under the selected root post (or collapses them if already nested) |
+| `toggle_sub_nesting` | `ToggleSubNesting` | `["C", "Shift+c"]` | Nests/collapses replies and quotes on the currently focused inline nested reply (`focused_nested_path`) |
+| `toggle_video_playback` | `ToggleVideoPlayback` | `["Space"]` | Launches/toggles video playback for selected video post |
+| `toggle_video_mute` | `ToggleVideoMute` | `["m"]` | Toggles video audio mute state |
+
+### View Modes, Refresh & Pagination
+| Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
+| :--- | :--- | :--- | :--- |
+| `toggle_images_only` | `ToggleImagesOnly` | `["i"]` | Toggles between `All Posts` and `Images Only` view modes |
+| `toggle_gallery` | `ToggleGallery` | `["v"]` | Toggles `Gallery` grid mode in Thread and Container views |
+| `cycle_catalog_sort` | `CycleCatalogSort` | `["s"]` | Cycles Catalog sort order: `BumpOrder -> Date -> Replies -> Images -> BumpOrder` |
+| `refresh_view` | `RefreshView` | `["r"]` | Refreshes active Board, Catalog, Thread, Container, or Archive view |
+| `toggle_auto_update` | `ToggleAutoUpdate` | `["u"]` | Toggles 30-second periodic background thread auto-updating |
+| `next_page` | `NextPage` | `[]` | Advances to next board index page |
+| `prev_page` | `PrevPage` | `["p"]` | Returns to previous board index page |
+
+### Tab Tree & Hierarchy Management
+| Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
+| :--- | :--- | :--- | :--- |
+| `select_next_tab` | `SelectNextTab` | `["Ctrl+Tab"]` | Switches to next visible tab in flattened tree order (wraps around) |
+| `select_prev_tab` | `SelectPrevTab` | `["Ctrl+Shift+Tab"]` | Switches to previous visible tab in flattened tree order (wraps around) |
+| `new_tab` | `NewTab` | `["Ctrl+t"]` | Creates a new blank tab and focuses the URL input |
+| `new_container` | `NewContainer` | `["Ctrl+Shift+t", "Ctrl+n"]` | Creates a new Container folder tab |
+| `close_active_tab` | `CloseActiveTab` | `["Ctrl+w"]` | Closes the active tab (and its subtree) |
+| `toggle_sidebar` | `ToggleSidebar` | `["Ctrl+b"]` | Shows/hides the left Tree Style Tab sidebar |
+| `rename_active_tab` | `RenameActiveTab` | `["F2"]` | Starts inline renaming of the active tab |
+| `collapse_active_tab` | `CollapseActiveTab` | `["ArrowLeft", "Left"]` | Collapses active tab's children (or selects parent if already collapsed/leaf) |
+| `expand_active_tab` | `ExpandActiveTab` | `["ArrowRight", "Right"]` | Expands active tab's children |
+| `increase_indent` | `IncreaseIndent` | `["Ctrl+]", "Ctrl+Right", "Alt+Right"]` | Indents active tab to become a child of its preceding sibling |
+| `decrease_indent` | `DecreaseIndent` | `["Ctrl+[", "Ctrl+Left", "Alt+Left"]` | Outdents active tab to become the next sibling of its parent |
+| `move_tab_up` | `MoveTabUp` | `["Ctrl+Shift+Up", "Alt+Up"]` | Swaps active tab with its preceding sibling |
+| `move_tab_down` | `MoveTabDown` | `["Ctrl+Shift+Down", "Alt+Down"]` | Swaps active tab with its next sibling |
+| `switch_parent_tab` | `SwitchParentTab` | `["Alt+p", "Alt+h", "Ctrl+1"]` | Selects the parent tab of the active tab |
+| `switch_child_tab` | `SwitchChildTab` | `["Alt+c", "Alt+l", "Ctrl+4"]` | Selects the first child tab of the active tab (uncollapsing if needed) |
+| `switch_prev_sibling_tab` | `SwitchPrevSiblingTab` | `["Alt+k", "Ctrl+2"]` | Selects previous sibling tab under the same parent (loops around) |
+| `switch_next_sibling_tab` | `SwitchNextSiblingTab` | `["Alt+j", "Ctrl+3"]` | Selects next sibling tab under the same parent (loops around) |
+
+### Search, Overlays, Archive & Typography
+| Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
+| :--- | :--- | :--- | :--- |
+| `open_search` | `OpenSearch` | `["/"]` | Opens bottom in-page regex search bar and focuses its input |
+| `find_next` | `FindNext` | `["n"]` | Jumps to next search match in active view |
+| `find_prev` | `FindPrev` | `["N", "Shift+n"]` | Jumps to previous search match in active view |
+| `focus_filter_input` | `FocusFilterInput` | `["Ctrl+f"]` | Focuses top toolbar `Filter` text input |
+| `focus_url_input` | `FocusUrlInput` | `["Ctrl+l"]` | Unhides sidebar (if hidden) and focuses top URL input |
+| `open_settings` | `OpenSettings` | `["Ctrl+,"]` | Opens Settings Modal |
+| `open_archive` | `OpenArchive` | `["Ctrl+Shift+a"]` | Opens Local Archive Explorer tab |
+| `archive_cycle_board` | `ArchiveCycleBoard` | `["B", "Shift+b"]` | Toggles/cycles board filter dropdown in Archive View |
+| `archive_rescan` | `ArchiveRescan` | `["R", "Shift+r"]` | Triggers incremental archive directory rescan in Archive View |
+| `archive_toggle_full_media` | `ArchiveToggleFullMedia` | `["F", "Shift+f"]` | Toggles `Full Media Only` filter in Archive View |
+| `increase_font_size` | `IncreaseFontSize` | `["Ctrl+=", "Ctrl++"]` | Increases `post_font_scale` by `0.1` (up to `3.0`) |
+| `decrease_font_size` | `DecreaseFontSize` | `["Ctrl+-", "Ctrl+_"]` | Decreases `post_font_scale` by `0.1` (down to `0.5`) |
+| `reset_font_size` | `ResetFontSize` | `["Ctrl+0"]` | Resets `post_font_scale` to `1.0` |
+| `close_overlay` | `CloseOverlay` | `["Escape"]` | Closes Settings modal, board picker, rename input, context menu, or search bar |
+
+---
+
+## 3. 4chan X Post Filter Engine (`model::filter`)
+
+### Filter Categories (`FilterField`)
+Rules are grouped by category in `settings.post_filters` (a map from category key to newline-separated rule text):
+1. `general`: Matches across `Subject`, `Name`, `Filename`, and `Comment`.
+2. `comment`: Clean comment text (`post.clean_com()`).
+3. `subject`: Clean subject line (`post.clean_sub()`).
+4. `name`: Poster name (`post.clean_name()`).
+5. `tripcode`: Poster tripcode (`post.trip`).
+6. `uniqueid`: Poster ID (`post.id`, exact string match by default).
+7. `postid`: Post number (`post.no.to_string()`, exact string match by default).
+8. `pass`: 4chan Pass year (`post.since4pass`).
+9. `capcode`: Moderator/Admin capcode (`post.capcode`).
+10. `flag`: Country code or country name (`post.country` / `post.country_name`).
+11. `filename`: Original attachment filename stem (`post.filename`).
+12. `dimensions`: Image/video dimensions formatted as `"{w}x{h}"` (e.g. `"1920x1080"`).
+13. `filesize`: Attachment size in bytes (`post.fsize`).
+14. `md5`: Base64 MD5 hash (`post.md5`, exact string match by default).
+
+### 4chan X Rule Syntax (`parse_filter_line`)
+Each non-empty line not starting with `#` is parsed as:
+```
+/pattern/flags; [option1:val1; option2:val2; ...]
+```
+or, for exact string fields (`uniqueid`, `postid`, `md5`) when not enclosed in `/.../`:
+```
+exact_value; [option1:val1; ...]
+```
+
+### Supported Rule Options
+- `boards:g,v,pol;` — Only apply rule on the specified comma-separated boards.
+- `exclude:b,trash;` — Do not apply rule on the specified boards.
+- `op:only;` — Only match Original Posts (`post.is_op()`).
+- `op:no;` — Only match replies (`!post.is_op()`).
+- `file:only;` — Only match posts with an attachment (`post.has_file()`).
+- `file:no;` — Only match text-only posts (`!post.has_file()`).
+- `type:subject,comment;` — Override target `FilterField`s for this rule.
+- `highlight` or `highlight:class;` — Do not hide the post (`hide = false`); instead highlight the post card border using `match_highlight`.
+- `top:yes;` — Compatibility option parsed cleanly alongside `highlight`.
+
+### Runtime Filtering Behavior
+- **Hiding:** If any compiled `FilterRule` with `hide == true` matches a post on the active board, `is_post_visible` returns `false` (or `is_thread_visible` hides the thread if its OP matches).
+- **Navigation Skipping:** All keyboard navigation commands (`j`, `k`, `g`, `G`, `o`, `e`) operate exclusively over visible indices (`visible_post_indices`), automatically skipping hidden posts.
+- **Initial Selection on Load/Refresh:** When a Board Index or Thread loads or refreshes, `focused_idx` is automatically set to the **first visible** post/thread index rather than `0` if index `0` is hidden by a filter.

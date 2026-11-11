@@ -1,0 +1,167 @@
+# UI & View Specifications (Framework-Agnostic)
+
+This document defines the complete visual layout, component hierarchy, theme tokens, view behaviors, and interactive workflows of `rschan`. It is written so the entire GUI can be implemented or ported to **any GUI framework** while preserving 100% functional and visual parity.
+
+---
+
+## 1. Theme & Color System (`AppPalette`)
+
+All UI components derive their colors dynamically from an active `AppPalette` struct containing **19 semantic color tokens**. No view may hardcode colors.
+
+| Token Name | Dark Preset (`"dark"`) | Light Preset (`"light"`) | Semantic Usage |
+| :--- | :--- | :--- | :--- |
+| `bg_base` | `#101216` | `#f5f6fa` | Root window & main content canvas background |
+| `bg_surface` | `#171922` | `#ffffff` | Sidebar, top toolbars, and modal surface background |
+| `bg_card` | `#1f222e` | `#eef0f6` | Even-indexed post cards, catalog cards, standard toolbar buttons |
+| `bg_card_alt` | `#1a1c27` | `#e4e7f0` | Odd-indexed post cards |
+| `bg_card_hover` | `#272a39` | `#dce0eb` | Hovered buttons, cards, and interactive rows |
+| `bg_input` | `#13141c` | `#e6e9f2` | Text inputs, pill badges, disabled buttons, even nested replies |
+| `bg_input_alt` | `#171923` | `#dce0eb` | Odd-indexed nested replies |
+| `border_color` | `#2b2f40` | `#c8cede` | Standard card, button, and toolbar dividers (1px) |
+| `border_subtle` | `#212534` | `#d8ddeb` | Unfocused text inputs, disabled button borders, nested reply borders |
+| `accent` | `#4c72d6` | `#2f56b8` | Active tab indicator, focused card border, active toggle buttons, quote links |
+| `accent_hover` | `#5d83e7` | `#244496` | Hovered active toggle buttons and primary actions |
+| `accent_green` | `#5ea832` | `#388218` | Greentext (`>quote`), author tripcodes, unread post badges (`+N`) |
+| `accent_orange` | `#df7b28` | `#c96618` | Warning badges, sticky indicators |
+| `danger` | `#cf4343` | `#c23232` | 404 dead badges, delete actions, regex error indicators |
+| `danger_hover` | `#e05353` | `#a82525` | Hovered destructive buttons |
+| `text_primary` | `#f0f2f5` | `#1a1c24` | Body text, titles, active button labels |
+| `text_secondary` | `#9aa1b5` | `#555b6e` | Subtitles, pill labels, inactive toggle button text, metadata |
+| `text_muted` | `#676d82` | `#80879c` | Timestamps, placeholders, disabled text, unfocused post numbers |
+| `match_highlight` | `#eaa526` | `#f0b030` | Search match borders, `MATCH` badges, duplicate tab blink border |
+
+---
+
+## 2. Root Application Shell Layout
+
+The root window (`1280x840` default, dynamic title `"rschan - {active_tab_title}"`) is organized as a layered stack:
+
+1. **Base Layer (Horizontal Row):**
+   - **Left Sidebar (Conditional on `sidebar_visible`):** Fixed width `settings.sidebar_width` (default `250px`, clamped `[140px, 700px]`).
+   - **Resizable Divider (Conditional on `sidebar_visible`):** `5px` wide full-height interactive bar (`border_color` normally, `accent` while dragging). Dragging resizes the sidebar; double-clicking resets width to `250px`.
+   - **Main Content Area (Fill Remaining Width & Height):** Renders the active tab's view wrapped in a `PageLayout` (Top `Toolbar` + Scrollable Body + Conditional Bottom `SearchBar`).
+2. **Overlay Layer (Conditional):**
+   - **Settings Modal (`is_settings_open`):** Centered `780px` wide modal over a semi-transparent dark backdrop (`rgba(0, 0, 0, 0.7)`).
+
+---
+
+## 3. Unified Top Bar & Toolbar Component (`Toolbar`)
+
+Every main view (`BoardView`, `CatalogView`, `ThreadView`, `ContainerMergedView`, `ArchiveView`) uses a standardized full-width top toolbar (`bg_surface`, `1px` `border_color`, `12px` padding, `8px` item spacing):
+
+- **Left Items:** Navigation back buttons, View Title (`18px`, `text_primary`), Pill Badges (`12px`, `text_secondary`, `bg_input`, `1px` `border_color`, `4px` radius, `[4, 8]` padding), and view-switcher buttons.
+- **Spacer:** Flexible horizontal fill (`Length::Fill`).
+- **Right Items:** View mode / sort toggle buttons, Filter Input (`240px` fixed width, ID `"filter_posts_input"`, focused via `Ctrl+f`), Refresh button, and Auto-Update toggle.
+
+### Standard Toolbar Button Styles
+All toolbar buttons use `[4, 8]` padding, `12px` font size, `1px` border width, and `4px` border radius:
+1. **Normal Button (`toolbar_button`):**
+   - Idle: `bg_card` background, `border_color` border, `text_primary` text.
+   - Hovered: `bg_card_hover` background, `accent` border, `text_primary` text.
+2. **Toggle Button (`toolbar_toggle_button`):**
+   - Active (`is_active == true`): `accent` background & border (`accent_hover` on hover), `text_primary` text.
+   - Inactive (`is_active == false`): `bg_card` background, `border_color` border, `text_secondary` text (transitions to `bg_card_hover` background, `accent` border, `text_primary` text on hover).
+3. **Disabled Button (`toolbar_disabled_button_style`):**
+   - `bg_input` background, `border_subtle` border, `text_muted` text, non-interactive.
+4. **Refresh Button (`toolbar_refresh_button`):**
+   - Displays `"🔄 Refresh"` using Normal Button style when idle, or `"🔄 Refreshing..."` using Active Toggle style while a network fetch is in flight.
+
+---
+
+## 4. Tree Style Tab Sidebar (`Sidebar`)
+
+### Header Controls
+1. **URL / Shorthand Input (`BOARD_URL_INPUT_ID`):** Focused via `Ctrl+l`. Placeholder `"Board or URL (e.g. g, /g/12345)"`, paired with a `"Go"` button (`accent` background).
+2. **Quick Action Row:** Two equal-width (`FillPortion(1)`) buttons directly below the URL input:
+   - `💾 Archive` (opens Local Archive Explorer tab)
+   - `⚙ Settings` (opens Settings Modal)
+3. **New Tab / New Container Row:** `+ New Tab` and `📁 + Container` buttons.
+
+### Hierarchical Tab Rows
+Rendered from `tab_tree.flatten_visible()` inside a vertical scrollable:
+- **Indentation:** `depth * 12px` left spacer.
+- **Row Structure:**
+  - Drag grab handle (`⠿`, `Interaction::Grab`).
+  - Collapse/Expand toggle button (`▶` if collapsed, `▼` if expanded; shown if `has_children || is_container`).
+  - Tab icon (`📁` container, `📌` board, `📋` catalog, `💬` thread, `💾` archive) or red `404` pill if `is_dead`.
+  - Title text (`12px`, single-line with native `Ellipsis::End` truncation).
+  - Unread badge:
+    - Thread tabs with `unread_count > 0`: green pill `+N` (`accent_green`).
+    - Collapsed parent/container tabs with `total_unread_count > 0`: accent pill `[N]`.
+  - Close button (`✕`, `11px`).
+- **Interactions:**
+  - **Left-click:** Selects tab (without resetting scroll position or triggering an automatic network refresh).
+  - **Middle-click:** Closes tab immediately.
+  - **Right-click:** Opens inline context menu (`Rename Tab`, `Close Tab`, `Close Child Tabs`, `Add Child Tab`, `New Container`).
+  - **Inline Rename (`F2`):** Replaces title with focused text input (`TAB_RENAME_INPUT_ID`); commits on `Enter`, cancels on `Escape`.
+  - **Drag-and-Drop:** Shows visual drop indicators (`▲ Insert before`, `▼ Insert after`, `■ Move into folder`) and a root drop zone at the bottom of the list.
+  - **Hover Tooltip:** Only displayed when the tab title exceeds available character capacity (calculated from sidebar width minus depth indent and badges).
+  - **Duplicate Tab Blink:** Attempting to open an already-open thread in the background triggers a 700ms (3-cycle) visual blink on that tab row (`accent` / `match_highlight`).
+
+---
+
+## 5. Content Views
+
+All content view scrollables enable **native middle-click autoscrolling** (`.auto_scroll(true)`).
+
+### 5.1 Board Index View (`BoardView`, ID `"board_scrollable"`)
+- **Toolbar:** Title `"/{board}/ - Board Index"`, `"Page {N}"` pill, `📋 Catalog` button, `💾 Archive` button, Filter input, `◀ Prev` button (disabled on Page 1), `Next ▶` button, Refresh button.
+- **Body:** Vertical stream of thread containers (`8px` spacing, `12px` padding). Each thread container shows:
+  - **OP PostCard:** Full-width header, stats pill (`💬 {replies}  🖼 {images}`), `Open Thread →` button (left-click opens in current/child tab; middle-click opens in background), file metadata line directly under header (`1px` gap), thumbnail on left, subject and comment on right.
+  - **Preview Replies:** Indented (`24px` left) compact `PostCard`s for the thread's recent replies.
+  - **Inline Media Expansion:** Clicking any OP or preview reply thumbnail expands/collapses the full media inline within the Board View.
+
+### 5.2 Catalog Grid View (`CatalogView`, ID `"catalog_scrollable"`)
+- **Toolbar:** Title `"/{board}/ - Catalog"`, `"{N} threads"` pill, `📌 Index` button, 4 Sort Toggle Buttons (`Bump Order`, `Creation Date`, `Reply Count`, `Image Count`), Filter input, Refresh button.
+- **Body:** Responsive wrapping grid (`row.wrap()`, `12px` spacing, `16px` padding) of fixed `180x260px` teaser cards:
+  - Centered proportional thumbnail (fitted within `150x150px`), sticky `📌` / closed `🔒` badges, stats bar (`R: {replies} / I: {images}`), bold subject line, and multi-line wrapped comment preview with end ellipsis.
+  - Left-click opens thread; middle-click opens thread in background tab.
+
+### 5.3 Thread View (`ThreadView`, ID `"thread_scrollable"`)
+- **Toolbar:**
+  - Left: `← /{board}/` back button, `"Thread #{no}"` title, `"{N} posts"` pill, `"{M} images"` pill, red `"404"` badge (if `is_dead`), green `"▼ +{unread} new"` button (if `unread_count > 0`, clicking jumps to first unread post).
+  - Right: 3 View Mode Toggle Buttons (`All Posts`, `📷 Images`, `🖼 Gallery`), Filter input, Refresh button, Auto-Update Toggle Button (`⏱ Auto (30s): ON` / `OFF` / disabled `⏱ Auto: OFF (Dead)`).
+- **View Modes:**
+  1. **All Posts (`ThreadViewMode::All`):** Linear vertical post stream (`12px` spacing).
+  2. **Images Only (`ThreadViewMode::ImagesOnly`, key `i`):** Filters stream to posts with attachments (`has_file()`). Toggling ON selects the next visible image post; toggling OFF keeps the currently selected post anchored in view.
+  3. **Gallery Grid (`ThreadViewMode::Gallery`, key `v`):** Wrapping grid of `GalleryCard`s (`220px` wide) displaying thumbnail, media type badge (`▶ WEBM`, `▶ MP4`, `▶ GIF`), dimensions & formatted filesize, post number, cache badge (`💾 Local` vs `🖼 Thumb`), `↗ Open` external viewer button, and `💬 Post` jump button.
+- **Post Card Layout (`PostCard`):**
+  - Alternating background (`bg_card` for even index, `bg_card_alt` for odd index; `accent` 1.5px border when focused; `match_highlight` border when matched by search/filter).
+  - **Header Row:** Post number `#123456` (`accent` if focused), `OP` badge, `DELETED` badge (if `deleted == Some(1)`), Author Name, Tripcode (`accent_green`), Poster ID badge, Country Flag (`16x11` local GIF with regional indicator emoji fallback and country name tooltip), Formatted UTC timestamp.
+  - **File Info Bar:** `📁 filename.ext (1920x1080, 1.42 MB)` with clickable filename.
+  - **Media & Comment Layout:**
+    - Unexpanded thumbnail sits on the left (`max 125x125` for replies, `250x250` for OP) with subject & comment text on the right.
+    - **Proportional Media Expansion:** Expanding an image calculates exact scaled dimensions (`calculate_expanded_image_size`) fitting within `(viewport_width - 80, viewport_height * 0.82)`.
+    - **Dynamic Wide-Image Pushdown:** If an expanded image's width exceeds `55%` of the card width (or leaves `< 300px` for text), the post text automatically moves **underneath** the image; otherwise, text remains side-by-side on the right.
+    - **Media Right-Click:** Right-clicking any thumbnail or expanded image opens the media in the system's default external viewer.
+  - **Rich Comment & Quote Backlinks:**
+    - Precomputed O(1) `replies_map: HashMap<u64, Vec<u64>>` renders a wrapping `Replies: >>123456 >>123457` bar at the bottom of the post.
+    - **Left-clicking** any `>>123456` quote (in comment text or Replies bar) toggles **inline recursive post nesting** directly beneath the post (`nested_replies.rs`, alternating `bg_input` and `bg_input_alt`).
+    - **Right-clicking** any `>>123456` quote or nested post number records the current post in the Jump List and scrolls directly to the target post.
+
+### 5.4 Merged Container View (`ContainerMergedView`, ID `"container_scrollable"`)
+- **Toolbar:** Title `"📁 {container_title}"`, `"{T} threads"`, `"{P} posts"`, `"{I} images"` pills, View Mode toggles (`All Posts`, `📷 Images`, `🖼 Gallery`), Filter input, Refresh button.
+- **Behavior:**
+  - Collects all posts from all descendant `TabKind::Thread` tabs of the container and sorts them chronologically by `(post.time, post.no)`.
+  - Each post card displays a clickable source thread badge (`/{board}/{thread_no} — {title}`) in the header that switches focus to that specific child thread tab when clicked.
+  - Supports full media expansion, Gallery mode, O(1) reply backlink maps, and infinite recursive reply nesting across merged posts.
+  - Automatically invalidates and rebuilds when child threads are added, removed, or reordered (`merged_container_thread_ids`).
+  - Scrolling updates read state for each originating child thread and decrements unread badges on both the child tabs and the container folder.
+
+### 5.5 Local Archive Explorer (`ArchiveView`, ID `"archive_scrollable"`)
+- **Toolbar:** Title `"💾 Local Archive"` (or `"/{board}/ - Local Archive"`), `"{N} Threads"` pill, Board Picker Dropdown (`All Boards` or specific board), `💾 Full Media` filter toggle (`is_fully_archived`), Filter input, `🔄 Rescan Archive` button, `↺ Rebuild DB` button.
+- **Body:** Stream of archived thread cards loaded from `archive.db` showing OP metadata, `✓ FULL MEDIA` badge (if all thread media is saved locally), inline media preview expansion, `Open Cached Thread →` button, and `🗑 Delete` button (removes thread folder from disk and record from SQLite).
+
+---
+
+## 6. Overlays & Modals
+
+### 6.1 Bottom In-Page Search Bar (`SearchBar`, key `/`)
+- Floating bottom bar with regex query input (`BOTTOM_SEARCH_INPUT_ID`), match counter (`"{current}/{total}"` or `"No matches"` in `danger`), `▲` Prev (`N`), `▼` Next (`n`), `Highlight` toggle, and `✕` Close (`Escape`).
+
+### 6.2 Settings Modal (`SettingsModal`, key `Ctrl+,`)
+Organized into 4 tabs:
+1. **`⚙ General`:** Storage directory input, Config file path input, Session file path input, `Save & Apply Paths` button, `Open in File Explorer` button, Auto-Archive toggle, Auto-Update (30s) toggle, and Post Font Scale controls (`0.5x` to `3.0x`).
+2. **`🎨 Theme & Colors`:** Preset selector (`Dark`, `Light`, `Custom`), base preset reset buttons, and 19 live hex color inputs with color swatch previews.
+3. **`⌨ Keybinds`:** Scrollable list of all 52 actions with comma-separated multi-chord text inputs, conflict resolution, and `↺ Reset Keybindings to Default`.
+4. **`🔍 Post Filters`:** Category dropdown (`pick_list` for all 14 `FilterField` categories), syntax reference box, multiline `text_editor` for 4chan X filter rules, and `💾 Save & Apply Filters` button.
