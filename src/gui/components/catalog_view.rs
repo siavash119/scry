@@ -23,6 +23,11 @@ pub enum CatalogMessage {
         thread_no: u64,
         title: String,
     },
+    OpenThreadBackground {
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    },
     SortChanged(CatalogSort),
     FilterChanged(String),
     ThreadFocused(usize),
@@ -238,6 +243,11 @@ impl CatalogView {
 
             let clickable_card = mouse_area(card_container)
                 .on_press(CatalogMessage::OpenThread {
+                    board_code: b_code.clone(),
+                    thread_no,
+                    title: open_title.clone(),
+                })
+                .on_middle_press(CatalogMessage::OpenThreadBackground {
                     board_code: b_code,
                     thread_no,
                     title: open_title,

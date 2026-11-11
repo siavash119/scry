@@ -292,6 +292,7 @@ pub struct PostCard<'a, Message> {
     background_override: Option<iced::Color>,
     padding: iced::Padding,
     on_press: Option<Message>,
+    on_middle_press: Option<Message>,
     show_op_badge: bool,
     show_sticky_badge: bool,
     show_deleted_badge: bool,
@@ -321,6 +322,7 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             background_override: None,
             padding: 8.0.into(),
             on_press: None,
+            on_middle_press: None,
             show_op_badge: false,
             show_sticky_badge: false,
             show_deleted_badge: false,
@@ -405,6 +407,11 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
 
     pub fn on_press(mut self, msg: Message) -> Self {
         self.on_press = Some(msg);
+        self
+    }
+
+    pub fn on_middle_press(mut self, msg: Message) -> Self {
+        self.on_middle_press = Some(msg);
         self
     }
 
@@ -606,10 +613,15 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             container_widget = container_widget.id(id);
         }
 
-        if let Some(msg) = self.on_press {
-            mouse_area(container_widget)
-                .on_press(msg)
-                .boxed()
+        if self.on_press.is_some() || self.on_middle_press.is_some() {
+            let mut area = mouse_area(container_widget);
+            if let Some(msg) = self.on_press {
+                area = area.on_press(msg);
+            }
+            if let Some(mid) = self.on_middle_press {
+                area = area.on_middle_press(mid);
+            }
+            area.boxed()
         } else {
             container_widget.boxed()
         }

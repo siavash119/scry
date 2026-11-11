@@ -22,6 +22,7 @@ pub fn archive_thread_card_id(thread_no: u64) -> iced::widget::Id {
 #[derive(Debug, Clone)]
 pub enum ArchiveMessage {
     OpenThread { board_code: String, thread_no: u64, title: String },
+    OpenThreadBackground { board_code: String, thread_no: u64, title: String },
     DeleteThread { board_code: String, thread_no: u64 },
     FilterChanged(String),
     BoardSelected(String),
@@ -326,22 +327,29 @@ impl ArchiveView {
                         header_row = header_row.push(Space::new().width(Length::Fill).boxed());
 
                         // Action Buttons: Open & Delete
-                        let open_btn = button(text("Open Thread →").size(12))
-                            .padding([4, 10])
-                            .style(move |_theme, _status| iced::widget::button::Style {
-                                background: Some(p.accent.into()),
-                                text_color: p.text_primary,
-                                border: iced::Border {
-                                    radius: 4.0.into(),
+                        let open_btn = mouse_area(
+                            button(text("Open Thread →").size(12))
+                                .padding([4, 10])
+                                .style(move |_theme, _status| iced::widget::button::Style {
+                                    background: Some(p.accent.into()),
+                                    text_color: p.text_primary,
+                                    border: iced::Border {
+                                        radius: 4.0.into(),
+                                        ..Default::default()
+                                    },
                                     ..Default::default()
-                                },
-                                ..Default::default()
-                            })
-                            .on_press(ArchiveMessage::OpenThread {
-                                board_code: board_code.clone(),
-                                thread_no,
-                                title: open_title,
-                            });
+                                })
+                                .on_press(ArchiveMessage::OpenThread {
+                                    board_code: board_code.clone(),
+                                    thread_no,
+                                    title: open_title.clone(),
+                                })
+                        )
+                        .on_middle_press(ArchiveMessage::OpenThreadBackground {
+                            board_code: board_code.clone(),
+                            thread_no,
+                            title: open_title.clone(),
+                        });
 
                         let b_code_del = board_code.clone();
                         let delete_btn = button(text("🗑 Delete").size(12))
@@ -570,7 +578,12 @@ impl ArchiveView {
                             });
 
                         let interactive_card = mouse_area(card_container)
-                            .on_press(ArchiveMessage::ThreadFocused(orig_idx));
+                            .on_press(ArchiveMessage::ThreadFocused(orig_idx))
+                            .on_middle_press(ArchiveMessage::OpenThreadBackground {
+                                board_code: board_code.clone(),
+                                thread_no,
+                                title: open_title,
+                            });
 
                         thread_list = thread_list.push(interactive_card.boxed());
                     }

@@ -30,6 +30,7 @@ pub enum AppCommand {
     ScrollSelectedToTop,
     ScrollSelectedToBottom,
     OpenSelected,
+    OpenThreadBackground,
     OpenImageExternal,
     OpenFileExplorer,
     ToggleImagesOnly,
@@ -93,6 +94,7 @@ impl AppCommand {
             AppCommand::ScrollSelectedToTop,
             AppCommand::ScrollSelectedToBottom,
             AppCommand::OpenSelected,
+            AppCommand::OpenThreadBackground,
             AppCommand::OpenImageExternal,
             AppCommand::OpenFileExplorer,
             AppCommand::ToggleImagesOnly,
@@ -156,6 +158,7 @@ impl AppCommand {
             AppCommand::ScrollSelectedToTop => "scroll_selected_to_top",
             AppCommand::ScrollSelectedToBottom => "scroll_selected_to_bottom",
             AppCommand::OpenSelected => "open_selected",
+            AppCommand::OpenThreadBackground => "open_thread_background",
             AppCommand::OpenImageExternal => "open_image_external",
             AppCommand::OpenFileExplorer => "open_file_explorer",
             AppCommand::ToggleImagesOnly => "toggle_images_only",
@@ -219,6 +222,7 @@ impl AppCommand {
             "scroll_selected_to_top" => Some(AppCommand::ScrollSelectedToTop),
             "scroll_selected_to_bottom" => Some(AppCommand::ScrollSelectedToBottom),
             "open_selected" => Some(AppCommand::OpenSelected),
+            "open_thread_background" => Some(AppCommand::OpenThreadBackground),
             "open_image_external" => Some(AppCommand::OpenImageExternal),
             "open_file_explorer" => Some(AppCommand::OpenFileExplorer),
             "toggle_images_only" => Some(AppCommand::ToggleImagesOnly),
@@ -409,6 +413,7 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("scroll_selected_to_top".to_string(), vec!["t".to_string()]);
     m.insert("scroll_selected_to_bottom".to_string(), vec!["b".to_string()]);
     m.insert("open_selected".to_string(), vec!["o".to_string(), "Enter".to_string()]);
+    m.insert("open_thread_background".to_string(), vec!["Ctrl+g".to_string()]);
     m.insert("open_image_external".to_string(), vec!["O".to_string(), "Shift+o".to_string()]);
     m.insert("open_file_explorer".to_string(), vec!["Ctrl+e".to_string()]);
     m.insert("toggle_images_only".to_string(), vec!["i".to_string()]);

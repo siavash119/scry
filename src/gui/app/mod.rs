@@ -29,6 +29,12 @@ pub enum SettingsTab {
     Filters,
 }
 
+#[derive(Debug, Clone)]
+pub struct TabBlinkState {
+    pub tab_id: TabId,
+    pub start_time: std::time::Instant,
+}
+
 pub struct IcedApp {
     pub tab_tree: TabTree,
     pub settings: AppSettings,
@@ -62,6 +68,8 @@ pub struct IcedApp {
     pub compiled_filters: Vec<crate::model::filter::FilterRule>,
     pub window_width: f32,
     pub window_height: f32,
+    pub tab_blink: Option<TabBlinkState>,
+    pub current_modifiers: iced::keyboard::Modifiers,
 }
 
 impl IcedApp {
@@ -153,6 +161,8 @@ impl IcedApp {
                 compiled_filters,
                 window_width: 1280.0,
                 window_height: 840.0,
+                tab_blink: None,
+                current_modifiers: iced::keyboard::Modifiers::empty(),
             },
             initial_task,
         )
@@ -241,6 +251,9 @@ impl IcedApp {
                     is_input_focused,
                 })
             }
+            iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(modifiers)) => {
+                Some(Message::ModifiersChanged(modifiers))
+            }
             iced::Event::Mouse(iced::mouse::Event::ButtonPressed(button)) => {
                 let is_input_focused = matches!(status, iced::event::Status::Captured);
                 if !is_input_focused {
@@ -316,6 +329,10 @@ impl IcedApp {
         let has_pending_media_check = self.tab_states.values().any(|s| s.pending_media_check_path.is_some());
         if has_pending_scroll || has_pending_media_check {
             subs.push(iced::window::frames().map(|_| Message::ProcessPendingFrameLifecycle));
+        }
+
+        if self.tab_blink.is_some() {
+            subs.push(iced::time::every(std::time::Duration::from_millis(50)).map(|_| Message::TabBlinkTick));
         }
 
         Subscription::batch(subs)

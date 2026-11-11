@@ -12,7 +12,14 @@ impl IcedApp {
     pub(crate) fn handle_board_message(&mut self, msg: BoardMessage) -> Task<Message> {
         match msg {
             BoardMessage::OpenThread { board_code, thread_no, title } => {
-                self.open_child_thread_tab(board_code, thread_no, title)
+                if self.current_modifiers.control() {
+                    self.open_child_thread_tab_in_background(board_code, thread_no, title)
+                } else {
+                    self.open_child_thread_tab(board_code, thread_no, title)
+                }
+            }
+            BoardMessage::OpenThreadBackground { board_code, thread_no, title } => {
+                self.open_child_thread_tab_in_background(board_code, thread_no, title)
             }
             BoardMessage::OpenCatalog(board_code) => {
                 self.update(Message::OpenCatalog { board_code })

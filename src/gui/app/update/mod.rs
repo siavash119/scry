@@ -369,6 +369,7 @@ impl IcedApp {
                 modifiers,
                 is_input_focused,
             } => {
+                self.current_modifiers = modifiers;
                 if let Some(cmd) = parse_key_command_with_config(
                     &key,
                     &code,
@@ -378,6 +379,17 @@ impl IcedApp {
                 ) {
                     return self.update(Message::CommandTriggered(cmd));
                 }
+                Task::none()
+            }
+            Message::ModifiersChanged(modifiers) => {
+                self.current_modifiers = modifiers;
+                Task::none()
+            }
+            Message::TabBlinkTick => {
+                if let Some(ref b) = self.tab_blink
+                    && b.start_time.elapsed() >= std::time::Duration::from_millis(700) {
+                        self.tab_blink = None;
+                    }
                 Task::none()
             }
             Message::CommandTriggered(cmd) => self.handle_command(cmd),
@@ -690,7 +702,14 @@ impl IcedApp {
         use crate::gui::components::catalog_view::CatalogMessage;
         match msg {
             CatalogMessage::OpenThread { board_code, thread_no, title } => {
-                self.open_child_thread_tab(board_code, thread_no, title)
+                if self.current_modifiers.control() {
+                    self.open_child_thread_tab_in_background(board_code, thread_no, title)
+                } else {
+                    self.open_child_thread_tab(board_code, thread_no, title)
+                }
+            }
+            CatalogMessage::OpenThreadBackground { board_code, thread_no, title } => {
+                self.open_child_thread_tab_in_background(board_code, thread_no, title)
             }
             CatalogMessage::SortChanged(sort) => {
                 self.update(Message::CatalogSortChanged(sort))
@@ -742,7 +761,14 @@ impl IcedApp {
         use crate::gui::components::archive_view::ArchiveMessage;
         match msg {
             ArchiveMessage::OpenThread { board_code, thread_no, title } => {
-                self.open_child_thread_tab(board_code, thread_no, title)
+                if self.current_modifiers.control() {
+                    self.open_child_thread_tab_in_background(board_code, thread_no, title)
+                } else {
+                    self.open_child_thread_tab(board_code, thread_no, title)
+                }
+            }
+            ArchiveMessage::OpenThreadBackground { board_code, thread_no, title } => {
+                self.open_child_thread_tab_in_background(board_code, thread_no, title)
             }
             ArchiveMessage::DeleteThread { board_code, thread_no } => {
                 let storage_dir = self.settings.storage_directory.clone();
@@ -854,6 +880,41 @@ impl IcedApp {
                 }
                 Task::none()
             }
+        }
+    }
+
+    pub(crate) fn trigger_tab_blink(&mut self, tab_id: crate::model::tab::TabId) {
+        self.tab_blink = Some(crate::gui::app::TabBlinkState {
+            tab_id,
+            start_time: std::time::Instant::now(),
+        });
+    }
+
+    pub(crate) fn open_child_thread_tab_in_background(
+        &mut self,
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    ) -> Task<Message> {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        let existing = self.tab_tree.nodes.iter().find_map(|(id, node)| match &node.kind {
+            TabKind::Thread { board_code: b, thread_no: t, .. }
+                if b.trim_matches('/').to_lowercase() == clean_board && *t == thread_no => Some(*id),
+            _ => None,
+        });
+
+        if let Some(existing_id) = existing {
+            self.trigger_tab_blink(existing_id);
+            Task::none()
+        } else {
+            let parent_id = self.tab_tree.active_tab_id;
+            let tab_id = self.tab_tree.add_tab_unfocused(
+                parent_id,
+                title,
+                TabKind::thread(clean_board.clone(), thread_no, "".to_string(), "4chan".to_string()),
+            );
+            let storage_dir = self.settings.storage_directory.clone();
+            crate::gui::app::tasks::fetch_thread(tab_id, &clean_board, thread_no, storage_dir)
         }
     }
 }

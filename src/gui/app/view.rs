@@ -31,6 +31,7 @@ impl IcedApp {
                     &self.renaming_title,
                     width,
                     palette,
+                    self.tab_blink.as_ref(),
                 )
                 .map(Message::Sidebar)
                 .boxed(),
@@ -686,6 +687,7 @@ impl IcedApp {
             ("jump_backward", "Jump Backward in Jump List"),
             ("jump_forward", "Jump Forward in Jump List"),
             ("open_selected", "Open Selected"),
+            ("open_thread_background", "Open Thread in Background (Ctrl+g)"),
             ("toggle_images_only", "Toggle Images Only Mode"),
             ("toggle_gallery", "Toggle Gallery Mode"),
             ("toggle_inline_expand", "Expand Selected Media"),

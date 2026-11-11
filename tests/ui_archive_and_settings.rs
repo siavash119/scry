@@ -1771,3 +1771,135 @@ fn test_user_settings_storage_directory_workflow() {
     let _ = app.update(Message::CloseSettings);
     assert!(!app.is_settings_open);
 }
+
+#[test]
+fn test_background_thread_open_and_blink_in_archive_view() {
+    let mut app = create_test_app();
+    let archive_tab_id = app.tab_tree.add_tab(
+        None,
+        "Local Archive Explorer".to_string(),
+        TabKind::Archive { board_code: None },
+    );
+    app.tab_tree.select_tab(archive_tab_id);
+
+    let records = vec![
+        rschan::model::db::ArchivedThreadRecord {
+            board: "g".to_string(),
+            thread_no: 3001,
+            op_time: 1700000000,
+            last_modified: 1700001000,
+            subject: Some("Archive Thread 3001".to_string()),
+            comment: Some("Comment 3001".to_string()),
+            author: Some("Anon".to_string()),
+            tripcode: None,
+            replies_count: 10,
+            images_count: 2,
+            is_closed: false,
+            is_sticky: false,
+            is_dead: false,
+            op_media_tim: None,
+            op_media_filename: None,
+            op_media_ext: None,
+            op_media_w: None,
+            op_media_h: None,
+            op_media_size: None,
+            op_media_md5: None,
+            folder_path: "g/2023-11/3001".to_string(),
+            has_thumbnail: false,
+            has_original_media: false,
+            is_fully_archived: false,
+            scanned_at: 1700000000,
+        },
+        rschan::model::db::ArchivedThreadRecord {
+            board: "g".to_string(),
+            thread_no: 3002,
+            op_time: 1700002000,
+            last_modified: 1700003000,
+            subject: Some("Archive Thread 3002".to_string()),
+            comment: Some("Comment 3002".to_string()),
+            author: Some("Anon".to_string()),
+            tripcode: None,
+            replies_count: 5,
+            images_count: 1,
+            is_closed: false,
+            is_sticky: false,
+            is_dead: false,
+            op_media_tim: None,
+            op_media_filename: None,
+            op_media_ext: None,
+            op_media_w: None,
+            op_media_h: None,
+            op_media_size: None,
+            op_media_md5: None,
+            folder_path: "g/2023-11/3002".to_string(),
+            has_thumbnail: false,
+            has_original_media: false,
+            is_fully_archived: false,
+            scanned_at: 1700000000,
+        },
+    ];
+    app.tab_states.entry(archive_tab_id).or_default().archive_threads = Some(records);
+    app.tab_states.entry(archive_tab_id).or_default().focused_idx = 0;
+
+    // 1. Ctrl+g keybind in archive view: opens thread 3001 in background
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenThreadBackground));
+    assert_eq!(app.tab_tree.active_tab_id, Some(archive_tab_id), "Active tab must not change");
+    let thread_3001_id = app.tab_tree.nodes.iter().find_map(|(id, node)| match &node.kind {
+        TabKind::Thread { thread_no: 3001, .. } => Some(*id),
+        _ => None,
+    }).expect("Thread 3001 must be opened as tab");
+    assert_eq!(app.tab_tree.nodes.get(&thread_3001_id).unwrap().parent_id, Some(archive_tab_id));
+
+    // Ctrl+g again: thread 3001 is already open -> tab blinks in tree!
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenThreadBackground));
+    assert_eq!(app.tab_tree.active_tab_id, Some(archive_tab_id));
+    assert!(app.tab_blink.is_some(), "Tab blink must be triggered");
+    assert_eq!(app.tab_blink.as_ref().unwrap().tab_id, thread_3001_id);
+
+    // Verify view renders with blinking highlight without panic
+    let _view = app.view();
+    drop(_view);
+
+    // 2. Middle-click in archive view: opens thread 3002 in background
+    app.tab_blink = None;
+    let _ = app.update(Message::Archive(rschan::gui::components::archive_view::ArchiveMessage::OpenThreadBackground {
+        board_code: "g".to_string(),
+        thread_no: 3002,
+        title: "/g/ - Thread 3002".to_string(),
+    }));
+    assert_eq!(app.tab_tree.active_tab_id, Some(archive_tab_id));
+    let thread_3002_id = app.tab_tree.nodes.iter().find_map(|(id, node)| match &node.kind {
+        TabKind::Thread { thread_no: 3002, .. } => Some(*id),
+        _ => None,
+    }).expect("Thread 3002 must be opened");
+
+    // Middle-click again: blinks thread 3002!
+    let _ = app.update(Message::Archive(rschan::gui::components::archive_view::ArchiveMessage::OpenThreadBackground {
+        board_code: "g".to_string(),
+        thread_no: 3002,
+        title: "/g/ - Thread 3002".to_string(),
+    }));
+    assert_eq!(app.tab_blink.as_ref().unwrap().tab_id, thread_3002_id);
+
+    // 3. Ctrl-click in archive view: OpenThread with CTRL modifier opens in background
+    app.tab_blink = None;
+    app.current_modifiers = iced::keyboard::Modifiers::CTRL;
+    let _ = app.update(Message::Archive(rschan::gui::components::archive_view::ArchiveMessage::OpenThread {
+        board_code: "g".to_string(),
+        thread_no: 3003,
+        title: "/g/ - Thread 3003".to_string(),
+    }));
+    assert_eq!(app.tab_tree.active_tab_id, Some(archive_tab_id));
+    let thread_3003_id = app.tab_tree.nodes.iter().find_map(|(id, node)| match &node.kind {
+        TabKind::Thread { thread_no: 3003, .. } => Some(*id),
+        _ => None,
+    }).expect("Thread 3003 must be opened via Ctrl-click");
+
+    // Ctrl-click again: blinks thread 3003!
+    let _ = app.update(Message::Archive(rschan::gui::components::archive_view::ArchiveMessage::OpenThread {
+        board_code: "g".to_string(),
+        thread_no: 3003,
+        title: "/g/ - Thread 3003".to_string(),
+    }));
+    assert_eq!(app.tab_blink.as_ref().unwrap().tab_id, thread_3003_id);
+}
