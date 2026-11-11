@@ -251,6 +251,7 @@ impl ThreadView {
             let gallery_grid = row(cards).spacing(12).wrap();
             scrollable(container(gallery_grid).padding(16))
                 .id(Id::new(THREAD_SCROLLABLE_ID))
+                .auto_scroll(true)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .on_scroll(|s| ThreadMessage::Scrolled(s.viewport))
@@ -329,6 +330,7 @@ impl ThreadView {
 
             scrollable(post_list)
                 .id(iced::widget::Id::new(THREAD_SCROLLABLE_ID))
+                .auto_scroll(true)
                 .on_scroll(|scroll| ThreadMessage::Scrolled(scroll.viewport))
                 .height(Length::Fill)
                 .boxed()

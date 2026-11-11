@@ -862,6 +862,7 @@ impl IcedApp {
                     left: 0.0,
                 })
         )
+        .auto_scroll(true)
         .height(Length::Fixed(440.0));
 
         let close_btn = button(text("Done").size(13).color(p.text_primary))
