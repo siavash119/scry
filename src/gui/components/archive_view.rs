@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use iced::widget::{button, column, container, image, mouse_area, pick_list, row, scrollable, text, Column, Row, Space};
+use iced::widget::{button, column, container, image, mouse_area, row, scrollable, stack, text, Column, Row, Space};
 use iced::{Alignment, ContentFit, Element, Length, Widget};
 
 use crate::gui::app::state::matches_filter;
@@ -26,6 +26,8 @@ pub enum ArchiveMessage {
     DeleteThread { board_code: String, thread_no: u64 },
     FilterChanged(String),
     BoardSelected(String),
+    ToggleBoardPicker,
+    CloseBoardPicker,
     ToggleFullMediaOnly,
     RescanArchive,
     RebuildDatabase,
@@ -44,6 +46,8 @@ impl ArchiveView {
         all_boards: &'a [String],
         search_filter: &'a str,
         full_media_only: bool,
+        is_board_picker_open: bool,
+        board_picker_focused_idx: usize,
         is_scanning: bool,
         scan_status_message: Option<&'a str>,
         storage_dir: &'a Path,
@@ -81,13 +85,37 @@ impl ArchiveView {
             "All Boards".to_string()
         };
 
-        let board_picker = pick_list(
-            Some(selected_board_display),
-            board_options,
-            |choice: &String| choice.clone(),
+        let board_btn = button(
+            row![
+                text(selected_board_display.clone()).size(12),
+                text(if is_board_picker_open { " ▲" } else { " ▼" }).size(10).color(p.accent),
+            ]
+            .align_y(Alignment::Center),
         )
-        .on_select(ArchiveMessage::BoardSelected)
-        .padding([4, 8]);
+        .padding([4, 8])
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: if is_board_picker_open {
+                Some(p.bg_card_alt.into())
+            } else {
+                Some(p.bg_card.into())
+            },
+            text_color: if is_board_picker_open {
+                p.accent
+            } else {
+                p.text_primary
+            },
+            border: iced::Border {
+                color: if is_board_picker_open {
+                    p.accent
+                } else {
+                    p.border_color
+                },
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(ArchiveMessage::ToggleBoardPicker);
 
         let full_media_btn = button(
             text(if full_media_only { "✓ 💾 Full Media" } else { "💾 Full Media" }).size(12),
@@ -157,7 +185,7 @@ impl ArchiveView {
         let mut toolbar = Toolbar::new(palette)
             .title(title_text)
             .push_pill(format!("{} Threads", visible_count))
-            .push_left(board_picker)
+            .push_left(board_btn)
             .push_left(full_media_btn)
             .search("Filter", search_filter, ArchiveMessage::FilterChanged)
             .push_right(rescan_btn)
@@ -597,11 +625,90 @@ impl ArchiveView {
             .height(Length::Fill)
             .on_scroll(|s| ArchiveMessage::Scrolled(s.viewport));
 
-        crate::gui::components::page_layout::PageLayout::view(
+        let page = crate::gui::components::page_layout::PageLayout::view(
             toolbar_container,
             scroller.boxed(),
             palette,
-        )
+        );
+
+        if is_board_picker_open {
+            let mut options_col = column![].spacing(2);
+            for (idx, opt) in board_options.iter().enumerate() {
+                let is_focused = idx == board_picker_focused_idx;
+                let is_selected = opt == &selected_board_display;
+                let opt_btn = button(
+                    row![
+                        text(if is_selected { "✓ " } else { "  " }).size(12).color(p.accent),
+                        text(opt.clone()).size(12).color(if is_focused {
+                            p.accent
+                        } else if is_selected {
+                            p.text_primary
+                        } else {
+                            p.text_secondary
+                        }),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 10])
+                .width(Length::Fill)
+                .style(move |_theme, status| iced::widget::button::Style {
+                    background: if is_focused || matches!(status, iced::widget::button::Status::Hovered) {
+                        Some(p.bg_card_alt.into())
+                    } else {
+                        Some(p.bg_card.into())
+                    },
+                    border: iced::Border {
+                        color: if is_focused { p.accent } else { iced::Color::TRANSPARENT },
+                        width: 1.0,
+                        radius: 3.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .on_press(ArchiveMessage::BoardSelected(opt.clone()));
+
+                options_col = options_col.push(opt_btn.boxed());
+            }
+
+            let dropdown_card = container(options_col)
+                .padding(4)
+                .width(Length::Fixed(160.0))
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_card.into()),
+                    border: iced::Border {
+                        color: p.accent,
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    },
+                    shadow: iced::Shadow {
+                        color: iced::Color { a: 0.45, ..iced::Color::BLACK },
+                        offset: iced::Vector::new(0.0, 4.0),
+                        blur_radius: 10.0,
+                    },
+                    ..Default::default()
+                });
+
+            let backdrop = mouse_area(
+                container(Space::new().width(Length::Fill).height(Length::Fill))
+                    .style(|_theme| iced::widget::container::Style::default()),
+            )
+            .on_press(ArchiveMessage::CloseBoardPicker);
+
+            let floating_dropdown = container(
+                column![
+                    Space::new().height(Length::Fixed(44.0)),
+                    row![
+                        Space::new().width(Length::Fixed(190.0)),
+                        dropdown_card,
+                    ],
+                ]
+            )
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+            stack![page, backdrop.boxed(), floating_dropdown.boxed()].boxed()
+        } else {
+            page
+        }
     }
 }
 

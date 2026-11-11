@@ -129,6 +129,11 @@ impl IcedApp {
             AppCommand::NavigateNext => {
                 if let Some(id) = active_id {
                     let state = self.tab_states.entry(id).or_default();
+                    if state.archive_board_picker_open {
+                        let total = 1 + state.archive_boards.len();
+                        state.archive_board_picker_idx = (state.archive_board_picker_idx + 1) % total;
+                        return Task::none();
+                    }
                     if let Some(tab) = self.tab_tree.get_active_tab() {
                         match &tab.kind {
                             TabKind::Thread { board_code, .. } => {
@@ -307,6 +312,11 @@ impl IcedApp {
             AppCommand::NavigatePrev => {
                 if let Some(id) = active_id {
                     let state = self.tab_states.entry(id).or_default();
+                    if state.archive_board_picker_open {
+                        let total = 1 + state.archive_boards.len();
+                        state.archive_board_picker_idx = state.archive_board_picker_idx.checked_sub(1).unwrap_or(total.saturating_sub(1));
+                        return Task::none();
+                    }
                     if let Some(tab) = self.tab_tree.get_active_tab() {
                         match &tab.kind {
                             TabKind::Thread { board_code, .. } => {
@@ -694,6 +704,15 @@ impl IcedApp {
             AppCommand::OpenSelected => {
                 if let Some(id) = active_id {
                     let state = self.tab_states.entry(id).or_default();
+                    if state.archive_board_picker_open {
+                        let mut options = vec!["All Boards".to_string()];
+                        for b in &state.archive_boards {
+                            options.push(format!("/{}", b));
+                        }
+                        if let Some(choice) = options.get(state.archive_board_picker_idx).cloned() {
+                            return self.handle_archive_message(crate::gui::components::archive_view::ArchiveMessage::BoardSelected(choice));
+                        }
+                    }
                     if let Some(tab) = self.tab_tree.get_active_tab() {
                         match &tab.kind {
                             TabKind::Board { board_code, .. } => {
@@ -1308,7 +1327,51 @@ impl IcedApp {
                 self.settings_status_message = None;
                 return Task::none();
             }
+            AppCommand::OpenArchive => {
+                let current_board = self.tab_tree.get_active_tab().and_then(|t| match &t.kind {
+                    TabKind::Board { board_code, .. }
+                    | TabKind::Catalog { board_code, .. }
+                    | TabKind::Thread { board_code, .. } => Some(board_code.clone()),
+                    _ => None,
+                });
+                return self.update(Message::OpenArchive { board_code: current_board });
+            }
+            AppCommand::ArchiveCycleBoard => {
+                if let Some(id) = active_id
+                    && let Some(tab) = self.tab_tree.get_active_tab()
+                    && let TabKind::Archive { board_code } = &tab.kind {
+                        let state = self.tab_states.entry(id).or_default();
+                        state.archive_board_picker_open = !state.archive_board_picker_open;
+                        if state.archive_board_picker_open {
+                            let mut options = vec!["All Boards".to_string()];
+                            for b in &state.archive_boards {
+                                options.push(format!("/{}", b));
+                            }
+                            let current_display = board_code.as_ref().map(|b| format!("/{}", b)).unwrap_or_else(|| "All Boards".to_string());
+                            state.archive_board_picker_idx = options.iter().position(|o| o == &current_display).unwrap_or(0);
+                        }
+                    }
+            }
+            AppCommand::ArchiveRescan => {
+                if let Some(tab) = self.tab_tree.get_active_tab()
+                    && matches!(tab.kind, TabKind::Archive { .. }) {
+                        return self.handle_archive_message(crate::gui::components::archive_view::ArchiveMessage::RescanArchive);
+                    }
+            }
+            AppCommand::ArchiveToggleFullMedia => {
+                if let Some(tab) = self.tab_tree.get_active_tab()
+                    && matches!(tab.kind, TabKind::Archive { .. }) {
+                        return self.handle_archive_message(crate::gui::components::archive_view::ArchiveMessage::ToggleFullMediaOnly);
+                    }
+            }
             AppCommand::CloseOverlay => {
+                if let Some(id) = active_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    if state.archive_board_picker_open {
+                        state.archive_board_picker_open = false;
+                        return Task::none();
+                    }
+                }
                 if self.is_settings_open {
                     self.is_settings_open = false;
                     self.settings_status_message = None;
