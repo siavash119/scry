@@ -77,8 +77,11 @@ impl IcedApp {
         Self::new_with_tree(TabTree::load_or_default())
     }
 
-    pub fn new_with_tree(tab_tree: TabTree) -> (Self, Task<Message>) {
+    pub fn new_with_tree(mut tab_tree: TabTree) -> (Self, Task<Message>) {
         let settings = AppSettings::load_or_default();
+        if tab_tree.session_path.is_none() {
+            tab_tree.session_path = settings.session_path.clone();
+        }
         let active_palette = settings.resolve_palette();
         let video_player = VideoPlayer::new().ok();
         let storage_dir = settings.storage_directory.clone();

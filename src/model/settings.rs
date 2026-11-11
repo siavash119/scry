@@ -149,6 +149,26 @@ impl AppSettings {
             _ => DARK_PALETTE,
         }
     }
+}
+
+/// Returns true if the current executable is running inside cargo test (unit or integration tests).
+pub fn is_test_env() -> bool {
+    if cfg!(test) {
+        return true;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let path_str = exe.to_string_lossy();
+        if path_str.contains("/deps/") || path_str.contains("\\deps\\") {
+            return true;
+        }
+    }
+    false
+}
+
+impl AppSettings {
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     /// Default file path for persisting application settings: `dirs::preference_dir()/rschan/settings.json`.
     pub fn default_settings_file_path() -> PathBuf {
@@ -157,6 +177,9 @@ impl AppSettings {
             && !custom.trim().is_empty() {
                 return PathBuf::from(custom);
             }
+        if is_test_env() && std::env::var("RSCHAN_ALLOW_REAL_CONFIG_IN_TEST").is_err() {
+            return std::env::temp_dir().join("rschan").join("settings.json");
+        }
         if let Some(pref) = dirs::preference_dir() {
             pref.join("rschan").join("settings.json")
         } else if let Some(home) = dirs::home_dir() {
@@ -165,7 +188,6 @@ impl AppSettings {
             PathBuf::from("settings.json")
         }
     }
-
     pub fn settings_file_path() -> PathBuf {
         Self::default_settings_file_path()
     }
@@ -226,6 +248,9 @@ fn dirs_storage_dir() -> PathBuf {
         && !custom.trim().is_empty() {
             return PathBuf::from(custom);
         }
+    if is_test_env() && std::env::var("RSCHAN_ALLOW_REAL_CONFIG_IN_TEST").is_err() {
+        return std::env::temp_dir().join("rschan").join("archives");
+    }
     if let Some(data) = dirs::data_dir() {
         data.join("rschan").join("archives")
     } else if let Some(home) = dirs::home_dir() {

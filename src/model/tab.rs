@@ -146,6 +146,8 @@ pub struct TabTree {
     pub nodes: HashMap<TabId, TabNode>,
     pub root_tabs: Vec<TabId>,
     pub active_tab_id: Option<TabId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_path: Option<PathBuf>,
     next_id: u64,
 }
 
@@ -161,6 +163,7 @@ impl TabTree {
             nodes: HashMap::new(),
             root_tabs: Vec::new(),
             active_tab_id: None,
+            session_path: None,
             next_id: 1,
         }
     }
@@ -217,6 +220,9 @@ impl TabTree {
             && !custom.trim().is_empty() {
                 return PathBuf::from(custom);
             }
+        if crate::model::settings::is_test_env() && std::env::var("RSCHAN_ALLOW_REAL_CONFIG_IN_TEST").is_err() {
+            return std::env::temp_dir().join("rschan").join("tab_tree_session.json");
+        }
         if let Some(data_dir) = dirs::data_local_dir() {
             data_dir.join("rschan").join("tab_tree_session.json")
         } else if let Some(home) = dirs::home_dir() {
@@ -240,9 +246,9 @@ impl TabTree {
         std::fs::write(path, json)
     }
 
-    /// Serializes and saves tab tree state to the default session file path.
+    /// Serializes and saves tab tree state to the configured or default session file path.
     pub fn save_session(&self) -> std::io::Result<()> {
-        let path = Self::session_file_path();
+        let path = self.session_path.clone().unwrap_or_else(Self::session_file_path);
         self.save_session_to(&path)
     }
 

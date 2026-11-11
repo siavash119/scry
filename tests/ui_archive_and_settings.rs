@@ -767,10 +767,10 @@ fn test_theme_resolution_and_custom_palette() {
 
 #[test]
 fn test_app_theme_switching_lifecycle() {
-    use rschan::gui::app::{IcedApp, Message};
+    use rschan::gui::app::Message;
     use rschan::gui::theme::{DARK_PALETTE, LIGHT_PALETTE};
 
-    let (mut app, _) = IcedApp::new();
+    let mut app = create_test_app();
     assert_eq!(app.active_palette, DARK_PALETTE);
 
     // Switch to Light
@@ -1310,10 +1310,9 @@ fn test_auto_archiving_and_loading_local_files() {
 
 #[test]
 fn test_active_target_archive_dir_resolution() {
-    use rschan::gui::app::IcedApp;
     use rschan::model::tab::TabKind;
 
-    let (mut app, _) = IcedApp::new();
+    let mut app = create_test_app();
     let base_storage = app.settings.storage_directory.clone();
 
     // 1. Thread tab active: resolves to thread archive folder
@@ -1770,6 +1769,24 @@ fn test_user_settings_storage_directory_workflow() {
     assert!(app.is_settings_open);
     let _ = app.update(Message::CloseSettings);
     assert!(!app.is_settings_open);
+}
+
+#[test]
+fn test_cargo_test_never_modifies_user_live_config_or_session() {
+    let app = create_test_app();
+    let config_path = app.settings.config_path.as_ref().expect("Test app must have isolated config path");
+    let session_path = app.settings.session_path.as_ref().expect("Test app must have isolated session path");
+
+    // Must be in a temporary directory
+    let temp = std::env::temp_dir();
+    assert!(config_path.starts_with(&temp), "Config path must reside in temp_dir, not user directory");
+    assert!(session_path.starts_with(&temp), "Session path must reside in temp_dir, not user directory");
+    assert!(app.settings.storage_directory.starts_with(&temp), "Storage directory must reside in temp_dir");
+
+    // Default paths under test must also be guarded in temp dir
+    assert!(AppSettings::settings_file_path().starts_with(&temp));
+    assert!(TabTree::session_file_path().starts_with(&temp));
+    assert!(AppSettings::default_storage_dir().starts_with(&temp));
 }
 
 #[test]
