@@ -7,8 +7,8 @@ use iced::{Alignment, ContentFit, Element, Length};
 
 use crate::gui::gif::GifAnimation;
 use crate::gui::media::{
-    calculate_expanded_image_size, calculate_thumbnail_size, resolve_board_thumbnail,
-    resolve_thread_media, resolve_thread_thumbnail,
+    calculate_expanded_image_size, calculate_thumbnail_size, get_existing_thread_media,
+    resolve_board_thumbnail, resolve_thread_thumbnail,
 };
 use crate::gui::theme::AppPalette;
 use crate::model::api::post::Post;
@@ -130,7 +130,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
 
         column![interactive_thumb, video_tag].spacing(4).boxed()
     } else if is_expanded {
-        let (local_path, _remote_url) = resolve_thread_media(storage_dir, board_code, thread_no, post);
+        let (local_path, _remote_url) = get_existing_thread_media(storage_dir, board_code, thread_no, post);
 
         if is_gif {
             if let Some(anim) = local_path.as_ref().and_then(|path| gif_cache.get(path)) {

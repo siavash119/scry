@@ -24,6 +24,8 @@ pub fn resolve_thread_thumbnail(
     let jpg_thumb = thumb_dir.join(format!("{}s.jpg", tim));
     let png_thumb = thumb_dir.join(format!("{}s.png", tim));
     let legacy_thumb = thread_dir.join(format!("{}s.jpg", tim));
+    let ym = year_month_from_timestamp(post.time);
+    let board_thumb = board_index_thumbnails_dir(storage_dir, &clean_board, &ym).join(format!("{}s.jpg", tim));
 
     if jpg_thumb.exists() && jpg_thumb.metadata().map(|m| m.len() > 64).unwrap_or(false) {
         Some(jpg_thumb)
@@ -31,6 +33,8 @@ pub fn resolve_thread_thumbnail(
         Some(png_thumb)
     } else if legacy_thumb.exists() && legacy_thumb.metadata().map(|m| m.len() > 64).unwrap_or(false) {
         Some(legacy_thumb)
+    } else if board_thumb.exists() && board_thumb.metadata().map(|m| m.len() > 64).unwrap_or(false) {
+        Some(board_thumb)
     } else {
         let fname = format!("{}s.jpg", tim);
         spawn_background_media_download(&clean_board, &fname, &jpg_thumb);
