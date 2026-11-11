@@ -35,7 +35,9 @@ impl IcedApp {
             }
             BoardMessage::ThreadFocused(idx) => {
                 if let Some(id) = self.tab_tree.active_tab_id {
-                    self.tab_states.entry(id).or_default().focused_idx = idx;
+                    let state = self.tab_states.entry(id).or_default();
+                    state.focused_idx = idx;
+                    state.ensure_comment_content_at(idx);
                 }
                 Task::none()
             }
@@ -60,9 +62,9 @@ impl IcedApp {
                 }
                 Task::none()
             }
-            BoardMessage::CommentAction { path, post_no: _, action } => {
+            BoardMessage::CommentAction { path, post_no, action } => {
                 match action {
-                    iced::widget::text_editor::Action::Click(_, _) => {
+                    iced::widget::text_editor::Action::Click(_, kind) => {
                         if let Some(id) = self.tab_tree.active_tab_id {
                             let state = self.tab_states.entry(id).or_default();
                             if let Some(top_no) = path.first()
@@ -70,8 +72,23 @@ impl IcedApp {
                                 && let Some(idx) = index.threads.iter().position(|t| t.op().map(|op| op.no == *top_no).unwrap_or(false)) {
                                     state.focused_idx = idx;
                                 }
-                            if let Some(content) = state.comment_contents.get_mut(&path) {
-                                content.perform(action);
+                            let clean_fallback = state.board_data.as_ref().and_then(|index| {
+                                index.threads.iter().find_map(|t| {
+                                    t.posts.iter().find(|p| p.no == post_no).and_then(|p| p.clean_com())
+                                })
+                            });
+                            let content = state.comment_contents.entry(path).or_insert_with(|| {
+                                iced::widget::text_editor::Content::with_text(&clean_fallback.unwrap_or_default())
+                            });
+                            content.perform(action);
+                            if kind == iced::advanced::mouse::click::Kind::Single {
+                                let cursor = content.cursor();
+                                if let Some(line) = content.line(cursor.position.line)
+                                    && let Some(crate::model::api::post::QuoteTarget::Url(url)) =
+                                        crate::model::api::quote_target_at_col(&line.text, cursor.position.index)
+                                {
+                                    let _ = crate::gui::video::open_native_player(&url);
+                                }
                             }
                         }
                     }
@@ -85,9 +102,15 @@ impl IcedApp {
                     action => {
                         if let Some(id) = self.tab_tree.active_tab_id {
                             let state = self.tab_states.entry(id).or_default();
-                            if let Some(content) = state.comment_contents.get_mut(&path) {
-                                content.perform(action);
-                            }
+                            let clean_fallback = state.board_data.as_ref().and_then(|index| {
+                                index.threads.iter().find_map(|t| {
+                                    t.posts.iter().find(|p| p.no == post_no).and_then(|p| p.clean_com())
+                                })
+                            });
+                            let content = state.comment_contents.entry(path).or_insert_with(|| {
+                                iced::widget::text_editor::Content::with_text(&clean_fallback.unwrap_or_default())
+                            });
+                            content.perform(action);
                         }
                     }
                 }
@@ -101,6 +124,7 @@ impl IcedApp {
                     state.viewport_height = viewport.bounds.height;
                     state.viewport_width = viewport.bounds.width;
                     state.content_height = viewport.content.height;
+                    state.ensure_comment_contents_for_scroll();
                 }
                 Task::none()
             }

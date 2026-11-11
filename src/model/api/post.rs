@@ -673,9 +673,10 @@ pub fn quote_target_at_col(line: &str, col: usize) -> Option<QuoteTarget> {
 
 /// Parses a potential quote token or URL link (e.g. `>>123456`, `>>>/g/110111460`, or `https://example.com`).
 pub fn parse_quote_target(text: &str) -> Option<QuoteTarget> {
-    let s = text.trim();
+    let s = text.trim().trim_start_matches(['(', '[', '"', '\'']);
     if let Some(remainder) = s.strip_prefix(">>>/") {
-        let trimmed_remainder = remainder.trim_end_matches('/');
+        let clean_rem = remainder.trim_end_matches([')', ']', '.', ',', '!', '?', ';', ':', '"', '\'']);
+        let trimmed_remainder = clean_rem.trim_end_matches('/');
         let parts: Vec<&str> = trimmed_remainder.split('/').collect();
         if parts.is_empty() || parts[0].is_empty() {
             return None;

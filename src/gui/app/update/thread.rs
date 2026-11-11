@@ -94,6 +94,17 @@ impl IcedApp {
             ThreadMessage::NestedPostFocused(path) => {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let state = self.tab_states.entry(id).or_default();
+                    if let Some(&post_no) = path.last()
+                        && !state.comment_contents.contains_key(&path)
+                        && let Some(thread) = &state.thread_data
+                        && let Some(post) = thread.find_post(post_no)
+                        && let Some(clean) = post.clean_com()
+                    {
+                        state.comment_contents.insert(
+                            path.clone(),
+                            iced::widget::text_editor::Content::with_text(&clean),
+                        );
+                    }
                     state.focused_nested_path = Some(path);
                 }
                 Task::none()
@@ -106,6 +117,7 @@ impl IcedApp {
                     state.viewport_height = viewport.bounds.height;
                     state.viewport_width = viewport.bounds.width;
                     state.content_height = viewport.content.height;
+                    state.ensure_comment_contents_for_scroll();
                     self.update_thread_unread_count(id);
                 }
                 Task::none()
@@ -120,6 +132,8 @@ impl IcedApp {
                     if let Some(thread) = &state.thread_data {
                         state.focused_idx = thread.posts.len().saturating_sub(1);
                     }
+                    let idx = state.focused_idx;
+                    state.ensure_comment_content_at(idx);
                     return snap_to(
                         Id::new(THREAD_SCROLLABLE_ID),
                         RelativeOffset::END, iced::widget::operation::Animation::Instant);
@@ -325,7 +339,7 @@ impl IcedApp {
             }
             ThreadMessage::CommentAction { path, post_no, action } => {
                 match action {
-                    iced::widget::text_editor::Action::Click(_, _) => {
+                    iced::widget::text_editor::Action::Click(_, kind) => {
                         if let Some(id) = self.tab_tree.active_tab_id {
                             let state = self.tab_states.entry(id).or_default();
                             if let Some(top_no) = path.first()
@@ -333,6 +347,11 @@ impl IcedApp {
                                     && let Some(idx) = thread.posts.iter().position(|p| p.no == *top_no) {
                                         state.focused_idx = idx;
                                     }
+                            if path.len() > 1 {
+                                state.focused_nested_path = Some(path.clone());
+                            } else {
+                                state.focused_nested_path = None;
+                            }
                             let content = state.comment_contents.entry(path.clone()).or_insert_with(|| {
                                 let clean = state.thread_data.as_ref()
                                     .and_then(|t| t.find_post(post_no))
@@ -341,14 +360,16 @@ impl IcedApp {
                                 iced::widget::text_editor::Content::with_text(&clean)
                             });
                             content.perform(action);
-                            let cursor = content.cursor();
-                            if let Some(line) = content.line(cursor.position.line)
-                                && let Some(target) = crate::model::api::quote_target_at_col(&line.text, cursor.position.index) {
-                                    return self.update(Message::Thread(ThreadMessage::QuoteLeftClicked {
-                                        path,
-                                        target,
-                                    }));
-                                }
+                            if kind == iced::advanced::mouse::click::Kind::Single {
+                                let cursor = content.cursor();
+                                if let Some(line) = content.line(cursor.position.line)
+                                    && let Some(target) = crate::model::api::quote_target_at_col(&line.text, cursor.position.index) {
+                                        return self.update(Message::Thread(ThreadMessage::QuoteLeftClicked {
+                                            path,
+                                            target,
+                                        }));
+                                    }
+                            }
                         }
                     }
                     iced::widget::text_editor::Action::Scroll { lines } => {
@@ -374,29 +395,56 @@ impl IcedApp {
                 }
                 Task::none()
             }
+            ThreadMessage::CommentRightClicked { path, post_no, point } => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    let content = state.comment_contents.entry(path).or_insert_with(|| {
+                        let clean = state.thread_data.as_ref()
+                            .and_then(|t| t.find_post(post_no))
+                            .and_then(|p| p.clean_com())
+                            .unwrap_or_default();
+                        iced::widget::text_editor::Content::with_text(&clean)
+                    });
+                    content.perform(iced::widget::text_editor::Action::Click(
+                        point,
+                        iced::advanced::mouse::click::Kind::Single,
+                    ));
+                    let cursor = content.cursor();
+                    if let Some(line) = content.line(cursor.position.line)
+                        && let Some(target) = crate::model::api::quote_target_at_col(&line.text, cursor.position.index)
+                    {
+                        return self.update(Message::Thread(ThreadMessage::QuoteRightClicked { target }));
+                    }
+                }
+                Task::none()
+            }
             ThreadMessage::QuoteRightClicked { target } => {
                 match target {
                     QuoteTarget::Local(quoted_no) => {
                         if let Some(id) = self.tab_tree.active_tab_id {
                             let state = self.tab_states.entry(id).or_default();
-                            if let Some(thread) = &state.thread_data
-                                && let Some(idx) = thread.posts.iter().position(|p| p.no == quoted_no) {
-                                    if let Some(cur_p) = thread.posts.get(state.focused_idx) {
-                                        state.jump_list.record_jump(crate::gui::app::state::JumpPosition {
-                                            post_no: cur_p.no,
-                                            nested_path: state.focused_nested_path.clone(),
-                                        });
-                                    }
-                                    state.focused_idx = idx;
-                                    state.focused_nested_path = None;
-                                    let target_id = post_card_id(quoted_no);
-                                    return iced::advanced::widget::operate(find_bounds(target_id))
-                                        .map(|placement| Message::PostBoundsResolved {
-                                            placement,
-                                            is_nav_down: false,
-                                            scroller_id: Id::new(THREAD_SCROLLABLE_ID),
-                                        });
+                            let found_idx = state.thread_data.as_ref().and_then(|thread| {
+                                let idx = thread.posts.iter().position(|p| p.no == quoted_no)?;
+                                if let Some(cur_p) = thread.posts.get(state.focused_idx) {
+                                    state.jump_list.record_jump(crate::gui::app::state::JumpPosition {
+                                        post_no: cur_p.no,
+                                        nested_path: state.focused_nested_path.clone(),
+                                    });
                                 }
+                                Some(idx)
+                            });
+                            if let Some(idx) = found_idx {
+                                state.focused_idx = idx;
+                                state.focused_nested_path = None;
+                                state.ensure_comment_content_at(idx);
+                                let target_id = post_card_id(quoted_no);
+                                return iced::advanced::widget::operate(find_bounds(target_id))
+                                    .map(|placement| Message::PostBoundsResolved {
+                                        placement,
+                                        is_nav_down: false,
+                                        scroller_id: Id::new(THREAD_SCROLLABLE_ID),
+                                    });
+                            }
                         }
                         Task::none()
                     }

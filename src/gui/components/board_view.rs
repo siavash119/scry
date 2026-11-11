@@ -6,7 +6,7 @@ use iced::widget::{button, column, container, mouse_area, row, scrollable, text,
 use iced::{Alignment, Element, Length};
 
 use crate::gui::components::post_card::{build_thread_post_media, PostCard};
-use crate::gui::components::rich_comment::{chan_highlighter_format, render_comment_static, ChanHighlighter};
+use crate::gui::components::rich_comment::render_selectable_comment_static;
 use crate::gui::components::toolbar::{toolbar_button, toolbar_disabled_button_style, Toolbar};
 use crate::gui::gif::GifAnimation;
 use crate::gui::theme::AppPalette;
@@ -63,8 +63,6 @@ impl BoardView {
         filters: &'a [crate::model::filter::FilterRule],
     ) -> Element<'a, BoardMessage> {
         let p = *palette;
-        let scale = font_scale.clamp(0.5, 3.0);
-        let s_body = (13.0 * scale).round();
 
         let prev_btn: Element<'_, BoardMessage> = if page > 1 {
             toolbar_button("◀ Prev", palette, BoardMessage::PrevPage)
@@ -191,30 +189,18 @@ impl BoardView {
                     }
 
                     let op_path = vec![op.no];
-                    let comment_element: Option<Element<'a, BoardMessage>> = if let Some(com) = &op.com {
-                        if let Some(content) = comment_contents.get(&op_path) {
-                            let post_no = op.no;
-                            let path_cloned = op_path.clone();
-                            let editor = text_editor(content)
-                                .size(s_body)
-                                .padding(0)
-                                .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
-                                .style(move |_theme, _status| iced::widget::text_editor::Style {
-                                    background: iced::Background::Color(iced::Color::TRANSPARENT),
-                                    border: iced::Border::default(),
-                                    placeholder: p.text_muted,
-                                    value: p.text_primary,
-                                    selection: p.accent,
-                                })
-                                .on_action(move |action| BoardMessage::CommentAction { path: path_cloned.clone(), post_no, action });
-
-                            Some(editor.boxed())
-                        } else {
-                            Some(render_comment_static(com, font_scale, palette))
-                        }
-                    } else {
-                        None
-                    };
+                    let comment_element: Option<Element<'a, BoardMessage>> = op.com.as_ref().map(|com| {
+                        render_selectable_comment_static(
+                            com,
+                            &op_path,
+                            op.no,
+                            comment_contents,
+                            font_scale,
+                            13.0,
+                            palette,
+                            |path, post_no, action| BoardMessage::CommentAction { path, post_no, action },
+                        )
+                    });
 
                     let mut op_card = PostCard::new(op, storage_dir, idx, palette)
                         .id(thread_card_id(op.no))
@@ -350,26 +336,16 @@ impl BoardView {
 
         let reply_path = vec![reply.no];
         let reply_com_column: Element<'a, BoardMessage> = if let Some(com) = &reply.com {
-            if let Some(content) = comment_contents.get(&reply_path) {
-                let post_no = reply.no;
-                let path_cloned = reply_path.clone();
-                let editor = text_editor(content)
-                    .size(s_nested)
-                    .padding(0)
-                    .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
-                    .style(move |_theme, _status| iced::widget::text_editor::Style {
-                        background: iced::Background::Color(iced::Color::TRANSPARENT),
-                        border: iced::Border::default(),
-                        placeholder: p.text_muted,
-                        value: p.text_primary,
-                        selection: p.accent,
-                    })
-                    .on_action(move |action| BoardMessage::CommentAction { path: path_cloned.clone(), post_no, action });
-
-                editor.boxed()
-            } else {
-                render_comment_static(com, font_scale * 0.85, palette)
-            }
+            render_selectable_comment_static(
+                com,
+                &reply_path,
+                reply.no,
+                comment_contents,
+                font_scale,
+                11.0,
+                palette,
+                |path, post_no, action| BoardMessage::CommentAction { path, post_no, action },
+            )
         } else {
             iced::widget::Space::new().width(0).height(0).boxed()
         };

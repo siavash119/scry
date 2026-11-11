@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use iced::Widget;
 use iced::advanced::text::highlighter;
-use iced::widget::{column, container, mouse_area, row, text, Space};
+use iced::widget::{column, container, mouse_area, row, text, text_editor, Space};
 use iced::{Element, Length};
 use crate::gui::theme::{AppPalette, ACCENT, ACCENT_GREEN};
 use crate::model::api::post::{parse_quote_target, QuoteTarget};
@@ -236,6 +237,257 @@ pub fn tokenize_comment_line<'a>(line: &'a str) -> Vec<CommentToken<'a>> {
     tokens
 }
 
+/// Key-binding filter for read-only selectable comment `TextEditor` widgets.
+/// Allows Copy (`Ctrl+C`), SelectAll (`Ctrl+A`), keyboard selection (`Shift+Arrows`),
+/// and Unfocus (`Escape`), while ignoring all text-insertion/editing and navigation keys
+/// so single-key Vim commands (`j`, `k`, `g`, `G`, `c`, `e`, `/`, etc.) are never captured.
+pub fn read_only_comment_key_binding<Message>(
+    key_press: text_editor::KeyPress,
+) -> Option<text_editor::Binding<Message>> {
+    if !key_press.is_focused {
+        return None;
+    }
+    match text_editor::Binding::<Message>::from_key_press(key_press) {
+        Some(text_editor::Binding::Copy) => Some(text_editor::Binding::Copy),
+        Some(text_editor::Binding::SelectAll) => Some(text_editor::Binding::SelectAll),
+        Some(text_editor::Binding::Select(motion)) => Some(text_editor::Binding::Select(motion)),
+        Some(text_editor::Binding::Unfocus) => Some(text_editor::Binding::Unfocus),
+        _ => None,
+    }
+}
+
+/// Lightweight widget wrapper that forwards right-button mouse clicks with local coordinates
+/// while delegating all layout, drawing, and left-click/drag selection to the inner widget.
+pub struct RightClickArea<'a, Message, W> {
+    content: W,
+    on_right_press: Box<dyn Fn(iced::Point) -> Message + 'a>,
+}
+
+impl<'a, Message, W> RightClickArea<'a, Message, W> {
+    pub fn new(content: W, on_right_press: impl Fn(iced::Point) -> Message + 'a) -> Self {
+        Self {
+            content,
+            on_right_press: Box::new(on_right_press),
+        }
+    }
+}
+
+impl<Message, W> iced::advanced::widget::Meta for RightClickArea<'_, Message, W> {}
+
+impl<Message, W, Theme, Renderer> iced::advanced::Widget<Message, Theme, Renderer>
+    for RightClickArea<'_, Message, W>
+where
+    Renderer: iced::advanced::Renderer,
+    W: iced::advanced::Widget<Message, Theme, Renderer>,
+{
+    fn size(&self) -> iced::Size<Length> {
+        self.content.size()
+    }
+
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        self.content.tag()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        self.content.state()
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        self.content.diff(tree);
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        self.content.layout(tree, renderer, limits);
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content.operate(tree, layout, viewport, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content
+            .update(tree, event, layout, cursor, renderer, shell, viewport);
+
+        if shell.is_event_captured() {
+            return;
+        }
+
+        if let iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Right)) =
+            event
+            && let Some(point) = cursor.position_in(layout.bounds())
+        {
+            shell.publish((self.on_right_press)(point));
+            shell.capture_event();
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.content
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: iced::Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, Theme, Renderer>> {
+        self.content
+            .overlay(tree, layout, renderer, viewport, translation, window)
+    }
+}
+
+/// Renders a selectable comment widget backed by `text_editor::Content` with syntax highlighting,
+/// left-click quote/URL activation, and right-click quote jumping, falling back to interactive
+/// clickable text when the buffer is not yet populated.
+#[allow(clippy::too_many_arguments)]
+pub fn render_selectable_comment<'a, Message: 'a + Clone>(
+    raw_com: &str,
+    current_path: &[u64],
+    post_no: u64,
+    comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
+    font_scale: f32,
+    base_font_size: f32,
+    palette: &AppPalette,
+    on_action: impl Fn(Vec<u64>, u64, text_editor::Action) -> Message + 'a,
+    on_right_click: impl Fn(Vec<u64>, u64, iced::Point) -> Message + 'a,
+    map_quote_action: impl Fn(QuoteAction) -> Message + 'a + Copy,
+) -> Element<'a, Message> {
+    let p = *palette;
+    let scale = font_scale.clamp(0.5, 3.0);
+    let s_body = (base_font_size * scale).round();
+
+    if let Some(content) = comment_contents.get(current_path) {
+        let path_for_action = current_path.to_vec();
+        let path_for_right = current_path.to_vec();
+        let editor = text_editor(content)
+            .size(s_body)
+            .padding(0)
+            .key_binding(read_only_comment_key_binding)
+            .highlight_with::<ChanHighlighter>((), move |highlight: ChanHighlight, _theme: &iced::Theme| match highlight {
+                ChanHighlight::Greentext => highlighter::Style {
+                    color: Some(p.accent_green),
+                    style: None,
+                },
+                ChanHighlight::Quote | ChanHighlight::Url => highlighter::Style {
+                    color: Some(p.accent),
+                    style: None,
+                },
+            })
+            .style(move |_theme, _status| text_editor::Style {
+                background: iced::Background::Color(iced::Color::TRANSPARENT),
+                border: iced::Border::default(),
+                placeholder: p.text_muted,
+                value: p.text_primary,
+                selection: p.accent,
+            })
+            .on_action(move |action| on_action(path_for_action.clone(), post_no, action));
+
+        RightClickArea::new(editor, move |point| {
+            on_right_click(path_for_right.clone(), post_no, point)
+        })
+        .boxed()
+    } else {
+        render_comment_with_clickable_quotes(
+            raw_com,
+            current_path,
+            font_scale * (base_font_size / 13.0),
+            palette,
+            map_quote_action,
+        )
+    }
+}
+
+/// Renders a selectable comment widget for static/preview contexts (e.g. Board Index and Local Archive).
+pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
+    raw_com: &str,
+    current_path: &[u64],
+    post_no: u64,
+    comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
+    font_scale: f32,
+    base_font_size: f32,
+    palette: &AppPalette,
+    on_action: impl Fn(Vec<u64>, u64, text_editor::Action) -> Message + 'a,
+) -> Element<'a, Message> {
+    let p = *palette;
+    let scale = font_scale.clamp(0.5, 3.0);
+    let s_body = (base_font_size * scale).round();
+
+    if let Some(content) = comment_contents.get(current_path) {
+        let path_for_action = current_path.to_vec();
+        text_editor(content)
+            .size(s_body)
+            .padding(0)
+            .key_binding(read_only_comment_key_binding)
+            .highlight_with::<ChanHighlighter>((), move |highlight: ChanHighlight, _theme: &iced::Theme| match highlight {
+                ChanHighlight::Greentext => highlighter::Style {
+                    color: Some(p.accent_green),
+                    style: None,
+                },
+                ChanHighlight::Quote | ChanHighlight::Url => highlighter::Style {
+                    color: Some(p.accent),
+                    style: None,
+                },
+            })
+            .style(move |_theme, _status| text_editor::Style {
+                background: iced::Background::Color(iced::Color::TRANSPARENT),
+                border: iced::Border::default(),
+                placeholder: p.text_muted,
+                value: p.text_primary,
+                selection: p.accent,
+            })
+            .on_action(move |action| on_action(path_for_action.clone(), post_no, action))
+            .boxed()
+    } else {
+        render_comment_static(raw_com, font_scale * (base_font_size / 13.0), palette)
+    }
+}
+
 /// Renders HTML-decoded comment text with syntax coloring (greentext in green, quotes in blue)
 /// and interactive mouse areas for quote backlinks (left click to expand, right click to jump).
 pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
@@ -268,6 +520,7 @@ pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
                         text(t.to_string())
                             .size(s_body)
                             .color(default_color)
+                            .selectable(true)
                             .boxed(),
                     );
                 }
@@ -275,7 +528,8 @@ pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
                     let quote_link = mouse_area(
                         text(t.to_string())
                             .size(s_body)
-                            .color(palette.accent),
+                            .color(palette.accent)
+                            .selectable(true),
                     )
                     .on_press(map_action(QuoteAction::LeftClicked {
                         path: current_path.to_vec(),
@@ -292,7 +546,8 @@ pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
                     let url_link = mouse_area(
                         text(t.to_string())
                             .size(s_body)
-                            .color(palette.accent),
+                            .color(palette.accent)
+                            .selectable(true),
                     )
                     .on_press(map_action(QuoteAction::LeftClicked {
                         path: current_path.to_vec(),
@@ -335,6 +590,7 @@ pub fn render_comment_static<'a, Message: 'a>(
                 text(line.to_string())
                     .size(s_body)
                     .color(palette.accent_green)
+                    .selectable(true)
                     .boxed(),
             );
         } else if trimmed.starts_with(">>") {
@@ -342,6 +598,7 @@ pub fn render_comment_static<'a, Message: 'a>(
                 text(line.to_string())
                     .size(s_body)
                     .color(palette.accent)
+                    .selectable(true)
                     .boxed(),
             );
         } else {
@@ -349,6 +606,7 @@ pub fn render_comment_static<'a, Message: 'a>(
                 text(line.to_string())
                     .size(s_body)
                     .color(palette.text_primary)
+                    .selectable(true)
                     .boxed(),
             );
         }

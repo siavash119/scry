@@ -1470,3 +1470,175 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
         Some(AppCommand::JumpForward)
     );
 }
+
+#[test]
+fn test_selectable_comment_text_and_vim_keybind_preservation() {
+    use iced::widget::text_editor::{Action, Binding, KeyPress, Motion};
+    use rschan::gui::components::archive_view::ArchiveMessage;
+    use rschan::gui::components::board_view::BoardMessage;
+    use rschan::gui::components::container_merged_view::ContainerMessage;
+    use rschan::gui::components::rich_comment::read_only_comment_key_binding;
+    use rschan::gui::components::thread_view::ThreadMessage;
+    use rschan::model::api::post::Post;
+
+    // 1. Verify read_only_comment_key_binding allows Copy, SelectAll, Select(Motion), and Unfocus
+    let make_keypress = |key: iced::keyboard::Key, modifiers: iced::keyboard::Modifiers| KeyPress {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyC),
+        modifiers,
+        text: None,
+        is_focused: true,
+    };
+
+    assert_eq!(
+        read_only_comment_key_binding::<()>(make_keypress(
+            iced::keyboard::Key::Character("c".into()),
+            iced::keyboard::Modifiers::CTRL,
+        )),
+        Some(Binding::Copy)
+    );
+    assert_eq!(
+        read_only_comment_key_binding::<()>(make_keypress(
+            iced::keyboard::Key::Character("a".into()),
+            iced::keyboard::Modifiers::CTRL,
+        )),
+        Some(Binding::SelectAll)
+    );
+    assert_eq!(
+        read_only_comment_key_binding::<()>(make_keypress(
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowRight),
+            iced::keyboard::Modifiers::SHIFT,
+        )),
+        Some(Binding::Select(Motion::Right))
+    );
+    assert_eq!(
+        read_only_comment_key_binding::<()>(make_keypress(
+            iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+            iced::keyboard::Modifiers::empty(),
+        )),
+        Some(Binding::Unfocus)
+    );
+
+    // Verify single-key Vim commands ('j', 'k', 'c', 'e', 'g', 'G', '/') return None so they aren't eaten
+    for vim_char in ["j", "k", "c", "e", "g", "G", "/", "o", "O", "J", "K"] {
+        let mut kp = make_keypress(
+            iced::keyboard::Key::Character(vim_char.into()),
+            iced::keyboard::Modifiers::empty(),
+        );
+        kp.text = Some(vim_char.into());
+        assert_eq!(
+            read_only_comment_key_binding::<()>(kp),
+            None,
+            "Vim key '{}' must not be captured by read_only_comment_key_binding",
+            vim_char
+        );
+    }
+
+    // 2. Verify comment text selection works in ThreadView and Nested Replies
+    let mut app = create_test_app();
+    let t_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "Selectable Comment Test".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t_id);
+
+    let p100 = Post {
+        no: 100,
+        resto: 0,
+        com: Some("Selectable OP comment line one\nSecond line of text".to_string()),
+        ..Default::default()
+    };
+    let p105 = Post {
+        no: 105,
+        resto: 100,
+        com: Some(">>100 Selectable reply comment text".to_string()),
+        ..Default::default()
+    };
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t_id,
+        result: Ok(rschan::model::api::Thread {
+            posts: vec![p100.clone(), p105.clone()],
+        }),
+    });
+
+    // Both root comments are pre-populated in comment_contents
+    assert!(app.tab_states[&t_id].comment_contents.contains_key(&vec![100]));
+    assert!(app.tab_states[&t_id].comment_contents.contains_key(&vec![105]));
+
+    // Perform SelectAll on OP comment [100] and verify selection text matches
+    let _ = app.update(Message::Thread(ThreadMessage::CommentAction {
+        path: vec![100],
+        post_no: 100,
+        action: Action::SelectAll,
+    }));
+    let selected = app.tab_states[&t_id].comment_contents[&vec![100]].selection();
+    assert_eq!(
+        selected.as_deref(),
+        Some("Selectable OP comment line one\nSecond line of text")
+    );
+
+    // Right-clicking >>100 in post 105 via CommentRightClicked jumps to post 100 and records in JumpList
+    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 1; // Focus post 105
+    let _ = app.update(Message::Thread(ThreadMessage::CommentRightClicked {
+        path: vec![105],
+        post_no: 105,
+        point: iced::Point::new(1.0, 0.5),
+    }));
+    assert_eq!(
+        app.tab_states[&t_id].focused_idx, 0,
+        "CommentRightClicked on >>100 must jump focus to post 100 (index 0)"
+    );
+    assert_eq!(
+        app.tab_states[&t_id].jump_list.history.last().map(|j| j.post_no),
+        Some(105),
+        "JumpList must record origin post 105"
+    );
+
+    // Double-click word selection on >>100 in post 105 selects the word without triggering QuoteLeftClicked
+    assert!(app.tab_states[&t_id].nested_quotes.is_empty());
+    let _ = app.update(Message::Thread(ThreadMessage::CommentAction {
+        path: vec![105],
+        post_no: 105,
+        action: Action::Click(
+            iced::Point::new(1.0, 0.5),
+            iced::advanced::mouse::click::Kind::Double,
+        ),
+    }));
+    assert!(
+        app.tab_states[&t_id].nested_quotes.is_empty(),
+        "Double-clicking to select a word must not toggle quote nesting"
+    );
+
+    // 3. Verify comment selection in ContainerMergedView, BoardView, and ArchiveView
+    let _ = app.update(Message::MergedLoaded {
+        tab_id: t_id,
+        result: Ok(vec![rschan::gui::components::container_merged_view::MergedPostItem {
+            board_code: "g".to_string(),
+            thread_no: 100,
+            post: p100.clone(),
+        }]),
+    });
+    let _ = app.update(Message::Container(ContainerMessage::CommentAction {
+        path: vec![100],
+        post_no: 100,
+        action: Action::SelectWord,
+    }));
+    assert!(app.tab_states[&t_id].comment_contents.contains_key(&vec![100]));
+
+    let _ = app.update(Message::Board(BoardMessage::CommentAction {
+        path: vec![100],
+        post_no: 100,
+        action: Action::SelectAll,
+    }));
+    assert!(app.tab_states[&t_id].comment_contents[&vec![100]].selection().is_some());
+
+    let _ = app.update(Message::Archive(ArchiveMessage::CommentAction {
+        path: vec![100],
+        thread_no: 100,
+        action: Action::SelectAll,
+    }));
+    assert!(app.tab_states[&t_id].comment_contents[&vec![100]].selection().is_some());
+}

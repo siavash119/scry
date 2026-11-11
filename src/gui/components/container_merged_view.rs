@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use crate::gui::components::post_card::{build_thread_post_media, PostCard};
 use crate::gui::components::rich_comment::{
-    render_comment_with_clickable_quotes, render_reply_backlinks, QuoteAction,
+    render_reply_backlinks, render_selectable_comment, QuoteAction,
 };
 use crate::gui::components::thread_view::ThreadViewMode;
 use crate::gui::components::toolbar::{toolbar_toggle_button, Toolbar};
@@ -54,6 +54,11 @@ pub enum ContainerMessage {
         path: Vec<u64>,
         post_no: u64,
         action: iced::widget::text_editor::Action,
+    },
+    CommentRightClicked {
+        path: Vec<u64>,
+        post_no: u64,
+        point: iced::Point,
     },
     OpenThread {
         board_code: String,
@@ -260,11 +265,16 @@ impl ContainerMergedView {
 
                     // Comment element with interactive quotes
                     let com_element: Option<Element<'a, ContainerMessage>> = post.com.as_ref().map(|com| {
-                        render_comment_with_clickable_quotes(
+                        render_selectable_comment(
                             com,
                             &current_path,
+                            post.no,
+                            comment_contents,
                             font_scale,
+                            13.0,
                             palette,
+                            |path, post_no, action| ContainerMessage::CommentAction { path, post_no, action },
+                            |path, post_no, point| ContainerMessage::CommentRightClicked { path, post_no, point },
                             |action| match action {
                                 QuoteAction::LeftClicked { path, target } => ContainerMessage::QuoteLeftClicked { path, target },
                                 QuoteAction::RightClicked { target } => ContainerMessage::QuoteRightClicked { target },
@@ -376,6 +386,7 @@ impl ContainerMergedView {
                 target: QuoteTarget::Local(unnest_no),
             },
             &|path, post_no, action| ContainerMessage::CommentAction { path, post_no, action },
+            &|path, post_no, point| ContainerMessage::CommentRightClicked { path, post_no, point },
             &|action| match action {
                 QuoteAction::LeftClicked { path, target } => ContainerMessage::QuoteLeftClicked { path, target },
                 QuoteAction::RightClicked { target } => ContainerMessage::QuoteRightClicked { target },
