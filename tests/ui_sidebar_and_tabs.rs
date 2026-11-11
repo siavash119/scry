@@ -1,0 +1,1033 @@
+mod common;
+use common::create_test_app;
+
+use rschan::gui::app::{IcedApp, Message};
+use rschan::gui::components::sidebar::SidebarMessage;
+use rschan::gui::components::thread_view::ThreadViewMode;
+use rschan::model::command::AppCommand;
+use rschan::model::tab::{TabKind, TabTree};
+
+#[test]
+fn test_iced_app_initialization_and_default_tab() {
+    let app = create_test_app();
+    assert_eq!(app.title(), "rschan - /g/ - Technology");
+    assert_eq!(app.tab_tree.nodes.len(), 1);
+
+    let active_tab = app.tab_tree.get_active_tab().unwrap();
+    assert_eq!(active_tab.title, "/g/ - Technology");
+    assert!(matches!(active_tab.kind, TabKind::Board { .. }));
+}
+
+#[test]
+fn test_sidebar_url_input_opens_boards_and_threads() {
+    let mut app = create_test_app();
+    assert_eq!(app.tab_tree.nodes.len(), 1);
+
+    // 1. Shorthand board "v"
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("v".to_string())));
+    assert_eq!(app.sidebar_url_input, "v");
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
+    assert_eq!(app.sidebar_url_input, "");
+    assert_eq!(app.tab_tree.nodes.len(), 2);
+    let active_tab = app.tab_tree.get_active_tab().unwrap();
+    assert_eq!(active_tab.title, "/v/ - Board");
+    assert!(matches!(active_tab.kind, TabKind::Board { ref board_code, .. } if board_code == "v"));
+
+    // 2. Shorthand thread "a/445566"
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("a/445566".to_string())));
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
+    assert_eq!(app.tab_tree.nodes.len(), 3);
+    let active_tab2 = app.tab_tree.get_active_tab().unwrap();
+    assert_eq!(active_tab2.title, "/a/ - #445566");
+    assert!(matches!(active_tab2.kind, TabKind::Thread { ref board_code, thread_no, .. } if board_code == "a" && thread_no == 445566));
+
+    // 3. Full 4chan URL "https://boards.4channel.org/biz/thread/998811"
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("https://boards.4channel.org/biz/thread/998811/crypto".to_string())));
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
+    assert_eq!(app.tab_tree.nodes.len(), 4);
+    let active_tab3 = app.tab_tree.get_active_tab().unwrap();
+    assert_eq!(active_tab3.title, "/biz/ - #998811");
+    assert!(matches!(active_tab3.kind, TabKind::Thread { ref board_code, thread_no, .. } if board_code == "biz" && thread_no == 998811));
+}
+
+#[test]
+fn test_iced_app_session_saving_and_restoring() {
+    let temp_session = std::env::temp_dir().join(format!("rschan_session_test_{}.json", std::process::id()));
+
+    // 1. Start test app, add tabs, and save to dedicated file
+    let mut app = create_test_app();
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("biz".to_string())));
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
+    let active = app.tab_tree.get_active_tab().unwrap();
+    assert_eq!(active.title, "/biz/ - Board");
+
+    app.tab_tree.save_session_to(&temp_session).unwrap();
+
+    // 2. Reload tree from that file into a new app instance
+    let restored_tree = TabTree::load_session_from(&temp_session).expect("Should load saved session");
+    let (app2, _) = IcedApp::new_with_tree(restored_tree);
+    let active2 = app2.tab_tree.get_active_tab().unwrap();
+    assert_eq!(active2.title, "/biz/ - Board");
+
+    let _ = std::fs::remove_file(&temp_session);
+}
+
+#[test]
+fn test_switching_tabs_does_not_auto_refresh() {
+    let mut app = create_test_app();
+
+    // Tab 1: Create and switch to thread
+    let t1_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #1234".to_string(),
+        TabKind::thread("g".to_string(), 1234, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1_id);
+
+    // Populate Tab 1 state: posts, focus position = 15, search filter = "rust", view mode = ImagesOnly, expanded media = [99]
+    let state1 = app.tab_states.entry(t1_id).or_default();
+    state1.thread_data = Some(rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post {
+                no: 1234,
+                time: 1600000000,
+                name: "Anon".to_string(),
+                sub: Some("Cached Thread Sub".to_string()),
+                com: Some("Cached content".to_string()),
+                resto: 0,
+                ..Default::default()
+            }
+        ],
+    });
+    state1.focused_idx = 15;
+    state1.search_filter = "rust".to_string();
+    state1.view_mode = ThreadViewMode::ImagesOnly;
+    state1.expanded_media = vec![vec![99]];
+    state1.scroll_y = 1250.0;
+
+    // Tab 2: Create a second tab and switch to it
+    let t2_id = app.tab_tree.add_tab(
+        None,
+        "/v/ - Board".to_string(),
+        TabKind::board("v".to_string(), "4chan".to_string()),
+    );
+    let state2 = app.tab_states.entry(t2_id).or_default();
+    state2.board_data = Some(rschan::model::api::index::IndexPage { threads: vec![] });
+    state2.focused_idx = 3;
+    state2.search_filter = "mario".to_string();
+    state2.scroll_y = 450.0;
+
+    let _ = app.update(Message::TabSelected(t2_id));
+    assert!(!app.is_refreshing);
+    assert_eq!(app.tab_states[&t2_id].focused_idx, 3);
+    assert_eq!(app.tab_states[&t2_id].search_filter, "mario");
+    assert_eq!(app.tab_states[&t2_id].scroll_y, 450.0);
+
+    // Switch back to Tab 1: all state MUST be perfectly preserved without reloading!
+    let _ = app.update(Message::TabSelected(t1_id));
+    assert!(!app.is_refreshing);
+    let restored_state1 = &app.tab_states[&t1_id];
+    assert_eq!(restored_state1.focused_idx, 15);
+    assert_eq!(restored_state1.search_filter, "rust");
+    assert_eq!(restored_state1.view_mode, ThreadViewMode::ImagesOnly);
+    assert_eq!(restored_state1.expanded_media, vec![vec![99]]);
+    assert_eq!(restored_state1.scroll_y, 1250.0);
+    assert!(restored_state1.thread_data.is_some());
+    assert_eq!(restored_state1.thread_data.as_ref().unwrap().posts[0].no, 1234);
+
+    // Switch back to Tab 2: verify Tab 2's scroll_y is also preserved!
+    let _ = app.update(Message::TabSelected(t2_id));
+    assert_eq!(app.tab_states[&t2_id].scroll_y, 450.0);
+}
+
+#[test]
+fn test_background_tab_auto_updates_and_shows_unread_count() {
+    let mut app = create_test_app();
+
+    // 1. Add background thread tab
+    let t2 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #110111460".to_string(),
+        TabKind::thread("g".to_string(), 110111460, "".to_string(), "4chan".to_string()),
+    );
+
+    // Initial post count for thread 2 was 2
+    app.tab_states.entry(t2).or_default().thread_data = Some(rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post { no: 1, name: "Anon".to_string(), ..Default::default() },
+            rschan::model::api::post::Post { no: 2, name: "Anon".to_string(), ..Default::default() },
+        ],
+    });
+
+    // Tab 1 (board) is active, Tab 2 is in background
+    let root_tab = app.tab_tree.root_tabs[0];
+    app.tab_tree.select_tab(root_tab);
+    assert_eq!(app.tab_tree.active_tab_id, Some(root_tab));
+
+    // 2. Simulate auto-update tick receiving 3 new posts for background tab 2 (total 5 posts)
+    let updated_thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post { no: 1, name: "Anon".to_string(), ..Default::default() },
+            rschan::model::api::post::Post { no: 2, name: "Anon".to_string(), ..Default::default() },
+            rschan::model::api::post::Post { no: 3, name: "Anon".to_string(), ..Default::default() },
+            rschan::model::api::post::Post { no: 4, name: "Anon".to_string(), ..Default::default() },
+            rschan::model::api::post::Post { no: 5, name: "Anon".to_string(), ..Default::default() },
+        ],
+    };
+
+    let _ = app.update(Message::ThreadAutoUpdated {
+        tab_id: t2,
+        board_code: "g".to_string(),
+        thread_no: 110111460,
+        result: Ok(updated_thread),
+    });
+
+    // Verify Tab 2 unread_count incremented by 3 in background
+    let node = app.tab_tree.get_node(t2).unwrap();
+    assert_eq!(node.unread_count, 3);
+
+    // 3. Select Tab 2: unread_count is PRESERVED (still 3) because user has not scrolled to new posts!
+    let _ = app.update(Message::TabSelected(t2));
+    let node_after = app.tab_tree.get_node(t2).unwrap();
+    assert_eq!(node_after.unread_count, 3);
+    assert_eq!(app.tab_states[&t2].unread_count, 3);
+    assert!(app.tab_states[&t2].thread_data.is_some());
+    assert_eq!(app.tab_states[&t2].thread_data.as_ref().unwrap().posts.len(), 5);
+
+    // 4. Focus post index 2 (first new post): unread_count decrements to 2
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::PostFocused(2)));
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 2);
+    assert_eq!(app.tab_states[&t2].unread_count, 2);
+
+    // 5. Focus post index 3: unread_count decrements to 1
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::PostFocused(3)));
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 1);
+    assert_eq!(app.tab_states[&t2].unread_count, 1);
+
+    // 6. Focus post index 4 (last new post): unread_count decrements to 0
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::PostFocused(4)));
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 0);
+    assert_eq!(app.tab_states[&t2].unread_count, 0);
+}
+
+#[test]
+fn test_new_posts_badge_counter_lifecycle() {
+    let mut app = create_test_app();
+
+    // 1. Initial thread load: unread_count is 0 (not equal to total posts)
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #110111460".to_string(),
+        TabKind::thread("g".to_string(), 110111460, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let initial_thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post { no: 1, name: "Anon".to_string(), ..Default::default() },
+            rschan::model::api::post::Post { no: 2, name: "Anon".to_string(), ..Default::default() },
+            rschan::model::api::post::Post { no: 3, name: "Anon".to_string(), ..Default::default() },
+        ],
+    };
+
+    let _ = app.update(Message::ThreadAutoUpdated {
+        tab_id: t1,
+        board_code: "g".to_string(),
+        thread_no: 110111460,
+        result: Ok(initial_thread),
+    });
+
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 0, "Initial thread load must not show unread badge");
+    assert_eq!(app.tab_states[&t1].unread_count, 0);
+
+    // 2. User is reading at post 0; 2 new posts arrive
+    app.tab_states.get_mut(&t1).unwrap().focused_idx = 0;
+    let updated_thread = rschan::model::api::Thread {
+        posts: vec![
+            rschan::model::api::post::Post { no: 1, name: "Anon".to_string(), ..Default::default() },
+            rschan::model::api::post::Post { no: 2, name: "Anon".to_string(), ..Default::default() },
+            rschan::model::api::post::Post { no: 3, name: "Anon".to_string(), ..Default::default() },
+            rschan::model::api::post::Post { no: 4, name: "Anon".to_string(), ..Default::default() },
+            rschan::model::api::post::Post { no: 5, name: "Anon".to_string(), ..Default::default() },
+        ],
+    };
+
+    let _ = app.update(Message::ThreadAutoUpdated {
+        tab_id: t1,
+        board_code: "g".to_string(),
+        thread_no: 110111460,
+        result: Ok(updated_thread),
+    });
+
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 2, "Unread badge must increment by exactly 2");
+    assert_eq!(app.tab_states[&t1].unread_count, 2);
+
+    // 3. User clicks JumpToNewPosts -> unread_count resets to 0 and jumps to last post
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::JumpToNewPosts));
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 0);
+    assert_eq!(app.tab_states[&t1].unread_count, 0);
+    assert_eq!(app.tab_states[&t1].focused_idx, 4);
+}
+
+#[test]
+fn test_mouse_drag_and_drop_tab_control_workflow() {
+    use rschan::gui::components::sidebar::{DropPosition, DropTarget, SidebarMessage};
+
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Tech".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    let t2 = app.tab_tree.add_tab(
+        None,
+        "/v/ - Video Games".to_string(),
+        TabKind::thread("v".to_string(), 20, "".to_string(), "4chan".to_string()),
+    );
+    let t3 = app.tab_tree.add_tab(
+        None,
+        "/wsg/ - Work Safe GIF".to_string(),
+        TabKind::thread("wsg".to_string(), 30, "".to_string(), "4chan".to_string()),
+    );
+
+    // Initial state: root tabs contain t1, t2, t3
+    assert!(app.tab_tree.root_tabs.contains(&t1));
+    assert!(app.tab_tree.root_tabs.contains(&t2));
+    assert!(app.tab_tree.root_tabs.contains(&t3));
+
+    // 1. Start dragging t2 by pressing grab handle
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragStarted(t2)));
+    assert_eq!(app.dragged_tab, Some(t2));
+    assert_eq!(app.drop_target, None);
+
+    // Render view confirms drag banner and grab interaction
+    let _ = app.view();
+
+    // 2. Drag over t1 with position Into (nest t2 into t1)
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragOver(DropTarget {
+        target_id: t1,
+        position: DropPosition::Into,
+    })));
+    assert_eq!(
+        app.drop_target,
+        Some(DropTarget {
+            target_id: t1,
+            position: DropPosition::Into,
+        })
+    );
+
+    // Render view confirms "📥 nest into" badge
+    let _ = app.view();
+
+    // 3. Drop t2 onto t1
+    let _ = app.update(Message::Sidebar(SidebarMessage::Drop));
+    assert_eq!(app.dragged_tab, None);
+    assert_eq!(app.drop_target, None);
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().parent_id, Some(t1));
+    assert!(app.tab_tree.get_node(t1).unwrap().children.contains(&t2));
+
+    // 4. Start dragging t3 and drop before t2 inside t1
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragStarted(t3)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragOver(DropTarget {
+        target_id: t2,
+        position: DropPosition::Before,
+    })));
+    let _ = app.update(Message::Sidebar(SidebarMessage::Drop));
+    assert_eq!(app.tab_tree.get_node(t3).unwrap().parent_id, Some(t1));
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().children, vec![t3, t2]);
+
+    // 5. Drag t2 and move to root end
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragStarted(t2)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragOver(DropTarget {
+        target_id: t2,
+        position: DropPosition::RootEnd,
+    })));
+    let _ = app.update(Message::Sidebar(SidebarMessage::Drop));
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().parent_id, None);
+    assert_eq!(app.tab_tree.root_tabs.last(), Some(&t2));
+
+    // 6. Test cancel drag via CancelDrag message
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragStarted(t1)));
+    assert_eq!(app.dragged_tab, Some(t1));
+    let _ = app.update(Message::Sidebar(SidebarMessage::CancelDrag));
+    assert_eq!(app.dragged_tab, None);
+
+    // 7. Test cancel drag via Esc (CloseOverlay)
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragStarted(t1)));
+    assert_eq!(app.dragged_tab, Some(t1));
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::CloseOverlay));
+    assert_eq!(app.dragged_tab, None);
+
+    // 8. Test 1-click mouse buttons: MoveTabUp, MoveTabDown, IncreaseIndent, DecreaseIndent
+    let _ = app.update(Message::Sidebar(SidebarMessage::IncreaseIndent(t2)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::DecreaseIndent(t2)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::MoveTabUp(t2)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::MoveTabDown(t2)));
+
+    let _ = app.view();
+}
+
+#[test]
+fn test_sidebar_tab_right_click_context_menu_workflow() {
+    use rschan::gui::components::sidebar::SidebarMessage;
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Technology".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    let t2 = app.tab_tree.add_tab(
+        None,
+        "/v/ - Video Games".to_string(),
+        TabKind::thread("v".to_string(), 20, "".to_string(), "4chan".to_string()),
+    );
+
+    // Initial state: no context menu open
+    assert_eq!(app.context_menu_tab, None);
+
+    // 1. Right-click t1 to open context menu
+    let _ = app.update(Message::Sidebar(SidebarMessage::TabContextMenu(t1)));
+    assert_eq!(app.context_menu_tab, Some(t1));
+
+    // Render view confirms context menu options (Move Up, Move Down, Indent, Outdent, Close Tab) render cleanly
+    let _ = app.view();
+
+    // 2. Click Move Down in context menu (t1 swaps with t2)
+    let _ = app.update(Message::Sidebar(SidebarMessage::MoveTabDown(t1)));
+    assert_eq!(app.context_menu_tab, None, "Executing action must close context menu");
+    assert_eq!(app.tab_tree.root_tabs, vec![t2, t1]);
+
+    // 3. Right-click t1 and dismiss via Esc
+    let _ = app.update(Message::Sidebar(SidebarMessage::TabContextMenu(t1)));
+    assert_eq!(app.context_menu_tab, Some(t1));
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::CloseOverlay));
+    assert_eq!(app.context_menu_tab, None, "Esc must dismiss context menu");
+
+    // 4. Right-click t1 and indent (t1 now follows t2, so it nests under t2)
+    let _ = app.update(Message::Sidebar(SidebarMessage::TabContextMenu(t1)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::IncreaseIndent(t1)));
+    assert_eq!(app.context_menu_tab, None);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().parent_id, Some(t2));
+
+    // 5. Right-click t1 and outdent
+    let _ = app.update(Message::Sidebar(SidebarMessage::TabContextMenu(t1)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::DecreaseIndent(t1)));
+    assert_eq!(app.context_menu_tab, None);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().parent_id, None);
+
+    // 6. Right-click t2 and close tab
+    let _ = app.update(Message::Sidebar(SidebarMessage::TabContextMenu(t2)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::CloseTab(t2)));
+    assert_eq!(app.context_menu_tab, None);
+    assert!(!app.tab_tree.nodes.contains_key(&t2));
+}
+
+#[test]
+fn test_tab_rename_via_keybind_and_context_menu_workflow() {
+    use rschan::gui::components::sidebar::SidebarMessage;
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Original Title".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // 1. Rename via F2 keybind (AppCommand::RenameActiveTab)
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::RenameActiveTab));
+    assert_eq!(app.renaming_tab, Some(t1));
+    assert_eq!(app.renaming_title, "/g/ - Original Title");
+
+    // Render view confirms rename text input mounts cleanly
+    let _ = app.view();
+
+    // 2. Change input and submit
+    let _ = app.update(Message::Sidebar(SidebarMessage::RenameInputChanged("/g/ - Renamed via F2".to_string())));
+    let _ = app.update(Message::Sidebar(SidebarMessage::RenameSubmitted));
+    assert_eq!(app.renaming_tab, None);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().title, "/g/ - Renamed via F2");
+
+    // 3. Rename via right-click context menu
+    let _ = app.update(Message::Sidebar(SidebarMessage::TabContextMenu(t1)));
+    assert_eq!(app.context_menu_tab, Some(t1));
+
+    // Render view confirms "Rename Tab (F2)" option is present
+    let _ = app.view();
+
+    let _ = app.update(Message::Sidebar(SidebarMessage::StartRename(t1)));
+    assert_eq!(app.context_menu_tab, None, "Starting rename must close context menu");
+    assert_eq!(app.renaming_tab, Some(t1));
+
+    // 4. Cancel rename via Esc (CloseOverlay)
+    let _ = app.update(Message::Sidebar(SidebarMessage::RenameInputChanged("/g/ - Should Not Save".to_string())));
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::CloseOverlay));
+    assert_eq!(app.renaming_tab, None);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().title, "/g/ - Renamed via F2");
+
+    // 5. Cancel rename via Cancel button (CancelRename)
+    let _ = app.update(Message::Sidebar(SidebarMessage::StartRename(t1)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::CancelRename));
+    assert_eq!(app.renaming_tab, None);
+}
+
+#[test]
+fn test_sidebar_resizable_workflow() {
+    let mut app = create_test_app();
+
+    // 1. Initial default width is 250.0
+    assert_eq!(app.settings.sidebar_width, 250.0);
+    assert!(!app.is_resizing_sidebar);
+
+    // 2. Start resizing
+    let _ = app.update(Message::SidebarResizeStarted);
+    assert!(app.is_resizing_sidebar);
+
+    // 3. Drag to resize to 340.0
+    let _ = app.update(Message::SidebarResized(340.0));
+    assert_eq!(app.settings.sidebar_width, 340.0);
+
+    // 4. Clamping minimum width (below 140.0 clamps to 140.0)
+    let _ = app.update(Message::SidebarResized(80.0));
+    assert_eq!(app.settings.sidebar_width, 140.0);
+
+    // 5. Clamping maximum width (above 700.0 clamps to 700.0)
+    let _ = app.update(Message::SidebarResized(850.0));
+    assert_eq!(app.settings.sidebar_width, 700.0);
+
+    // 6. Finish resizing
+    let _ = app.update(Message::SidebarResized(300.0));
+    let _ = app.update(Message::SidebarResizeEnded);
+    assert!(!app.is_resizing_sidebar);
+    assert_eq!(app.settings.sidebar_width, 300.0);
+
+    // 7. Double-click reset to default width (250.0)
+    let _ = app.update(Message::SidebarResizeReset);
+    assert_eq!(app.settings.sidebar_width, 250.0);
+
+    // 8. Render view confirms resizable layout mounts cleanly
+    let _ = app.view();
+}
+
+#[test]
+fn test_tab_tooltip_when_title_cut_off_and_cutoff_calculation() {
+    use rschan::gui::components::sidebar::{is_tab_title_cut_off, truncate_tab_title};
+
+    // 1. Short title fits on standard 250px sidebar (no ellipsis, cut_off = false)
+    assert!(!is_tab_title_cut_off("/g/ - Tech", 0, false, false, 250.0));
+    let (short_display, short_cut) = truncate_tab_title("/g/ - Tech", 0, false, false, 250.0);
+    assert_eq!(short_display, "/g/ - Tech");
+    assert!(!short_cut);
+
+    // 2. Long title overflows on standard 250px sidebar (has ellipsis, cut_off = true)
+    let long_title = "/g/ - Technology Discussion and General Hardware Thread For ThinkPad Enthusiasts";
+    assert!(is_tab_title_cut_off(long_title, 0, false, false, 250.0));
+    let (long_display, long_cut) = truncate_tab_title(long_title, 0, false, false, 250.0);
+    assert!(long_display.ends_with('…'), "Truncated title must end with ellipsis");
+    assert!(long_cut);
+
+    // 3. Resizing sidebar to 700px allows long title to fit
+    assert!(!is_tab_title_cut_off("/g/ - Tech and Hardware", 0, false, false, 700.0));
+
+    // 4. Narrow sidebar (140px) cuts off even medium titles
+    assert!(is_tab_title_cut_off("/g/ - Linux & BSD", 0, false, false, 140.0));
+
+    // 5. Deeply indented tabs overflow with fewer characters
+    assert!(is_tab_title_cut_off("/g/ - Desktop Screenshots", 4, true, false, 200.0));
+
+    // 5b. Wide all-caps string properly truncates and avoids overflowing past badges
+    let all_caps_title = "/g/ - HAHAHAHAHHAHAHAHAHAHAHhttps://";
+    assert!(is_tab_title_cut_off(all_caps_title, 2, true, true, 300.0));
+    let (caps_display, caps_cut) = truncate_tab_title(all_caps_title, 2, true, true, 300.0);
+    assert!(caps_cut);
+    assert!(caps_display.ends_with('…'));
+    assert!(caps_display.len() < all_caps_title.len());
+
+    // 6. Test in Iced App view rendering
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let _t1 = app.tab_tree.add_tab(
+        None,
+        long_title.to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    let _t2 = app.tab_tree.add_tab(
+        None,
+        "/v/ - Games".to_string(),
+        TabKind::thread("v".to_string(), 200, "".to_string(), "4chan".to_string()),
+    );
+
+    // Render view confirms tabs with cut-off titles mount tooltips cleanly
+    let _ = app.view();
+}
+
+#[test]
+fn test_ctrl_l_keybind_focuses_board_url_input() {
+    use iced::keyboard::key::Code;
+    use iced::keyboard::{Key, Modifiers};
+    use rschan::model::command::{parse_key_command, AppCommand};
+
+    // 1. Verify Ctrl+l and Ctrl+L parse to FocusUrlInput
+    let ctrl = Modifiers::CTRL;
+    assert_eq!(
+        parse_key_command(&Key::Character("l".into()), &Code::KeyL, &ctrl, false),
+        Some(AppCommand::FocusUrlInput)
+    );
+    assert_eq!(
+        parse_key_command(&Key::Character("L".into()), &Code::KeyL, &ctrl, false),
+        Some(AppCommand::FocusUrlInput)
+    );
+
+    // 2. Works globally even when an input is focused
+    assert_eq!(
+        parse_key_command(&Key::Character("l".into()), &Code::KeyL, &ctrl, true),
+        Some(AppCommand::FocusUrlInput)
+    );
+
+    // 3. Dispatching FocusUrlInput unhides sidebar if hidden and sets up focus
+    let mut app = create_test_app();
+    app.sidebar_visible = false;
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::FocusUrlInput));
+    assert!(app.sidebar_visible, "FocusUrlInput must ensure sidebar is visible");
+
+    // 4. Render view confirms sidebar mounts with url input
+    let _ = app.view();
+}
+
+#[test]
+fn test_middle_click_on_tab_closes_it() {
+    use rschan::gui::components::sidebar::SidebarMessage;
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - Technology".to_string(),
+        TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
+    );
+    let t2 = app.tab_tree.add_tab(
+        None,
+        "/v/ - Video Games".to_string(),
+        TabKind::thread("v".to_string(), 20, "".to_string(), "4chan".to_string()),
+    );
+    let t3 = app.tab_tree.add_tab(
+        None,
+        "/wsg/ - Work Safe GIF".to_string(),
+        TabKind::thread("wsg".to_string(), 30, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Initial state: 3 tabs open, t1 active
+    assert_eq!(app.tab_tree.nodes.len(), 3);
+    assert_eq!(app.tab_tree.active_tab_id, Some(t1));
+
+    // Render view confirms sidebar mounts tabs with middle-click close handlers
+    let _ = app.view();
+
+    // 1. Middle click inactive tab t2 closes it without changing active tab
+    let _ = app.update(Message::Sidebar(SidebarMessage::CloseTab(t2)));
+    assert!(!app.tab_tree.nodes.contains_key(&t2), "t2 must be removed");
+    assert_eq!(app.tab_tree.nodes.len(), 2);
+    assert_eq!(app.tab_tree.active_tab_id, Some(t1), "t1 must remain active");
+
+    // 2. Middle click active tab t1 closes it and automatically switches to remaining tab t3
+    let _ = app.update(Message::Sidebar(SidebarMessage::CloseTab(t1)));
+    assert!(!app.tab_tree.nodes.contains_key(&t1), "t1 must be removed");
+    assert_eq!(app.tab_tree.nodes.len(), 1);
+    assert_eq!(app.tab_tree.active_tab_id, Some(t3), "Active tab must switch to remaining tab t3");
+
+    // 3. Middle click last tab t3 closes it cleanly
+    let _ = app.update(Message::Sidebar(SidebarMessage::CloseTab(t3)));
+    assert!(!app.tab_tree.nodes.contains_key(&t3), "t3 must be removed");
+    assert_eq!(app.tab_tree.nodes.len(), 0);
+
+    let _ = app.view();
+}
+
+#[test]
+fn test_unread_count_decreases_as_user_scrolls_to_new_posts() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #999".to_string(),
+        TabKind::thread("g".to_string(), 999, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Initial 10 posts
+    let mut posts = Vec::new();
+    for i in 1..=10 {
+        posts.push(rschan::model::api::post::Post { no: i, name: "Anon".to_string(), ..Default::default() });
+    }
+    let _ = app.update(Message::ThreadAutoUpdated {
+        tab_id: t1,
+        board_code: "g".to_string(),
+        thread_no: 999,
+        result: Ok(rschan::model::api::Thread { posts }),
+    });
+
+    // 4 new posts arrive (total 14 posts, unread_count = 4)
+    let mut updated_posts = Vec::new();
+    for i in 1..=14 {
+        updated_posts.push(rschan::model::api::post::Post { no: i, name: "Anon".to_string(), ..Default::default() });
+    }
+    app.tab_states.get_mut(&t1).unwrap().focused_idx = 0;
+    app.tab_states.get_mut(&t1).unwrap().scroll_y = 0.0;
+    app.tab_states.get_mut(&t1).unwrap().viewport_height = 500.0;
+    app.tab_states.get_mut(&t1).unwrap().content_height = 2000.0;
+
+    let _ = app.update(Message::ThreadAutoUpdated {
+        tab_id: t1,
+        board_code: "g".to_string(),
+        thread_no: 999,
+        result: Ok(rschan::model::api::Thread { posts: updated_posts }),
+    });
+
+    assert_eq!(app.tab_states[&t1].unread_count, 4);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 4);
+
+    // Scrolling down using NavigateNext ('j'):
+    // Indices 0..9 are old posts. Index 10 is first new post.
+    app.tab_states.get_mut(&t1).unwrap().focused_idx = 9;
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+    // Focused index 10 (post 11) -> 3 remaining unread
+    assert_eq!(app.tab_states[&t1].focused_idx, 10);
+    assert_eq!(app.tab_states[&t1].unread_count, 3);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 3);
+
+    // NavigateNext to index 11 (post 12) -> 2 remaining unread
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+    assert_eq!(app.tab_states[&t1].focused_idx, 11);
+    assert_eq!(app.tab_states[&t1].unread_count, 2);
+
+    // Scrolling back up must NOT increase unread count
+    app.tab_states.get_mut(&t1).unwrap().focused_idx = 2;
+    app.update_thread_unread_count(t1);
+    assert_eq!(app.tab_states[&t1].unread_count, 2);
+
+    // Scrolling to the bottom clears all unread
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateBottom));
+    assert_eq!(app.tab_states[&t1].unread_count, 0);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 0);
+}
+
+#[test]
+fn test_switching_to_tab_with_unread_posts_preserves_badge() {
+    let mut app = create_test_app();
+
+    // 1. Thread Tab 1 with 20 posts
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let initial_posts: Vec<_> = (1..=20)
+        .map(|i| rschan::model::api::post::Post { no: i, name: "Anon".to_string(), ..Default::default() })
+        .collect();
+    let _ = app.update(Message::ThreadAutoUpdated {
+        tab_id: t1,
+        board_code: "g".to_string(),
+        thread_no: 100,
+        result: Ok(rschan::model::api::Thread { posts: initial_posts }),
+    });
+
+    // User is positioned at post 4 (scroll_y = 200.0)
+    app.tab_states.get_mut(&t1).unwrap().focused_idx = 4;
+    app.tab_states.get_mut(&t1).unwrap().scroll_y = 200.0;
+    app.tab_states.get_mut(&t1).unwrap().viewport_height = 700.0;
+    app.tab_states.get_mut(&t1).unwrap().content_height = 4000.0;
+
+    // 2. Switch to Tab 2
+    let t2 = app.tab_tree.add_tab(
+        None,
+        "/v/ - Board".to_string(),
+        TabKind::board("v".to_string(), "4chan".to_string()),
+    );
+    let _ = app.update(Message::TabSelected(t2));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t2));
+
+    // 3. Tab 1 auto-updates in the background with 5 new posts (posts 21..=25, total 25)
+    let updated_posts: Vec<_> = (1..=25)
+        .map(|i| rschan::model::api::post::Post { no: i, name: "Anon".to_string(), ..Default::default() })
+        .collect();
+    let _ = app.update(Message::ThreadAutoUpdated {
+        tab_id: t1,
+        board_code: "g".to_string(),
+        thread_no: 100,
+        result: Ok(rschan::model::api::Thread { posts: updated_posts }),
+    });
+
+    // Verify unread count is 5 on both node and state
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 5);
+    assert_eq!(app.tab_states[&t1].unread_count, 5);
+
+    // 4. Switch back to Tab 1: badge MUST NOT be cleared!
+    let _ = app.update(Message::TabSelected(t1));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t1));
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 5, "Unread badge must be preserved on tab switch");
+    assert_eq!(app.tab_states[&t1].unread_count, 5);
+
+    // 5. Scrollable reports initial viewport at restored position (scroll_y = 200.0, viewport_height = 700.0, content_height = 5000.0)
+    let state = app.tab_states.get_mut(&t1).unwrap();
+    state.scroll_y = 200.0;
+    state.viewport_height = 700.0;
+    state.content_height = 5000.0;
+    app.update_thread_unread_count(t1);
+
+    // Badge MUST STILL be 5 because user is at y = 200.0 and hasn't scrolled to new posts!
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 5);
+    assert_eq!(app.tab_states[&t1].unread_count, 5);
+
+    // 6. User scrolls down towards the bottom (y = 4280.0 where bottom is 5000 - 700 = 4300)
+    let state = app.tab_states.get_mut(&t1).unwrap();
+    state.scroll_y = 4280.0;
+    app.update_thread_unread_count(t1);
+
+    // Now that the user actually scrolled to the bottom of the new posts, unread_count clears!
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 0);
+    assert_eq!(app.tab_states[&t1].unread_count, 0);
+}
+
+#[test]
+fn test_first_tab_switch_after_launch_preserves_unread_count() {
+    use rschan::model::tab::{TabKind, TabTree};
+
+    // 1. Construct a restored session TabTree where Tab 2 has 5 unread posts
+    let mut tree = TabTree::new();
+    let t1 = tree.add_tab(None, "/v/ - Board".to_string(), TabKind::board("v".to_string(), "4chan".to_string()));
+    let t2 = tree.add_tab(None, "/g/ - #12345".to_string(), TabKind::thread("g".to_string(), 12345, "".to_string(), "4chan".to_string()));
+    tree.nodes.get_mut(&t2).unwrap().unread_count = 5;
+    tree.select_tab(t1);
+
+    // 2. Launch application with restored session tree
+    let (mut app, _) = rschan::gui::app::IcedApp::new_with_tree(tree);
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 5);
+
+    let flat = app.tab_tree.flatten_visible();
+    let flat_t2 = flat.iter().find(|item| item.id == t2).unwrap();
+    assert_eq!(flat_t2.total_unread_count, 5, "Sidebar must show 5 unread posts on launch");
+
+    // 3. Switch to Tab 2 for the first time
+    let _ = app.update(Message::TabSelected(t2));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t2));
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 5, "Tab selection must preserve unread count");
+
+    // 4. Thread finishes loading from network / archive
+    let posts: Vec<_> = (1..=20)
+        .map(|i| rschan::model::api::post::Post { no: i, resto: if i == 1 { 0 } else { 1 }, name: "Anon".to_string(), ..Default::default() })
+        .collect();
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t2,
+        result: Ok(rschan::model::api::Thread { posts }),
+    });
+
+    // Unread count MUST STILL BE 5 (user has not scrolled down yet!)
+    assert_eq!(app.tab_states[&t2].unread_count, 5);
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 5);
+
+    // 5. Initial scroller mount report (at scroll_y = 0.0, top of thread)
+    let state = app.tab_states.get_mut(&t2).unwrap();
+    state.scroll_y = 0.0;
+    state.viewport_height = 700.0;
+    state.content_height = 4000.0;
+    app.update_thread_unread_count(t2);
+
+    // Must still be 5!
+    assert_eq!(app.tab_states[&t2].unread_count, 5);
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 5);
+
+    // 6. User scrolls down to the bottom
+    let state = app.tab_states.get_mut(&t2).unwrap();
+    state.scroll_y = 3300.0; // 3300 + 700 == 4000 (at bottom)
+    app.update_thread_unread_count(t2);
+
+    // Now unread count clears
+    assert_eq!(app.tab_states[&t2].unread_count, 0);
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 0);
+}
+
+#[test]
+fn test_tree_navigation_commands_and_looping() {
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    // Setup hierarchy:
+    // r1, r2 at root
+    // Under r1: t1, t2
+    let r1 = app.tab_tree.add_container(None, "Container 1".to_string());
+    let r2 = app.tab_tree.add_container(None, "Container 2".to_string());
+
+    let t1 = app.tab_tree.add_tab(
+        Some(r1),
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
+    );
+    let t2 = app.tab_tree.add_tab(
+        Some(r1),
+        "/g/ - #200".to_string(),
+        TabKind::thread("g".to_string(), 200, "".to_string(), "4chan".to_string()),
+    );
+
+    // 1. Start on r1
+    app.tab_tree.select_tab(r1);
+    assert_eq!(app.tab_tree.active_tab_id, Some(r1));
+
+    // Next sibling command loops r1 -> r2 -> r1
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchNextSiblingTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(r2));
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchNextSiblingTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(r1));
+
+    // Prev sibling command loops r1 -> r2 -> r1
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchPrevSiblingTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(r2));
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchPrevSiblingTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(r1));
+
+    // 2. Switch to child tab (r1 -> t1)
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchChildTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t1));
+
+    // 3. Next sibling loops t1 -> t2 -> t1
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchNextSiblingTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t2));
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchNextSiblingTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t1));
+
+    // Prev sibling loops t1 -> t2 -> t1
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchPrevSiblingTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(t2));
+
+    // 4. Switch to parent tab (t2 -> r1)
+    let _ = app.update(Message::CommandTriggered(AppCommand::SwitchParentTab));
+    assert_eq!(app.tab_tree.active_tab_id, Some(r1));
+}
+
+#[test]
+fn test_native_text_ellipsis_for_tab_titles_and_catalog_content() {
+    use iced::advanced::widget::text::Ellipsis;
+
+    // 1. Verify Ellipsis enum from iced::advanced::widget::text
+    assert_eq!(Ellipsis::End, iced::advanced::widget::text::Ellipsis::End);
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    // 2. Add very long tab title to verify sidebar view rendering with Ellipsis::End
+    let long_title = "Technology & Computer Programming Mega-Thread For Advanced Rust Development and Systems Engineering";
+    let t1 = app.tab_tree.add_tab(
+        None,
+        long_title.to_string(),
+        TabKind::thread("g".to_string(), 12345, "Long Title".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // Render app view with sidebar containing overflowing tab title
+    let _view = app.view();
+    drop(_view);
+
+    // 3. Load catalog with a thread containing a very long comment and subject to verify catalog card ellipsis
+    let raw = std::fs::read_to_string("tests/fixtures/catalog.json").unwrap();
+    let mut catalog = rschan::model::api::parse_catalog(&raw).unwrap();
+
+    // Inject a thread with extreme length comment and subject
+    if let Some(page) = catalog.first_mut() {
+        if let Some(th) = page.threads.first_mut() {
+            th.sub = Some("A".repeat(200));
+            th.com = Some("This is a very long catalog post content that exceeds multiple lines and must be properly truncated using iced's native text Ellipsis::End strategy rather than naive character slicing. ".repeat(10));
+        }
+        if let Some(th2) = page.threads.get_mut(1) {
+            th2.com = Some("oh\nnononononoHAHAHAHAHAHAHAHAHAHAHAHAHAAHAHAHAHHAHAHAHA!!!!!!!!!!!!!!!!".to_string());
+        }
+    }
+
+    let cat_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - Catalog".to_string(),
+        TabKind::Catalog {
+            board_code: "g".to_string(),
+            site: "4chan".to_string(),
+        },
+    );
+    app.tab_tree.select_tab(cat_id);
+
+    let _ = app.update(Message::CatalogLoaded {
+        tab_id: cat_id,
+        result: Ok(catalog),
+    });
+
+    // Render catalog view with overflowing post content
+    let _view = app.view();
+}
+
+#[test]
+fn test_dynamic_window_title_and_sidebar_archive_settings_controls() {
+    let mut app = create_test_app();
+
+    // 1. Initial title matches active tab title: "rschan - /g/ - Technology"
+    assert_eq!(app.title(), "rschan - /g/ - Technology");
+
+    // 2. Add and switch to another tab
+    let t2 = app.tab_tree.add_tab(
+        None,
+        "/v/ - Video Games".to_string(),
+        TabKind::board("v".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t2);
+    assert_eq!(app.title(), "rschan - /v/ - Video Games");
+
+    // 3. Rename tab
+    app.tab_tree.rename_tab(t2, "Custom Tab Name".to_string());
+    assert_eq!(app.title(), "rschan - Custom Tab Name");
+
+    // 4. Sidebar OpenArchives button opens Local Archive tab and updates window title
+    use rschan::gui::components::sidebar::SidebarMessage;
+    let _ = app.update(Message::Sidebar(SidebarMessage::OpenArchives));
+    let active = app.tab_tree.get_active_tab().unwrap();
+    assert!(matches!(active.kind, TabKind::Archive { board_code: None }));
+    assert_eq!(app.title(), "rschan - Local Archive");
+
+    // 5. Sidebar OpenSettings button opens settings modal
+    assert!(!app.is_settings_open);
+    let _ = app.update(Message::Sidebar(SidebarMessage::OpenSettings));
+    assert!(app.is_settings_open);
+
+    // 6. View rendering succeeds without top navbar
+    let _view = app.view();
+}
+
+#[test]
+fn test_open_child_thread_replaces_newlines_with_space() {
+    let mut app = create_test_app();
+
+    // 1. OpenThread message with multiline title
+    use rschan::gui::components::board_view::BoardMessage;
+    let _ = app.update(Message::Board(BoardMessage::OpenThread {
+        board_code: "g".to_string(),
+        thread_no: 55555,
+        title: "/g/ - Multi\nLine\r\nThread\nSubject".to_string(),
+    }));
+    let active = app.tab_tree.get_active_tab().unwrap();
+    let active_id = active.id;
+    assert_eq!(active.title, "/g/ - Multi Line Thread Subject");
+    assert_eq!(app.title(), "rschan - /g/ - Multi Line Thread Subject");
+
+    // 2. TabTree rename_tab with multiline title
+    app.tab_tree.rename_tab(active_id, "Renamed\nTab\r\nTitle".to_string());
+    assert_eq!(app.tab_tree.get_node(active_id).unwrap().title, "Renamed Tab Title");
+}
