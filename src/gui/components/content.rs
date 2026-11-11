@@ -157,6 +157,8 @@ impl ContentArea {
                             &tab_state.archive_boards,
                             &tab_state.search_filter,
                             tab_state.archive_full_media_only,
+                            tab_state.archive_board_picker_open,
+                            tab_state.archive_board_picker_idx,
                             tab_state.is_scanning,
                             tab_state.scan_status_message.as_deref(),
                             storage_dir,

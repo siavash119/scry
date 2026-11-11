@@ -1920,3 +1920,72 @@ fn test_background_thread_open_and_blink_in_archive_view() {
     }));
     assert_eq!(app.tab_blink.as_ref().unwrap().tab_id, thread_3003_id);
 }
+
+#[test]
+fn test_archive_view_configurable_keybinds() {
+    let mut app = create_test_app();
+    let board_tab_id = app.tab_tree.active_tab_id.unwrap();
+    assert!(matches!(app.tab_tree.nodes[&board_tab_id].kind, TabKind::Board { .. }));
+
+    // 1. OpenArchive command opens the local archive tab
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenArchive));
+    let archive_id = app.tab_tree.active_tab_id.expect("Must switch to archive tab");
+    assert!(matches!(app.tab_tree.nodes[&archive_id].kind, TabKind::Archive { .. }));
+
+    // Initial archive opened from /g/ board has /g/ selected
+    let initial_node = app.tab_tree.get_active_tab().unwrap();
+    if let TabKind::Archive { board_code } = &initial_node.kind {
+        assert_eq!(board_code.as_deref(), Some("g"), "Archive opened from /g/ should start on /g/");
+    } else {
+        panic!("Active tab must be Archive");
+    }
+
+    // Setup boards in state
+    let state = app.tab_states.entry(archive_id).or_default();
+    state.archive_boards = vec!["g".to_string(), "v".to_string()];
+    state.archive_full_media_only = false;
+
+    // 2. ArchiveToggleFullMedia command toggles full media filter
+    let _ = app.update(Message::CommandTriggered(AppCommand::ArchiveToggleFullMedia));
+    let state = app.tab_states.get(&archive_id).unwrap();
+    assert!(state.archive_full_media_only, "Full media only must be toggled on");
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::ArchiveToggleFullMedia));
+    let state = app.tab_states.get(&archive_id).unwrap();
+    assert!(!state.archive_full_media_only, "Full media only must be toggled off");
+
+    // 3. ArchiveCycleBoard ('B') expands and focuses the board dropdown selection
+    assert!(!state.archive_board_picker_open);
+    let _ = app.update(Message::CommandTriggered(AppCommand::ArchiveCycleBoard));
+    let state = app.tab_states.get(&archive_id).unwrap();
+    assert!(state.archive_board_picker_open, "'B' must expand the board dropdown");
+    assert_eq!(state.archive_board_picker_idx, 1, "Should focus currently selected /g/ (index 1)");
+
+    // Navigate to next board in dropdown ('j')
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNext));
+    let state = app.tab_states.get(&archive_id).unwrap();
+    assert_eq!(state.archive_board_picker_idx, 2, "'j' should focus /v/ (index 2)");
+
+    // Select focused board ('Enter')
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenSelected));
+    let state = app.tab_states.get(&archive_id).unwrap();
+    assert!(!state.archive_board_picker_open, "Selecting board must close dropdown");
+    let active_node = app.tab_tree.get_active_tab().unwrap();
+    if let TabKind::Archive { board_code } = &active_node.kind {
+        assert_eq!(board_code.as_deref(), Some("v"), "Must select /v/");
+    } else {
+        panic!("Active tab must remain Archive");
+    }
+
+    // Expand dropdown again with 'B' and close with Escape
+    let _ = app.update(Message::CommandTriggered(AppCommand::ArchiveCycleBoard));
+    let state = app.tab_states.get(&archive_id).unwrap();
+    assert!(state.archive_board_picker_open);
+    let _ = app.update(Message::CommandTriggered(AppCommand::CloseOverlay));
+    let state = app.tab_states.get(&archive_id).unwrap();
+    assert!(!state.archive_board_picker_open, "Escape must close the board picker dropdown");
+
+    // 4. ArchiveRescan triggers archive rescanning task
+    let rescan_task = app.update(Message::CommandTriggered(AppCommand::ArchiveRescan));
+    let _ = rescan_task;
+}

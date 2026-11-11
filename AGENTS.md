@@ -273,7 +273,7 @@
   - Tab Management: Cycle next/prev tab (`Ctrl+Tab`, `Ctrl+Shift+Tab`), New tab (`Ctrl+t`), New container (`Ctrl+Shift+t`, `Ctrl+n`), Close tab (`Ctrl+w`), Toggle sidebar (`Ctrl+b`).
   - Tab Hierarchy & Tree Navigation: Indent (`Ctrl+]`, `Ctrl+Right`, `Alt+Right`), Outdent (`Ctrl+[`, `Ctrl+Left`, `Alt+Left`), Move tab up/down (`Ctrl+Shift+Up`/`Down`, `Alt+Up`/`Down`), Switch to parent tab (`Alt+p`, `Alt+h`), Switch to child tab (`Alt+c`, `Alt+l`), Switch next sibling (`Alt+j`, loops), Switch prev sibling (`Alt+k`, loops).
   - Tree State: Collapse branch (`ArrowLeft`), Expand branch (`ArrowRight`), Rename tab (`F2`).
-  - App Overlays: Open in-page search (`/`), Focus filter posts input (`Ctrl+f`), Search next/prev (`n`/`N`), Open settings (`Ctrl+,`), Focus URL bar (`Ctrl+l`), Close overlay (`Escape`).
+  - App Overlays: Open in-page search (`/`), Focus filter posts input (`Ctrl+f`), Search next/prev (`n`/`N`), Open settings (`Ctrl+,`), Focus URL bar (`Ctrl+l`), Open local archive (`Ctrl+Shift+a`), Archive board dropdown (`B`, `Shift+b`), Archive rescan (`R`, `Shift+r`), Archive full media filter (`F`, `Shift+f`), Close overlay (`Escape`).
   - View Toggles: Cycle catalog sort (`s`), Toggle images only (`i`), Toggle gallery (`v`), Toggle root post nesting (`c`), Toggle sub-post nesting (`C`, `Shift+c`), Toggle auto-update (`u`), Video mute (`m`), Play/pause (`Space`).
   - Font Sizing: Increase font (`Ctrl+=`, `Ctrl++`), Decrease font (`Ctrl+-`), Reset font (`Ctrl+0`).
 

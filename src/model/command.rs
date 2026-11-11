@@ -64,6 +64,10 @@ pub enum AppCommand {
     FocusUrlInput,
     FocusFilterInput,
     OpenSettings,
+    OpenArchive,
+    ArchiveCycleBoard,
+    ArchiveRescan,
+    ArchiveToggleFullMedia,
     CycleCatalogSort,
     SwitchParentTab,
     SwitchChildTab,
@@ -128,6 +132,10 @@ impl AppCommand {
             AppCommand::FocusUrlInput,
             AppCommand::FocusFilterInput,
             AppCommand::OpenSettings,
+            AppCommand::OpenArchive,
+            AppCommand::ArchiveCycleBoard,
+            AppCommand::ArchiveRescan,
+            AppCommand::ArchiveToggleFullMedia,
             AppCommand::CycleCatalogSort,
             AppCommand::SwitchParentTab,
             AppCommand::SwitchChildTab,
@@ -192,6 +200,10 @@ impl AppCommand {
             AppCommand::FocusUrlInput => "focus_url_input",
             AppCommand::FocusFilterInput => "focus_filter_input",
             AppCommand::OpenSettings => "open_settings",
+            AppCommand::OpenArchive => "open_archive",
+            AppCommand::ArchiveCycleBoard => "archive_cycle_board",
+            AppCommand::ArchiveRescan => "archive_rescan",
+            AppCommand::ArchiveToggleFullMedia => "archive_toggle_full_media",
             AppCommand::CycleCatalogSort => "cycle_catalog_sort",
             AppCommand::SwitchParentTab => "switch_parent_tab",
             AppCommand::SwitchChildTab => "switch_child_tab",
@@ -256,6 +268,10 @@ impl AppCommand {
             "focus_url_input" => Some(AppCommand::FocusUrlInput),
             "focus_filter_input" => Some(AppCommand::FocusFilterInput),
             "open_settings" => Some(AppCommand::OpenSettings),
+            "open_archive" => Some(AppCommand::OpenArchive),
+            "archive_cycle_board" => Some(AppCommand::ArchiveCycleBoard),
+            "archive_rescan" => Some(AppCommand::ArchiveRescan),
+            "archive_toggle_full_media" => Some(AppCommand::ArchiveToggleFullMedia),
             "cycle_catalog_sort" => Some(AppCommand::CycleCatalogSort),
             "switch_parent_tab" => Some(AppCommand::SwitchParentTab),
             "switch_child_tab" => Some(AppCommand::SwitchChildTab),
@@ -447,6 +463,10 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("scroll_view_page_down".to_string(), vec!["Ctrl+d".to_string(), "PageDown".to_string()]);
     m.insert("focus_url_input".to_string(), vec!["Ctrl+l".to_string()]);
     m.insert("open_settings".to_string(), vec!["Ctrl+,".to_string()]);
+    m.insert("open_archive".to_string(), vec!["Ctrl+Shift+a".to_string()]);
+    m.insert("archive_cycle_board".to_string(), vec!["B".to_string(), "Shift+b".to_string()]);
+    m.insert("archive_rescan".to_string(), vec!["R".to_string(), "Shift+r".to_string()]);
+    m.insert("archive_toggle_full_media".to_string(), vec!["F".to_string(), "Shift+f".to_string()]);
     m.insert("cycle_catalog_sort".to_string(), vec!["s".to_string()]);
     m.insert("switch_parent_tab".to_string(), vec!["Alt+p".to_string(), "Alt+h".to_string(), "Ctrl+1".to_string()]);
     m.insert("switch_child_tab".to_string(), vec!["Alt+c".to_string(), "Alt+l".to_string(), "Ctrl+4".to_string()]);

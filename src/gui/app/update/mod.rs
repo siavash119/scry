@@ -804,6 +804,36 @@ impl IcedApp {
                 }
                 Task::none()
             }
+            ArchiveMessage::ToggleBoardPicker => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.archive_board_picker_open = !state.archive_board_picker_open;
+                    if state.archive_board_picker_open {
+                        let mut options = vec!["All Boards".to_string()];
+                        for b in &state.archive_boards {
+                            options.push(format!("/{}", b));
+                        }
+                        let current_display = if let Some(tab) = self.tab_tree.get_active_tab() {
+                            if let TabKind::Archive { board_code } = &tab.kind {
+                                board_code.as_ref().map(|b| format!("/{}", b)).unwrap_or_else(|| "All Boards".to_string())
+                            } else {
+                                "All Boards".to_string()
+                            }
+                        } else {
+                            "All Boards".to_string()
+                        };
+                        state.archive_board_picker_idx = options.iter().position(|o| o == &current_display).unwrap_or(0);
+                    }
+                }
+                Task::none()
+            }
+            ArchiveMessage::CloseBoardPicker => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.archive_board_picker_open = false;
+                }
+                Task::none()
+            }
             ArchiveMessage::BoardSelected(selected) => {
                 let board_code = if selected == "All Boards" {
                     None
@@ -811,6 +841,8 @@ impl IcedApp {
                     Some(selected.trim_start_matches('/').to_lowercase())
                 };
                 if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.archive_board_picker_open = false;
                     if let Some(node) = self.tab_tree.nodes.get_mut(&id) {
                         node.kind = TabKind::Archive { board_code: board_code.clone() };
                         node.title = if let Some(ref b) = board_code {

@@ -43,6 +43,7 @@ rschan is a 4chan browser and local archiver. I wrote it to learn rust and try l
 - `ctrl+f` focuses the filter input
 - `ctrl+l` focuses the URL bar
 - `ctrl+]` / `ctrl+[` indents or outdents a tab in the sidebar tree; `F2` renames it
+- `ctrl+shift+a` opens local archive explorer; in archive view: `B` expands board dropdown, `R` rescans archive, `F` filters full media
 - `ctrl+,` opens settings (themes, storage paths, keybinds, and filters)
 
 ## License

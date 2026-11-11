@@ -720,6 +720,10 @@ impl IcedApp {
             ("focus_url_input", "Focus URL Input"),
             ("focus_filter_input", "Focus Filter Posts Input"),
             ("open_settings", "Open Settings"),
+            ("open_archive", "Open Local Archive"),
+            ("archive_cycle_board", "Archive: Select / Cycle Board"),
+            ("archive_rescan", "Archive: Rescan Local Archive"),
+            ("archive_toggle_full_media", "Archive: Toggle Full Media Filter"),
         ];
 
         for (action, label) in action_items {
