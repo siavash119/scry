@@ -1642,3 +1642,155 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
     }));
     assert!(app.tab_states[&t_id].comment_contents[&vec![100]].selection().is_some());
 }
+
+#[test]
+fn test_copy_post_text_and_media_keybinds_and_custom_config() {
+    use iced::keyboard::{key::Code, Key, Modifiers};
+    use rschan::model::api::post::Post;
+
+    let mut app = create_test_app();
+    let temp_dir = std::env::temp_dir().join(format!("rschan_copy_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    app.settings.storage_directory = temp_dir.clone();
+
+    app.tab_tree = TabTree::new();
+    let t_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - 500".to_string(),
+        TabKind::Thread {
+            board_code: "g".to_string(),
+            thread_no: 500,
+            title: "500".to_string(),
+            site: "4chan".to_string(),
+        },
+    );
+    app.tab_tree.select_tab(t_id);
+
+    // Create a valid 2x2 PNG file at the expected original media archive path for post 500
+    let p500 = Post {
+        no: 500,
+        resto: 0,
+        time: 1700000000,
+        tim: Some(1700000000123),
+        ext: Some(".png".to_string()),
+        filename: Some("test_orig".to_string()),
+        com: Some("Root post <b>cleaned</b> comment<br>second line".to_string()),
+        ..Default::default()
+    };
+    let p505 = Post {
+        no: 505,
+        resto: 500,
+        time: 1700000010,
+        com: Some(">>500 Nested reply comment text".to_string()),
+        ..Default::default()
+    };
+
+    let archive_dir = rschan::model::api::client::thread_archive_dir(&temp_dir, "g", p500.time, 500);
+    std::fs::create_dir_all(&archive_dir).unwrap();
+    let orig_media_path = archive_dir.join("1700000000123.png");
+
+    // Minimal valid 2x2 RGBA PNG encoded via the `image` crate
+    let mut img_buf = image::RgbaImage::new(2, 2);
+    img_buf.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+    img_buf.put_pixel(1, 1, image::Rgba([0, 255, 0, 255]));
+    img_buf.save(&orig_media_path).unwrap();
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t_id,
+        result: Ok(rschan::model::api::Thread {
+            posts: vec![p500, p505],
+        }),
+    });
+
+    // 1. Press 'y' -> copies focused root post (500) cleaned comment text to clipboard
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("y".into()),
+        code: Code::KeyY,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    match &app.last_clipboard_content {
+        Some(iced::clipboard::Content::Text(txt)) => {
+            assert_eq!(txt, "Root post cleaned comment\nsecond line");
+        }
+        other => panic!("Expected Content::Text, got {:?}", other),
+    }
+
+    // 2. Focus nested reply [500, 505] and press 'y' -> copies nested reply text
+    app.tab_states.get_mut(&t_id).unwrap().focused_nested_path = Some(vec![500, 505]);
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("y".into()),
+        code: Code::KeyY,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    match &app.last_clipboard_content {
+        Some(iced::clipboard::Content::Text(txt)) => {
+            assert_eq!(txt, ">>500 Nested reply comment text");
+        }
+        other => panic!("Expected Content::Text for nested reply, got {:?}", other),
+    }
+
+    // 3. Return focus to root post 500 and press 'p' -> copies original media (2x2 PNG) to clipboard
+    app.tab_states.get_mut(&t_id).unwrap().focused_nested_path = None;
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("p".into()),
+        code: Code::KeyP,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    match &app.last_clipboard_content {
+        Some(iced::clipboard::Content::Image(img)) => {
+            assert_eq!(img.size, iced::Size::new(2, 2));
+            assert_eq!(img.rgba.len(), 2 * 2 * 4);
+        }
+        other => panic!("Expected Content::Image for original PNG media, got {:?}", other),
+    }
+
+    // 4. Reconfigure keybinds via UpdateActionKeybinds ("copy_post_text" -> "Ctrl+y", "copy_post_media" -> "Ctrl+p")
+    app.last_clipboard_content = None;
+    let _ = app.update(Message::UpdateActionKeybinds {
+        action: "copy_post_text".to_string(),
+        keys_str: "Ctrl+y".to_string(),
+    });
+    let _ = app.update(Message::UpdateActionKeybinds {
+        action: "copy_post_media".to_string(),
+        keys_str: "Ctrl+p".to_string(),
+    });
+
+    // Plain 'y' and 'p' no longer trigger copy when rebound
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("y".into()),
+        code: Code::KeyY,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    assert!(app.last_clipboard_content.is_none());
+
+    // Ctrl+y triggers CopyPostText
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("y".into()),
+        code: Code::KeyY,
+        modifiers: Modifiers::CTRL,
+        is_input_focused: false,
+    });
+    assert!(matches!(
+        &app.last_clipboard_content,
+        Some(iced::clipboard::Content::Text(t)) if t == "Root post cleaned comment\nsecond line"
+    ));
+
+    // Ctrl+p triggers CopyPostMedia
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("p".into()),
+        code: Code::KeyP,
+        modifiers: Modifiers::CTRL,
+        is_input_focused: false,
+    });
+    assert!(matches!(
+        &app.last_clipboard_content,
+        Some(iced::clipboard::Content::Image(img)) if img.size == iced::Size::new(2, 2)
+    ));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

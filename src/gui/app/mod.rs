@@ -6,7 +6,10 @@ pub mod view;
 
 pub use message::Message;
 pub use state::{is_post_visible, is_thread_visible, TabViewState};
-pub use tasks::{download_and_open_video, download_thread_post_original};
+pub use tasks::{
+    download_and_load_clipboard_media, download_and_open_video, download_thread_post_original,
+    load_media_clipboard_content,
+};
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -70,6 +73,7 @@ pub struct IcedApp {
     pub window_height: f32,
     pub tab_blink: Option<TabBlinkState>,
     pub current_modifiers: iced::keyboard::Modifiers,
+    pub last_clipboard_content: Option<iced::clipboard::Content>,
 }
 
 impl IcedApp {
@@ -167,6 +171,7 @@ impl IcedApp {
                 window_height: 840.0,
                 tab_blink: None,
                 current_modifiers: iced::keyboard::Modifiers::empty(),
+                last_clipboard_content: None,
             },
             initial_task,
         )

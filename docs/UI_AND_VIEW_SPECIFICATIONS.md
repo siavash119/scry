@@ -134,10 +134,15 @@ All content view scrollables enable **native middle-click autoscrolling** (`.aut
     - **Proportional Media Expansion:** Expanding an image calculates exact scaled dimensions (`calculate_expanded_image_size`) fitting within `(viewport_width - 80, viewport_height * 0.82)`.
     - **Dynamic Wide-Image Pushdown:** If an expanded image's width exceeds `55%` of the card width (or leaves `< 300px` for text), the post text automatically moves **underneath** the image; otherwise, text remains side-by-side on the right.
     - **Media Right-Click:** Right-clicking any thumbnail or expanded image opens the media in the system's default external viewer.
-  - **Rich Comment & Quote Backlinks:**
-    - Precomputed O(1) `replies_map: HashMap<u64, Vec<u64>>` renders a wrapping `Replies: >>123456 >>123457` bar at the bottom of the post.
-    - **Left-clicking** any `>>123456` quote (in comment text or Replies bar) toggles **inline recursive post nesting** directly beneath the post (`nested_replies.rs`, alternating `bg_input` and `bg_input_alt`).
-    - **Right-clicking** any `>>123456` quote or nested post number records the current post in the Jump List and scrolls directly to the target post.
+  - **Rich Comment, Selectable Text & Quote Backlinks (`rich_comment.rs`):**
+    - **Selectable Comment Text:** Post comments across Thread, Merged Container, Board Index, Catalog, Archive, and Inline Nested Replies are rendered via a borderless, read-only selectable text widget (`SelectCommentEditor` wrapping `text_editor::Content` stored in `TabViewState.comment_contents: HashMap<Vec<u64>, Content>`).
+      - Supports click-drag character selection, double-click word selection, triple-click line selection, and `Ctrl+C` / `Cmd+C` copy while rejecting all mutating `Action::Edit` operations.
+      - Uses a custom syntax highlighter (`ChanHighlighter`) to color greentext lines (`accent_green`), quote links `>>123456` / `>>>/board/123456` (`accent`), and HTTP/HTTPS URLs (`accent`).
+      - **Vim Keybinding & Scroll Pass-Through:** Does not capture unmodified keyboard events or mouse wheel scroll events, ensuring single-key Vim navigation (`j`, `k`, `y`, `p`, `c`, `o`, etc.) and smooth scrolling work uninterrupted even after selecting text.
+      - **Hit-Tested Quote & URL Clicks:** Single left-click or right-click on a `>>123456` quote token or URL resolves the exact `(line, column)` cursor coordinates via `quote_target_at_line_col`:
+        - **Left-clicking** any `>>123456` quote (in comment text or Replies bar) toggles **inline recursive post nesting** directly beneath the post (`nested_replies.rs`, alternating `bg_input` and `bg_input_alt`), and left-clicking a URL opens it in the browser.
+        - **Right-clicking** any `>>123456` quote or nested post number records the current post in the Jump List and scrolls directly to the target post.
+    - **Replies Bar:** Precomputed O(1) `replies_map: HashMap<u64, Vec<u64>>` renders a wrapping `Replies: >>123456 >>123457` bar at the bottom of the post.
 
 ### 5.4 Merged Container View (`ContainerMergedView`, ID `"container_scrollable"`)
 - **Toolbar:** Title `"📁 {container_title}"`, `"{T} threads"`, `"{P} posts"`, `"{I} images"` pills, View Mode toggles (`All Posts`, `📷 Images`, `🖼 Gallery`), Filter input, Refresh button.
@@ -163,5 +168,5 @@ All content view scrollables enable **native middle-click autoscrolling** (`.aut
 Organized into 4 tabs:
 1. **`⚙ General`:** Storage directory input, Config file path input, Session file path input, `Save & Apply Paths` button, `Open in File Explorer` button, Auto-Archive toggle, Auto-Update (30s) toggle, and Post Font Scale controls (`0.5x` to `3.0x`).
 2. **`🎨 Theme & Colors`:** Preset selector (`Dark`, `Light`, `Custom`), base preset reset buttons, and 19 live hex color inputs with color swatch previews.
-3. **`⌨ Keybinds`:** Scrollable list of all 52 actions with comma-separated multi-chord text inputs, conflict resolution, and `↺ Reset Keybindings to Default`.
+3. **`⌨ Keybinds`:** Scrollable list of all 54 actions with comma-separated multi-chord text inputs, conflict resolution, and `↺ Reset Keybindings to Default`.
 4. **`🔍 Post Filters`:** Category dropdown (`pick_list` for all 14 `FilterField` categories), syntax reference box, multiline `text_editor` for 4chan X filter rules, and `💾 Save & Apply Filters` button.

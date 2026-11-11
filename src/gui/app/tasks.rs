@@ -39,6 +39,65 @@ pub async fn download_thread_post_original(
     }
 }
 
+pub fn load_media_clipboard_content(path: &std::path::Path) -> Result<iced::clipboard::Content, String> {
+    if !path.exists() || !is_real_media_file(path) {
+        return Err("Media file does not exist or is invalid".to_string());
+    }
+
+    let is_raster = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "jpg" | "jpeg" | "png" | "gif" | "webp"
+            )
+        })
+        .unwrap_or(false);
+
+    if is_raster
+        && let Ok(dyn_img) = image::open(path) {
+            let rgba = dyn_img.to_rgba8();
+            let width = rgba.width();
+            let height = rgba.height();
+            let raw_pixels = rgba.into_raw();
+            if let iced::advanced::image::Handle::Rgba {
+                pixels,
+                width,
+                height,
+                ..
+            } = iced::advanced::image::Handle::from_rgba(width, height, raw_pixels)
+            {
+                return Ok(iced::clipboard::Content::Image(iced::clipboard::Image {
+                    rgba: pixels,
+                    size: iced::Size::new(width, height),
+                }));
+            }
+        }
+
+    Ok(iced::clipboard::Content::Files(vec![path.to_path_buf()]))
+}
+
+pub async fn download_and_load_clipboard_media(
+    storage_dir: PathBuf,
+    board_code: String,
+    thread_no: u64,
+    post: Post,
+) -> (u64, Result<PathBuf, String>, Option<iced::clipboard::Content>) {
+    let (post_no, result) = download_thread_post_original(storage_dir, board_code, thread_no, post).await;
+    let clipboard_content = match &result {
+        Ok(path) => {
+            let path_cloned = path.clone();
+            tokio::task::spawn_blocking(move || load_media_clipboard_content(&path_cloned).ok())
+                .await
+                .ok()
+                .flatten()
+        }
+        Err(_) => None,
+    };
+    (post_no, result, clipboard_content)
+}
+
 pub async fn download_and_open_video(
     storage_dir: PathBuf,
     board_code: String,

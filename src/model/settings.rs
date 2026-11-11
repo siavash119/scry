@@ -211,7 +211,17 @@ impl AppSettings {
     /// Deserializes and loads application settings from the specified file path.
     pub fn load_from(path: &std::path::Path) -> Option<Self> {
         let content = std::fs::read_to_string(path).ok()?;
-        serde_json::from_str(&content).ok()
+        let mut settings: Self = serde_json::from_str(&content).ok()?;
+        if !settings.keybinds.contains_key("copy_post_text") {
+            settings.keybinds.insert("copy_post_text".to_string(), vec!["y".to_string()]);
+        }
+        if !settings.keybinds.contains_key("copy_post_media") {
+            if let Some(prev_keys) = settings.keybinds.get_mut("prev_page") {
+                prev_keys.retain(|k| k != "p");
+            }
+            settings.keybinds.insert("copy_post_media".to_string(), vec!["p".to_string()]);
+        }
+        Some(settings)
     }
 
     /// Loads application settings from the default settings file path, falling back to defaults if not found.

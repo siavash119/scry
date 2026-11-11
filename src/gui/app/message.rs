@@ -131,6 +131,12 @@ pub enum Message {
         post_no: u64,
         result: Result<PathBuf, String>,
     },
+    CopyMediaReady {
+        tab_id: TabId,
+        post_no: u64,
+        result: Result<PathBuf, String>,
+        clipboard_content: Option<iced::clipboard::Content>,
+    },
     WindowResized {
         width: f32,
         height: f32,

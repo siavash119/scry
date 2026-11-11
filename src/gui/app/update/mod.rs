@@ -157,6 +157,23 @@ impl IcedApp {
                             }
                 Task::none()
             }
+            Message::CopyMediaReady {
+                result,
+                clipboard_content,
+                ..
+            } => {
+                if let Ok(path) = &result
+                    && path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("gif")).unwrap_or(false)
+                        && !self.gif_cache.contains_key(path)
+                            && let Ok(anim) = crate::gui::gif::GifAnimation::load_from_file(path) {
+                                self.gif_cache.insert(path.clone(), anim);
+                            }
+                if let Some(content) = clipboard_content {
+                    self.last_clipboard_content = Some(content.clone());
+                    return iced::clipboard::write(content).discard();
+                }
+                Task::none()
+            }
             Message::PostBoundsResolved { placement, is_nav_down, scroller_id } => {
                 if let Some(placement) = placement {
                     let card_top = placement.card_screen_bounds.y;

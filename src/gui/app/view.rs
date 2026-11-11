@@ -696,6 +696,8 @@ impl IcedApp {
             ("toggle_video_mute", "Toggle Video Mute"),
             ("toggle_post_nesting", "Toggle Root Post Nesting"),
             ("toggle_sub_nesting", "Toggle Sub-Post Nesting"),
+            ("copy_post_text", "Copy Post Text"),
+            ("copy_post_media", "Copy Post Media (Original)"),
             ("open_image_external", "Open Image External"),
             ("scroll_selected_to_top", "Scroll Selected to Top"),
             ("scroll_selected_to_bottom", "Scroll Selected to Bottom"),
