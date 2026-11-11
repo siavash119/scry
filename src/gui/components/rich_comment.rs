@@ -1,8 +1,8 @@
-use std::collections::HashMap;
 use iced::Widget;
 use iced::advanced::text::highlighter;
 use iced::widget::{column, container, mouse_area, row, text, text_editor, Space};
 use iced::{Element, Length};
+use crate::gui::components::{PostStreamMessage, ViewContext};
 use crate::gui::theme::{AppPalette, ACCENT, ACCENT_GREEN};
 use crate::model::api::post::{parse_quote_target, QuoteTarget};
 
@@ -385,19 +385,16 @@ where
 /// Renders a selectable comment widget backed by `text_editor::Content` with syntax highlighting,
 /// left-click quote/URL activation, and right-click quote jumping, falling back to interactive
 /// clickable text when the buffer is not yet populated.
-#[allow(clippy::too_many_arguments)]
-pub fn render_selectable_comment<'a, Message: 'a + Clone>(
+pub fn render_selectable_comment<'a>(
+    ctx: ViewContext<'a, '_>,
     raw_com: &str,
     current_path: &[u64],
     post_no: u64,
-    comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
-    font_scale: f32,
     base_font_size: f32,
-    palette: &AppPalette,
-    on_action: impl Fn(Vec<u64>, u64, text_editor::Action) -> Message + 'a,
-    on_right_click: impl Fn(Vec<u64>, u64, iced::Point) -> Message + 'a,
-    map_quote_action: impl Fn(QuoteAction) -> Message + 'a + Copy,
-) -> Element<'a, Message> {
+) -> Element<'a, PostStreamMessage> {
+    let palette = ctx.palette;
+    let font_scale = ctx.font_scale;
+    let comment_contents = &ctx.tab_state.comment_contents;
     let p = *palette;
     let scale = font_scale.clamp(0.5, 3.0);
     let s_body = (base_font_size * scale).round();
@@ -426,10 +423,16 @@ pub fn render_selectable_comment<'a, Message: 'a + Clone>(
                 value: p.text_primary,
                 selection: p.accent,
             })
-            .on_action(move |action| on_action(path_for_action.clone(), post_no, action));
+            .on_action(move |action| PostStreamMessage::CommentAction {
+                path: path_for_action.clone(),
+                post_no,
+                action,
+            });
 
-        RightClickArea::new(editor, move |point| {
-            on_right_click(path_for_right.clone(), post_no, point)
+        RightClickArea::new(editor, move |point| PostStreamMessage::CommentRightClicked {
+            path: path_for_right.clone(),
+            post_no,
+            point,
         })
         .boxed()
     } else {
@@ -438,22 +441,26 @@ pub fn render_selectable_comment<'a, Message: 'a + Clone>(
             current_path,
             font_scale * (base_font_size / 13.0),
             palette,
-            map_quote_action,
+            |action| match action {
+                QuoteAction::LeftClicked { path, target } => PostStreamMessage::QuoteLeftClicked { path, target },
+                QuoteAction::RightClicked { target } => PostStreamMessage::QuoteRightClicked { target },
+            },
         )
     }
 }
 
 /// Renders a selectable comment widget for static/preview contexts (e.g. Board Index and Local Archive).
 pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
+    ctx: ViewContext<'a, '_>,
     raw_com: &str,
     current_path: &[u64],
     post_no: u64,
-    comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
-    font_scale: f32,
     base_font_size: f32,
-    palette: &AppPalette,
     on_action: impl Fn(Vec<u64>, u64, text_editor::Action) -> Message + 'a,
 ) -> Element<'a, Message> {
+    let palette = ctx.palette;
+    let font_scale = ctx.font_scale;
+    let comment_contents = &ctx.tab_state.comment_contents;
     let p = *palette;
     let scale = font_scale.clamp(0.5, 3.0);
     let s_body = (base_font_size * scale).round();

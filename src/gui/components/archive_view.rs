@@ -1,7 +1,6 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use iced::widget::{button, column, container, image, mouse_area, row, scrollable, stack, text, text_editor, Column, Row, Space};
+use iced::widget::{button, column, container, image, mouse_area, row, scrollable, stack, text, Column, Row, Space};
 use iced::{Alignment, ContentFit, Element, Length, Widget};
 
 use crate::gui::app::state::matches_filter;
@@ -9,10 +8,9 @@ use crate::gui::components::rich_comment::render_selectable_comment_static;
 use crate::gui::components::toolbar::{
     toolbar_button, toolbar_button_style, toolbar_toggle_button_style, Toolbar,
 };
-use crate::gui::gif::GifAnimation;
+use crate::gui::components::ViewContext;
 use crate::gui::media::{calculate_expanded_image_size, calculate_thumbnail_size};
-use crate::gui::theme::AppPalette;
-use crate::model::api::client::is_real_media_file;
+use crate::model::archive_store::ArchiveStore;
 use crate::model::db::ArchivedThreadRecord;
 
 pub const ARCHIVE_SCROLLABLE_ID: &str = "archive_scrollable";
@@ -46,30 +44,29 @@ pub enum ArchiveMessage {
 pub struct ArchiveView;
 
 impl ArchiveView {
-    #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
         board_filter: Option<&'a str>,
-        threads: Option<&'a [ArchivedThreadRecord]>,
-        all_boards: &'a [String],
-        search_filter: &'a str,
-        full_media_only: bool,
-        is_board_picker_open: bool,
-        board_picker_focused_idx: usize,
-        is_scanning: bool,
-        scan_status_message: Option<&'a str>,
-        storage_dir: &'a Path,
-        focused_idx: usize,
-        highlight_matches: Option<&[usize]>,
-        font_scale: f32,
-        palette: &'a AppPalette,
-        expanded_media: &'a [Vec<u64>],
-        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
-        gif_cache: &'a HashMap<PathBuf, GifAnimation>,
-        elapsed: Duration,
-        viewport_width: f32,
-        viewport_height: f32,
+        ctx: ViewContext<'a, '_>,
     ) -> Element<'a, ArchiveMessage> {
+        let palette = ctx.palette;
         let p = *palette;
+        let font_scale = ctx.font_scale;
+        let storage_dir = ctx.storage_dir;
+        let gif_cache = ctx.gif_cache;
+        let elapsed = ctx.elapsed;
+        let viewport_width = ctx.viewport_width;
+        let viewport_height = ctx.viewport_height;
+        let highlight_matches = ctx.highlight_matches;
+        let threads = ctx.tab_state.archive_threads.as_deref();
+        let all_boards = &ctx.tab_state.archive_boards;
+        let search_filter = &ctx.tab_state.search_filter;
+        let full_media_only = ctx.tab_state.archive_full_media_only;
+        let is_board_picker_open = ctx.tab_state.archive_board_picker_open;
+        let board_picker_focused_idx = ctx.tab_state.archive_board_picker_idx;
+        let is_scanning = ctx.tab_state.is_scanning;
+        let scan_status_message = ctx.tab_state.scan_status_message.as_deref();
+        let focused_idx = ctx.tab_state.focused_idx;
+        let expanded_media = &ctx.tab_state.expanded_media;
         let scale = font_scale.clamp(0.5, 3.0);
         let s_title = (14.0 * scale).round();
         let s_body = (13.0 * scale).round();
@@ -504,13 +501,11 @@ impl ArchiveView {
                             let op_path = vec![thread_no];
                             body_content = body_content.push(
                                 render_selectable_comment_static(
+                                    ctx,
                                     com,
                                     &op_path,
                                     thread_no,
-                                    comment_contents,
-                                    font_scale,
                                     13.0,
-                                    palette,
                                     |path, t_no, action| ArchiveMessage::CommentAction {
                                         path,
                                         thread_no: t_no,
@@ -723,7 +718,7 @@ fn resolve_original_or_thumb_path(storage_dir: &Path, record: &ArchivedThreadRec
     let folder = storage_dir.join(&record.folder_path);
     if let (Some(tim), Some(ext)) = (record.op_media_tim, &record.op_media_ext) {
         let orig = folder.join(format!("{}{}", tim, ext));
-        if orig.exists() && is_real_media_file(&orig) {
+        if ArchiveStore::is_real_media_file(&orig) {
             return Some(orig);
         }
     }

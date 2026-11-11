@@ -185,7 +185,7 @@ fn test_quote_reply_left_click_nests_and_unnests_post() {
     app.tab_states.entry(t1).or_default().thread_data = Some(thread);
 
     // 1. Left-click quote >>100 on post 101: nests post 100
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![101],
         target: rschan::model::api::post::QuoteTarget::Local(100),
     }));
@@ -195,7 +195,7 @@ fn test_quote_reply_left_click_nests_and_unnests_post() {
     let _ = app.view();
 
     // 2. Left-click again: un-nests post 100
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![101],
         target: rschan::model::api::post::QuoteTarget::Local(100),
     }));
@@ -224,7 +224,7 @@ fn test_quote_reply_right_click_selects_and_scrolls_to_post() {
     app.tab_states.entry(t1).or_default().focused_idx = 2;
 
     // Right-click quote >>200: selects and scrolls to post 200 (focused_idx = 0)
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteRightClicked {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteRightClicked {
         target: rschan::model::api::post::QuoteTarget::Local(200),
     }));
     assert_eq!(app.tab_states[&t1].focused_idx, 0, "Right click must select and scroll to quoted post");
@@ -249,7 +249,7 @@ fn test_cross_thread_quote_opens_sibling_tab_and_selects_post() {
     app.tab_tree.select_tab(current_thread_id);
 
     // Left-click cross reply to >>>/v/999#p9999
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![301],
         target: rschan::model::api::post::QuoteTarget::CrossThread {
             board_code: "v".to_string(),
@@ -291,14 +291,14 @@ fn test_recursive_deeper_nested_comments() {
     app.tab_states.entry(t1).or_default().thread_data = Some(thread);
 
     // 1. Click >>3 inside Post 4: nests Post 3 inside Post 4 [path: vec![4]]
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![4],
         target: rschan::model::api::post::QuoteTarget::Local(3),
     }));
     assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![4], 3)));
 
     // 2. Click >>2 inside the now-nested Post 3: nests Post 2 inside Post 3 under branch [4, 3]!
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![4, 3],
         target: rschan::model::api::post::QuoteTarget::Local(2),
     }));
@@ -311,7 +311,7 @@ fn test_recursive_deeper_nested_comments() {
     );
 
     // 3. Click >>1 inside the deeper-nested Post 2: nests Post 1 inside Post 2 under branch [4, 3, 2]!
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![4, 3, 2],
         target: rschan::model::api::post::QuoteTarget::Local(1),
     }));
@@ -327,7 +327,7 @@ fn test_recursive_deeper_nested_comments() {
     let _ = app.view();
 
     // 5. Un-nest Post 2 by clicking quote again on Post 3 [path: vec![4, 3]]
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![4, 3],
         target: rschan::model::api::post::QuoteTarget::Local(2),
     }));
@@ -366,14 +366,14 @@ fn test_expand_images_in_nested_replies() {
     app.tab_states.entry(t1).or_default().thread_data = Some(thread);
 
     // 1. Nest Post 20 under Post 10
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![10],
         target: rschan::model::api::post::QuoteTarget::Local(20),
     }));
     assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 20)));
 
     // 2. Expand image inside nested reply (Post 20 under Post 10)
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::ToggleExpandMedia(vec![10, 20])));
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![10, 20])));
     assert!(app.tab_states[&t1].expanded_media.contains(&vec![10, 20]), "Nested reply media must be marked expanded");
 
     // CRUCIAL: Original reply image MUST NOT be expanded!
@@ -383,7 +383,7 @@ fn test_expand_images_in_nested_replies() {
     let _ = app.view();
 
     // 4. Toggle expand again: collapses back to thumbnail
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::ToggleExpandMedia(vec![10, 20])));
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![10, 20])));
     assert!(!app.tab_states[&t1].expanded_media.contains(&vec![10, 20]), "Second toggle collapses nested reply media");
 
     let _ = app.view();
@@ -477,7 +477,7 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
     assert_eq!(content_10.text(), "Original post text that must never disappear");
 
     // Select text on Post 10: selection is active and copyable
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::CommentAction {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::CommentAction {
         path: vec![10],
         post_no: 10,
         action: iced::widget::text_editor::Action::SelectAll,
@@ -486,7 +486,7 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
     assert_eq!(content_10_selected.selection(), Some("Original post text that must never disappear".to_string()));
 
     // 3. Click the reply button for >>20 on Post 10 to nest it
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![10],
         target: rschan::model::api::post::QuoteTarget::Local(20),
     }));
@@ -513,7 +513,7 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
     );
 
     // 6. Click inline quote >>10 inside Post 20 to un-nest
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![10],
         target: rschan::model::api::post::QuoteTarget::Local(20),
     }));
@@ -590,14 +590,14 @@ fn test_quote_replies_clickable_in_nested_replies() {
     state.ensure_comment_contents();
 
     // 1. Nest Post 20 under Post 10
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![10],
         target: rschan::model::api::post::QuoteTarget::Local(20),
     }));
     assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 20)));
 
     // 2. Click quote reply >>10 inside the nested Post 20!
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![10, 20],
         target: rschan::model::api::post::QuoteTarget::Local(10),
     }));
@@ -643,11 +643,11 @@ fn test_clicking_post_card_selects_it() {
     state.focused_idx = 0;
 
     // 1. Clicking on Post 20's card selects it (focused_idx = 1)
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::PostFocused(1)));
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::PostFocused(1)));
     assert_eq!(app.tab_states[&t1].focused_idx, 1);
 
     // 2. Clicking inside Post 10's comment area also selects it (focused_idx = 0)
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::CommentAction {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::CommentAction {
         path: vec![10],
         post_no: 10,
         action: iced::widget::text_editor::Action::Click(iced::Point::ORIGIN, iced::advanced::mouse::click::Kind::Single),
@@ -1122,7 +1122,7 @@ fn test_clickable_url_highlighting_and_actions() {
     app.tab_tree.select_tab(tab_id);
 
     // don't need to check this
-    // let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    // let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
     //     path: vec![1],
     //     target: QuoteTarget::Url("https://crates.io".to_string()),
     // }));
@@ -1407,8 +1407,8 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
     );
 
     // Step B: Right-click quote >>120 to jump to post 120 (index 3)
-    use rschan::gui::components::thread_view::ThreadMessage;
-    let _ = app.update(Message::Thread(ThreadMessage::QuoteRightClicked {
+    use rschan::gui::components::PostStreamMessage;
+    let _ = app.update(Message::PostStream(PostStreamMessage::QuoteRightClicked {
         target: QuoteTarget::Local(120),
     }));
     assert_eq!(app.tab_states[&t_id].focused_idx, 3); // Post 120
@@ -1441,7 +1441,7 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
 
     // Step I: Right-clicking a nested quoted reply jumps to that post
     app.tab_states.get_mut(&t_id).unwrap().focused_idx = 0; // Focus post 100
-    let _ = app.update(Message::Thread(ThreadMessage::QuoteRightClicked {
+    let _ = app.update(Message::PostStream(PostStreamMessage::QuoteRightClicked {
         target: QuoteTarget::Local(110),
     }));
     assert_eq!(app.tab_states[&t_id].focused_idx, 2, "Right clicking quoted reply >>110 must jump to post 110 (index 2)");
@@ -1476,9 +1476,8 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
     use iced::widget::text_editor::{Action, Binding, KeyPress, Motion};
     use rschan::gui::components::archive_view::ArchiveMessage;
     use rschan::gui::components::board_view::BoardMessage;
-    use rschan::gui::components::container_merged_view::ContainerMessage;
     use rschan::gui::components::rich_comment::read_only_comment_key_binding;
-    use rschan::gui::components::thread_view::ThreadMessage;
+    use rschan::gui::components::PostStreamMessage;
     use rschan::model::api::post::Post;
 
     // 1. Verify read_only_comment_key_binding allows Copy, SelectAll, Select(Motion), and Unfocus
@@ -1569,7 +1568,7 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
     assert!(app.tab_states[&t_id].comment_contents.contains_key(&vec![105]));
 
     // Perform SelectAll on OP comment [100] and verify selection text matches
-    let _ = app.update(Message::Thread(ThreadMessage::CommentAction {
+    let _ = app.update(Message::PostStream(PostStreamMessage::CommentAction {
         path: vec![100],
         post_no: 100,
         action: Action::SelectAll,
@@ -1582,7 +1581,7 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
 
     // Right-clicking >>100 in post 105 via CommentRightClicked jumps to post 100 and records in JumpList
     app.tab_states.get_mut(&t_id).unwrap().focused_idx = 1; // Focus post 105
-    let _ = app.update(Message::Thread(ThreadMessage::CommentRightClicked {
+    let _ = app.update(Message::PostStream(PostStreamMessage::CommentRightClicked {
         path: vec![105],
         post_no: 105,
         point: iced::Point::new(1.0, 0.5),
@@ -1599,7 +1598,7 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
 
     // Double-click word selection on >>100 in post 105 selects the word without triggering QuoteLeftClicked
     assert!(app.tab_states[&t_id].nested_quotes.is_empty());
-    let _ = app.update(Message::Thread(ThreadMessage::CommentAction {
+    let _ = app.update(Message::PostStream(PostStreamMessage::CommentAction {
         path: vec![105],
         post_no: 105,
         action: Action::Click(
@@ -1621,7 +1620,7 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
             post: p100.clone(),
         }]),
     });
-    let _ = app.update(Message::Container(ContainerMessage::CommentAction {
+    let _ = app.update(Message::PostStream(PostStreamMessage::CommentAction {
         path: vec![100],
         post_no: 100,
         action: Action::SelectWord,
@@ -1686,7 +1685,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
         ..Default::default()
     };
 
-    let archive_dir = rschan::model::api::client::thread_archive_dir(&temp_dir, "g", p500.time, 500);
+    let archive_dir = rschan::model::archive_store::ArchiveStore::new(&temp_dir).thread_dir("g", p500.time, 500);
     std::fs::create_dir_all(&archive_dir).unwrap();
     let orig_media_path = archive_dir.join("1700000000123.png");
 

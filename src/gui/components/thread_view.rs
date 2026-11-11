@@ -1,72 +1,23 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
-use iced::widget::{button, column, container, row, scrollable, text, text_editor, Id};
+use std::path::Path;
+use iced::widget::{button, column, container, row, scrollable, text, Id};
 use iced::{Alignment, Element, Length, Widget};
 
 pub use crate::gui::components::rich_comment::{
     chan_highlighter_format, render_comment_with_clickable_quotes, render_selectable_comment,
     ChanHighlight, ChanHighlighter, QuoteAction,
 };
+pub use crate::gui::components::PostStreamMessage;
 pub use crate::gui::media::{calculate_expanded_image_size, calculate_thumbnail_size};
+pub use crate::model::session::ThreadViewMode;
 
 use crate::gui::components::post_card::{build_thread_post_media, PostCard};
 use crate::gui::components::toolbar::{
     toolbar_button, toolbar_disabled_button_style, toolbar_toggle_button, Toolbar,
 };
-use crate::gui::gif::GifAnimation;
+use crate::gui::components::ViewContext;
 use crate::gui::theme::AppPalette;
-use crate::model::api::post::{Post, QuoteTarget};
-use crate::model::api::Thread;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ThreadViewMode {
-    #[default]
-    All,
-    ImagesOnly,
-    Gallery,
-}
-
-#[derive(Debug, Clone)]
-pub enum ThreadMessage {
-    ViewModeChanged(ThreadViewMode),
-    FilterChanged(String),
-    Refresh,
-    ToggleAutoUpdate,
-    BackToBoard,
-    ToggleExpandMedia(Vec<u64>),
-    PlayVideo(String),
-    StopVideo,
-    CloseOverlay,
-    BacklinkClicked(u64),
-    PostFocused(usize),
-    NestedPostFocused(Vec<u64>),
-    Scrolled(iced::widget::scrollable::Viewport),
-    JumpToNewPosts,
-    RequestLoadGif(PathBuf),
-    QuoteLeftClicked {
-        path: Vec<u64>,
-        target: crate::model::api::post::QuoteTarget,
-    },
-    QuoteRightClicked {
-        target: crate::model::api::post::QuoteTarget,
-    },
-    CommentAction {
-        path: Vec<u64>,
-        post_no: u64,
-        action: iced::widget::text_editor::Action,
-    },
-    CommentRightClicked {
-        path: Vec<u64>,
-        post_no: u64,
-        point: iced::Point,
-    },
-    OpenMediaExternal(u64),
-    SelectPostAndSwitchView {
-        post_no: u64,
-        mode: ThreadViewMode,
-    },
-}
+use crate::model::api::post::Post;
 
 pub const THREAD_SCROLLABLE_ID: &str = "thread_scrollable";
 
@@ -75,7 +26,10 @@ pub fn gallery_post_card_id(post_no: u64) -> iced::widget::Id {
 }
 
 pub fn post_path_card_id(path: &[u64]) -> iced::widget::Id {
-    let s = format!("post_card_{}", path.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("_"));
+    let s = format!(
+        "post_card_{}",
+        path.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("_")
+    );
     iced::widget::Id::from(s)
 }
 
@@ -90,7 +44,7 @@ pub fn render_reply_backlinks<'a>(
     bg_color: iced::Color,
     text_size: f32,
     palette: &AppPalette,
-) -> Option<Element<'a, ThreadMessage>> {
+) -> Option<Element<'a, PostStreamMessage>> {
     crate::gui::components::rich_comment::render_reply_backlinks(
         replies,
         current_path,
@@ -98,8 +52,10 @@ pub fn render_reply_backlinks<'a>(
         text_size,
         palette,
         |action| match action {
-            QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
-            QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },
+            QuoteAction::LeftClicked { path, target } => {
+                PostStreamMessage::QuoteLeftClicked { path, target }
+            }
+            QuoteAction::RightClicked { target } => PostStreamMessage::QuoteRightClicked { target },
         },
     )
 }
@@ -107,34 +63,25 @@ pub fn render_reply_backlinks<'a>(
 pub struct ThreadView;
 
 impl ThreadView {
-    #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
         board_code: &'a str,
         thread_no: u64,
-        thread_data: Option<&'a Thread>,
-        view_mode: ThreadViewMode,
-        search_filter: &'a str,
-        is_refreshing: bool,
         auto_update: bool,
         unread_count: usize,
-        expanded_media: &'a [Vec<u64>],
-        nested_quotes: &'a [(Vec<u64>, u64)],
-        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
-        storage_dir: &'a Path,
-        focused_idx: usize,
-        gif_cache: &'a HashMap<PathBuf, GifAnimation>,
-        elapsed: Duration,
-        viewport_height: f32,
-        viewport_width: f32,
-        highlight_matches: Option<&[usize]>,
-        font_scale: f32,
-        palette: &'a AppPalette,
         is_dead: bool,
-        filters: &'a [crate::model::filter::FilterRule],
-        focused_nested_path: Option<&'a [u64]>,
-    ) -> Element<'a, ThreadMessage> {
+        ctx: ViewContext<'a, '_>,
+    ) -> Element<'a, PostStreamMessage> {
+        let palette = ctx.palette;
         let p = *palette;
-        let back_btn = toolbar_button(format!("← /{}/", board_code), palette, ThreadMessage::BackToBoard);
+        let thread_data = ctx.tab_state.thread_data.as_ref();
+        let view_mode = ctx.tab_state.view_mode;
+        let search_filter = &ctx.tab_state.search_filter;
+
+        let back_btn = toolbar_button(
+            format!("← /{}/", board_code),
+            palette,
+            PostStreamMessage::BackToBoard,
+        );
 
         let total_posts = thread_data.map(|t| t.posts.len()).unwrap_or(0);
         let total_images = thread_data
@@ -145,21 +92,21 @@ impl ThreadView {
             "All Posts",
             view_mode == ThreadViewMode::All,
             palette,
-            ThreadMessage::ViewModeChanged(ThreadViewMode::All),
+            PostStreamMessage::ViewModeChanged(ThreadViewMode::All),
         );
 
         let images_btn = toolbar_toggle_button(
             "📷 Images",
             view_mode == ThreadViewMode::ImagesOnly,
             palette,
-            ThreadMessage::ViewModeChanged(ThreadViewMode::ImagesOnly),
+            PostStreamMessage::ViewModeChanged(ThreadViewMode::ImagesOnly),
         );
 
         let gallery_btn = toolbar_toggle_button(
             "🖼 Gallery",
             view_mode == ThreadViewMode::Gallery,
             palette,
-            ThreadMessage::ViewModeChanged(ThreadViewMode::Gallery),
+            PostStreamMessage::ViewModeChanged(ThreadViewMode::Gallery),
         );
 
         let auto_btn = if is_dead {
@@ -173,7 +120,12 @@ impl ThreadView {
             } else {
                 "⏱ Auto (30s): OFF"
             };
-            toolbar_toggle_button(label, auto_update, palette, ThreadMessage::ToggleAutoUpdate)
+            toolbar_toggle_button(
+                label,
+                auto_update,
+                palette,
+                PostStreamMessage::ToggleAutoUpdate,
+            )
         };
 
         let mut toolbar = Toolbar::new(palette)
@@ -183,20 +135,16 @@ impl ThreadView {
             .push_pill(format!("{} images", total_images));
 
         if is_dead {
-            let dead_badge = container(
-                text("404")
-                    .size(11)
-                    .color(p.text_primary),
-            )
-            .padding([3, 7])
-            .style(move |_theme| iced::widget::container::Style {
-                background: Some(p.danger.into()),
-                border: iced::Border {
-                    radius: 4.0.into(),
+            let dead_badge = container(text("404").size(11).color(p.text_primary))
+                .padding([3, 7])
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.danger.into()),
+                    border: iced::Border {
+                        radius: 4.0.into(),
+                        ..Default::default()
+                    },
                     ..Default::default()
-                },
-                ..Default::default()
-            });
+                });
             toolbar = toolbar.push_left(dead_badge);
         }
 
@@ -216,7 +164,7 @@ impl ThreadView {
                 text_color: p.text_primary,
                 ..Default::default()
             })
-            .on_press(ThreadMessage::JumpToNewPosts);
+            .on_press(PostStreamMessage::JumpToNewPosts);
             toolbar = toolbar.push_left(unread_badge);
         }
 
@@ -224,33 +172,28 @@ impl ThreadView {
             .push_right(all_btn)
             .push_right(images_btn)
             .push_right(gallery_btn)
-            .search("Filter", search_filter, ThreadMessage::FilterChanged)
-            .refresh(is_refreshing, ThreadMessage::Refresh)
+            .search("Filter", search_filter, PostStreamMessage::FilterChanged)
+            .refresh(ctx.is_refreshing, PostStreamMessage::Refresh)
             .push_right(auto_btn)
             .view();
 
-        // Body Content: Gallery or Posts Stream
-        let body_content: Element<'a, ThreadMessage> = if view_mode == ThreadViewMode::Gallery {
+        let body_content: Element<'a, PostStreamMessage> = if view_mode == ThreadViewMode::Gallery {
             let mut cards = Vec::new();
             if let Some(thread) = thread_data {
                 for (orig_idx, post) in thread.posts.iter().enumerate() {
                     if !post.has_file() {
                         continue;
                     }
-                    if !crate::gui::app::state::is_post_visible(post, board_code, view_mode, search_filter, filters) {
+                    if !crate::gui::app::state::is_post_visible(
+                        post,
+                        board_code,
+                        view_mode,
+                        search_filter,
+                        ctx.filters,
+                    ) {
                         continue;
                     }
-                    let is_focused = orig_idx == focused_idx;
-                    let card = Self::view_gallery_card(
-                        board_code,
-                        thread_no,
-                        post,
-                        orig_idx,
-                        is_focused,
-                        storage_dir,
-                        font_scale,
-                        palette,
-                    );
+                    let card = Self::view_gallery_card(board_code, thread_no, post, orig_idx, ctx);
                     cards.push(card);
                 }
             }
@@ -260,7 +203,7 @@ impl ThreadView {
                 .auto_scroll(true)
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .on_scroll(|s| ThreadMessage::Scrolled(s.viewport))
+                .on_scroll(|s| PostStreamMessage::Scrolled(s.viewport))
                 .boxed()
         } else {
             let mut post_list = column![].spacing(12).padding(12);
@@ -279,35 +222,18 @@ impl ThreadView {
                         board_code,
                         view_mode,
                         search_filter,
-                        filters,
+                        ctx.filters,
                     ) {
                         continue;
                     }
 
-                    let is_focused = idx == focused_idx;
-                    let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
-                    let is_expanded = expanded_media.contains(&vec![post.no]);
                     let card = Self::view_single_post(
                         board_code,
                         thread_no,
                         post,
-                        is_expanded,
-                        storage_dir,
-                        is_focused,
-                        is_matched,
                         idx,
-                        gif_cache,
-                        elapsed,
-                        viewport_height,
-                        viewport_width,
-                        thread_data,
                         &replies_map,
-                        nested_quotes,
-                        expanded_media,
-                        comment_contents,
-                        font_scale,
-                        palette,
-                        focused_nested_path,
+                        ctx,
                     );
                     post_list = post_list.push(card);
                 }
@@ -315,15 +241,15 @@ impl ThreadView {
                 let empty_msg = if is_dead {
                     column![
                         text("404 Not Found").size(22).color(p.danger),
-                        text("This thread does not exist or has been pruned from the server.").size(13).color(p.text_secondary),
+                        text("This thread does not exist or has been pruned from the server.")
+                            .size(13)
+                            .color(p.text_secondary),
                     ]
                     .spacing(6)
                     .align_x(Alignment::Center)
                 } else {
-                    column![
-                        text("Loading thread posts...").size(14).color(p.text_muted)
-                    ]
-                    .align_x(Alignment::Center)
+                    column![text("Loading thread posts...").size(14).color(p.text_muted)]
+                        .align_x(Alignment::Center)
                 };
 
                 post_list = post_list.push(
@@ -337,7 +263,7 @@ impl ThreadView {
             scrollable(post_list)
                 .id(iced::widget::Id::new(THREAD_SCROLLABLE_ID))
                 .auto_scroll(true)
-                .on_scroll(|scroll| ThreadMessage::Scrolled(scroll.viewport))
+                .on_scroll(|scroll| PostStreamMessage::Scrolled(scroll.viewport))
                 .height(Length::Fill)
                 .boxed()
         };
@@ -349,103 +275,66 @@ impl ThreadView {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn view_single_post<'a>(
         board_code: &'a str,
         thread_no: u64,
         post: &'a Post,
-        is_expanded: bool,
-        storage_dir: &'a Path,
-        is_focused: bool,
-        is_matched: bool,
         idx: usize,
-        gif_cache: &'a HashMap<PathBuf, GifAnimation>,
-        elapsed: Duration,
-        viewport_height: f32,
-        viewport_width: f32,
-        thread_data: Option<&'a Thread>,
         replies_map: &HashMap<u64, Vec<u64>>,
-        nested_quotes: &'a [(Vec<u64>, u64)],
-        expanded_media: &'a [Vec<u64>],
-        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
-        font_scale: f32,
-        palette: &'a AppPalette,
-        focused_nested_path: Option<&'a [u64]>,
-    ) -> Element<'a, ThreadMessage> {
+        ctx: ViewContext<'a, '_>,
+    ) -> Element<'a, PostStreamMessage> {
+        let palette = ctx.palette;
         let p = *palette;
         let current_path = vec![post.no];
+        let is_focused = idx == ctx.tab_state.focused_idx;
+        let is_matched = ctx.highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
 
         let (file_info_element, media_element, should_push_down) = build_thread_post_media(
-            storage_dir,
+            ctx.with_thumbnail_size(200.0),
             board_code,
             thread_no,
             post,
             &current_path,
-            is_expanded,
-            gif_cache,
-            elapsed,
-            viewport_width,
-            viewport_height,
-            200.0,
-            palette,
-            ThreadMessage::ToggleExpandMedia(current_path.clone()),
-            Some(ThreadMessage::OpenMediaExternal(post.no)),
+            PostStreamMessage::ToggleExpandMedia(current_path.clone()),
+            Some(PostStreamMessage::OpenMediaExternal(post.no)),
         );
 
         let empty_replies = Vec::new();
         let replies_to_this = replies_map.get(&post.no).unwrap_or(&empty_replies);
-        let reply_buttons = render_reply_backlinks(replies_to_this.clone(), &current_path, p.bg_input, 11.0, palette);
+        let reply_buttons = render_reply_backlinks(
+            replies_to_this.clone(),
+            &current_path,
+            p.bg_input,
+            11.0,
+            palette,
+        );
 
-        let com_element: Option<Element<'a, ThreadMessage>> = post.com.as_ref().map(|com| {
-            render_selectable_comment(
-                com,
-                &current_path,
-                post.no,
-                comment_contents,
-                font_scale,
-                13.0,
-                palette,
-                |path, post_no, action| ThreadMessage::CommentAction { path, post_no, action },
-                |path, post_no, point| ThreadMessage::CommentRightClicked { path, post_no, point },
-                |action| match action {
-                    QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
-                    QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },
-                },
-            )
-        });
+        let com_element: Option<Element<'a, PostStreamMessage>> = post
+            .com
+            .as_ref()
+            .map(|com| render_selectable_comment(ctx, com, &current_path, post.no, 13.0));
 
         let nested_elements = Self::render_nested_replies(
             &current_path,
-            thread_data,
-            replies_map,
-            nested_quotes,
-            storage_dir,
             board_code,
             thread_no,
-            expanded_media,
-            gif_cache,
-            elapsed,
-            viewport_height,
-            viewport_width,
-            comment_contents,
-            font_scale,
-            palette,
-            focused_nested_path,
+            replies_map,
+            ctx,
         );
 
-        let is_root_focused = is_focused && focused_nested_path.is_none();
+        let is_root_focused = is_focused && ctx.tab_state.focused_nested_path.is_none();
 
-        let mut post_card = PostCard::new(post, storage_dir, idx, palette)
+        let mut post_card = PostCard::new(post, ctx.storage_dir, idx, palette)
             .id(post_card_id(post.no))
             .focused(is_root_focused)
             .matched(is_matched)
-            .font_scale(font_scale)
+            .font_scale(ctx.font_scale)
             .show_badges(true, true, true)
             .file_info(file_info_element)
             .media(media_element, should_push_down)
             .replies_row(reply_buttons)
             .comment(com_element)
-            .on_press(ThreadMessage::PostFocused(idx));
+            .on_press(PostStreamMessage::PostFocused(idx));
 
         for nested_el in nested_elements {
             post_card = post_card.push_extra_child(nested_el);
@@ -454,25 +343,14 @@ impl ThreadView {
         post_card.view()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn render_nested_replies<'a>(
         current_path: &[u64],
-        thread_data: Option<&'a Thread>,
-        replies_map: &HashMap<u64, Vec<u64>>,
-        nested_quotes: &'a [(Vec<u64>, u64)],
-        storage_dir: &'a Path,
         board_code: &'a str,
         thread_no: u64,
-        expanded_media: &'a [Vec<u64>],
-        gif_cache: &'a HashMap<PathBuf, GifAnimation>,
-        elapsed: Duration,
-        viewport_height: f32,
-        viewport_width: f32,
-        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
-        font_scale: f32,
-        palette: &'a AppPalette,
-        focused_nested_path: Option<&'a [u64]>,
-    ) -> Vec<Element<'a, ThreadMessage>> {
+        replies_map: &HashMap<u64, Vec<u64>>,
+        ctx: ViewContext<'a, '_>,
+    ) -> Vec<Element<'a, PostStreamMessage>> {
+        let thread_data = ctx.tab_state.thread_data.as_ref();
         let find_post = move |no| {
             thread_data.and_then(|t| t.find_post(no)).map(|post| {
                 crate::gui::components::nested_replies::NestedPostInfo {
@@ -488,59 +366,32 @@ impl ThreadView {
             current_path,
             &find_post,
             replies_map,
-            nested_quotes,
-            storage_dir,
-            expanded_media,
-            gif_cache,
-            elapsed,
-            viewport_height,
-            viewport_width,
-            comment_contents,
-            font_scale,
-            palette,
-            focused_nested_path,
-            &|path, unnest_no| ThreadMessage::QuoteLeftClicked {
-                path,
-                target: QuoteTarget::Local(unnest_no),
-            },
-            &|path, post_no, action| ThreadMessage::CommentAction { path, post_no, action },
-            &|path, post_no, point| ThreadMessage::CommentRightClicked { path, post_no, point },
-            &|action| match action {
-                QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
-                QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },
-            },
-            &ThreadMessage::ToggleExpandMedia,
-            &ThreadMessage::OpenMediaExternal,
-            &ThreadMessage::NestedPostFocused,
-            &|no| ThreadMessage::QuoteRightClicked { target: QuoteTarget::Local(no) },
+            ctx,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn view_gallery_card<'a>(
         board_code: &'a str,
         thread_no: u64,
         post: &'a Post,
         orig_idx: usize,
-        is_focused: bool,
-        storage_dir: &'a Path,
-        font_scale: f32,
-        palette: &'a AppPalette,
-    ) -> Element<'a, ThreadMessage> {
+        ctx: ViewContext<'a, '_>,
+    ) -> Element<'a, PostStreamMessage> {
         let p_no = post.no;
+        let is_focused = orig_idx == ctx.tab_state.focused_idx;
         crate::gui::components::gallery_card::GalleryCard::new(
             post,
             board_code,
             thread_no,
-            storage_dir,
-            palette,
+            ctx.storage_dir,
+            ctx.palette,
             gallery_post_card_id(post.no),
         )
-        .font_scale(font_scale)
+        .font_scale(ctx.font_scale)
         .focused(is_focused)
-        .on_focus(ThreadMessage::PostFocused(orig_idx))
-        .on_open_media(ThreadMessage::OpenMediaExternal(p_no))
-        .on_right_click(ThreadMessage::SelectPostAndSwitchView {
+        .on_focus(PostStreamMessage::PostFocused(orig_idx))
+        .on_open_media(PostStreamMessage::OpenMediaExternal(p_no))
+        .on_right_click(PostStreamMessage::SelectPostAndSwitchView {
             post_no: p_no,
             mode: ThreadViewMode::All,
         })
@@ -548,18 +399,15 @@ impl ThreadView {
     }
 }
 
-pub(crate) fn check_original_media_exists(storage_dir: &Path, board_code: &str, thread_no: u64, post: &Post) -> bool {
-    if let (Some(tim), Some(ext)) = (post.tim, &post.ext) {
-        let clean_board = board_code.trim_matches('/').to_lowercase();
-        let clean_ext = if ext.starts_with('.') { ext.clone() } else { format!(".{}", ext) };
-        let filename = format!("{}{}", tim, clean_ext);
-        let path = crate::model::api::client::find_thread_archive_dir(storage_dir, &clean_board, thread_no)
-            .unwrap_or_else(|| crate::model::api::client::thread_archive_dir(storage_dir, &clean_board, post.time, thread_no))
-            .join(&filename);
-        path.exists() && crate::model::api::client::is_real_media_file(&path)
-    } else {
-        false
-    }
+pub(crate) fn check_original_media_exists(
+    storage_dir: &Path,
+    board_code: &str,
+    thread_no: u64,
+    post: &Post,
+) -> bool {
+    crate::model::archive_store::ArchiveStore::new(storage_dir)
+        .get_existing_thread_media(board_code, thread_no, post)
+        .is_some()
 }
 
 pub(crate) fn format_filesize(bytes: u64) -> String {

@@ -1,7 +1,8 @@
 use super::{
     parse_archive, parse_boards, parse_catalog, parse_index_page, parse_thread, ApiError, Archive,
-    BoardsResponse, CatalogPage, CatalogResponse, ChanSite, IndexPage, Post, Thread,
+    BoardsResponse, CatalogPage, CatalogResponse, ChanSite, IndexPage, Thread,
 };
+use crate::model::archive_store::ArchiveStore;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -9,6 +10,8 @@ use std::sync::{LazyLock, Mutex};
 
 static ACTIVE_DOWNLOAD_COUNT: AtomicUsize = AtomicUsize::new(0);
 static MEDIA_UPDATED: AtomicBool = AtomicBool::new(false);
+static DOWNLOADING_FILES: LazyLock<Mutex<HashSet<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// Checks if there are active background downloads or newly completed media ready for UI refresh.
 pub fn has_active_media_downloads() -> bool {
@@ -27,14 +30,29 @@ pub fn take_media_updated() -> bool {
 
 pub const FIXTURE_INDEX_PAGE: &str = include_str!("../../../tests/fixtures/index_page.json");
 pub const FIXTURE_THREAD: &str = include_str!("../../../tests/fixtures/thread.json");
-pub const FIXTURE_THREAD_110111460: &str = include_str!("../../../tests/fixtures/thread_110111460.json");
+pub const FIXTURE_THREAD_110111460: &str =
+    include_str!("../../../tests/fixtures/thread_110111460.json");
 pub const FIXTURE_CATALOG: &str = include_str!("../../../tests/fixtures/catalog.json");
 pub const FIXTURE_BOARDS: &str = include_str!("../../../tests/fixtures/boards.json");
 pub const FIXTURE_ARCHIVE: &str = include_str!("../../../tests/fixtures/archive.json");
 
 #[derive(Debug, Clone)]
+pub enum TransportOutcome {
+    NotModified,
+    Ok(String),
+    NotFound,
+    Unavailable,
+}
+
+#[derive(Debug, Clone)]
+enum TransportBackend {
+    Reqwest(reqwest::Client),
+    Fixture,
+}
+
+#[derive(Debug, Clone)]
 pub struct ChanClient {
-    client: reqwest::Client,
+    transport: TransportBackend,
     pub site: ChanSite,
 }
 
@@ -87,7 +105,9 @@ pub fn log_web_error(method: &str, url: &str, err: &reqwest::Error) {
     if err.is_timeout() {
         details.push("category: Timeout (connection or read deadline exceeded)".to_string());
     } else if err.is_connect() {
-        details.push("category: Connection Failure (DNS resolution failed or host unreachable)".to_string());
+        details.push(
+            "category: Connection Failure (DNS resolution failed or host unreachable)".to_string(),
+        );
     } else if err.is_decode() {
         details.push("category: Decode Error (unable to decode response payload)".to_string());
     } else if err.is_body() {
@@ -126,318 +146,257 @@ impl ChanClient {
             .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 rschan/0.1.0")
             .build()
             .unwrap_or_default();
-        Self { client, site }
+        Self {
+            transport: TransportBackend::Reqwest(client),
+            site,
+        }
     }
 
-    /// Fetches a board's index page from the remote API endpoint, stores it locally (Rule 3),
-    /// and returns the locally stored page for local viewing (remote -> local storage -> local viewing).
+    /// Creates an offline fixture-backed client that resolves resources exclusively from local `ArchiveStore` or bundled fixtures without network I/O.
+    pub fn with_fixtures(site: ChanSite) -> Self {
+        Self {
+            transport: TransportBackend::Fixture,
+            site,
+        }
+    }
+
+    async fn send_conditional_get(&self, url: &str, ims: Option<String>) -> TransportOutcome {
+        match &self.transport {
+            TransportBackend::Fixture => TransportOutcome::Unavailable,
+            TransportBackend::Reqwest(client) => {
+                let mut req = client.get(url);
+                if let Some(ims_val) = ims {
+                    req = req.header("If-Modified-Since", ims_val);
+                }
+
+                log_web_request("GET", url);
+                let net_result = req.send().await;
+                match &net_result {
+                    Ok(resp) => log_web_response("GET", url, resp.status()),
+                    Err(e) => log_web_error("GET", url, e),
+                }
+
+                match net_result {
+                    Ok(resp) if resp.status() == reqwest::StatusCode::NOT_MODIFIED => {
+                        TransportOutcome::NotModified
+                    }
+                    Ok(resp) if resp.status().is_success() => match resp.text().await {
+                        Ok(text) => TransportOutcome::Ok(text),
+                        Err(_) => TransportOutcome::Unavailable,
+                    },
+                    Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
+                        TransportOutcome::NotFound
+                    }
+                    _ => TransportOutcome::Unavailable,
+                }
+            }
+        }
+    }
+
+    async fn fetch_cached_json<T, F>(
+        &self,
+        url: &str,
+        store: Option<&ArchiveStore>,
+        cache_scope: &str,
+        cache_filename: &str,
+        fixture_json: &str,
+        parser: F,
+    ) -> Result<T, ApiError>
+    where
+        F: Fn(&str) -> Result<T, ApiError>,
+    {
+        let ims = store.and_then(|s| {
+            ArchiveStore::if_modified_since(&s.cached_file_path(cache_scope, cache_filename))
+        });
+
+        match self.send_conditional_get(url, ims).await {
+            TransportOutcome::NotModified => {
+                if let Some(s) = store
+                    && let Some(cached) = s.load_cached_file(cache_scope, cache_filename)
+                    && let Ok(parsed) = parser(&cached)
+                {
+                    return Ok(parsed);
+                }
+            }
+            TransportOutcome::Ok(text) => {
+                if let Ok(parsed) = parser(&text) {
+                    if let Some(s) = store {
+                        s.save_cached_file(cache_scope, cache_filename, &text);
+                        if let Some(saved) = s.load_cached_file(cache_scope, cache_filename)
+                            && let Ok(reloaded) = parser(&saved)
+                        {
+                            return Ok(reloaded);
+                        }
+                    }
+                    return Ok(parsed);
+                }
+            }
+            TransportOutcome::NotFound | TransportOutcome::Unavailable => {}
+        }
+
+        if let Some(s) = store
+            && let Some(cached) = s.load_cached_file(cache_scope, cache_filename)
+            && let Ok(parsed) = parser(&cached)
+        {
+            return Ok(parsed);
+        }
+
+        let parsed = parser(fixture_json)?;
+        if let Some(s) = store {
+            s.save_cached_file(cache_scope, cache_filename, fixture_json);
+        }
+        Ok(parsed)
+    }
+
+    fn load_bundled_thread_fixture(
+        &self,
+        store: Option<&ArchiveStore>,
+        clean_board: &str,
+        thread_no: u64,
+    ) -> Option<Thread> {
+        let fixture_str = match thread_no {
+            110111460 => Some(FIXTURE_THREAD_110111460),
+            100000000 => Some(FIXTURE_THREAD),
+            _ => None,
+        }?;
+        let thread = parse_thread(fixture_str).ok()?;
+        if let Some(s) = store {
+            s.save_thread_json(clean_board, thread_no, fixture_str);
+            self.download_thread_thumbnails(s.root(), clean_board, &thread);
+            s.save_mock_thread_media(clean_board, thread_no);
+        }
+        Some(thread)
+    }
+
+    /// Fetches a board's index page from the remote API endpoint, stores it locally,
+    /// downloads thumbnails in the background, and returns the parsed `IndexPage`.
     pub async fn fetch_index_page(
         &self,
         board: &str,
         page: u32,
         storage_dir: Option<&Path>,
     ) -> Result<IndexPage, ApiError> {
-        let clean_board = board.trim_matches('/').to_lowercase();
+        let clean_board = ArchiveStore::clean_board(board);
         let url = self.site.index_page_url(&clean_board, page);
-        let cached_path = storage_dir.map(|dir| dir.join(&clean_board).join(format!("index_page_{}.json", page)));
+        let store = storage_dir.map(ArchiveStore::new);
+        let filename = format!("index_page_{}.json", page);
 
-        let mut req = self.client.get(&url);
-        if let Some(ref path) = cached_path
-            && let Some(ims) = cached_file_if_modified_since(path)
-        {
-            req = req.header("If-Modified-Since", ims);
-        }
+        let index = self
+            .fetch_cached_json(
+                &url,
+                store.as_ref(),
+                &clean_board,
+                &filename,
+                FIXTURE_INDEX_PAGE,
+                parse_index_page,
+            )
+            .await?;
 
-        // 1. Download from remote API endpoint
-        log_web_request("GET", &url);
-        let net_result = req.send().await;
-        match &net_result {
-            Ok(resp) => log_web_response("GET", &url, resp.status()),
-            Err(e) => log_web_error("GET", &url, e),
-        }
-
-        match net_result {
-            Ok(response) if response.status() == reqwest::StatusCode::NOT_MODIFIED => {
-                // 304 Not Modified: server content unchanged; load from local storage
-                if let Some(dir) = storage_dir
-                    && let Some(cached_text) = load_cached_file(dir, &clean_board, &format!("index_page_{}.json", page))
-                    && let Ok(index) = parse_index_page(&cached_text)
-                {
-                    self.download_index_thumbnails(dir, &clean_board, &index);
-                    return Ok(index);
-                }
-            }
-            Ok(response) if response.status().is_success() => {
-                if let Ok(text) = response.text().await
-                    && let Ok(index) = parse_index_page(&text)
-                {
-                    // Remote API endpoint -> local storage
-                    if let Some(dir) = storage_dir {
-                        save_cached_file(dir, &clean_board, &format!("index_page_{}.json", page), &text);
-                        self.download_index_thumbnails(dir, &clean_board, &index);
-                    }
-                    // Local storage -> local viewing
-                    if let Some(dir) = storage_dir
-                        && let Some(saved) = load_cached_file(dir, &clean_board, &format!("index_page_{}.json", page))
-                        && let Ok(loaded_index) = parse_index_page(&saved)
-                    {
-                        return Ok(loaded_index);
-                    }
-                    return Ok(index);
-                }
-            }
-            _ => {
-                // Network unavailable or failed; fall back to local storage
-            }
-        }
-
-        // 2. Fall back to local storage if network request failed
-        if let Some(dir) = storage_dir
-            && let Some(cached_text) = load_cached_file(dir, &clean_board, &format!("index_page_{}.json", page))
-            && let Ok(index) = parse_index_page(&cached_text)
-        {
-            self.download_index_thumbnails(dir, &clean_board, &index);
-            return Ok(index);
-        }
-
-        // 3. Fall back to bundled reference fixture data
-        let index = parse_index_page(FIXTURE_INDEX_PAGE)?;
-        if let Some(dir) = storage_dir {
-            save_cached_file(dir, &clean_board, &format!("index_page_{}.json", page), FIXTURE_INDEX_PAGE);
-            self.download_index_thumbnails(dir, &clean_board, &index);
+        if let Some(ref s) = store {
+            self.download_index_thumbnails(s.root(), &clean_board, &index);
         }
         Ok(index)
     }
 
-    /// Refreshes a board's index page from the remote API endpoint using If-Modified-Since,
-    /// persists updates to local storage (Rule 3), downloads OP thumbnails into local storage,
-    /// and returns the index page from local storage.
-    pub async fn refresh_index_page(
-        &self,
-        board: &str,
-        page: u32,
-        storage_dir: Option<&Path>,
-    ) -> Result<IndexPage, ApiError> {
-        let clean_board = board.trim_matches('/').to_lowercase();
-        let url = self.site.index_page_url(&clean_board, page);
-        let cached_path = storage_dir.map(|dir| dir.join(&clean_board).join(format!("index_page_{}.json", page)));
-
-        let mut req = self.client.get(&url);
-        if let Some(ref path) = cached_path
-            && let Some(ims) = cached_file_if_modified_since(path)
-        {
-            req = req.header("If-Modified-Since", ims);
-        }
-
-        log_web_request("GET", &url);
-        let net_result = req.send().await;
-        match &net_result {
-            Ok(resp) => log_web_response("GET", &url, resp.status()),
-            Err(e) => log_web_error("GET", &url, e),
-        }
-
-        match net_result {
-            Ok(response) if response.status() == reqwest::StatusCode::NOT_MODIFIED => {
-                // 304 Not Modified: server content unchanged; load from local storage
-                if let Some(dir) = storage_dir
-                    && let Some(cached_text) = load_cached_file(dir, &clean_board, &format!("index_page_{}.json", page))
-                    && let Ok(index) = parse_index_page(&cached_text)
-                {
-                    self.download_index_thumbnails(dir, &clean_board, &index);
-                    return Ok(index);
-                }
-            }
-            Ok(response) if response.status().is_success() => {
-                if let Ok(text) = response.text().await
-                    && let Ok(index) = parse_index_page(&text)
-                {
-                    // Remote API endpoint -> local storage
-                    if let Some(dir) = storage_dir {
-                        save_cached_file(dir, &clean_board, &format!("index_page_{}.json", page), &text);
-                        self.download_index_thumbnails(dir, &clean_board, &index);
-                    }
-                    // Local storage -> local viewing
-                    if let Some(dir) = storage_dir
-                        && let Some(saved) = load_cached_file(dir, &clean_board, &format!("index_page_{}.json", page))
-                        && let Ok(loaded_index) = parse_index_page(&saved)
-                    {
-                        return Ok(loaded_index);
-                    }
-                    return Ok(index);
-                }
-            }
-            _ => {
-                // If remote network is unreachable, fall back to existing local storage
-            }
-        }
-
-        // Fall back to local storage
-        if let Some(dir) = storage_dir
-            && let Some(cached_text) = load_cached_file(dir, &clean_board, &format!("index_page_{}.json", page))
-            && let Ok(index) = parse_index_page(&cached_text)
-        {
-            self.download_index_thumbnails(dir, &clean_board, &index);
-            return Ok(index);
-        }
-
-        // Fall back to bundled fixture data
-        let index = parse_index_page(FIXTURE_INDEX_PAGE)?;
-        if let Some(dir) = storage_dir {
-            save_cached_file(dir, &clean_board, &format!("index_page_{}.json", page), FIXTURE_INDEX_PAGE);
-            self.download_index_thumbnails(dir, &clean_board, &index);
-        }
-        Ok(index)
-    }
-
-    /// Fetches a thread's posts from the remote API endpoint, stores it locally (Rule 3),
-    /// and returns the locally stored thread for local viewing (remote -> local storage -> local viewing).
+    /// Fetches a thread's posts from the remote API endpoint, merges remote updates into
+    /// the local archive (`GhostPost` preservation), handles 404 local recovery by marking
+    /// cached threads dead (`archived = Some(1)`), and returns the `Thread`.
     pub async fn fetch_thread(
         &self,
         board: &str,
         thread_no: u64,
         storage_dir: Option<&Path>,
     ) -> Result<Thread, ApiError> {
-        let clean_board = board.trim_matches('/').to_lowercase();
+        let clean_board = ArchiveStore::clean_board(board);
         let url = self.site.thread_url(&clean_board, thread_no);
-        let cached_path = storage_dir.and_then(|dir| find_thread_archive_dir(dir, &clean_board, thread_no).map(|p| p.join("thread.json")));
+        let store = storage_dir.map(ArchiveStore::new);
+        let ims = store
+            .as_ref()
+            .and_then(|s| s.find_thread_dir(&clean_board, thread_no))
+            .and_then(|d| ArchiveStore::if_modified_since(&d.join("thread.json")));
 
-        let mut req = self.client.get(&url);
-        if let Some(ref path) = cached_path
-            && let Some(ims) = cached_file_if_modified_since(path)
-        {
-            req = req.header("If-Modified-Since", ims);
-        }
-
-        // 1. Download from remote API endpoint
-        log_web_request("GET", &url);
-        let net_result = req.send().await;
-        match &net_result {
-            Ok(resp) => log_web_response("GET", &url, resp.status()),
-            Err(e) => log_web_error("GET", &url, e),
-        }
-
-        match net_result {
-            Ok(response) if response.status() == reqwest::StatusCode::NOT_MODIFIED => {
-                // 304 Not Modified: server content unchanged; load from local storage
-                if let Some(dir) = storage_dir
-                    && let Some(cached_text) = load_thread_archive(dir, &clean_board, thread_no)
-                    && let Ok(thread) = parse_thread(&cached_text)
+        match self.send_conditional_get(&url, ims).await {
+            TransportOutcome::NotModified => {
+                if let Some(ref s) = store
+                    && let Some(thread) = s.load_thread(&clean_board, thread_no)
                 {
-                    self.download_thread_thumbnails(dir, &clean_board, &thread);
+                    s.promote_board_thumbnails_for_thread(&clean_board, &thread);
+                    self.download_thread_thumbnails(s.root(), &clean_board, &thread);
                     return Ok(thread);
                 }
             }
-            Ok(response) if response.status().is_success() => {
-                if let Ok(text) = response.text().await
-                    && let Ok(remote_thread) = parse_thread(&text)
-                {
-                    // Merge with existing archived thread if present to preserve deleted posts
-                    let final_thread = if let Some(dir) = storage_dir
-                        && let Some(existing_text) = load_thread_archive(dir, &clean_board, thread_no)
-                        && let Ok(existing_thread) = parse_thread(&existing_text)
-                    {
-                        let merged = super::merge_thread_posts(&existing_thread, &remote_thread);
-                        if let Ok(merged_json) = serde_json::to_string(&merged) {
-                            save_thread_archive(dir, &clean_board, thread_no, &merged_json);
+            TransportOutcome::Ok(text) => {
+                if let Ok(remote_thread) = parse_thread(&text) {
+                    let final_thread = if let Some(ref s) = store {
+                        if let Some(existing_thread) = s.load_thread(&clean_board, thread_no) {
+                            let merged =
+                                super::merge_thread_posts(&existing_thread, &remote_thread);
+                            if s.save_thread(&clean_board, thread_no, &merged).is_none() {
+                                s.save_thread_json(&clean_board, thread_no, &text);
+                            }
+                            merged
                         } else {
-                            save_thread_archive(dir, &clean_board, thread_no, &text);
+                            s.save_thread_json(&clean_board, thread_no, &text);
+                            remote_thread
                         }
-                        merged
                     } else {
-                        // Remote API endpoint -> local storage
-                        if let Some(dir) = storage_dir {
-                            save_thread_archive(dir, &clean_board, thread_no, &text);
-                        }
                         remote_thread
                     };
 
-                    if let Some(dir) = storage_dir {
-                        self.download_thread_thumbnails(dir, &clean_board, &final_thread);
-                    }
-                    // Local storage -> local viewing
-                    if let Some(dir) = storage_dir
-                        && let Some(saved) = load_thread_archive(dir, &clean_board, thread_no)
-                        && let Ok(loaded_thread) = parse_thread(&saved)
-                    {
-                        return Ok(loaded_thread);
+                    if let Some(ref s) = store {
+                        self.download_thread_thumbnails(s.root(), &clean_board, &final_thread);
+                        if let Some(loaded) = s.load_thread(&clean_board, thread_no) {
+                            return Ok(loaded);
+                        }
                     }
                     return Ok(final_thread);
                 }
             }
-            Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => {
-                // 1. Check if this thread exists in local storage
-                if let Some(dir) = storage_dir
-                    && let Some(cached_text) = load_thread_archive(dir, &clean_board, thread_no)
-                    && let Ok(thread) = parse_thread(&cached_text)
+            TransportOutcome::NotFound => {
+                // 1. Unified 404 Local Recovery: if thread is archived locally, mark OP as dead/archived,
+                // persist to disk, and return Ok(thread).
+                if let Some(ref s) = store
+                    && let Some(mut thread) = s.load_thread(&clean_board, thread_no)
                 {
-                    self.download_thread_thumbnails(dir, &clean_board, &thread);
+                    if let Some(op) = thread.posts.first_mut() {
+                        op.archived = Some(1);
+                    }
+                    let _ = s.save_thread(&clean_board, thread_no, &thread);
+                    self.download_thread_thumbnails(s.root(), &clean_board, &thread);
                     return Ok(thread);
                 }
 
                 // 2. Fall back to bundled reference fixtures matching requested thread_no
-                if thread_no == 110111460
-                    && let Ok(thread) = parse_thread(FIXTURE_THREAD_110111460)
+                if let Some(thread) =
+                    self.load_bundled_thread_fixture(store.as_ref(), &clean_board, thread_no)
                 {
-                    if let Some(dir) = storage_dir {
-                        save_thread_archive(dir, &clean_board, thread_no, FIXTURE_THREAD_110111460);
-                        self.download_thread_thumbnails(dir, &clean_board, &thread);
-                        save_mock_thread_media(dir, &clean_board, thread_no);
-                    }
                     return Ok(thread);
                 }
 
-                if thread_no == 100000000
-                    && let Ok(thread) = parse_thread(FIXTURE_THREAD)
-                {
-                    if let Some(dir) = storage_dir {
-                        save_thread_archive(dir, &clean_board, thread_no, FIXTURE_THREAD);
-                        self.download_thread_thumbnails(dir, &clean_board, &thread);
-                        save_mock_thread_media(dir, &clean_board, thread_no);
-                    }
-                    return Ok(thread);
-                }
-
-                // Thread is dead (404 Not Found) on remote imageboard
-                return Err(ApiError::NotFound(format!("Thread /{clean_board}/{thread_no} returned 404 Not Found")));
+                return Err(ApiError::NotFound(format!(
+                    "Thread /{clean_board}/{thread_no} returned 404 Not Found"
+                )));
             }
-            _ => {
-                // Network unavailable, offline, or rate-limited; fall back to local storage
-            }
+            TransportOutcome::Unavailable => {}
         }
 
-        // 2. Fall back to local storage if network request failed or thread is archived
-        if let Some(dir) = storage_dir
-            && let Some(cached_text) = load_thread_archive(dir, &clean_board, thread_no)
-            && let Ok(thread) = parse_thread(&cached_text)
+        // Fall back to local storage if network request failed or offline
+        if let Some(ref s) = store
+            && let Some(thread) = s.load_thread(&clean_board, thread_no)
         {
-            self.download_thread_thumbnails(dir, &clean_board, &thread);
+            s.promote_board_thumbnails_for_thread(&clean_board, &thread);
+            self.download_thread_thumbnails(s.root(), &clean_board, &thread);
             return Ok(thread);
         }
 
-        // 3. Fall back to bundled reference fixtures matching requested thread_no
-        if thread_no == 110111460
-            && let Ok(thread) = parse_thread(FIXTURE_THREAD_110111460)
+        // Fall back to bundled reference fixtures matching requested thread_no
+        if let Some(thread) =
+            self.load_bundled_thread_fixture(store.as_ref(), &clean_board, thread_no)
         {
-            if let Some(dir) = storage_dir {
-                save_thread_archive(dir, &clean_board, thread_no, FIXTURE_THREAD_110111460);
-                self.download_thread_thumbnails(dir, &clean_board, &thread);
-                save_mock_thread_media(dir, &clean_board, thread_no);
-            }
             return Ok(thread);
         }
 
-        if thread_no == 100000000
-            && let Ok(thread) = parse_thread(FIXTURE_THREAD)
-        {
-            if let Some(dir) = storage_dir {
-                save_thread_archive(dir, &clean_board, thread_no, FIXTURE_THREAD);
-                self.download_thread_thumbnails(dir, &clean_board, &thread);
-                save_mock_thread_media(dir, &clean_board, thread_no);
-            }
-            return Ok(thread);
-        }
-
-        // 4. For other threads offline/unreachable, synthesize distinct thread payload for thread_no
+        // For other threads offline/unreachable, synthesize distinct thread payload for thread_no
         let mut fallback_thread = parse_thread(FIXTURE_THREAD)?;
         if let Some(op) = fallback_thread.posts.first_mut() {
             op.no = thread_no;
@@ -448,325 +407,89 @@ impl ChanClient {
             post.resto = thread_no;
             post.no = thread_no + (post.no % 100);
         }
-        if let Some(dir) = storage_dir
-            && let Ok(serialized) = serde_json::to_string(&fallback_thread)
-        {
-            save_thread_archive(dir, &clean_board, thread_no, &serialized);
-            self.download_thread_thumbnails(dir, &clean_board, &fallback_thread);
-            save_mock_thread_media(dir, &clean_board, thread_no);
+        if let Some(ref s) = store {
+            let _ = s.save_thread(&clean_board, thread_no, &fallback_thread);
+            self.download_thread_thumbnails(s.root(), &clean_board, &fallback_thread);
+            s.save_mock_thread_media(&clean_board, thread_no);
         }
         Ok(fallback_thread)
     }
 
-    /// Refreshes a thread from the remote API endpoint using If-Modified-Since,
-    /// saves updates to local storage (Rule 3), downloads thumbnails,
-    /// and returns the updated thread from local storage.
-    pub async fn refresh_thread(
-        &self,
-        board: &str,
-        thread_no: u64,
-        storage_dir: Option<&Path>,
-    ) -> Result<Thread, ApiError> {
-        let clean_board = board.trim_matches('/').to_lowercase();
-        let url = self.site.thread_url(&clean_board, thread_no);
-        let cached_path = storage_dir.and_then(|dir| find_thread_archive_dir(dir, &clean_board, thread_no).map(|p| p.join("thread.json")));
-
-        let mut req = self.client.get(&url);
-        if let Some(ref path) = cached_path
-            && let Some(ims) = cached_file_if_modified_since(path)
-        {
-            req = req.header("If-Modified-Since", ims);
-        }
-
-        log_web_request("GET", &url);
-        let net_result = req.send().await;
-        match &net_result {
-            Ok(resp) => log_web_response("GET", &url, resp.status()),
-            Err(e) => log_web_error("GET", &url, e),
-        }
-
-        match net_result {
-            Ok(response) if response.status() == reqwest::StatusCode::NOT_MODIFIED => {
-                // 304 Not Modified: server content unchanged; load from local storage
-                if let Some(dir) = storage_dir
-                    && let Some(cached_text) = load_thread_archive(dir, &clean_board, thread_no)
-                    && let Ok(thread) = parse_thread(&cached_text)
-                {
-                    self.download_thread_thumbnails(dir, &clean_board, &thread);
-                    return Ok(thread);
-                }
-            }
-            Ok(response) if response.status().is_success() => {
-                if let Ok(text) = response.text().await
-                    && let Ok(remote_thread) = parse_thread(&text)
-                {
-                    // Merge with existing archived thread if present to preserve deleted posts
-                    let final_thread = if let Some(dir) = storage_dir
-                        && let Some(existing_text) = load_thread_archive(dir, &clean_board, thread_no)
-                        && let Ok(existing_thread) = parse_thread(&existing_text)
-                    {
-                        let merged = super::merge_thread_posts(&existing_thread, &remote_thread);
-                        if let Ok(merged_json) = serde_json::to_string(&merged) {
-                            save_thread_archive(dir, &clean_board, thread_no, &merged_json);
-                        } else {
-                            save_thread_archive(dir, &clean_board, thread_no, &text);
-                        }
-                        merged
-                    } else {
-                        // Remote API endpoint -> local storage
-                        if let Some(dir) = storage_dir {
-                            save_thread_archive(dir, &clean_board, thread_no, &text);
-                        }
-                        remote_thread
-                    };
-
-                    if let Some(dir) = storage_dir {
-                        self.download_thread_thumbnails(dir, &clean_board, &final_thread);
-                        save_mock_thread_media(dir, &clean_board, thread_no);
-                    }
-                    // Local storage -> local viewing
-                    if let Some(dir) = storage_dir
-                        && let Some(saved) = load_thread_archive(dir, &clean_board, thread_no)
-                        && let Ok(loaded) = parse_thread(&saved)
-                    {
-                        return Ok(loaded);
-                    }
-                    return Ok(final_thread);
-                }
-            }
-            Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => {
-                // Thread is dead (404 Not Found) on remote imageboard
-                return Err(ApiError::NotFound(format!("Thread /{clean_board}/{thread_no} returned 404 Not Found")));
-            }
-            _ => {}
-        }
-
-        // Fall back to local storage
-        if let Some(dir) = storage_dir
-            && let Some(cached_text) = load_thread_archive(dir, &clean_board, thread_no)
-            && let Ok(thread) = parse_thread(&cached_text)
-        {
-            self.download_thread_thumbnails(dir, &clean_board, &thread);
-            return Ok(thread);
-        }
-
-        self.fetch_thread(board, thread_no, storage_dir).await
-    }
-
-    /// Fetches catalog from remote API endpoint, stores it locally, and returns the locally stored catalog.
+    /// Fetches catalog from remote API endpoint, stores it locally, and returns the catalog.
     pub async fn fetch_catalog(
         &self,
         board: &str,
         storage_dir: Option<&Path>,
     ) -> Result<CatalogResponse, ApiError> {
-        let clean_board = board.trim_matches('/').to_lowercase();
+        let clean_board = ArchiveStore::clean_board(board);
         let url = self.site.catalog_url(&clean_board);
-        let cached_path = storage_dir.map(|dir| dir.join(&clean_board).join("catalog.json"));
+        let store = storage_dir.map(ArchiveStore::new);
 
-        let mut req = self.client.get(&url);
-        if let Some(ref path) = cached_path
-            && let Some(ims) = cached_file_if_modified_since(path)
-        {
-            req = req.header("If-Modified-Since", ims);
-        }
+        let catalog = self
+            .fetch_cached_json(
+                &url,
+                store.as_ref(),
+                &clean_board,
+                "catalog.json",
+                FIXTURE_CATALOG,
+                parse_catalog,
+            )
+            .await?;
 
-        // 1. Download from remote API endpoint
-        log_web_request("GET", &url);
-        let net_result = req.send().await;
-        match &net_result {
-            Ok(resp) => log_web_response("GET", &url, resp.status()),
-            Err(e) => log_web_error("GET", &url, e),
-        }
-
-        match net_result {
-            Ok(response) if response.status() == reqwest::StatusCode::NOT_MODIFIED => {
-                if let Some(dir) = storage_dir
-                    && let Some(cached_text) = load_cached_file(dir, &clean_board, "catalog.json")
-                    && let Ok(catalog) = parse_catalog(&cached_text)
-                {
-                    self.download_catalog_thumbnails(dir, &clean_board, &catalog);
-                    return Ok(catalog);
-                }
-            }
-            Ok(response) if response.status().is_success() => {
-                if let Ok(text) = response.text().await
-                    && let Ok(catalog) = parse_catalog(&text)
-                {
-                    // Remote API endpoint -> local storage
-                    if let Some(dir) = storage_dir {
-                        save_cached_file(dir, &clean_board, "catalog.json", &text);
-                        self.download_catalog_thumbnails(dir, &clean_board, &catalog);
-                    }
-                    // Local storage -> local viewing
-                    if let Some(dir) = storage_dir
-                        && let Some(saved) = load_cached_file(dir, &clean_board, "catalog.json")
-                        && let Ok(loaded) = parse_catalog(&saved)
-                    {
-                        return Ok(loaded);
-                    }
-                    return Ok(catalog);
-                }
-            }
-            _ => {}
-        }
-
-        // 2. Fall back to local storage
-        if let Some(dir) = storage_dir
-            && let Some(cached_text) = load_cached_file(dir, &clean_board, "catalog.json")
-            && let Ok(catalog) = parse_catalog(&cached_text)
-        {
-            self.download_catalog_thumbnails(dir, &clean_board, &catalog);
-            return Ok(catalog);
-        }
-
-        // 3. Fall back to bundled reference fixture
-        let catalog = parse_catalog(FIXTURE_CATALOG)?;
-        if let Some(dir) = storage_dir {
-            save_cached_file(dir, &clean_board, "catalog.json", FIXTURE_CATALOG);
+        if let Some(ref s) = store {
+            self.download_catalog_thumbnails(s.root(), &clean_board, &catalog);
         }
         Ok(catalog)
     }
 
-    /// Fetches boards list from remote API endpoint, stores it locally, and returns the locally stored boards.
+    /// Fetches boards list from remote API endpoint, stores it locally, and returns the boards.
     pub async fn fetch_boards(&self, storage_dir: Option<&Path>) -> Result<BoardsResponse, ApiError> {
         let url = self.site.boards_url();
-        let cached_path = storage_dir.map(|dir| dir.join("global").join("boards.json"));
-
-        let mut req = self.client.get(&url);
-        if let Some(ref path) = cached_path
-            && let Some(ims) = cached_file_if_modified_since(path)
-        {
-            req = req.header("If-Modified-Since", ims);
-        }
-
-        // 1. Download from remote API endpoint
-        log_web_request("GET", &url);
-        let net_result = req.send().await;
-        match &net_result {
-            Ok(resp) => log_web_response("GET", &url, resp.status()),
-            Err(e) => log_web_error("GET", &url, e),
-        }
-
-        match net_result {
-            Ok(response) if response.status() == reqwest::StatusCode::NOT_MODIFIED => {
-                if let Some(dir) = storage_dir
-                    && let Some(cached_text) = load_cached_file(dir, "global", "boards.json")
-                    && let Ok(boards) = parse_boards(&cached_text)
-                {
-                    return Ok(boards);
-                }
-            }
-            Ok(response) if response.status().is_success() => {
-                if let Ok(text) = response.text().await
-                    && let Ok(boards) = parse_boards(&text)
-                {
-                    // Remote API endpoint -> local storage
-                    if let Some(dir) = storage_dir {
-                        save_cached_file(dir, "global", "boards.json", &text);
-                    }
-                    // Local storage -> local viewing
-                    if let Some(dir) = storage_dir
-                        && let Some(saved) = load_cached_file(dir, "global", "boards.json")
-                        && let Ok(loaded) = parse_boards(&saved)
-                    {
-                        return Ok(loaded);
-                    }
-                    return Ok(boards);
-                }
-            }
-            _ => {}
-        }
-
-        // 2. Fall back to local storage
-        if let Some(dir) = storage_dir
-            && let Some(cached_text) = load_cached_file(dir, "global", "boards.json")
-            && let Ok(boards) = parse_boards(&cached_text)
-        {
-            return Ok(boards);
-        }
-
-        // 3. Fall back to bundled reference fixture
-        let boards = parse_boards(FIXTURE_BOARDS)?;
-        if let Some(dir) = storage_dir {
-            save_cached_file(dir, "global", "boards.json", FIXTURE_BOARDS);
-        }
-        Ok(boards)
+        let store = storage_dir.map(ArchiveStore::new);
+        self.fetch_cached_json(
+            &url,
+            store.as_ref(),
+            "global",
+            "boards.json",
+            FIXTURE_BOARDS,
+            parse_boards,
+        )
+        .await
     }
 
-    /// Fetches archive of closed threads from remote API endpoint, stores it locally, and returns the locally stored archive.
-    pub async fn fetch_archive(&self, board: &str, storage_dir: Option<&Path>) -> Result<Archive, ApiError> {
-        let clean_board = board.trim_matches('/').to_lowercase();
+    /// Fetches archive of closed threads from remote API endpoint, stores it locally, and returns the archive.
+    pub async fn fetch_archive(
+        &self,
+        board: &str,
+        storage_dir: Option<&Path>,
+    ) -> Result<Archive, ApiError> {
+        let clean_board = ArchiveStore::clean_board(board);
         let url = self.site.archive_url(&clean_board);
-        let cached_path = storage_dir.map(|dir| dir.join(&clean_board).join("archive.json"));
-
-        let mut req = self.client.get(&url);
-        if let Some(ref path) = cached_path
-            && let Some(ims) = cached_file_if_modified_since(path)
-        {
-            req = req.header("If-Modified-Since", ims);
-        }
-
-        // 1. Download from remote API endpoint
-        log_web_request("GET", &url);
-        let net_result = req.send().await;
-        match &net_result {
-            Ok(resp) => log_web_response("GET", &url, resp.status()),
-            Err(e) => log_web_error("GET", &url, e),
-        }
-
-        match net_result {
-            Ok(response) if response.status() == reqwest::StatusCode::NOT_MODIFIED => {
-                if let Some(dir) = storage_dir
-                    && let Some(cached_text) = load_cached_file(dir, &clean_board, "archive.json")
-                    && let Ok(archive) = parse_archive(&cached_text)
-                {
-                    return Ok(archive);
-                }
-            }
-            Ok(response) if response.status().is_success() => {
-                if let Ok(text) = response.text().await
-                    && let Ok(archive) = parse_archive(&text)
-                {
-                    // Remote API endpoint -> local storage
-                    if let Some(dir) = storage_dir {
-                        save_cached_file(dir, &clean_board, "archive.json", &text);
-                    }
-                    // Local storage -> local viewing
-                    if let Some(dir) = storage_dir
-                        && let Some(saved) = load_cached_file(dir, &clean_board, "archive.json")
-                        && let Ok(loaded) = parse_archive(&saved)
-                    {
-                        return Ok(loaded);
-                    }
-                    return Ok(archive);
-                }
-            }
-            _ => {}
-        }
-
-        // 2. Fall back to local storage
-        if let Some(dir) = storage_dir
-            && let Some(cached_text) = load_cached_file(dir, &clean_board, "archive.json")
-            && let Ok(archive) = parse_archive(&cached_text)
-        {
-            return Ok(archive);
-        }
-
-        // 3. Fall back to bundled reference fixture
-        let archive = parse_archive(FIXTURE_ARCHIVE)?;
-        if let Some(dir) = storage_dir {
-            save_cached_file(dir, &clean_board, "archive.json", FIXTURE_ARCHIVE);
-        }
-        Ok(archive)
+        let store = storage_dir.map(ArchiveStore::new);
+        self.fetch_cached_json(
+            &url,
+            store.as_ref(),
+            &clean_board,
+            "archive.json",
+            FIXTURE_ARCHIVE,
+            parse_archive,
+        )
+        .await
     }
 
-    /// Asynchronously downloads thumbnails and original media from the remote API endpoint into local storage.
+    /// Asynchronously downloads thumbnails and country flags for a thread into local storage.
     pub fn download_thread_media(&self, storage_dir: &Path, board: &str, thread: &Thread) {
-        let clean_board = board.trim_matches('/').to_lowercase();
+        let clean_board = ArchiveStore::clean_board(board);
         let thread_no = thread.op().map(|op| op.no).unwrap_or(0);
         if thread_no == 0 {
             return;
         }
+        if matches!(self.transport, TransportBackend::Fixture) {
+            return;
+        }
+
+        let store = ArchiveStore::new(storage_dir);
+        store.promote_board_thumbnails_for_thread(&clean_board, thread);
 
         let dir = storage_dir.to_path_buf();
         let site = self.site.clone();
@@ -777,31 +500,28 @@ impl ChanClient {
 
         ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(async move {
-            let thumb_dir = thread_thumbnails_dir(&dir, &b, op_time, thread_no);
-            let thread_dir = thread_archive_dir(&dir, &b, op_time, thread_no);
+            let store = ArchiveStore::new(&dir);
+            let thumb_dir = store.thread_thumbnails_dir(&b, op_time, thread_no);
+            let thread_dir = store.thread_dir(&b, op_time, thread_no);
             let _ = std::fs::create_dir_all(&thumb_dir);
             let _ = std::fs::create_dir_all(&thread_dir);
 
             for p in posts {
                 if p.has_file() {
                     let tim = p.tim.unwrap_or(p.no);
-
-                    // 1. Download thumbnail if missing or placeholder
                     let thumb_fname = format!("{}s.jpg", tim);
-                    let thumb_path = thumb_dir.join(&thumb_fname);
-                    if !is_real_media_file(&thumb_path)
+                    if store.resolve_thread_thumbnail(&b, thread_no, &p).is_none()
                         && let Some(t_url) = p.thumbnail_url(&site, &b)
                     {
-                        let _ = client.download_and_save_thumbnail(&b, thread_no, &t_url, &thumb_fname, &dir).await;
+                        let _ = client
+                            .download_and_save_thumbnail(&b, thread_no, &t_url, &thumb_fname, &dir)
+                            .await;
                     }
-
-                    // Original images are only downloaded on-demand if expanded.
                 }
 
-                // 2. Download country flag icon into {storage_dir}/flags/{code}.gif
                 if let Some(code) = &p.country {
-                    let flag_path = country_flag_path(&dir, code);
-                    if !is_real_media_file(&flag_path) {
+                    let flag_path = store.country_flag_path(code);
+                    if !ArchiveStore::is_real_media_file(&flag_path) {
                         let _ = client.download_and_save_flag(code, &dir).await;
                     }
                 }
@@ -815,11 +535,13 @@ impl ChanClient {
         self.download_thread_media(storage_dir, board, thread);
     }
 
-    /// Asynchronously downloads OP thumbnails and original media from the remote API endpoint into local storage:
-    /// - Original media: `{storage_dir}/{board}/{year-month-of-OP}/index/`
-    /// - Thumbnails: `{storage_dir}/{board}/{year-month-of-OP}/index/thumbnails/`
+    /// Asynchronously downloads OP and reply thumbnails from the remote API endpoint into:
+    /// `{storage_dir}/{board}/{year-month-of-OP}/index/thumbnails/`
     pub fn download_index_thumbnails(&self, storage_dir: &Path, board: &str, index: &IndexPage) {
-        let clean_board = board.trim_matches('/').to_lowercase();
+        if matches!(self.transport, TransportBackend::Fixture) {
+            return;
+        }
+        let clean_board = ArchiveStore::clean_board(board);
         let dir = storage_dir.to_path_buf();
         let site = self.site.clone();
         let client = self.clone();
@@ -828,35 +550,33 @@ impl ChanClient {
 
         ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(async move {
+            let store = ArchiveStore::new(&dir);
             for thread in index_threads {
-                let Some(op) = thread.op() else { continue; };
-                let ym = year_month_from_timestamp(op.time);
-                let thumb_dir = board_index_thumbnails_dir(&dir, &b, &ym);
-                let media_dir = board_index_media_dir(&dir, &b, &ym);
+                let Some(op) = thread.op() else { continue };
+                let ym = ArchiveStore::year_month_from_timestamp(op.time);
+                let thumb_dir = store.board_index_thumbnails_dir(&b, &ym);
+                let media_dir = store.board_index_media_dir(&b, &ym);
                 let _ = std::fs::create_dir_all(&thumb_dir);
                 let _ = std::fs::create_dir_all(&media_dir);
 
                 for p in thread.posts {
                     if p.has_file() {
                         let tim = p.tim.unwrap_or(p.no);
-
-                        // 1. Download thumbnail into {board}/{year-month-of-OP}/index/thumbnails/
                         let fname = format!("{}s.jpg", tim);
                         let thumb_path = thumb_dir.join(&fname);
 
-                        if !is_real_media_file(&thumb_path)
+                        if !ArchiveStore::is_real_media_file(&thumb_path)
                             && let Some(t_url) = p.thumbnail_url(&site, &b)
                         {
-                            let _ = client.download_and_save_board_thumbnail(&b, &ym, &t_url, &fname, &dir).await;
+                            let _ = client
+                                .download_and_save_board_thumbnail(&b, &ym, &t_url, &fname, &dir)
+                                .await;
                         }
-
-                        // Original media is only downloaded on-demand if expanded.
                     }
 
-                    // 2. Download country flag icon into {storage_dir}/flags/{code}.gif
                     if let Some(code) = &p.country {
-                        let flag_path = country_flag_path(&dir, code);
-                        if !is_real_media_file(&flag_path) {
+                        let flag_path = store.country_flag_path(code);
+                        if !ArchiveStore::is_real_media_file(&flag_path) {
                             let _ = client.download_and_save_flag(code, &dir).await;
                         }
                     }
@@ -868,8 +588,16 @@ impl ChanClient {
 
     /// Asynchronously downloads thumbnails for all threads in the catalog into:
     /// `{storage_dir}/{board}/{year-month-of-OP}/index/thumbnails/`
-    pub fn download_catalog_thumbnails(&self, storage_dir: &Path, board: &str, catalog: &[CatalogPage]) {
-        let clean_board = board.trim_matches('/').to_lowercase();
+    pub fn download_catalog_thumbnails(
+        &self,
+        storage_dir: &Path,
+        board: &str,
+        catalog: &[CatalogPage],
+    ) {
+        if matches!(self.transport, TransportBackend::Fixture) {
+            return;
+        }
+        let clean_board = ArchiveStore::clean_board(board);
         let dir = storage_dir.to_path_buf();
         let site = self.site.clone();
         let client = self.clone();
@@ -878,25 +606,82 @@ impl ChanClient {
 
         ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(async move {
+            let store = ArchiveStore::new(&dir);
             for page in pages {
                 for thread in page.threads {
                     if let Some(tim) = thread.tim {
-                        let ym = year_month_from_timestamp(thread.time);
-                        let thumb_dir = board_index_thumbnails_dir(&dir, &b, &ym);
+                        let ym = ArchiveStore::year_month_from_timestamp(thread.time);
+                        let thumb_dir = store.board_index_thumbnails_dir(&b, &ym);
                         let _ = std::fs::create_dir_all(&thumb_dir);
 
                         let fname = format!("{}s.jpg", tim);
                         let thumb_path = thumb_dir.join(&fname);
 
-                        if !is_real_media_file(&thumb_path) {
+                        if !ArchiveStore::is_real_media_file(&thumb_path) {
                             let t_url = site.thumbnail_url(&b, tim);
-                            let _ = client.download_and_save_board_thumbnail(&b, &ym, &t_url, &fname, &dir).await;
+                            let _ = client
+                                .download_and_save_board_thumbnail(&b, &ym, &t_url, &fname, &dir)
+                                .await;
                         }
                     }
                 }
             }
             ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
         });
+    }
+
+    async fn download_bytes_to_dest(&self, url: &str, dest: &Path, retries: usize) -> Result<PathBuf, ApiError> {
+        let TransportBackend::Reqwest(ref client) = self.transport else {
+            return Err(ApiError::InvalidFormat("Offline fixture transport".to_string()));
+        };
+
+        let mut attempts = 0;
+        let mut last_err = String::new();
+
+        while attempts < retries.max(1) {
+            attempts += 1;
+            let req = client
+                .get(url)
+                .header("Referer", "https://boards.4channel.org/")
+                .header("Accept", "*/*")
+                .header("Accept-Language", "en-US,en;q=0.9");
+
+            log_web_request("GET", url);
+            let send_res = req.send().await;
+            match &send_res {
+                Ok(resp) => log_web_response("GET", url, resp.status()),
+                Err(e) => log_web_error("GET", url, e),
+            }
+
+            match send_res {
+                Ok(res) => {
+                    let status = res.status();
+                    if status.is_success() {
+                        let bytes = res.bytes().await.map_err(|e| {
+                            ApiError::InvalidFormat(format!("Failed reading response stream: {}", e))
+                        })?;
+                        ArchiveStore::write_atomic(dest, &bytes)
+                            .map_err(ApiError::InvalidFormat)?;
+                        mark_media_updated();
+                        return Ok(dest.to_path_buf());
+                    } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS && attempts < retries {
+                        last_err = format!("HTTP 429 Too Many Requests (attempt {})", attempts);
+                        tokio::time::sleep(tokio::time::Duration::from_millis(1500)).await;
+                    } else {
+                        last_err = format!("HTTP {}", status);
+                        break;
+                    }
+                }
+                Err(e) => {
+                    last_err = format!("Network error: {}", e);
+                    if attempts < retries {
+                        tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+                    }
+                }
+            }
+        }
+
+        Err(ApiError::InvalidFormat(last_err))
     }
 
     /// Downloads a thumbnail for board view into `{storage_dir}/{board}/{year-month-of-OP}/index/thumbnails/`.
@@ -908,48 +693,15 @@ impl ChanClient {
         filename: &str,
         storage_dir: &Path,
     ) -> Result<PathBuf, ApiError> {
-        let clean_board = board.trim_matches('/').to_lowercase();
-        let thumb_dir = board_index_thumbnails_dir(storage_dir, &clean_board, year_month);
-        let _ = std::fs::create_dir_all(&thumb_dir);
+        let store = ArchiveStore::new(storage_dir);
+        let thumb_dir = store.board_index_thumbnails_dir(board, year_month);
         let dest = thumb_dir.join(filename);
 
-        if dest.exists() && is_real_media_file(&dest) {
+        if ArchiveStore::is_real_media_file(&dest) {
             return Ok(dest);
         }
 
-        let resolved_url = media_url.to_string();
-
-        let temp_dest = thumb_dir.join(format!("{}.part", filename));
-
-        log_web_request("GET", &resolved_url);
-        let res = self
-            .client
-            .get(&resolved_url)
-            .header("Referer", "https://boards.4channel.org/")
-            .header("Accept", "*/*")
-            .send()
-            .await;
-        match &res {
-            Ok(resp) => log_web_response("GET", &resolved_url, resp.status()),
-            Err(e) => log_web_error("GET", &resolved_url, e),
-        }
-        let res = res.map_err(|e| ApiError::InvalidFormat(format!("Network error: {}", e)))?;
-
-        if res.status().is_success() {
-            let bytes = res
-                .bytes()
-                .await
-                .map_err(|e| ApiError::InvalidFormat(format!("Response body error: {}", e)))?;
-            std::fs::write(&temp_dest, &bytes)
-                .map_err(|e| ApiError::InvalidFormat(format!("Storage write error: {}", e)))?;
-            std::fs::rename(&temp_dest, &dest)
-                .map_err(|e| ApiError::InvalidFormat(format!("Atomic rename error: {}", e)))?;
-            mark_media_updated();
-            Ok(dest)
-        } else {
-            let _ = std::fs::remove_file(&temp_dest);
-            Err(ApiError::InvalidFormat(format!("HTTP {}", res.status())))
-        }
+        self.download_bytes_to_dest(media_url, &dest, 1).await
     }
 
     /// Downloads original media for board view into `{storage_dir}/{board}/{year-month-of-OP}/index/`.
@@ -961,70 +713,18 @@ impl ChanClient {
         filename: &str,
         storage_dir: &Path,
     ) -> Result<PathBuf, ApiError> {
-        let clean_board = board.trim_matches('/').to_lowercase();
-        let media_dir = board_index_media_dir(storage_dir, &clean_board, year_month);
-        let _ = std::fs::create_dir_all(&media_dir);
+        let store = ArchiveStore::new(storage_dir);
+        let media_dir = store.board_index_media_dir(board, year_month);
         let dest = media_dir.join(filename);
 
-        if dest.exists() && is_real_media_file(&dest) {
+        if ArchiveStore::is_real_media_file(&dest) {
             return Ok(dest);
         }
 
-        let resolved_url = media_url.to_string();
-
-        let temp_dest = media_dir.join(format!("{}.part", filename));
-        let mut attempts = 0;
-        let mut last_err = String::new();
-
-        while attempts < 3 {
-            attempts += 1;
-            let req = self
-                .client
-                .get(&resolved_url)
-                .header("Referer", "https://boards.4channel.org/")
-                .header("Accept", "*/*")
-                .header("Accept-Language", "en-US,en;q=0.9");
-
-            log_web_request("GET", &resolved_url);
-            let send_res = req.send().await;
-            match &send_res {
-                Ok(resp) => log_web_response("GET", &resolved_url, resp.status()),
-                Err(e) => log_web_error("GET", &resolved_url, e),
-            }
-
-            match send_res {
-                Ok(res) => {
-                    let status = res.status();
-                    if status.is_success() {
-                        let bytes = res.bytes().await.map_err(|e| {
-                            ApiError::InvalidFormat(format!("Failed reading response stream: {}", e))
-                        })?;
-                        std::fs::write(&temp_dest, &bytes).map_err(|e| {
-                            ApiError::InvalidFormat(format!("Failed writing temp media: {}", e))
-                        })?;
-                        std::fs::rename(&temp_dest, &dest)
-                            .map_err(|e| ApiError::InvalidFormat(format!("Atomic rename error: {}", e)))?;
-                        return Ok(dest);
-                    } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                        last_err = format!("HTTP 429 Too Many Requests (attempt {})", attempts);
-                        tokio::time::sleep(tokio::time::Duration::from_millis(1500)).await;
-                    } else {
-                        last_err = format!("HTTP {}", status);
-                        break;
-                    }
-                }
-                Err(e) => {
-                    last_err = format!("Network error: {}", e);
-                    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-                }
-            }
-        }
-
-        let _ = std::fs::remove_file(&temp_dest);
-        Err(ApiError::InvalidFormat(last_err))
+        self.download_bytes_to_dest(media_url, &dest, 3).await
     }
 
-    /// Downloads a thumbnail and saves it into the thread's dedicated thumbnails subfolder.
+    /// Downloads a thumbnail and saves it into the thread's dedicated `thumbnails/` subfolder.
     pub async fn download_and_save_thumbnail(
         &self,
         board: &str,
@@ -1033,50 +733,30 @@ impl ChanClient {
         filename: &str,
         storage_dir: &Path,
     ) -> Result<PathBuf, ApiError> {
-        let clean_board = board.trim_matches('/').to_lowercase();
-        let thumb_dir = find_thread_archive_dir(storage_dir, &clean_board, thread_no)
-            .map(|d| d.join("thumbnails"))
-            .unwrap_or_else(|| storage_dir.join(&clean_board).join(thread_no.to_string()).join("thumbnails"));
-        let _ = std::fs::create_dir_all(&thumb_dir);
+        let store = ArchiveStore::new(storage_dir);
+        let thread_dir = store.resolve_thread_dir(board, 1729324800, thread_no);
+        let thumb_dir = thread_dir.join("thumbnails");
         let dest = thumb_dir.join(filename);
 
-        if dest.exists() && is_real_media_file(&dest) {
+        if ArchiveStore::is_real_media_file(&dest) {
             return Ok(dest);
         }
 
-        let resolved_url = media_url.to_string();
-
-        let temp_dest = thumb_dir.join(format!("{}.part", filename));
-
-        log_web_request("GET", &resolved_url);
-        let res = self
-            .client
-            .get(&resolved_url)
-            .header("Referer", "https://boards.4channel.org/")
-            .header("Accept", "*/*")
-            .send()
-            .await;
-        match &res {
-            Ok(resp) => log_web_response("GET", &resolved_url, resp.status()),
-            Err(e) => log_web_error("GET", &resolved_url, e),
+        // Check if board-index thumbnail exists in the same YYYY-MM and promote it
+        if let Some(ym_os) = thread_dir.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) {
+            let board_thumb = store.board_index_thumbnails_dir(board, ym_os).join(filename);
+            if ArchiveStore::is_real_media_file(&board_thumb) {
+                let _ = std::fs::create_dir_all(&thumb_dir);
+                if std::fs::copy(&board_thumb, &dest).is_ok()
+                    && ArchiveStore::is_real_media_file(&dest)
+                {
+                    mark_media_updated();
+                    return Ok(dest);
+                }
+            }
         }
-        let res = res.map_err(|e| ApiError::InvalidFormat(format!("Network error: {}", e)))?;
 
-        if res.status().is_success() {
-            let bytes = res
-                .bytes()
-                .await
-                .map_err(|e| ApiError::InvalidFormat(format!("Response body error: {}", e)))?;
-            std::fs::write(&temp_dest, &bytes)
-                .map_err(|e| ApiError::InvalidFormat(format!("Storage write error: {}", e)))?;
-            std::fs::rename(&temp_dest, &dest)
-                .map_err(|e| ApiError::InvalidFormat(format!("Atomic rename error: {}", e)))?;
-            mark_media_updated();
-            Ok(dest)
-        } else {
-            let _ = std::fs::remove_file(&temp_dest);
-            Err(ApiError::InvalidFormat(format!("HTTP {}", res.status())))
-        }
+        self.download_bytes_to_dest(media_url, &dest, 1).await
     }
 
     /// Downloads an original full-resolution image or video and saves it into the thread's archive folder.
@@ -1088,13 +768,11 @@ impl ChanClient {
         filename: &str,
         storage_dir: &Path,
     ) -> Result<PathBuf, ApiError> {
-        let clean_board = board.trim_matches('/').to_lowercase();
-        let thread_dir = find_thread_archive_dir(storage_dir, &clean_board, thread_no)
-            .unwrap_or_else(|| storage_dir.join(&clean_board).join(thread_no.to_string()));
-        let _ = std::fs::create_dir_all(&thread_dir);
+        let store = ArchiveStore::new(storage_dir);
+        let thread_dir = store.resolve_thread_dir(board, 1729324800, thread_no);
         let dest = thread_dir.join(filename);
 
-        if dest.exists() && is_real_media_file(&dest) {
+        if ArchiveStore::is_real_media_file(&dest) {
             return Ok(dest);
         }
 
@@ -1105,7 +783,7 @@ impl ChanClient {
                 Err(poisoned) => poisoned.into_inner(),
             };
             if !downloading.insert(dest.clone()) {
-                return Ok(dest); // Already downloading in another concurrent task
+                return Ok(dest);
             }
             ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
         }
@@ -1122,58 +800,7 @@ impl ChanClient {
         }
         let _guard = DownloadGuard(dest.clone());
 
-        let resolved_url = media_url.to_string();
-
-        let temp_dest = thread_dir.join(format!("{}.part", filename));
-        let mut attempts = 0;
-        let mut last_err = String::new();
-
-        while attempts < 3 {
-            attempts += 1;
-            let req = self
-                .client
-                .get(&resolved_url)
-                .header("Referer", "https://boards.4channel.org/")
-                .header("Accept", "*/*")
-                .header("Accept-Language", "en-US,en;q=0.9");
-
-            log_web_request("GET", &resolved_url);
-            let send_res = req.send().await;
-            match &send_res {
-                Ok(resp) => log_web_response("GET", &resolved_url, resp.status()),
-                Err(e) => log_web_error("GET", &resolved_url, e),
-            }
-
-            match send_res {
-                Ok(res) => {
-                    let status = res.status();
-                    if status.is_success() {
-                        let bytes = res.bytes().await.map_err(|e| {
-                            ApiError::InvalidFormat(format!("Failed reading response stream: {}", e))
-                        })?;
-                        std::fs::write(&temp_dest, &bytes).map_err(|e| {
-                            ApiError::InvalidFormat(format!("Failed writing temp media: {}", e))
-                        })?;
-                        std::fs::rename(&temp_dest, &dest)
-                            .map_err(|e| ApiError::InvalidFormat(format!("Atomic rename error: {}", e)))?;
-                        return Ok(dest);
-                    } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                        last_err = format!("HTTP 429 Too Many Requests (attempt {})", attempts);
-                        tokio::time::sleep(tokio::time::Duration::from_millis(1500)).await;
-                    } else {
-                        last_err = format!("HTTP {}", status);
-                        break;
-                    }
-                }
-                Err(e) => {
-                    last_err = format!("Network error: {}", e);
-                    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-                }
-            }
-        }
-
-        let _ = std::fs::remove_file(&temp_dest);
-        Err(ApiError::InvalidFormat(last_err))
+        self.download_bytes_to_dest(media_url, &dest, 3).await
     }
 
     /// Downloads media (delegating to thumbnail or original based on filename).
@@ -1186,9 +813,11 @@ impl ChanClient {
         storage_dir: &Path,
     ) -> Result<PathBuf, ApiError> {
         if filename.ends_with("s.jpg") || filename.ends_with("s.png") {
-            self.download_and_save_thumbnail(board, thread_no, media_url, filename, storage_dir).await
+            self.download_and_save_thumbnail(board, thread_no, media_url, filename, storage_dir)
+                .await
         } else {
-            self.download_and_save_original(board, thread_no, media_url, filename, storage_dir).await
+            self.download_and_save_original(board, thread_no, media_url, filename, storage_dir)
+                .await
         }
     }
 
@@ -1198,453 +827,17 @@ impl ChanClient {
         code: &str,
         storage_dir: &Path,
     ) -> Result<PathBuf, ApiError> {
-        let flag_path = country_flag_path(storage_dir, code);
-        if flag_path.exists() && is_real_media_file(&flag_path) {
+        let store = ArchiveStore::new(storage_dir);
+        let flag_path = store.country_flag_path(code);
+        if ArchiveStore::is_real_media_file(&flag_path) {
             return Ok(flag_path);
         }
-        if let Some(parent) = flag_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let url = self.site.country_flag_url(code);
-        log_web_request("GET", &url);
-        let res = self.client.get(&url).send().await;
-        match &res {
-            Ok(resp) => log_web_response("GET", &url, resp.status()),
-            Err(e) => log_web_error("GET", &url, e),
-        }
-        let res = res.map_err(|e| {
-            ApiError::InvalidFormat(format!("Flag network error: {}", e))
-        })?;
-        if res.status().is_success() {
-            let bytes = res.bytes().await.map_err(|e| {
-                ApiError::InvalidFormat(format!("Failed reading flag bytes: {}", e))
-            })?;
-            let temp_path = flag_path.with_extension("part");
-            std::fs::write(&temp_path, &bytes).map_err(|e| {
-                ApiError::InvalidFormat(format!("Failed writing temp flag: {}", e))
-            })?;
-            let _ = std::fs::rename(&temp_path, &flag_path);
-            Ok(flag_path)
-        } else {
-            Err(ApiError::InvalidFormat(format!("HTTP {}", res.status())))
-        }
+        self.download_bytes_to_dest(&url, &flag_path, 1).await
     }
 }
-
-pub const VALID_1X1_JPEG: &[u8] = b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x01\x00H\x00H\x00\x00\xFF\xDB\x00C\x00\x08\x06\x06\x07\x06\x05\x08\x07\x07\x07\t\t\x08\n\x0c\x14\r\x0c\x0b\x0b\x0c\x19\x12\x13\x0f\x14\x1d\x1a\x1f\x1e\x1d\x1a\x1c\x1c $.' \",#\x1c\x1c(7),01444\x1f'9=82<.342\xFF\xC0\x00\x11\x08\x00\x01\x00\x01\x01\x01\x11\x00\xFF\xC4\x00\x1f\x00\x00\x01\x05\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\xFF\xDA\x00\x08\x01\x01\x00\x00?\x00\xbf\x00\xFF\xD9";
-pub const VALID_1X1_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\rIDATx\x9cc`\x00\x00\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82";
-pub const VALID_1X1_GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
-
-/// Returns true if a local media file exists, has content, is not an unpopulated dummy placeholder, and possesses valid media magic bytes.
-pub fn is_real_media_file(path: &Path) -> bool {
-    use std::io::Read;
-    if let Ok(mut file) = std::fs::File::open(path)
-        && let Ok(meta) = file.metadata()
-    {
-        if meta.len() == 0 {
-            return false;
-        }
-        let mut buf = [0u8; 16];
-        let n = file.read(&mut buf).unwrap_or(0);
-        let bytes = &buf[..n];
-        if bytes.windows(4).any(|w| w == b"Mock") {
-            return false;
-        }
-        // Strict magic byte validation to reject HTML/Cloudflare error pages
-        if bytes.starts_with(b"\xFF\xD8\xFF") // JPEG
-            || bytes.starts_with(b"\x89PNG\r\n\x1a\n") // PNG
-            || bytes.starts_with(b"GIF87a") // GIF
-            || bytes.starts_with(b"GIF89a") // GIF
-            || bytes.starts_with(b"\x1A\x45\xDF\xA3") // WebM (MKV)
-            || (bytes.len() >= 12 && &bytes[4..12] == b"ftypmp42") // MP4
-            || (bytes.len() >= 8 && &bytes[4..8] == b"ftyp") // MP4/MOV generic
-        {
-            return true;
-        }
-    }
-    false
-}
-
-/// Returns the RFC 7231 / HTTP-date string for a file's last modified time if it exists.
-pub fn cached_file_if_modified_since(path: &Path) -> Option<String> {
-    if let Ok(meta) = path.metadata()
-        && let Ok(modified) = meta.modified()
-    {
-        Some(httpdate::fmt_http_date(modified))
-    } else {
-        None
-    }
-}
-
-pub fn save_cached_file(base_dir: &Path, board: &str, filename: &str, content: &str) {
-    let board_dir = base_dir.join(board);
-    if std::fs::create_dir_all(&board_dir).is_ok() {
-        let file_path = board_dir.join(filename);
-        let _ = std::fs::write(file_path, content);
-    }
-}
-
-pub fn load_cached_file(base_dir: &Path, board: &str, filename: &str) -> Option<String> {
-    let file_path = base_dir.join(board).join(filename);
-    std::fs::read_to_string(file_path).ok()
-}
-
-/// Returns the dedicated folder path for archiving a specific thread under {board}/{YYYY-MM}/{thread_no}.
-pub fn thread_archive_dir(base_dir: &Path, board: &str, op_time: u64, thread_no: u64) -> PathBuf {
-    let clean = board.trim_matches('/').to_lowercase();
-    let ym = year_month_from_timestamp(op_time);
-    base_dir.join(clean).join(ym).join(thread_no.to_string())
-}
-
-/// Returns the dedicated subfolder for thumbnails inside a thread archive folder.
-pub fn thread_thumbnails_dir(base_dir: &Path, board: &str, op_time: u64, thread_no: u64) -> PathBuf {
-    thread_archive_dir(base_dir, board, op_time, thread_no).join("thumbnails")
-}
-
-/// Finds the existing thread archive directory for a thread by scanning YYYY-MM subfolders.
-pub fn find_thread_archive_dir(base_dir: &Path, board: &str, thread_no: u64) -> Option<PathBuf> {
-    let clean = board.trim_matches('/').to_lowercase();
-    let board_dir = base_dir.join(clean);
-    let entries = std::fs::read_dir(board_dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            let candidate = path.join(thread_no.to_string());
-            if candidate.join("thread.json").exists() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
-
-/// Saves the thread JSON into its dedicated folder once as thread.json under {board}/{YYYY-MM}/{thread_no}.
-pub fn save_thread_archive(base_dir: &Path, board: &str, thread_no: u64, content: &str) {
-    let clean_board = board.trim_matches('/').to_lowercase();
-    let op_time = if let Ok(thread) = serde_json::from_str::<super::Thread>(content) {
-        thread.posts.first().map(|p| p.time).unwrap_or(0)
-    } else {
-        0
-    };
-    let thread_dir = thread_archive_dir(base_dir, &clean_board, op_time, thread_no);
-    if std::fs::create_dir_all(&thread_dir).is_ok() {
-        let _ = std::fs::write(thread_dir.join("thread.json"), content);
-    }
-}
-
-/// Loads cached thread JSON from dedicated thread folder under {board}/{YYYY-MM}/{thread_no}.
-pub fn load_thread_archive(base_dir: &Path, board: &str, thread_no: u64) -> Option<String> {
-    let clean_board = board.trim_matches('/').to_lowercase();
-    if let Some(thread_dir) = find_thread_archive_dir(base_dir, &clean_board, thread_no)
-        && let Ok(c) = std::fs::read_to_string(thread_dir.join("thread.json")) {
-            return Some(c);
-        }
-    None
-}
-
-/// Metadata summary of a locally archived thread.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ArchivedThreadSummary {
-    pub board: String,
-    pub thread_no: u64,
-    pub title: String,
-    pub post_count: usize,
-    pub image_count: usize,
-}
-
-/// Scans the local storage directory and lists all locally archived threads under {board}/{YYYY-MM}/{thread_no}.
-pub fn list_archived_threads(base_dir: &Path) -> Vec<ArchivedThreadSummary> {
-    let mut summaries = Vec::new();
-    let Ok(board_entries) = std::fs::read_dir(base_dir) else {
-        return summaries;
-    };
-
-    for b_entry in board_entries.flatten() {
-        let board_path = b_entry.path();
-        if !board_path.is_dir() {
-            continue;
-        }
-        let board_name = b_entry.file_name().to_string_lossy().to_string();
-        if board_name == "flags" || board_name.starts_with('.') {
-            continue;
-        }
-
-        let Ok(ym_entries) = std::fs::read_dir(&board_path) else {
-            continue;
-        };
-
-        for ym_entry in ym_entries.flatten() {
-            let ym_path = ym_entry.path();
-            if !ym_path.is_dir() {
-                continue;
-            }
-
-            let Ok(thread_entries) = std::fs::read_dir(&ym_path) else {
-                continue;
-            };
-
-            for t_entry in thread_entries.flatten() {
-                let t_path = t_entry.path();
-                if !t_path.is_dir() {
-                    continue;
-                }
-                let t_no_str = t_entry.file_name().to_string_lossy().to_string();
-                let Ok(thread_no) = t_no_str.parse::<u64>() else {
-                    continue;
-                };
-
-                let thread_json = t_path.join("thread.json");
-                let alt_json = t_path.join(format!("thread_{}.json", thread_no));
-                let content_opt = std::fs::read_to_string(&thread_json)
-                    .or_else(|_| std::fs::read_to_string(&alt_json));
-
-                if let Ok(content) = content_opt
-                    && let Ok(thread) = super::parse_thread(&content) {
-                        let title = thread
-                            .op()
-                            .and_then(|op| op.clean_sub().or_else(|| op.clean_com()))
-                            .unwrap_or_else(|| format!("/{} - #{}", board_name, thread_no));
-                        let post_count = thread.posts.len();
-                        let image_count = thread.posts.iter().filter(|p| p.has_file()).count();
-                        summaries.push(ArchivedThreadSummary {
-                            board: board_name.clone(),
-                            thread_no,
-                            title,
-                            post_count,
-                            image_count,
-                        });
-                    }
-            }
-        }
-    }
-
-    summaries.sort_by_key(|a| std::cmp::Reverse(a.thread_no));
-    summaries
-}
-
-/// Ensures that all media files for posts in an archived thread exist in the local thread directory.
-pub fn ensure_thread_archive_media(base_dir: &Path, board: &str, thread: &Thread) {
-    let clean_board = board.trim_matches('/').to_lowercase();
-    let thread_no = thread.op().map(|op| op.no).unwrap_or(0);
-    let op_time = thread.op().map(|op| op.time).unwrap_or(0);
-    if thread_no == 0 {
-        return;
-    }
-    let thread_dir = thread_archive_dir(base_dir, &clean_board, op_time, thread_no);
-    let thumb_dir = thread_thumbnails_dir(base_dir, &clean_board, op_time, thread_no);
-    let _ = std::fs::create_dir_all(&thread_dir);
-    let _ = std::fs::create_dir_all(&thumb_dir);
-
-    for post in &thread.posts {
-        if post.has_file() {
-            ensure_post_media_in_archive(base_dir, &clean_board, thread_no, post);
-        }
-    }
-}
-
-/// Ensures a post's thumbnail and media directories exist on disk in the thread's archive directory.
-pub fn ensure_post_media_in_archive(base_dir: &Path, board: &str, thread_no: u64, post: &Post) {
-    let clean_board = board.trim_matches('/').to_lowercase();
-    let thread_dir = find_thread_archive_dir(base_dir, &clean_board, thread_no)
-        .unwrap_or_else(|| thread_archive_dir(base_dir, &clean_board, post.time, thread_no));
-    let thumb_dir = thread_dir.join("thumbnails");
-    let _ = std::fs::create_dir_all(&thread_dir);
-    let _ = std::fs::create_dir_all(&thumb_dir);
-}
-
-/// Derives the "YYYY-MM" year-month string from a Unix timestamp in seconds.
-pub fn year_month_from_timestamp(time: u64) -> String {
-    let st = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(time);
-    let s = httpdate::fmt_http_date(st);
-    let parts: Vec<&str> = s.split_whitespace().collect();
-    if parts.len() >= 4 {
-        let month_str = parts[2];
-        let year_str = parts[3];
-        let month_num = match month_str {
-            "Jan" => "01",
-            "Feb" => "02",
-            "Mar" => "03",
-            "Apr" => "04",
-            "May" => "05",
-            "Jun" => "06",
-            "Jul" => "07",
-            "Aug" => "08",
-            "Sep" => "09",
-            "Oct" => "10",
-            "Nov" => "11",
-            "Dec" => "12",
-            _ => "01",
-        };
-        return format!("{}-{}", year_str, month_num);
-    }
-    "1970-01".to_string()
-}
-
-/// Returns the dedicated directory for storing/retrieving original media in board view:
-/// `{storage_dir}/{board}/{year-month-of-OP}/index/`
-pub fn board_index_media_dir(base_dir: &Path, board: &str, year_month: &str) -> PathBuf {
-    let clean = board.trim_matches('/').to_lowercase();
-    base_dir.join(clean).join(year_month).join("index")
-}
-
-/// Returns the dedicated thumbnails directory for board view:
-/// `{storage_dir}/{board}/{year-month-of-OP}/index/thumbnails/`
-pub fn board_index_thumbnails_dir(base_dir: &Path, board: &str, year_month: &str) -> PathBuf {
-    board_index_media_dir(base_dir, board, year_month).join("thumbnails")
-}
-
-/// Returns the dedicated directory for storing country flag icons: `{storage_dir}/flags/`.
-pub fn flags_dir(storage_dir: &Path) -> PathBuf {
-    storage_dir.join("flags")
-}
-
-/// Returns the local filesystem path for a country flag icon: `{storage_dir}/flags/{code}.gif`.
-pub fn country_flag_path(storage_dir: &Path, code: &str) -> PathBuf {
-    flags_dir(storage_dir).join(format!("{}.gif", code.to_lowercase()))
-}
-
-/// Ensures all OP and reply thumbnails and media directories in an index page exist locally:
-/// `{board}/{year-month-of-OP}/index/` and `{board}/{year-month-of-OP}/index/thumbnails/`.
-pub fn ensure_index_archive_media(base_dir: &Path, board: &str, index: &IndexPage) {
-    let clean_board = board.trim_matches('/').to_lowercase();
-    for thread in &index.threads {
-        let Some(op) = thread.op() else { continue; };
-        let ym = year_month_from_timestamp(op.time);
-        let thumb_dir = board_index_thumbnails_dir(base_dir, &clean_board, &ym);
-        let media_dir = board_index_media_dir(base_dir, &clean_board, &ym);
-        let _ = std::fs::create_dir_all(&thumb_dir);
-        let _ = std::fs::create_dir_all(&media_dir);
-    }
-}
-
-pub fn save_mock_thread_media(base_dir: &Path, board: &str, thread_no: u64) {
-    let clean_board = board.trim_matches('/').to_lowercase();
-    let thread_dir = find_thread_archive_dir(base_dir, &clean_board, thread_no)
-        .unwrap_or_else(|| thread_archive_dir(base_dir, &clean_board, 1729324800, thread_no));
-    let thumb_dir = thread_dir.join("thumbnails");
-    if std::fs::create_dir_all(&thread_dir).is_ok() && std::fs::create_dir_all(&thumb_dir).is_ok() {
-        // Save mock thumbnail in thumbnails/ and mock original media in thread folder using valid image bytes
-        let _ = std::fs::write(thumb_dir.join("1729324800123s.jpg"), VALID_1X1_JPEG);
-        let _ = std::fs::write(thread_dir.join("1729324800123.jpg"), VALID_1X1_JPEG);
-        let _ = std::fs::write(thumb_dir.join("1729324800000s.jpg"), VALID_1X1_JPEG);
-        let _ = std::fs::write(thread_dir.join("1729324800000.png"), VALID_1X1_PNG);
-        let _ = std::fs::write(thumb_dir.join("1792420462408299s.jpg"), VALID_1X1_JPEG);
-        let _ = std::fs::write(thread_dir.join("1792420462408299.jpg"), VALID_1X1_JPEG);
-    }
-}
-
-/// Migrates any legacy flat thread files into their dedicated thread archive folders.
-pub fn migrate_legacy_archives(base_dir: &Path) {
-    if let Ok(entries) = std::fs::read_dir(base_dir) {
-        for entry in entries.flatten() {
-            if entry.path().is_dir() {
-                let board = entry.file_name().to_string_lossy().to_string();
-                if let Ok(sub_entries) = std::fs::read_dir(entry.path()) {
-                    for sub in sub_entries.flatten() {
-                        let fname = sub.file_name().to_string_lossy().to_string();
-                        if fname.starts_with("thread_") && fname.ends_with(".json") {
-                            let num_part = &fname["thread_".len()..fname.len() - ".json".len()];
-                            if let Ok(t_no) = num_part.parse::<u64>() {
-                                let content = std::fs::read_to_string(sub.path()).unwrap_or_default();
-                                let op_time = if let Ok(t) = super::parse_thread(&content) {
-                                    t.posts.first().map(|p| p.time).unwrap_or(0)
-                                } else {
-                                    0
-                                };
-                                let t_dir = thread_archive_dir(base_dir, &board, op_time, t_no);
-                                let _ = std::fs::create_dir_all(&t_dir);
-                                let target_file = t_dir.join("thread.json");
-                                if !target_file.exists() {
-                                    let _ = std::fs::write(&target_file, &content);
-                                }
-                                let _ = std::fs::remove_file(sub.path());
-                            }
-                        } else if sub.path().is_dir() && !fname.starts_with('.') {
-                            // If it's a thread folder, ensure thumbnails/ subfolder exists and move any *s.jpg into thumbnails/
-                            let t_dir = sub.path();
-                            if let Ok(t_no) = fname.parse::<u64>() {
-                                let redundant = t_dir.join(format!("thread_{}.json", t_no));
-                                if redundant.exists() && t_dir.join("thread.json").exists() {
-                                    let _ = std::fs::remove_file(redundant);
-                                }
-                            }
-                            let thumb_dir = t_dir.join("thumbnails");
-                            if let Ok(files) = std::fs::read_dir(&t_dir) {
-                                for file in files.flatten() {
-                                    let f_str = file.file_name().to_string_lossy().to_string();
-                                    if f_str.ends_with("s.jpg") || f_str.ends_with("s.png") {
-                                        let _ = std::fs::create_dir_all(&thumb_dir);
-                                        let _ = std::fs::rename(file.path(), thumb_dir.join(&f_str));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Returns the standard MIME content-type for a file based on its extension.
-pub fn get_archive_mime_type(path: &Path) -> &'static str {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-
-    match ext.as_str() {
-        "jpg" | "jpeg" => "image/jpeg",
-        "png" => "image/png",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "webm" => "video/webm",
-        "mp4" => "video/mp4",
-        "json" => "application/json",
-        "svg" => "image/svg+xml",
-        "txt" => "text/plain; charset=utf-8",
-        _ => "application/octet-stream",
-    }
-}
-
-/// Extracts board and filename from an archive path, e.g.
-/// `/.../{board}/{year_month}/index/thumbnails/{filename}`
-/// `/.../{board}/{year_month}/index/{filename}`
-/// `/.../{board}/{thread_no}/thumbnails/{filename}`
-/// `/.../{board}/{thread_no}/{filename}`
-pub fn extract_board_and_media_name(file_path: &Path) -> Option<(String, String)> {
-    let filename = file_path.file_name()?.to_str()?.to_string();
-    let parent = file_path.parent()?;
-    let p_name = parent.file_name()?.to_str()?;
-
-    if p_name == "thumbnails" {
-        let gp = parent.parent()?;
-        let gp_name = gp.file_name()?.to_str()?;
-        if gp_name == "index" {
-            let ym = gp.parent()?;
-            let board = ym.parent()?.file_name()?.to_str()?;
-            return Some((board.to_lowercase(), filename));
-        } else if gp_name.chars().all(|c| c.is_ascii_digit()) {
-            let board = gp.parent()?.file_name()?.to_str()?;
-            return Some((board.to_lowercase(), filename));
-        }
-    } else if p_name == "index" {
-        let ym = parent.parent()?;
-        let board = ym.parent()?.file_name()?.to_str()?;
-        return Some((board.to_lowercase(), filename));
-    } else if p_name.chars().all(|c| c.is_ascii_digit()) {
-        let board = parent.parent()?.file_name()?.to_str()?;
-        return Some((board.to_lowercase(), filename));
-    }
-
-    None
-}
-
-static DOWNLOADING_FILES: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// Spawns a background thread to download an unarchived media file into local storage.
-/// This runs non-blockingly so WebKitGTK and Wry custom protocol threads are NEVER blocked.
 pub fn spawn_background_media_download(board: &str, filename: &str, file_path: &Path) {
     let path = file_path.to_path_buf();
     {
@@ -1653,7 +846,7 @@ pub fn spawn_background_media_download(board: &str, filename: &str, file_path: &
             Err(poisoned) => poisoned.into_inner(),
         };
         if !downloading.insert(path.clone()) {
-            return; // Already downloading in background
+            return;
         }
         ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
     }
@@ -1662,7 +855,6 @@ pub fn spawn_background_media_download(board: &str, filename: &str, file_path: &
     let filename = filename.to_string();
 
     std::thread::spawn(move || {
-        let temp_path = path.with_extension("part");
         let url = format!("https://i.4cdn.org/{}/{}", board, filename);
         let client = match reqwest::blocking::Client::builder()
             .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 rschan/0.1.0")
@@ -1694,14 +886,9 @@ pub fn spawn_background_media_download(board: &str, filename: &str, file_path: &
         if let Ok(res) = send_res
             && res.status().is_success()
             && let Ok(bytes) = res.bytes()
+            && ArchiveStore::write_atomic(&path, &bytes).is_ok()
         {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if std::fs::write(&temp_path, &bytes).is_ok() {
-                let _ = std::fs::rename(&temp_path, &path);
-                mark_media_updated();
-            }
+            mark_media_updated();
         }
 
         if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
@@ -1709,17 +896,6 @@ pub fn spawn_background_media_download(board: &str, filename: &str, file_path: &
         }
         ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
     });
-}
-
-/// Extracts country flag code from an archive path, e.g. `/.../flags/{code}.gif`.
-pub fn extract_country_flag_code(file_path: &Path) -> Option<String> {
-    let parent = file_path.parent()?;
-    let p_name = parent.file_name()?.to_str()?;
-    if p_name == "flags" {
-        let stem = file_path.file_stem()?.to_str()?;
-        return Some(stem.to_lowercase());
-    }
-    None
 }
 
 /// Spawns a background thread to download an unarchived country flag into local storage.
@@ -1731,7 +907,7 @@ pub fn spawn_background_flag_download(code: &str, file_path: &Path) {
             Err(poisoned) => poisoned.into_inner(),
         };
         if !downloading.insert(path.clone()) {
-            return; // Already downloading in background
+            return;
         }
         ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
     }
@@ -1739,7 +915,6 @@ pub fn spawn_background_flag_download(code: &str, file_path: &Path) {
     let code = code.to_string();
 
     std::thread::spawn(move || {
-        let temp_path = path.with_extension("part");
         let client = match reqwest::blocking::Client::builder()
             .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 rschan/0.1.0")
             .timeout(std::time::Duration::from_secs(8))
@@ -1768,12 +943,20 @@ pub fn spawn_background_flag_download(code: &str, file_path: &Path) {
             Err(e) => log_web_error("GET", &url1, e),
         }
 
-        let bytes = if let Ok(ref r) = res && r.status().is_success() {
+        let bytes = if let Ok(ref r) = res
+            && r.status().is_success()
+        {
             res.unwrap().bytes().ok()
         } else {
-            let url2 = format!("https://s.4cdn.org/image/country/troll/{}.gif", code.to_lowercase());
+            let url2 = format!(
+                "https://s.4cdn.org/image/country/troll/{}.gif",
+                code.to_lowercase()
+            );
             log_web_request("GET", &url2);
-            let r2 = client.get(&url2).header("Referer", "https://boards.4channel.org/").send();
+            let r2 = client
+                .get(&url2)
+                .header("Referer", "https://boards.4channel.org/")
+                .send();
             match &r2 {
                 Ok(resp) => log_web_response("GET", &url2, resp.status()),
                 Err(e) => log_web_error("GET", &url2, e),
@@ -1787,14 +970,10 @@ pub fn spawn_background_flag_download(code: &str, file_path: &Path) {
             }
         };
 
-        if let Some(bytes) = bytes {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if std::fs::write(&temp_path, &bytes).is_ok() {
-                let _ = std::fs::rename(&temp_path, &path);
-                mark_media_updated();
-            }
+        if let Some(bytes) = bytes
+            && ArchiveStore::write_atomic(&path, &bytes).is_ok()
+        {
+            mark_media_updated();
         }
 
         if let Ok(mut dl) = DOWNLOADING_FILES.lock() {

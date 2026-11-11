@@ -3,8 +3,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{params, Connection, Result as SqlResult};
 use serde::{Deserialize, Serialize};
 
-use crate::model::api::client::is_real_media_file;
 use crate::model::api::Thread;
+use crate::model::archive_store::ArchiveStore;
 
 /// Represents a single archived thread indexed in the local SQLite database.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -642,7 +642,7 @@ fn create_thread_record(
 
     let has_original_media = if let (Some(tim), Some(ext)) = (op_media_tim, &op_media_ext) {
         let media_file = thread_folder.join(format!("{}{}", tim, ext));
-        media_file.exists() && is_real_media_file(&media_file)
+        ArchiveStore::is_real_media_file(&media_file)
     } else {
         false
     };
@@ -651,7 +651,7 @@ fn create_thread_record(
     let is_fully_archived = !media_posts.is_empty() && media_posts.iter().all(|p| {
         if let (Some(tim), Some(ext)) = (p.tim, &p.ext) {
             let media_file = thread_folder.join(format!("{}{}", tim, ext));
-            media_file.exists() && is_real_media_file(&media_file)
+            ArchiveStore::is_real_media_file(&media_file)
         } else {
             false
         }
@@ -967,7 +967,7 @@ mod tests {
         assert!(!loaded.is_fully_archived);
 
         // 2. Download only OP media file: still NOT fully archived (reply media missing)
-        use crate::model::api::client::{VALID_1X1_JPEG, VALID_1X1_PNG};
+        use crate::model::archive_store::{VALID_1X1_JPEG, VALID_1X1_PNG};
         std::fs::write(thread_dir.join("1710000000100.jpg"), VALID_1X1_JPEG).unwrap();
         let record2 = db.upsert_thread_from_json("g", 5000, raw_json, &thread_dir, &temp_dir).unwrap();
         assert!(record2.has_original_media, "OP media exists");

@@ -1,13 +1,12 @@
 use iced::advanced::widget::text::Ellipsis;
 use iced::widget::text::Wrapping;
 use iced::Widget;
-use std::path::Path;
 use iced::widget::{column, container, image, mouse_area, row, scrollable, text};
 use iced::{Alignment, ContentFit, Element, Length};
 
 use crate::gui::app::state::CatalogSort;
 use crate::gui::components::toolbar::{toolbar_button, toolbar_toggle_button, Toolbar};
-use crate::gui::theme::AppPalette;
+use crate::gui::components::ViewContext;
 use crate::model::api::catalog::CatalogThread;
 
 pub const CATALOG_SCROLLABLE_ID: &str = "catalog_scrollable";
@@ -38,20 +37,20 @@ pub enum CatalogMessage {
 pub struct CatalogView;
 
 impl CatalogView {
-    #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
         board_code: &'a str,
         threads: Vec<&'a CatalogThread>,
-        storage_dir: &'a Path,
-        search_filter: &'a str,
-        active_sort: CatalogSort,
-        is_refreshing: bool,
-        focused_idx: usize,
-        highlight_matches: Option<&[usize]>,
-        font_scale: f32,
-        palette: &'a AppPalette,
+        ctx: ViewContext<'a, '_>,
     ) -> Element<'a, CatalogMessage> {
+        let palette = ctx.palette;
         let p = *palette;
+        let font_scale = ctx.font_scale;
+        let storage_dir = ctx.storage_dir;
+        let search_filter = &ctx.tab_state.search_filter;
+        let active_sort = ctx.tab_state.catalog_sort;
+        let is_refreshing = ctx.is_refreshing;
+        let focused_idx = ctx.tab_state.focused_idx;
+        let highlight_matches = ctx.highlight_matches;
         let scale = font_scale.clamp(0.5, 3.0);
         let s_title = (12.0 * scale).round();
         let s_com = (11.0 * scale).round();
@@ -82,8 +81,8 @@ impl CatalogView {
             .view();
 
         // 3. Build Card Grid
-        let clean_board = board_code.trim_matches('/').to_lowercase();
-        let board_base_dir = storage_dir.join(&clean_board);
+        let store = crate::model::archive_store::ArchiveStore::new(storage_dir);
+        let clean_board = crate::model::archive_store::ArchiveStore::clean_board(board_code);
         let mut cards: Vec<Element<'a, CatalogMessage>> = Vec::with_capacity(threads.len());
 
         for (idx, thread) in threads.iter().enumerate() {
@@ -91,20 +90,19 @@ impl CatalogView {
             let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
 
             // Thumbnail resolution: {storage}/{board}/{year-month}/index/thumbnails/{tim}s.jpg (primary)
-            // with fallback to {storage}/{board}/{thread_no}/thumbnails/{tim}s.jpg
-            let ym = crate::model::api::client::year_month_from_timestamp(thread.time);
-            let ym_dir = board_base_dir.join(&ym);
-            let board_thumb_dir = ym_dir.join("index").join("thumbnails");
-            let thread_thumb_dir = ym_dir.join(thread.no.to_string()).join("thumbnails");
+            // with fallback to {storage}/{board}/{year-month}/{thread_no}/thumbnails/{tim}s.jpg
+            let ym = crate::model::archive_store::ArchiveStore::year_month_from_timestamp(thread.time);
+            let board_thumb_dir = store.board_index_thumbnails_dir(&clean_board, &ym);
+            let thread_thumb_dir = store.thread_thumbnails_dir(&clean_board, thread.time, thread.no);
 
             let thumb_path = thread.tim.and_then(|tim| {
                 let fname = format!("{}s.jpg", tim);
                 let p1 = board_thumb_dir.join(&fname);
-                if p1.is_file() {
+                if crate::model::archive_store::ArchiveStore::is_real_media_file(&p1) {
                     Some(p1)
                 } else {
                     let p2 = thread_thumb_dir.join(&fname);
-                    if p2.is_file() {
+                    if crate::model::archive_store::ArchiveStore::is_real_media_file(&p2) {
                         Some(p2)
                     } else {
                         None

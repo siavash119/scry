@@ -2,10 +2,10 @@ use std::path::PathBuf;
 use iced::widget::Id;
 
 use crate::gui::components::board_view::BoardMessage;
-use crate::gui::components::container_merged_view::{ContainerMessage, MergedPostItem};
+use crate::gui::components::container_merged_view::MergedPostItem;
 use crate::gui::components::search_bar::SearchBarMessage;
 use crate::gui::components::sidebar::SidebarMessage;
-use crate::gui::components::thread_view::ThreadMessage;
+use crate::gui::components::PostStreamMessage;
 use crate::gui::operation::WidgetPlacement;
 use crate::model::api::index::IndexPage;
 use crate::model::api::Thread;
@@ -92,8 +92,7 @@ pub enum Message {
     Board(BoardMessage),
     Catalog(crate::gui::components::catalog_view::CatalogMessage),
     Archive(crate::gui::components::archive_view::ArchiveMessage),
-    Thread(ThreadMessage),
-    Container(ContainerMessage),
+    PostStream(PostStreamMessage),
     SearchBar(SearchBarMessage),
     BoardLoaded {
         tab_id: TabId,

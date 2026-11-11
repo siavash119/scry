@@ -229,21 +229,21 @@ fn test_post_video_and_webm_detection() {
 
 #[test]
 fn test_thread_archive_folder_and_media_storage() {
-    use rschan::model::api::client::{
-        load_thread_archive, save_thread_archive, thread_archive_dir, thread_thumbnails_dir,
-    };
+    use rschan::model::archive_store::{ArchiveStore, VALID_1X1_JPEG};
+    use rschan::model::api::post::Post;
 
     let temp_dir = std::env::temp_dir().join(format!("rschan_thread_arch_test_{}", std::process::id()));
+    let store = ArchiveStore::new(&temp_dir);
 
     let thread_no = 110116199;
     let board = "g";
-    let mock_json = r#"{"posts":[{"no":110116199,"resto":0,"time":1729324800,"name":"Anonymous"}]}"#;
+    let mock_json = r#"{"posts":[{"no":110116199,"resto":0,"time":1729324800,"name":"Anonymous","tim":110116199,"ext":".png"}]}"#;
 
     // Save thread archive
-    save_thread_archive(&temp_dir, board, thread_no, mock_json);
+    store.save_thread_json(board, thread_no, mock_json);
 
     // Verify folder exists: temp_dir/g/YYYY-MM/110116199/
-    let t_dir = thread_archive_dir(&temp_dir, board, 1729324800, thread_no);
+    let t_dir = store.thread_dir(board, 1729324800, thread_no);
     assert!(t_dir.exists());
     assert!(t_dir.join("thread.json").exists());
     assert!(
@@ -252,7 +252,7 @@ fn test_thread_archive_folder_and_media_storage() {
     );
 
     // Verify thumbnails folder exists: temp_dir/g/YYYY-MM/110116199/thumbnails/
-    let thumb_dir = thread_thumbnails_dir(&temp_dir, board, 1729324800, thread_no);
+    let thumb_dir = store.thread_thumbnails_dir(board, 1729324800, thread_no);
     std::fs::create_dir_all(&thumb_dir).unwrap();
     std::fs::write(thumb_dir.join("110116199s.jpg"), b"thumb_bytes").unwrap();
     std::fs::write(t_dir.join("110116199.png"), b"image_bytes").unwrap();
@@ -266,8 +266,33 @@ fn test_thread_archive_folder_and_media_storage() {
     assert!(t_dir.join("110116199.gif").exists());
 
     // Verify loaded content
-    let loaded = load_thread_archive(&temp_dir, board, thread_no).expect("Should load thread archive");
+    let loaded = store.load_thread_json(board, thread_no).expect("Should load thread archive");
     assert!(loaded.contains("110116199"));
+
+    // Verify board-index thumbnail fallback promotes thumbnail into thread's thumbnails/ folder
+    let ym = ArchiveStore::year_month_from_timestamp(1729324800);
+    let board_thumb_dir = store.board_index_thumbnails_dir(board, &ym);
+    std::fs::create_dir_all(&board_thumb_dir).unwrap();
+    let board_thumb_file = board_thumb_dir.join("999888777s.jpg");
+    std::fs::write(&board_thumb_file, VALID_1X1_JPEG).unwrap();
+
+    let post_with_board_thumb = Post {
+        no: 110116200,
+        resto: thread_no,
+        time: 1729324800,
+        tim: Some(999888777),
+        ext: Some(".jpg".to_string()),
+        ..Default::default()
+    };
+    let promoted = store
+        .resolve_thread_thumbnail(board, thread_no, &post_with_board_thumb)
+        .expect("Should resolve and promote board-index thumbnail");
+    let expected_thread_thumb = thumb_dir.join("999888777s.jpg");
+    assert_eq!(promoted, expected_thread_thumb);
+    assert!(
+        expected_thread_thumb.exists() && ArchiveStore::is_real_media_file(&expected_thread_thumb),
+        "Promoted thumbnail must exist inside the archived thread folder's thumbnails/ directory"
+    );
 
     // Clean up
     let _ = std::fs::remove_dir_all(&temp_dir);
@@ -275,24 +300,23 @@ fn test_thread_archive_folder_and_media_storage() {
 
 #[tokio::test]
 async fn test_if_modified_since_header_formatting_and_304_cache_handling() {
-    use rschan::model::api::client::{
-        cached_file_if_modified_since, save_thread_archive, thread_archive_dir,
-    };
+    use rschan::model::archive_store::ArchiveStore;
 
     let temp_dir = std::env::temp_dir().join(format!("rschan_ims_test_{}", std::process::id()));
+    let store = ArchiveStore::new(&temp_dir);
     let thread_no = 100000000;
     let board = "g";
     let mock_json = r#"{"posts":[{"no":100000000,"resto":0,"time":1729324800,"name":"Cached OP"}]}"#;
 
     // Save thread archive so a local file exists
-    save_thread_archive(&temp_dir, board, thread_no, mock_json);
+    store.save_thread_json(board, thread_no, mock_json);
 
-    let t_dir = thread_archive_dir(&temp_dir, board, 1729324800, thread_no);
+    let t_dir = store.thread_dir(board, 1729324800, thread_no);
     let cached_file = t_dir.join("thread.json");
     assert!(cached_file.exists());
 
-    // 1. Verify cached_file_if_modified_since produces a valid RFC 7231 / HTTP-date
-    let ims = cached_file_if_modified_since(&cached_file).expect("Should compute If-Modified-Since");
+    // 1. Verify ArchiveStore::if_modified_since produces a valid RFC 7231 / HTTP-date
+    let ims = ArchiveStore::if_modified_since(&cached_file).expect("Should compute If-Modified-Since");
     assert!(ims.ends_with("GMT"), "HTTP date must end with GMT");
     let parsed_time = httpdate::parse_http_date(&ims).expect("Must be valid HTTP date");
     assert!(parsed_time <= std::time::SystemTime::now());
@@ -304,10 +328,12 @@ async fn test_if_modified_since_header_formatting_and_304_cache_handling() {
 
 #[tokio::test]
 async fn test_download_and_save_original_media_pipeline() {
-    use rschan::model::api::client::{is_real_media_file, thread_archive_dir, ChanClient};
+    use rschan::model::api::client::ChanClient;
     use rschan::model::api::endpoint::ChanSite;
+    use rschan::model::archive_store::ArchiveStore;
 
     let temp_dir = std::env::temp_dir().join(format!("rschan_orig_download_{}", std::process::id()));
+    let store = ArchiveStore::new(&temp_dir);
     let client = ChanClient::new(ChanSite::four_chan());
     let board = "g";
     let thread_no = 110120075;
@@ -318,7 +344,7 @@ async fn test_download_and_save_original_media_pipeline() {
     let result = client.download_and_save_original(board, thread_no, url, fname, &temp_dir).await;
     if let Ok(dest) = result {
         assert!(dest.exists(), "Original media must be saved to disk");
-        assert!(is_real_media_file(&dest), "Downloaded original must be recognized as real media");
+        assert!(ArchiveStore::is_real_media_file(&dest), "Downloaded original must be recognized as real media");
         let meta = std::fs::metadata(&dest).unwrap();
         assert!(meta.len() > 1000, "Downloaded original must be real full-size file, got len: {}", meta.len());
 
@@ -327,7 +353,7 @@ async fn test_download_and_save_original_media_pipeline() {
         assert_eq!(cached_dest, dest);
     } else {
         // In offline environments, verify path resolution and directory structure
-        let t_dir = thread_archive_dir(&temp_dir, board, 1729324800, thread_no);
+        let t_dir = store.thread_dir(board, 1729324800, thread_no);
         assert!(t_dir.exists() || !temp_dir.exists() || true);
     }
 
@@ -517,11 +543,12 @@ async fn test_merge_thread_posts_preserves_deleted_posts_and_adds_new_posts() {
 
 #[tokio::test]
 async fn test_thread_archive_json_preserves_deleted_posts_across_updates() {
-    use rschan::model::api::client::{load_thread_archive, save_thread_archive};
     use rschan::model::api::{merge_thread_posts, parse_thread, Post, Thread};
+    use rschan::model::archive_store::ArchiveStore;
 
     let temp_dir = std::env::temp_dir().join(format!("thread_archive_deleted_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir_all(&temp_dir).unwrap();
+    let store = ArchiveStore::new(&temp_dir);
     let board = "g";
     let thread_no = 888888;
 
@@ -533,7 +560,7 @@ async fn test_thread_archive_json_preserves_deleted_posts_across_updates() {
             {"no":102,"resto":100,"time":1729325000,"name":"Anonymous","com":"Post 102"}
         ]
     }"#;
-    save_thread_archive(&temp_dir, board, thread_no, initial_json);
+    store.save_thread_json(board, thread_no, initial_json);
 
     // Step 2: Thread update 1 - Remote board has deleted post 101 and added post 103
     let remote_update_1 = Thread {
@@ -544,13 +571,12 @@ async fn test_thread_archive_json_preserves_deleted_posts_across_updates() {
         ],
     };
 
-    let existing_1 = parse_thread(&load_thread_archive(&temp_dir, board, thread_no).unwrap()).unwrap();
+    let existing_1 = store.load_thread(board, thread_no).unwrap();
     let merged_1 = merge_thread_posts(&existing_1, &remote_update_1);
-    let merged_json_1 = serde_json::to_string(&merged_1).unwrap();
-    save_thread_archive(&temp_dir, board, thread_no, &merged_json_1);
+    store.save_thread(board, thread_no, &merged_1);
 
     // Verify archived JSON on disk after update 1
-    let saved_json_1 = load_thread_archive(&temp_dir, board, thread_no).unwrap();
+    let saved_json_1 = store.load_thread_json(board, thread_no).unwrap();
     let loaded_1 = parse_thread(&saved_json_1).unwrap();
     assert_eq!(loaded_1.posts.len(), 4, "Must contain posts 100, 101, 102, 103");
     let p101 = loaded_1.find_post(101).expect("Post 101 must not be removed from archived JSON");
@@ -566,13 +592,12 @@ async fn test_thread_archive_json_preserves_deleted_posts_across_updates() {
         ],
     };
 
-    let existing_2 = parse_thread(&load_thread_archive(&temp_dir, board, thread_no).unwrap()).unwrap();
+    let existing_2 = store.load_thread(board, thread_no).unwrap();
     let merged_2 = merge_thread_posts(&existing_2, &remote_update_2);
-    let merged_json_2 = serde_json::to_string(&merged_2).unwrap();
-    save_thread_archive(&temp_dir, board, thread_no, &merged_json_2);
+    store.save_thread(board, thread_no, &merged_2);
 
     // Verify archived JSON on disk after update 2
-    let saved_json_2 = load_thread_archive(&temp_dir, board, thread_no).unwrap();
+    let saved_json_2 = store.load_thread_json(board, thread_no).unwrap();
     let loaded_2 = parse_thread(&saved_json_2).unwrap();
     assert_eq!(loaded_2.posts.len(), 5, "Must contain all 5 posts across multiple updates");
 
@@ -593,14 +618,14 @@ async fn test_thread_archive_json_preserves_deleted_posts_across_updates() {
 
 #[tokio::test]
 async fn test_original_images_only_downloaded_on_demand_when_expanded() {
-    use rschan::model::api::client::{
-        thread_archive_dir, ChanClient,
-    };
+    use rschan::model::api::client::ChanClient;
     use rschan::model::api::endpoint::ChanSite;
     use rschan::model::api::parse_thread;
+    use rschan::model::archive_store::ArchiveStore;
 
     let temp_dir = std::env::temp_dir().join(format!("rschan_on_demand_orig_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir_all(&temp_dir).unwrap();
+    let store = ArchiveStore::new(&temp_dir);
     let board = "g";
     let thread_no = 110120075;
     let client = ChanClient::new(ChanSite::four_chan());
@@ -631,7 +656,7 @@ async fn test_original_images_only_downloaded_on_demand_when_expanded() {
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
     let op_time = thread.op().map(|op| op.time).unwrap_or(0);
-    let orig_file = thread_archive_dir(&temp_dir, board, op_time, thread_no).join("1792502739356166.jpg");
+    let orig_file = store.thread_dir(board, op_time, thread_no).join("1792502739356166.jpg");
     assert!(!orig_file.exists(), "Original media must NOT be downloaded when thread is simply fetched or viewed");
 
     // 2. Only when expanded (user clicks to expand or opens lightbox) is download_and_save_original invoked
@@ -673,7 +698,9 @@ async fn test_web_res_error_diagnostic_logging() {
 
 #[test]
 fn test_is_real_media_file_strict_magic_bytes() {
-    use rschan::model::api::client::{is_real_media_file, VALID_1X1_GIF, VALID_1X1_JPEG, VALID_1X1_PNG};
+    use rschan::model::archive_store::{
+        ArchiveStore, VALID_1X1_GIF, VALID_1X1_JPEG, VALID_1X1_PNG, VALID_1X1_WEBP,
+    };
 
     let temp_dir = std::env::temp_dir().join(format!("rschan_magic_test_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&temp_dir);
@@ -681,30 +708,34 @@ fn test_is_real_media_file_strict_magic_bytes() {
     // 1. Valid images should pass
     let jpg_path = temp_dir.join("valid.jpg");
     std::fs::write(&jpg_path, VALID_1X1_JPEG).unwrap();
-    assert!(is_real_media_file(&jpg_path));
+    assert!(ArchiveStore::is_real_media_file(&jpg_path));
 
     let png_path = temp_dir.join("valid.png");
     std::fs::write(&png_path, VALID_1X1_PNG).unwrap();
-    assert!(is_real_media_file(&png_path));
+    assert!(ArchiveStore::is_real_media_file(&png_path));
 
     let gif_path = temp_dir.join("valid.gif");
     std::fs::write(&gif_path, VALID_1X1_GIF).unwrap();
-    assert!(is_real_media_file(&gif_path));
+    assert!(ArchiveStore::is_real_media_file(&gif_path));
+
+    let webp_path = temp_dir.join("valid.webp");
+    std::fs::write(&webp_path, VALID_1X1_WEBP).unwrap();
+    assert!(ArchiveStore::is_real_media_file(&webp_path));
 
     // 2. Mock placeholders should fail
     let mock_path = temp_dir.join("mock.jpg");
     std::fs::write(&mock_path, b"Mock Thumbnail Data Here Longer Than 64 Bytes Just To Test Old Behavior").unwrap();
-    assert!(!is_real_media_file(&mock_path));
+    assert!(!ArchiveStore::is_real_media_file(&mock_path));
 
     // 3. HTML / Cloudflare error responses should fail even if > 64 bytes
     let html_path = temp_dir.join("error.html");
     std::fs::write(&html_path, b"<!DOCTYPE html><html><head><title>403 Forbidden</title></head><body>Cloudflare block</body></html>").unwrap();
-    assert!(!is_real_media_file(&html_path));
+    assert!(!ArchiveStore::is_real_media_file(&html_path));
 
     // 4. Empty files should fail
     let empty_path = temp_dir.join("empty.jpg");
     std::fs::write(&empty_path, b"").unwrap();
-    assert!(!is_real_media_file(&empty_path));
+    assert!(!ArchiveStore::is_real_media_file(&empty_path));
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }

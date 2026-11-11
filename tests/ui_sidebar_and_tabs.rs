@@ -226,17 +226,17 @@ fn test_background_tab_auto_updates_and_shows_unread_count() {
     assert_eq!(app.tab_states[&t2].thread_data.as_ref().unwrap().posts.len(), 5);
 
     // 4. Focus post index 2 (first new post): unread_count decrements to 2
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::PostFocused(2)));
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::PostFocused(2)));
     assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 2);
     assert_eq!(app.tab_states[&t2].unread_count, 2);
 
     // 5. Focus post index 3: unread_count decrements to 1
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::PostFocused(3)));
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::PostFocused(3)));
     assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 1);
     assert_eq!(app.tab_states[&t2].unread_count, 1);
 
     // 6. Focus post index 4 (last new post): unread_count decrements to 0
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::PostFocused(4)));
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::PostFocused(4)));
     assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 0);
     assert_eq!(app.tab_states[&t2].unread_count, 0);
 }
@@ -294,7 +294,7 @@ fn test_new_posts_badge_counter_lifecycle() {
     assert_eq!(app.tab_states[&t1].unread_count, 2);
 
     // 3. User clicks JumpToNewPosts -> unread_count resets to 0 and jumps to last post
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::JumpToNewPosts));
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::JumpToNewPosts));
     assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 0);
     assert_eq!(app.tab_states[&t1].unread_count, 0);
     assert_eq!(app.tab_states[&t1].focused_idx, 4);

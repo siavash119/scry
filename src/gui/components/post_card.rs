@@ -1,11 +1,9 @@
 use iced::Widget;
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::path::Path;
 use iced::widget::{button, column, container, image, mouse_area, row, text, Id, Space};
 use iced::{Alignment, ContentFit, Element, Length};
 
-use crate::gui::gif::GifAnimation;
+use crate::gui::components::ViewContext;
 use crate::gui::media::{
     calculate_expanded_image_size, calculate_thumbnail_size, get_existing_thread_media,
     resolve_board_thumbnail, resolve_thread_thumbnail,
@@ -34,27 +32,32 @@ fn wrap_media_interactive<'a, Message: 'a + Clone>(
 }
 
 /// Builds media display widgets (thumbnail, expanded image/gif/video, file info line)
-/// for a post in a thread or merged container view.
-#[allow(clippy::too_many_arguments)]
+/// for a post in a thread, merged container, or board view.
 pub fn build_thread_post_media<'a, Message: 'a + Clone>(
-    storage_dir: &'a Path,
+    ctx: ViewContext<'a, '_>,
     board_code: &'a str,
     thread_no: u64,
     post: &'a Post,
     current_path: &[u64],
-    is_expanded: bool,
-    gif_cache: &'a HashMap<PathBuf, GifAnimation>,
-    elapsed: Duration,
-    viewport_width: f32,
-    viewport_height: f32,
-    max_thumbnail_size: f32,
-    palette: &AppPalette,
     on_toggle_media: Message,
     on_open_external: Option<Message>,
 ) -> (Option<Element<'a, Message>>, Option<Element<'a, Message>>, bool) {
     if !post.has_file() {
         return (None, None, false);
     }
+
+    let storage_dir = ctx.storage_dir;
+    let gif_cache = ctx.gif_cache;
+    let elapsed = ctx.elapsed;
+    let viewport_width = ctx.viewport_width;
+    let viewport_height = ctx.viewport_height;
+    let max_thumbnail_size = ctx.max_thumbnail_size;
+    let palette = ctx.palette;
+    let is_expanded = ctx
+        .tab_state
+        .expanded_media
+        .iter()
+        .any(|p| p.as_slice() == current_path);
 
     let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
     let ext = post.ext.clone().unwrap_or_default();

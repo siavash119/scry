@@ -57,8 +57,10 @@ rschan/
 │   ├── lib.rs                        # Library exports
 │   ├── cli.rs                        # Headless CLI (download, rescan, rebuild-db)
 │   ├── model/                        # Pure domain layer (zero GUI dependencies)
-│   │   ├── api/                      # 4chan/multi-site HTTP client, parsers, HTML tokenizer
+│   │   ├── api/                      # 4chan/multi-site HTTP client, TransportBackend seam, parsers, HTML tokenizer
+│   │   ├── archive_store.rs          # Canonical local archive filesystem & SQLite coordinator (ArchiveStore)
 │   │   ├── db.rs                     # SQLite archive database (rusqlite, WAL mode)
+│   │   ├── session.rs                # Framework-independent per-tab session state & transitions (TabSession<C>)
 │   │   ├── command.rs                # 54 AppCommands & configurable KeybindChord engine
 │   │   ├── filter.rs                 # 4chan X regex & string post filtering engine
 │   │   ├── settings.rs               # AppSettings, CustomColors (19 tokens), persistence
@@ -70,7 +72,8 @@ rschan/
 │       ├── video.rs                  # Native OS video player launcher
 │       ├── operation.rs              # Viewport & card bounds querying
 │       ├── app/                      # Root application state, tasks, view, update dispatch
-│       └── components/               # Modular UI views & widgets
+│       │   └── update/post_stream.rs # Unified PostStreamMessage handler for Thread & Container views
+│       └── components/               # Modular UI views & widgets (ViewContext & PostStreamMessage)
 │           ├── toolbar.rs            # Unified Toolbar builder & button styles
 │           ├── sidebar.rs            # Tree Style Tab sidebar
 │           ├── board_view.rs         # Board index stream + preview replies

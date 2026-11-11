@@ -5,8 +5,7 @@ use iced::widget::{
     Space,
 };
 use iced::{Alignment, Element, Length};
-use crate::gui::theme::AppPalette;
-use crate::model::tab::{TabId, TabTree};
+use crate::model::tab::TabId;
 
 pub const SIDEBAR_URL_INPUT_ID: &str = "sidebar_url_input";
 pub const TAB_RENAME_INPUT_ID: &str = "tab_rename_input";
@@ -94,19 +93,19 @@ pub fn is_tab_title_cut_off(
 }
 
 impl Sidebar {
-    #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
-        tab_tree: &'a TabTree,
-        url_input: &'a str,
-        dragged_tab: Option<TabId>,
-        drop_target: Option<DropTarget>,
-        context_menu_tab: Option<TabId>,
-        renaming_tab: Option<TabId>,
-        renaming_title: &'a str,
+        app: &'a crate::gui::app::IcedApp,
         width: f32,
-        palette: &'a AppPalette,
-        tab_blink: Option<&'a crate::gui::app::TabBlinkState>,
     ) -> Element<'a, SidebarMessage> {
+        let tab_tree = &app.tab_tree;
+        let url_input = &app.sidebar_url_input;
+        let dragged_tab = app.dragged_tab;
+        let drop_target = app.drop_target;
+        let context_menu_tab = app.context_menu_tab;
+        let renaming_tab = app.renaming_tab;
+        let renaming_title = &app.renaming_title;
+        let palette = &app.active_palette;
+        let tab_blink = app.tab_blink.as_ref();
         let p = *palette;
         let input_widget = text_input("Open /board/ or URL...", url_input)
             .id(Id::new(SIDEBAR_URL_INPUT_ID))

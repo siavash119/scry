@@ -17,7 +17,7 @@ fn test_original_media_only_retrieved_when_expanding() {
         ..Default::default()
     };
 
-    let thread_dir = rschan::model::api::client::thread_archive_dir(&temp_dir, "wsg", post.time, 777);
+    let thread_dir = rschan::model::archive_store::ArchiveStore::new(&temp_dir).thread_dir("wsg", post.time, 777);
     let _ = std::fs::create_dir_all(&thread_dir);
     let original_video_file = thread_dir.join("1700000000.webm");
 
@@ -210,7 +210,7 @@ fn test_expanding_video_triggers_local_download_and_save() {
     app.tab_states.entry(t1).or_default().focused_idx = 0;
 
     // 1. Expanding the video via ToggleExpandMedia triggers local download
-    let _task = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::ToggleExpandMedia(vec![601])));
+    let _task = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![601])));
 
     // 2. Expanding the video via OpenSelected ('o') triggers local download
     let _task_o = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
@@ -326,7 +326,7 @@ fn test_viewing_thread_does_not_download_original_media_until_expanded() {
     };
     app.tab_states.entry(t1).or_default().thread_data = Some(thread);
 
-    let original_file = rschan::model::api::client::thread_archive_dir(&temp_dir, "g", post.time, 500).join("1792502739356166.jpg");
+    let original_file = rschan::model::archive_store::ArchiveStore::new(&temp_dir).thread_dir("g", post.time, 500).join("1792502739356166.jpg");
     assert!(!original_file.exists(), "Original media must not exist initially");
 
     // 1. Rendering thread view (not expanded) must NOT download the original media file
@@ -334,7 +334,7 @@ fn test_viewing_thread_does_not_download_original_media_until_expanded() {
     assert!(!original_file.exists(), "Viewing thread without expanding must NOT download original media");
 
     // 2. Expand the image
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::ToggleExpandMedia(vec![501])));
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![501])));
     assert!(app.tab_states[&t1].expanded_media.contains(&vec![501]));
 
     // 3. Rendering thread view with expanded image now resolves/downloads original media
@@ -373,13 +373,13 @@ fn test_downloaded_original_displays_immediately_on_message() {
     app.tab_states.entry(t1).or_default().thread_data = Some(thread);
 
     // 1. Expand the image (starts async download task)
-    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::ToggleExpandMedia(vec![999])));
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![999])));
     assert!(app.tab_states[&t1].expanded_media.contains(&vec![999]));
 
     // 2. Create the mock downloaded original file on disk
-    let original_file = rschan::model::api::client::thread_archive_dir(&temp_dir, "g", post.time, 999).join("1792502739356166.jpg");
+    let original_file = rschan::model::archive_store::ArchiveStore::new(&temp_dir).thread_dir("g", post.time, 999).join("1792502739356166.jpg");
     let _ = std::fs::create_dir_all(original_file.parent().unwrap());
-    std::fs::write(&original_file, vec![0xFF; 2048]).unwrap();
+    std::fs::write(&original_file, rschan::model::archive_store::VALID_1X1_JPEG).unwrap();
 
     // 3. Receive OriginalMediaDownloaded message: triggers immediate re-render of full image
     let _ = app.update(Message::OriginalMediaDownloaded {
@@ -422,7 +422,8 @@ fn test_thumbnail_sizing_and_borderless_rendering() {
 
 #[test]
 fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
-    use rschan::model::api::client::{has_active_media_downloads, mark_media_updated, thread_thumbnails_dir, VALID_1X1_JPEG};
+    use rschan::model::api::client::{has_active_media_downloads, mark_media_updated};
+    use rschan::model::archive_store::{ArchiveStore, VALID_1X1_JPEG};
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
     use rschan::gui::media::resolve_thread_thumbnail;
@@ -465,7 +466,7 @@ fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
     let _ = app.view();
 
     // 2. Mark media download update as completed (simulating background download finishing)
-    let thumb_dir = thread_thumbnails_dir(&temp_dir, "g", post.time, 500);
+    let thumb_dir = ArchiveStore::new(&temp_dir).thread_thumbnails_dir("g", post.time, 500);
     let _ = std::fs::create_dir_all(&thumb_dir);
     let thumb_file = thumb_dir.join("1700000001s.jpg");
     std::fs::write(&thumb_file, VALID_1X1_JPEG).expect("Must write valid test jpeg");
@@ -488,7 +489,8 @@ fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
 
 #[test]
 fn test_toggle_images_only_navigation_and_scroll_preservation() {
-    use rschan::gui::components::thread_view::{ThreadMessage, ThreadViewMode};
+    use rschan::gui::components::thread_view::ThreadViewMode;
+    use rschan::gui::components::PostStreamMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
     use rschan::model::command::AppCommand;
@@ -552,19 +554,19 @@ fn test_toggle_images_only_navigation_and_scroll_preservation() {
     // 3. Same behavior via ThreadMessage::ViewModeChanged:
     // User moves to text-only post 2
     app.tab_states.get_mut(&t1).unwrap().focused_idx = 2;
-    let _ = app.update(Message::Thread(ThreadMessage::ViewModeChanged(ThreadViewMode::ImagesOnly)));
+    let _ = app.update(Message::PostStream(PostStreamMessage::ViewModeChanged(ThreadViewMode::ImagesOnly)));
     assert_eq!(app.tab_states[&t1].view_mode, ThreadViewMode::ImagesOnly);
     assert_eq!(app.tab_states[&t1].focused_idx, 3, "Must advance to next image post (idx 3) on ViewModeChanged");
 
     // Switching back to All via ThreadMessage::ViewModeChanged keeps post 3
-    let _ = app.update(Message::Thread(ThreadMessage::ViewModeChanged(ThreadViewMode::All)));
+    let _ = app.update(Message::PostStream(PostStreamMessage::ViewModeChanged(ThreadViewMode::All)));
     assert_eq!(app.tab_states[&t1].view_mode, ThreadViewMode::All);
     assert_eq!(app.tab_states[&t1].focused_idx, 3, "Must keep currently selected post on ViewModeChanged back to All");
 }
 
 #[test]
 fn test_expanded_image_pushes_text_under_image() {
-    use rschan::model::api::client::{thread_archive_dir, VALID_1X1_JPEG};
+    use rschan::model::archive_store::{ArchiveStore, VALID_1X1_JPEG};
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
 
@@ -596,7 +598,7 @@ fn test_expanded_image_pushes_text_under_image() {
         ..Default::default()
     };
 
-    let media_dir = thread_archive_dir(&temp_dir, "g", post.time, 800);
+    let media_dir = ArchiveStore::new(&temp_dir).thread_dir("g", post.time, 800);
     let _ = std::fs::create_dir_all(&media_dir);
     let orig_file = media_dir.join("1700000001.jpg");
     std::fs::write(&orig_file, VALID_1X1_JPEG).expect("Must write test image");
@@ -706,8 +708,8 @@ fn test_thread_view_media_right_click_opens_external() {
     drop(_view);
 
     // Dispatching OpenMediaExternal launches external viewer or download
-    use rschan::gui::components::thread_view::ThreadMessage;
-    let _task = app.update(Message::Thread(ThreadMessage::OpenMediaExternal(2000)));
+    use rschan::gui::components::PostStreamMessage;
+    let _task = app.update(Message::PostStream(PostStreamMessage::OpenMediaExternal(2000)));
 }
 
 #[test]
@@ -772,8 +774,9 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
     });
 
     // Switch to Gallery mode
-    use rschan::gui::components::thread_view::{ThreadMessage, ThreadViewMode};
-    let _ = app.update(Message::Thread(ThreadMessage::ViewModeChanged(ThreadViewMode::Gallery)));
+    use rschan::gui::components::thread_view::ThreadViewMode;
+    use rschan::gui::components::PostStreamMessage;
+    let _ = app.update(Message::PostStream(PostStreamMessage::ViewModeChanged(ThreadViewMode::Gallery)));
     assert_eq!(app.tab_states[&thread_id].view_mode, ThreadViewMode::Gallery);
 
     // Verify visibility in gallery mode: only p1 and p3 are visible
@@ -789,7 +792,7 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
     drop(_view);
 
     // 1. Post selection in gallery mode
-    let _ = app.update(Message::Thread(ThreadMessage::PostFocused(2)));
+    let _ = app.update(Message::PostStream(PostStreamMessage::PostFocused(2)));
     assert_eq!(app.tab_states[&thread_id].focused_idx, 2);
 
     // 2. Navigation with j/k skips non-media post (index 1)
@@ -819,10 +822,10 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
     assert_eq!(app.tab_states[&thread_id].focused_idx, 2);
 
     // 5. Switch back to gallery and test direct SelectPostAndSwitchView
-    let _ = app.update(Message::Thread(ThreadMessage::ViewModeChanged(ThreadViewMode::Gallery)));
+    let _ = app.update(Message::PostStream(PostStreamMessage::ViewModeChanged(ThreadViewMode::Gallery)));
     assert_eq!(app.tab_states[&thread_id].view_mode, ThreadViewMode::Gallery);
 
-    let _ = app.update(Message::Thread(ThreadMessage::SelectPostAndSwitchView {
+    let _ = app.update(Message::PostStream(PostStreamMessage::SelectPostAndSwitchView {
         post_no: 1000,
         mode: ThreadViewMode::All,
     }));
@@ -830,9 +833,9 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
     assert_eq!(app.tab_states[&thread_id].focused_idx, 0);
 
     // 6. Test 'v' keybind (AppCommand::ToggleGallery) to switch back to linear post view from gallery
-    let _ = app.update(Message::Thread(ThreadMessage::ViewModeChanged(ThreadViewMode::Gallery)));
+    let _ = app.update(Message::PostStream(PostStreamMessage::ViewModeChanged(ThreadViewMode::Gallery)));
     assert_eq!(app.tab_states[&thread_id].view_mode, ThreadViewMode::Gallery);
-    let _ = app.update(Message::Thread(ThreadMessage::PostFocused(2)));
+    let _ = app.update(Message::PostStream(PostStreamMessage::PostFocused(2)));
     assert_eq!(app.tab_states[&thread_id].focused_idx, 2);
 
     let _ = app.update(Message::CommandTriggered(AppCommand::ToggleGallery));
@@ -859,7 +862,7 @@ async fn test_download_and_open_video_opens_local_file() {
     };
 
     // Pre-create local video file to verify it opens existing local file
-    let target = rschan::model::api::client::thread_archive_dir(&temp_dir, "wsg", post.time, 700).join("1792502739356701.webm");
+    let target = rschan::model::archive_store::ArchiveStore::new(&temp_dir).thread_dir("wsg", post.time, 700).join("1792502739356701.webm");
     let _ = std::fs::create_dir_all(target.parent().unwrap());
     std::fs::write(&target, vec![0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x00, 0x00, 0x00]).unwrap();
 

@@ -84,13 +84,13 @@ fn test_container_tab_jk_navigation_and_images() {
     assert_eq!(app.tab_states[&c1].focused_idx, 0);
 
     // 8. Test clicking a post card in container selects it
-    let _ = app.update(Message::Container(rschan::gui::components::container_merged_view::ContainerMessage::PostFocused(2)));
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::PostFocused(2)));
     assert_eq!(app.tab_states[&c1].focused_idx, 2);
 
     // 9. Test toggling media expansion in container via click
-    let _ = app.update(Message::Container(rschan::gui::components::container_merged_view::ContainerMessage::ToggleExpandMedia(vec![100])));
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![100])));
     assert!(app.tab_states[&c1].expanded_media.contains(&vec![100]));
-    let _ = app.update(Message::Container(rschan::gui::components::container_merged_view::ContainerMessage::ToggleExpandMedia(vec![100])));
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![100])));
     assert!(!app.tab_states[&c1].expanded_media.contains(&vec![100]));
 
     // 10. Test 'e' keybind (ToggleInlineExpand) expands selected post media in container tab
@@ -233,7 +233,7 @@ fn test_container_reply_nesting_and_actions() {
     state.ensure_comment_contents();
 
     // 2. Click quote backlink on post 500 to nest reply 501
-    let _ = app.update(Message::Container(rschan::gui::components::container_merged_view::ContainerMessage::QuoteLeftClicked {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![500],
         target: rschan::model::api::post::QuoteTarget::Local(501),
     }));
@@ -249,7 +249,7 @@ fn test_container_reply_nesting_and_actions() {
     drop(_view);
 
     // 4. Click again to unnest
-    let _ = app.update(Message::Container(rschan::gui::components::container_merged_view::ContainerMessage::QuoteLeftClicked {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![500],
         target: rschan::model::api::post::QuoteTarget::Local(501),
     }));
@@ -277,7 +277,7 @@ fn test_container_reply_nesting_and_actions() {
     );
 
     // 7. Test CommentAction::Click on quote link >>500 inside post 501
-    let _ = app.update(Message::Container(rschan::gui::components::container_merged_view::ContainerMessage::CommentAction {
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::CommentAction {
         path: vec![501],
         post_no: 501,
         action: iced::widget::text_editor::Action::Click(iced::Point::new(10.0, 0.0), iced::advanced::mouse::click::Kind::Single),
@@ -368,7 +368,7 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
     ];
 
     // 4. Focus on index 2 (post 101 of thread 100)
-    let _ = app.update(Message::Container(rschan::gui::components::container_merged_view::ContainerMessage::PostFocused(2)));
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::PostFocused(2)));
 
     // Thread 100 was read up to post 101 (index 1 of 3 -> 1 unread remaining)
     assert_eq!(app.tab_tree.nodes[&t1].unread_count, 1);
@@ -421,7 +421,7 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
         ],
     };
     let json = serde_json::to_string(&thread_posts).unwrap();
-    rschan::model::api::client::save_thread_archive(&temp_dir, "g", 100, &json);
+    rschan::model::archive_store::ArchiveStore::new(&temp_dir).save_thread_json("g", 100, &json);
 
     // Ensure t1 has NOT been visited in tab_states (thread_data is None!)
     assert!(app.tab_states.get(&t1).map(|s| s.thread_data.is_none()).unwrap_or(true));
@@ -588,7 +588,7 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
     ];
 
     // 4. Focus post index 3 (post 201 of thread 200). We are way past all posts of t1 (posts 100, 101 are not in view)
-    let _ = app.update(Message::Container(rschan::gui::components::container_merged_view::ContainerMessage::PostFocused(3)));
+    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::PostFocused(3)));
 
     // t1 has no posts remaining after index 3 in the container -> unread_count MUST be 0 even if unvisited!
     assert_eq!(app.tab_tree.nodes[&t1].unread_count, 0, "t1 unread count must update to 0 when we are past all its posts");
