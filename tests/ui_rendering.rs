@@ -5518,7 +5518,7 @@ fn test_archive_view_rendering_and_filtering() {
             op_time: 1700000000,
             last_modified: 1700001000,
             subject: Some("Daily Programming".to_string()),
-            comment: Some("Welcome to the thread".to_string()),
+            comment: Some("Welcome to the thread\nLine 2 of comment\n>greentext line".to_string()),
             author: Some("Anon".to_string()),
             tripcode: None,
             replies_count: 10,
@@ -5534,8 +5534,9 @@ fn test_archive_view_rendering_and_filtering() {
             op_media_size: Some(123456),
             op_media_md5: None,
             folder_path: "g/2023-11/1111".to_string(),
-            has_thumbnail: false,
-            has_original_media: false,
+            has_thumbnail: true,
+            has_original_media: true,
+            is_fully_archived: true,
             scanned_at: 1700002000,
         },
         rschan::model::db::ArchivedThreadRecord {
@@ -5562,6 +5563,7 @@ fn test_archive_view_rendering_and_filtering() {
             folder_path: "v/2023-11/2222".to_string(),
             has_thumbnail: false,
             has_original_media: false,
+            is_fully_archived: false,
             scanned_at: 1700007000,
         },
     ];
@@ -5589,6 +5591,18 @@ fn test_archive_view_rendering_and_filtering() {
     let _ = app.update(Message::Archive(ArchiveMessage::ToggleExpandMedia(1111)));
     let state3 = app.tab_states.get(&tab_id).unwrap();
     assert!(!state3.expanded_media.contains(&vec![1111]));
+
+    // Verify ToggleFullMediaOnly filters to only fully archived threads
+    let _ = app.update(Message::Archive(ArchiveMessage::ToggleFullMediaOnly));
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert!(state.archive_full_media_only);
+
+    let _view_full = app.view();
+    drop(_view_full);
+
+    let _ = app.update(Message::Archive(ArchiveMessage::ToggleFullMediaOnly));
+    let state = app.tab_states.get(&tab_id).unwrap();
+    assert!(!state.archive_full_media_only);
 }
 
 #[test]
@@ -5626,6 +5640,7 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
             folder_path: "g/2023-11/3001".to_string(),
             has_thumbnail: true,
             has_original_media: false,
+            is_fully_archived: false,
             scanned_at: 1700002000,
         },
         rschan::model::db::ArchivedThreadRecord {
@@ -5652,6 +5667,7 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
             folder_path: "v/2023-11/3002".to_string(),
             has_thumbnail: false,
             has_original_media: false,
+            is_fully_archived: false,
             scanned_at: 1700007000,
         },
     ];
@@ -5731,6 +5747,7 @@ fn test_archive_view_delete_thread_and_files() {
         folder_path: "g/2024-05/8888".to_string(),
         has_thumbnail: false,
         has_original_media: false,
+        is_fully_archived: false,
         scanned_at: 1715000000,
     };
     db.upsert_thread(&record).unwrap();
@@ -6231,6 +6248,7 @@ fn test_regex_filtering_across_views() {
         folder_path: "/tmp/fake".to_string(),
         has_thumbnail: true,
         has_original_media: true,
+        is_fully_archived: true,
         scanned_at: 1700000000,
     };
     let no_str = record.thread_no.to_string();

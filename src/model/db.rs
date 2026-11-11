@@ -32,6 +32,7 @@ pub struct ArchivedThreadRecord {
     pub folder_path: String,
     pub has_thumbnail: bool,
     pub has_original_media: bool,
+    pub is_fully_archived: bool,
     pub scanned_at: u64,
 }
 
@@ -134,6 +135,7 @@ impl ArchiveDatabase {
                 folder_path TEXT NOT NULL,
                 has_thumbnail INTEGER NOT NULL DEFAULT 0,
                 has_original_media INTEGER NOT NULL DEFAULT 0,
+                is_fully_archived INTEGER NOT NULL DEFAULT 0,
                 scanned_at INTEGER NOT NULL,
                 PRIMARY KEY (board, thread_no)
             );
@@ -143,7 +145,11 @@ impl ArchiveDatabase {
             CREATE INDEX IF NOT EXISTS idx_threads_last_modified ON threads(last_modified);
             CREATE INDEX IF NOT EXISTS idx_threads_board_op_time ON threads(board, op_time DESC);
             "#,
-        )
+        )?;
+
+        // Migrate column if table existed previously without it
+        let _ = self.conn.execute("ALTER TABLE threads ADD COLUMN is_fully_archived INTEGER NOT NULL DEFAULT 0;", []);
+        Ok(())
     }
 
     /// Returns the filesystem path to the active SQLite database file.
@@ -159,9 +165,9 @@ impl ArchiveDatabase {
                 board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
                 replies_count, images_count, is_closed, is_sticky, is_dead,
                 op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, scanned_at
+                op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
             ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25
             )
             ON CONFLICT(board, thread_no) DO UPDATE SET
                 op_time = excluded.op_time,
@@ -185,6 +191,7 @@ impl ArchiveDatabase {
                 folder_path = excluded.folder_path,
                 has_thumbnail = excluded.has_thumbnail,
                 has_original_media = excluded.has_original_media,
+                is_fully_archived = excluded.is_fully_archived,
                 scanned_at = excluded.scanned_at;
             "#,
         )?;
@@ -213,6 +220,7 @@ impl ArchiveDatabase {
             record.folder_path,
             if record.has_thumbnail { 1 } else { 0 },
             if record.has_original_media { 1 } else { 0 },
+            if record.is_fully_archived { 1 } else { 0 },
             record.scanned_at as i64,
         ])?;
 
@@ -247,7 +255,7 @@ impl ArchiveDatabase {
                 board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
                 replies_count, images_count, is_closed, is_sticky, is_dead,
                 op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, scanned_at
+                op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
             FROM threads
             WHERE board = ?1 AND thread_no = ?2;
             "#,
@@ -280,7 +288,7 @@ impl ArchiveDatabase {
                     board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
                     replies_count, images_count, is_closed, is_sticky, is_dead,
                     op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, scanned_at
+                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
                 FROM threads
                 WHERE board = ?1
                 ORDER BY last_modified DESC
@@ -298,7 +306,7 @@ impl ArchiveDatabase {
                     board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
                     replies_count, images_count, is_closed, is_sticky, is_dead,
                     op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, scanned_at
+                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
                 FROM threads
                 ORDER BY last_modified DESC
                 LIMIT ?1 OFFSET ?2;
@@ -332,7 +340,7 @@ impl ArchiveDatabase {
                     board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
                     replies_count, images_count, is_closed, is_sticky, is_dead,
                     op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, scanned_at
+                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
                 FROM threads
                 WHERE board = ?1 AND (
                     subject LIKE ?2 OR comment LIKE ?2 OR author LIKE ?2 OR CAST(thread_no AS TEXT) LIKE ?2
@@ -352,7 +360,7 @@ impl ArchiveDatabase {
                     board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
                     replies_count, images_count, is_closed, is_sticky, is_dead,
                     op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, scanned_at
+                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
                 FROM threads
                 WHERE (
                     subject LIKE ?1 OR comment LIKE ?1 OR author LIKE ?1 OR CAST(thread_no AS TEXT) LIKE ?1
@@ -444,9 +452,9 @@ impl ArchiveDatabase {
                     board, thread_no, op_time, last_modified, subject, comment, author, tripcode,
                     replies_count, images_count, is_closed, is_sticky, is_dead,
                     op_media_tim, op_media_filename, op_media_ext, op_media_w, op_media_h,
-                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, scanned_at
+                    op_media_size, op_media_md5, folder_path, has_thumbnail, has_original_media, is_fully_archived, scanned_at
                 ) VALUES (
-                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25
                 )
                 ON CONFLICT(board, thread_no) DO UPDATE SET
                     op_time = excluded.op_time,
@@ -470,6 +478,7 @@ impl ArchiveDatabase {
                     folder_path = excluded.folder_path,
                     has_thumbnail = excluded.has_thumbnail,
                     has_original_media = excluded.has_original_media,
+                    is_fully_archived = excluded.is_fully_archived,
                     scanned_at = excluded.scanned_at;
                 "#,
             )
@@ -536,6 +545,7 @@ impl ArchiveDatabase {
                 record.folder_path,
                 if record.has_thumbnail { 1 } else { 0 },
                 if record.has_original_media { 1 } else { 0 },
+                if record.is_fully_archived { 1 } else { 0 },
                 record.scanned_at as i64,
             ]);
 
@@ -637,6 +647,16 @@ fn create_thread_record(
         false
     };
 
+    let media_posts: Vec<&crate::model::api::post::Post> = thread.posts.iter().filter(|p| p.has_file()).collect();
+    let is_fully_archived = !media_posts.is_empty() && media_posts.iter().all(|p| {
+        if let (Some(tim), Some(ext)) = (p.tim, &p.ext) {
+            let media_file = thread_folder.join(format!("{}{}", tim, ext));
+            media_file.exists() && is_real_media_file(&media_file)
+        } else {
+            false
+        }
+    });
+
     let scanned_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -666,6 +686,7 @@ fn create_thread_record(
         folder_path,
         has_thumbnail,
         has_original_media,
+        is_fully_archived,
         scanned_at,
     })
 }
@@ -750,7 +771,8 @@ fn row_to_thread_record(row: &rusqlite::Row<'_>) -> SqlResult<ArchivedThreadReco
         folder_path: row.get(20)?,
         has_thumbnail: row.get::<_, i32>(21)? != 0,
         has_original_media: row.get::<_, i32>(22)? != 0,
-        scanned_at: row.get::<_, i64>(23)? as u64,
+        is_fully_archived: row.get::<_, i32>(23)? != 0,
+        scanned_at: row.get::<_, i64>(24)? as u64,
     })
 }
 
@@ -790,6 +812,7 @@ mod tests {
             folder_path: "g/2023-11/1234567".to_string(),
             has_thumbnail: true,
             has_original_media: false,
+            is_fully_archived: false,
             scanned_at: 1700010000,
         };
 
@@ -902,6 +925,62 @@ mod tests {
         let report2 = db.rescan_archive(&temp_dir, true).unwrap();
         assert_eq!(report2.threads_found, 2);
         assert_eq!(report2.threads_inserted, 2);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_is_fully_archived_detection_and_persistence() {
+        let temp_dir = std::env::temp_dir().join(format!("rschan_full_archive_test_{}", std::process::id()));
+        let thread_dir = temp_dir.join("g").join("2024-03").join("5000");
+        std::fs::create_dir_all(&thread_dir).unwrap();
+
+        // Thread with two posts containing media
+        let raw_json = r#"{
+            "posts": [
+                {
+                    "no": 5000,
+                    "time": 1710000000,
+                    "tim": 1710000000100,
+                    "ext": ".jpg",
+                    "fsize": 1024,
+                    "com": "OP with media"
+                },
+                {
+                    "no": 5001,
+                    "time": 1710000100,
+                    "tim": 1710000000200,
+                    "ext": ".png",
+                    "fsize": 2048,
+                    "com": "Reply with media"
+                }
+            ]
+        }"#;
+        std::fs::write(thread_dir.join("thread.json"), raw_json).unwrap();
+
+        let db = ArchiveDatabase::open_or_create(&temp_dir).unwrap();
+
+        // 1. Initially, no original media files are downloaded: is_fully_archived must be false
+        let record = db.upsert_thread_from_json("g", 5000, raw_json, &thread_dir, &temp_dir).unwrap();
+        assert!(!record.is_fully_archived);
+        let loaded = db.get_thread("g", 5000).unwrap().unwrap();
+        assert!(!loaded.is_fully_archived);
+
+        // 2. Download only OP media file: still NOT fully archived (reply media missing)
+        use crate::model::api::client::{VALID_1X1_JPEG, VALID_1X1_PNG};
+        std::fs::write(thread_dir.join("1710000000100.jpg"), VALID_1X1_JPEG).unwrap();
+        let record2 = db.upsert_thread_from_json("g", 5000, raw_json, &thread_dir, &temp_dir).unwrap();
+        assert!(record2.has_original_media, "OP media exists");
+        assert!(!record2.is_fully_archived, "Not all media exists yet");
+
+        // 3. Download reply media file: NOW all media exists -> is_fully_archived must be true
+        std::fs::write(thread_dir.join("1710000000200.png"), VALID_1X1_PNG).unwrap();
+        let record3 = db.upsert_thread_from_json("g", 5000, raw_json, &thread_dir, &temp_dir).unwrap();
+        assert!(record3.is_fully_archived, "All original media is downloaded");
+
+        // Verify it is stored and persisted in archive.db
+        let loaded3 = db.get_thread("g", 5000).unwrap().unwrap();
+        assert!(loaded3.is_fully_archived, "Database must store is_fully_archived = 1");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

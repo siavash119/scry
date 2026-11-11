@@ -155,6 +155,7 @@ impl ContentArea {
                             tab_state.archive_threads.as_deref(),
                             &tab_state.archive_boards,
                             &tab_state.search_filter,
+                            tab_state.archive_full_media_only,
                             tab_state.is_scanning,
                             tab_state.scan_status_message.as_deref(),
                             storage_dir,

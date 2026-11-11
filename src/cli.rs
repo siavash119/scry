@@ -329,6 +329,12 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
         );
     }
 
+    // 7. Update local SQLite archive database with fully archived status
+    if let Ok(db) = crate::model::db::ArchiveDatabase::open_or_create(&storage_dir)
+        && let Ok(raw_json) = std::fs::read_to_string(thread_dir.join("thread.json")) {
+            let _ = db.upsert_thread_from_json(&clean_board, thread_no, &raw_json, &thread_dir, &storage_dir);
+        }
+
     Ok(DownloadSummary {
         board: clean_board,
         thread_no,
