@@ -117,23 +117,24 @@ impl IcedApp {
         ]
         .align_y(iced::Alignment::Center);
 
-        // Section: Storage Directory
-        let storage_header = text("STORAGE DIRECTORY").size(11).color(p.accent);
-        let storage_desc = text(
-            "Directory where all viewed boards, thread archives, and media are saved and loaded locally.",
+        // Section: Storage (Archive Directory & Database, Config Path, Session Path)
+        let archive_header = text("LOCAL ARCHIVES & DATABASE (archive.db)").size(11).color(p.accent);
+        let archive_desc = text(
+            "Directory for thread JSON, media files, and SQLite metadata database. (Override via env var RSCHAN_ARCHIVE_PATH or RSCHAN_STORAGE_PATH)",
         )
         .size(12)
         .color(p.text_muted);
 
-        let path_input = text_input("Enter storage directory path...", &self.settings_storage_input)
+        let archive_input = text_input("Enter archive directory path...", &self.settings_storage_input)
             .on_input(Message::SettingsStorageInputChanged)
             .on_submit(Message::SaveStorageDirectory)
             .padding([6, 10])
             .size(13)
-            .width(Length::Fill);
+            .width(Length::Fill)
+            .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
 
-        let save_btn = button(
-            row![text("💾").size(12), text("Save & Apply").size(12)]
+        let save_archive_btn = button(
+            row![text("💾").size(12), text("Save Archive Path").size(12)]
                 .spacing(6)
                 .align_y(iced::Alignment::Center),
         )
@@ -149,7 +150,7 @@ impl IcedApp {
         })
         .on_press(Message::SaveStorageDirectory);
 
-        let open_btn = button(
+        let open_archive_btn = button(
             row![text("📂").size(12), text("Open in File Manager").size(12)]
                 .spacing(6)
                 .align_y(iced::Alignment::Center),
@@ -167,7 +168,7 @@ impl IcedApp {
         })
         .on_press(Message::OpenStorageDirectoryInFileManager);
 
-        let reset_btn = button(
+        let reset_archive_btn = button(
             row![text("↺").size(12), text("Reset Default").size(12)]
                 .spacing(6)
                 .align_y(iced::Alignment::Center),
@@ -185,20 +186,160 @@ impl IcedApp {
         })
         .on_press(Message::ResetStorageDirectoryToDefault);
 
-        let actions_row = row![save_btn, open_btn, reset_btn]
+        let archive_actions = row![save_archive_btn, open_archive_btn, reset_archive_btn]
             .spacing(6)
             .align_y(iced::Alignment::Center);
 
-        let active_info = text(format!("Currently active: {}", self.settings.storage_directory.display()))
+        let active_archive_info = text(format!(
+            "Active: {} (Database: {})",
+            self.settings.storage_directory.display(),
+            self.settings.storage_directory.join("archive.db").display()
+        ))
+        .size(11)
+        .color(p.text_muted);
+
+        // Section: Config File Path
+        let config_header = text("CONFIGURATION FILE (settings.json)").size(11).color(p.accent);
+        let config_desc = text(
+            "Location of settings.json storing preferences, theme colors, keybinds, and filters. (Override via env var RSCHAN_CONFIG_PATH or RSCHAN_SETTINGS_PATH)",
+        )
+        .size(12)
+        .color(p.text_muted);
+
+        let config_input = text_input("Enter settings.json path...", &self.settings_config_input)
+            .on_input(Message::SettingsConfigInputChanged)
+            .on_submit(Message::SaveConfigPath)
+            .padding([6, 10])
+            .size(13)
+            .width(Length::Fill)
+            .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
+
+        let save_config_btn = button(
+            row![text("💾").size(12), text("Save Config Path").size(12)]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+        )
+        .padding([6, 12])
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.accent.into()),
+            text_color: p.text_primary,
+            border: iced::Border {
+                radius: 4.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .on_press(Message::SaveConfigPath);
+
+        let reset_config_btn = button(
+            row![text("↺").size(12), text("Reset Default").size(12)]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+        )
+        .padding([6, 10])
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.bg_card.into()),
+            text_color: p.text_muted,
+            border: iced::Border {
+                color: p.border_color,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(Message::ResetConfigPathToDefault);
+
+        let config_actions = row![save_config_btn, reset_config_btn]
+            .spacing(6)
+            .align_y(iced::Alignment::Center);
+
+        let active_config_path = self.settings.config_path.as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| crate::model::settings::AppSettings::settings_file_path().to_string_lossy().to_string());
+        let active_config_info = text(format!("Active: {}", active_config_path))
+            .size(11)
+            .color(p.text_muted);
+
+        // Section: Session State File Path
+        let session_header = text("TAB SESSION STATE (tab_tree_session.json)").size(11).color(p.accent);
+        let session_desc = text(
+            "Location of tab_tree_session.json persisting open tabs, hierarchies, and unread counts. (Override via env var RSCHAN_SESSION_PATH)",
+        )
+        .size(12)
+        .color(p.text_muted);
+
+        let session_input = text_input("Enter tab_tree_session.json path...", &self.settings_session_input)
+            .on_input(Message::SettingsSessionInputChanged)
+            .on_submit(Message::SaveSessionPath)
+            .padding([6, 10])
+            .size(13)
+            .width(Length::Fill)
+            .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
+
+        let save_session_btn = button(
+            row![text("💾").size(12), text("Save Session Path").size(12)]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+        )
+        .padding([6, 12])
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.accent.into()),
+            text_color: p.text_primary,
+            border: iced::Border {
+                radius: 4.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .on_press(Message::SaveSessionPath);
+
+        let reset_session_btn = button(
+            row![text("↺").size(12), text("Reset Default").size(12)]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+        )
+        .padding([6, 10])
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.bg_card.into()),
+            text_color: p.text_muted,
+            border: iced::Border {
+                color: p.border_color,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(Message::ResetSessionPathToDefault);
+
+        let session_actions = row![save_session_btn, reset_session_btn]
+            .spacing(6)
+            .align_y(iced::Alignment::Center);
+
+        let active_session_path = self.settings.session_path.as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| crate::model::tab::TabTree::session_file_path().to_string_lossy().to_string());
+        let active_session_info = text(format!("Active: {}", active_session_path))
             .size(11)
             .color(p.text_muted);
 
         let mut storage_col = column![
-            storage_header,
-            storage_desc,
-            path_input,
-            actions_row,
-            active_info,
+            archive_header,
+            archive_desc,
+            archive_input,
+            archive_actions,
+            active_archive_info,
+            Space::new().height(Length::Fixed(12.0)),
+            config_header,
+            config_desc,
+            config_input,
+            config_actions,
+            active_config_info,
+            Space::new().height(Length::Fixed(12.0)),
+            session_header,
+            session_desc,
+            session_input,
+            session_actions,
+            active_session_info,
         ]
         .spacing(8);
 
@@ -214,6 +355,7 @@ impl IcedApp {
                     },
                     ..Default::default()
                 });
+            storage_col = storage_col.push(Space::new().height(Length::Fixed(4.0)).boxed());
             storage_col = storage_col.push(status_badge.boxed());
         }
 
@@ -362,7 +504,8 @@ impl IcedApp {
                     })
                     .padding([3, 6])
                     .size(11)
-                    .width(Length::Fixed(90.0));
+                    .width(Length::Fixed(90.0))
+                    .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
 
                 let item_row = row![
                     swatch,
@@ -592,7 +735,8 @@ impl IcedApp {
                 })
                 .padding([2, 6])
                 .size(11)
-                .width(Length::Fixed(190.0));
+                .width(Length::Fixed(190.0))
+                .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
 
             let action_row = row![
                 text(label).size(11).color(p.text_primary),
@@ -687,6 +831,7 @@ impl IcedApp {
 
         let tabs_bar = row![
             tab_button(SettingsTab::General, "⚙ General"),
+            tab_button(SettingsTab::Storage, "💾 Storage"),
             tab_button(SettingsTab::Theme, "🎨 Theme & Colors"),
             tab_button(SettingsTab::Keybinds, "⌨ Keybinds"),
             tab_button(SettingsTab::Filters, "🔍 Post Filters"),
@@ -694,13 +839,8 @@ impl IcedApp {
         .spacing(6);
 
         let active_tab_content: Element<'_, Message> = match self.settings_active_tab {
-            SettingsTab::General => column![
-                storage_col,
-                Space::new().height(Length::Fixed(10.0)),
-                prefs_col,
-            ]
-            .spacing(8)
-            .boxed(),
+            SettingsTab::General => prefs_col.boxed(),
+            SettingsTab::Storage => storage_col.boxed(),
             SettingsTab::Theme => theme_col.boxed(),
             SettingsTab::Keybinds => keybinds_col.boxed(),
             SettingsTab::Filters => filters_col.boxed(),

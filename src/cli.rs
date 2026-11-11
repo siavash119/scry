@@ -180,16 +180,7 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
         AppSettings::load_or_default()
     };
 
-    // 2. Override directory if specified
-    if let Some(dir) = args.directory {
-        settings.storage_directory = dir;
-    }
-
-    let storage_dir = settings.storage_directory.clone();
-    std::fs::create_dir_all(&storage_dir)
-        .map_err(|e| format!("Failed to create storage directory {}: {}", storage_dir.display(), e))?;
-
-    // 3. Parse target destination
+    // 2. Parse target destination
     let parsed = parse_target_url(&target).ok_or_else(|| {
         format!(
             "Invalid target '{}'. Specify a URL like 'https://boards.4chan.org/g/thread/110203754' or shorthand like 'g/110203754'.",
@@ -215,6 +206,15 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
             return Err("Target is an archive. Please specify a specific thread to download (e.g. '/<board>/<thread_no>').".to_string());
         }
     };
+
+    // 3. Override directory if specified and ensure directory exists
+    if let Some(dir) = args.directory {
+        settings.storage_directory = dir;
+    }
+
+    let storage_dir = settings.storage_directory.clone();
+    std::fs::create_dir_all(&storage_dir)
+        .map_err(|e| format!("Failed to create storage directory {}: {}", storage_dir.display(), e))?;
 
     let clean_board = board_code.trim_matches('/').to_lowercase();
     tracing::info!(

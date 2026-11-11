@@ -30,13 +30,16 @@ pub const FILTER_POSTS_INPUT_ID: &str = "filter_posts_input";
 pub fn toolbar_search_input<'a, Message: 'a + Clone>(
     placeholder: &'a str,
     value: &'a str,
+    palette: &AppPalette,
     on_change: impl Fn(String) -> Message + 'a,
 ) -> Element<'a, Message> {
+    let p = *palette;
     text_input(placeholder, value)
         .id(iced::widget::Id::new(FILTER_POSTS_INPUT_ID))
         .on_input(on_change)
         .padding(6)
         .width(Length::Fixed(240.0))
+        .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status))
         .boxed()
 }
 
@@ -116,7 +119,7 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
         value: &'a str,
         on_change: impl Fn(String) -> Message + 'a,
     ) -> Self {
-        self.right_items.push(toolbar_search_input(placeholder, value, on_change));
+        self.right_items.push(toolbar_search_input(placeholder, value, self.palette, on_change));
         self
     }
 

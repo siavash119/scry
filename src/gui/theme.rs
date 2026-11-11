@@ -121,3 +121,23 @@ pub const TEXT_PRIMARY: Color = DARK_PALETTE.text_primary;
 pub const TEXT_SECONDARY: Color = DARK_PALETTE.text_secondary;
 pub const TEXT_MUTED: Color = DARK_PALETTE.text_muted;
 pub const MATCH_HIGHLIGHT: Color = DARK_PALETTE.match_highlight;
+
+/// Standard theme-aware styling for all text input widgets.
+pub fn text_input_style(palette: &AppPalette, status: iced::widget::text_input::Status) -> iced::widget::text_input::Style {
+    let p = *palette;
+    iced::widget::text_input::Style {
+        background: p.bg_input.into(),
+        border: iced::Border {
+            color: match status {
+                iced::widget::text_input::Status::Focused { .. } => p.accent,
+                iced::widget::text_input::Status::Hovered => p.border_color,
+                _ => p.border_subtle,
+            },
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        placeholder: p.text_muted,
+        value: p.text_primary,
+        selection: p.accent,
+    }
+}

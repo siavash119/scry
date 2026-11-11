@@ -9,6 +9,12 @@ impl IcedApp {
     pub(crate) fn open_settings(&mut self) -> Task<Message> {
         self.is_settings_open = true;
         self.settings_storage_input = self.settings.storage_directory.to_string_lossy().to_string();
+        self.settings_config_input = self.settings.config_path.as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| AppSettings::settings_file_path().to_string_lossy().to_string());
+        self.settings_session_input = self.settings.session_path.as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| crate::model::tab::TabTree::session_file_path().to_string_lossy().to_string());
         self.settings_status_message = None;
         self.settings_keybind_inputs.clear();
         for (action, chords) in &self.settings.keybinds {
@@ -100,6 +106,55 @@ impl IcedApp {
         self.settings.storage_directory = default_dir.clone();
         let _ = self.settings.save();
         self.settings_status_message = Some(format!("✓ Reset to Default: {}", default_dir.display()));
+        Task::none()
+    }
+
+    pub(crate) fn save_config_path(&mut self) -> Task<Message> {
+        let trimmed = self.settings_config_input.trim();
+        if !trimmed.is_empty() {
+            let new_path = PathBuf::from(trimmed);
+            if let Some(parent) = new_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = self.settings.save_to(&new_path);
+            self.settings.config_path = Some(new_path.clone());
+            let _ = self.settings.save();
+            self.settings_status_message = Some(format!("✓ Config Path Saved: {}", new_path.display()));
+        }
+        Task::none()
+    }
+
+    pub(crate) fn reset_config_path_to_default(&mut self) -> Task<Message> {
+        let default_path = AppSettings::default_settings_file_path();
+        self.settings_config_input = default_path.to_string_lossy().to_string();
+        self.settings.config_path = None;
+        let _ = self.settings.save();
+        self.settings_status_message = Some(format!("✓ Config Path Reset to Default: {}", default_path.display()));
+        Task::none()
+    }
+
+    pub(crate) fn save_session_path(&mut self) -> Task<Message> {
+        let trimmed = self.settings_session_input.trim();
+        if !trimmed.is_empty() {
+            let new_path = PathBuf::from(trimmed);
+            if let Some(parent) = new_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            self.settings.session_path = Some(new_path.clone());
+            let _ = self.settings.save();
+            let _ = self.tab_tree.save_session_to(&new_path);
+            self.settings_status_message = Some(format!("✓ Session Path Saved: {}", new_path.display()));
+        }
+        Task::none()
+    }
+
+    pub(crate) fn reset_session_path_to_default(&mut self) -> Task<Message> {
+        let default_path = crate::model::tab::TabTree::default_session_file_path();
+        self.settings_session_input = default_path.to_string_lossy().to_string();
+        self.settings.session_path = None;
+        let _ = self.settings.save();
+        let _ = self.tab_tree.save_session_to(&default_path);
+        self.settings_status_message = Some(format!("✓ Session Path Reset to Default: {}", default_path.display()));
         Task::none()
     }
 
