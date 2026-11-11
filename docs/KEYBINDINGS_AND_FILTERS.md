@@ -25,7 +25,7 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 
 ---
 
-## 2. Complete Registry of `AppCommand` Actions (52 Commands)
+## 2. Complete Registry of `AppCommand` Actions (54 Commands)
 
 ### Post & Grid Navigation
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
@@ -63,6 +63,8 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | `toggle_sub_nesting` | `ToggleSubNesting` | `["C", "Shift+c"]` | Nests/collapses replies and quotes on the currently focused inline nested reply (`focused_nested_path`) |
 | `toggle_video_playback` | `ToggleVideoPlayback` | `["Space"]` | Launches/toggles video playback for selected video post |
 | `toggle_video_mute` | `ToggleVideoMute` | `["m"]` | Toggles video audio mute state |
+| `copy_post_text` | `CopyPostText` | `["y"]` | Copies the focused post's (or focused nested reply's) cleaned comment text to the system clipboard |
+| `copy_post_media` | `CopyPostMedia` | `["p"]` | Copies the focused post's (or focused nested reply's) original media to the system clipboard (downloading original media first if not yet cached locally) |
 
 ### View Modes, Refresh & Pagination
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
@@ -73,7 +75,7 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | `refresh_view` | `RefreshView` | `["r"]` | Refreshes active Board, Catalog, Thread, Container, or Archive view |
 | `toggle_auto_update` | `ToggleAutoUpdate` | `["u"]` | Toggles 30-second periodic background thread auto-updating |
 | `next_page` | `NextPage` | `[]` | Advances to next board index page |
-| `prev_page` | `PrevPage` | `["p"]` | Returns to previous board index page |
+| `prev_page` | `PrevPage` | `[]` | Returns to previous board index page |
 
 ### Tab Tree & Hierarchy Management
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |

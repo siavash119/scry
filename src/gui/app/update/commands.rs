@@ -1322,10 +1322,7 @@ impl IcedApp {
                 return focus(Id::new(crate::gui::components::toolbar::FILTER_POSTS_INPUT_ID));
             }
             AppCommand::OpenSettings => {
-                self.is_settings_open = true;
-                self.settings_storage_input = self.settings.storage_directory.to_string_lossy().to_string();
-                self.settings_status_message = None;
-                return Task::none();
+                return self.open_settings();
             }
             AppCommand::OpenArchive => {
                 let current_board = self.tab_tree.get_active_tab().and_then(|t| match &t.kind {
@@ -1777,6 +1774,236 @@ impl IcedApp {
                     let state = self.tab_states.entry(id).or_default();
                     if let Some(target) = state.jump_list.jump_forward() {
                         return self.jump_to_position(id, target);
+                    }
+                }
+            }
+            AppCommand::CopyPostText => {
+                if let Some(id) = active_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    let filters = &self.compiled_filters;
+                    let text_opt = if let Some(tab) = self.tab_tree.get_active_tab() {
+                        match &tab.kind {
+                            TabKind::Thread { board_code, .. } => {
+                                let post_opt = if let Some(ref path) = state.focused_nested_path
+                                    && let Some(&target_no) = path.last()
+                                {
+                                    state.thread_data.as_ref().and_then(|t| t.find_post(target_no))
+                                } else {
+                                    state.thread_data.as_ref().and_then(|t| {
+                                        t.posts
+                                            .get(state.focused_idx)
+                                            .filter(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters))
+                                            .or_else(|| t.posts.iter().find(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters)))
+                                    })
+                                };
+                                post_opt.map(|p| {
+                                    p.clean_com()
+                                        .filter(|s| !s.is_empty())
+                                        .or_else(|| p.clean_sub())
+                                        .unwrap_or_default()
+                                })
+                            }
+                            TabKind::Container => {
+                                let post_opt = if let Some(ref path) = state.focused_nested_path
+                                    && let Some(&target_no) = path.last()
+                                {
+                                    state.merged_posts.iter().find(|i| i.post.no == target_no).map(|i| &i.post)
+                                } else {
+                                    state
+                                        .merged_posts
+                                        .get(state.focused_idx)
+                                        .filter(|i| is_post_visible(&i.post, &i.board_code, state.view_mode, &state.search_filter, filters))
+                                        .or_else(|| state.merged_posts.iter().find(|i| is_post_visible(&i.post, &i.board_code, state.view_mode, &state.search_filter, filters)))
+                                        .map(|i| &i.post)
+                                };
+                                post_opt.map(|p| {
+                                    p.clean_com()
+                                        .filter(|s| !s.is_empty())
+                                        .or_else(|| p.clean_sub())
+                                        .unwrap_or_default()
+                                })
+                            }
+                            TabKind::Board { board_code, .. } => {
+                                state
+                                    .board_data
+                                    .as_ref()
+                                    .and_then(|index| {
+                                        index
+                                            .threads
+                                            .get(state.focused_idx)
+                                            .filter(|t| is_thread_visible(t, board_code, &state.search_filter, filters))
+                                            .or_else(|| index.threads.iter().find(|t| is_thread_visible(t, board_code, &state.search_filter, filters)))
+                                    })
+                                    .and_then(|t| t.op())
+                                    .map(|p| {
+                                        p.clean_com()
+                                            .filter(|s| !s.is_empty())
+                                            .or_else(|| p.clean_sub())
+                                            .unwrap_or_default()
+                                    })
+                            }
+                            TabKind::Catalog { board_code, .. } => {
+                                let visible = state.visible_catalog_threads(board_code, filters);
+                                visible
+                                    .get(state.focused_idx)
+                                    .or_else(|| visible.first())
+                                    .map(|t| {
+                                        let c = t.clean_com();
+                                        if !c.is_empty() {
+                                            c.to_string()
+                                        } else {
+                                            t.clean_sub().to_string()
+                                        }
+                                    })
+                            }
+                            TabKind::Archive { .. } => {
+                                state
+                                    .archive_threads
+                                    .as_ref()
+                                    .and_then(|threads| threads.get(state.focused_idx))
+                                    .map(|r| {
+                                        let op = r.to_op_post();
+                                        op.clean_com()
+                                            .filter(|s| !s.is_empty())
+                                            .or_else(|| op.clean_sub())
+                                            .unwrap_or_default()
+                                    })
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+
+                    if let Some(text) = text_opt
+                        && !text.is_empty()
+                    {
+                        self.last_clipboard_content = Some(iced::clipboard::Content::Text(text.clone()));
+                        return iced::clipboard::write(text).discard();
+                    }
+                }
+            }
+            AppCommand::CopyPostMedia => {
+                if let Some(id) = active_id {
+                    let target = if let Some(tab) = self.tab_tree.get_active_tab() {
+                        let filters = &self.compiled_filters;
+                        let state = self.tab_states.entry(id).or_default();
+                        match &tab.kind {
+                            TabKind::Thread { board_code, thread_no, .. } => {
+                                let post_opt = if let Some(ref path) = state.focused_nested_path
+                                    && let Some(&target_no) = path.last()
+                                {
+                                    state.thread_data.as_ref().and_then(|t| t.find_post(target_no))
+                                } else {
+                                    state.thread_data.as_ref().and_then(|t| {
+                                        t.posts
+                                            .get(state.focused_idx)
+                                            .filter(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters))
+                                            .or_else(|| t.posts.iter().find(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters)))
+                                    })
+                                };
+                                post_opt
+                                    .filter(|p| p.has_file())
+                                    .map(|p| (p.clone(), *thread_no, board_code.clone()))
+                            }
+                            TabKind::Container => {
+                                let item_opt = if let Some(ref path) = state.focused_nested_path
+                                    && let Some(&target_no) = path.last()
+                                {
+                                    state.merged_posts.iter().find(|i| i.post.no == target_no)
+                                } else {
+                                    state
+                                        .merged_posts
+                                        .get(state.focused_idx)
+                                        .filter(|i| is_post_visible(&i.post, &i.board_code, state.view_mode, &state.search_filter, filters))
+                                        .or_else(|| state.merged_posts.iter().find(|i| is_post_visible(&i.post, &i.board_code, state.view_mode, &state.search_filter, filters)))
+                                };
+                                item_opt
+                                    .filter(|i| i.post.has_file())
+                                    .map(|i| (i.post.clone(), i.thread_no, i.board_code.clone()))
+                            }
+                            TabKind::Board { board_code, .. } => {
+                                state
+                                    .board_data
+                                    .as_ref()
+                                    .and_then(|index| {
+                                        index
+                                            .threads
+                                            .get(state.focused_idx)
+                                            .filter(|t| is_thread_visible(t, board_code, &state.search_filter, filters))
+                                            .or_else(|| index.threads.iter().find(|t| is_thread_visible(t, board_code, &state.search_filter, filters)))
+                                    })
+                                    .and_then(|t| t.op())
+                                    .filter(|op| op.has_file())
+                                    .map(|op| (op.clone(), op.no, board_code.clone()))
+                            }
+                            TabKind::Catalog { board_code, .. } => {
+                                let visible = state.visible_catalog_threads(board_code, filters);
+                                visible
+                                    .get(state.focused_idx)
+                                    .or_else(|| visible.first())
+                                    .filter(|ct| ct.tim.is_some())
+                                    .map(|ct| {
+                                        let post = crate::model::api::post::Post {
+                                            no: ct.no,
+                                            tim: ct.tim,
+                                            ext: ct.ext.clone(),
+                                            time: ct.time,
+                                            ..Default::default()
+                                        };
+                                        (post, ct.no, board_code.clone())
+                                    })
+                            }
+                            TabKind::Archive { .. } => {
+                                state
+                                    .archive_threads
+                                    .as_ref()
+                                    .and_then(|threads| threads.get(state.focused_idx))
+                                    .map(|r| (r.to_op_post(), r.thread_no, r.board.clone()))
+                                    .filter(|(p, _, _)| p.has_file())
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+
+                    if let Some((post, thread_no, board_code)) = target {
+                        let storage_dir = self.settings.storage_directory.clone();
+                        let clean_board = board_code.trim_matches('/').to_lowercase();
+                        let tim = post.tim.unwrap_or(post.no);
+                        let ext = post.ext.as_deref().unwrap_or(".jpg");
+                        let clean_ext = if ext.starts_with('.') {
+                            ext.to_string()
+                        } else {
+                            format!(".{}", ext)
+                        };
+                        let filename = format!("{}{}", tim, clean_ext);
+                        let target_path = crate::model::api::client::find_thread_archive_dir(&storage_dir, &clean_board, thread_no)
+                            .unwrap_or_else(|| crate::model::api::client::thread_archive_dir(&storage_dir, &clean_board, post.time, thread_no))
+                            .join(&filename);
+
+                        if target_path.exists() && crate::model::api::client::is_real_media_file(&target_path) {
+                            if let Ok(content) = crate::gui::app::tasks::load_media_clipboard_content(&target_path) {
+                                self.last_clipboard_content = Some(content.clone());
+                                return iced::clipboard::write(content).discard();
+                            }
+                        } else {
+                            return Task::perform(
+                                crate::gui::app::tasks::download_and_load_clipboard_media(
+                                    storage_dir,
+                                    board_code,
+                                    thread_no,
+                                    post,
+                                ),
+                                move |(post_no, result, clipboard_content)| Message::CopyMediaReady {
+                                    tab_id: id,
+                                    post_no,
+                                    result,
+                                    clipboard_content,
+                                },
+                            );
+                        }
                     }
                 }
             }

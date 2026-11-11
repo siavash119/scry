@@ -10,7 +10,7 @@ The project's complete, framework-agnostic specifications are modularized in `do
 
 - **[`docs/ARCHITECTURE_AND_DATA_MODELS.md`](docs/ARCHITECTURE_AND_DATA_MODELS.md):** Pure-Rust domain layer (`model/`), multi-site endpoint routing (`ChanSite`), JSON schemas (`Post`, `Thread`, `CatalogThread`), HTML sanitization & tokenization, local archive folder layout, SQLite `archive.db` schema, `TabTree` algorithms, and CLI commands (`download`, `rescan`, `rebuild-db`).
 - **[`docs/UI_AND_VIEW_SPECIFICATIONS.md`](docs/UI_AND_VIEW_SPECIFICATIONS.md):** Framework-independent UI layout, 19-token `AppPalette` (Dark, Light, Custom), unified `Toolbar` button system, Tree Style Tab Sidebar, Board Index, Catalog Grid, Thread View (All / Images Only / Gallery), Merged Container View, Local Archive Explorer, and Settings Modal.
-- **[`docs/KEYBINDINGS_AND_FILTERS.md`](docs/KEYBINDINGS_AND_FILTERS.md):** Complete registry of all 52 `AppCommand` actions, default Vim chords, `KeybindChord` parser, Jump List (`Ctrl+o`/`Ctrl+i`), recursive reply nesting (`c`/`C`, `J`/`K`), and the 14-field 4chan X regex/string filter engine.
+- **[`docs/KEYBINDINGS_AND_FILTERS.md`](docs/KEYBINDINGS_AND_FILTERS.md):** Complete registry of all 54 `AppCommand` actions, default Vim chords, `KeybindChord` parser, Jump List (`Ctrl+o`/`Ctrl+i`), recursive reply nesting (`c`/`C`, `J`/`K`), and the 14-field 4chan X regex/string filter engine.
 - **[`docs/REBUILD_PLAN_AND_MILESTONES.md`](docs/REBUILD_PLAN_AND_MILESTONES.md):** Step-by-step milestone blueprint and verification checklist for building or porting `rschan` in any GUI library.
 
 ---
@@ -59,7 +59,7 @@ rschan/
 │   ├── model/                        # Pure domain layer (zero GUI dependencies)
 │   │   ├── api/                      # 4chan/multi-site HTTP client, parsers, HTML tokenizer
 │   │   ├── db.rs                     # SQLite archive database (rusqlite, WAL mode)
-│   │   ├── command.rs                # 52 AppCommands & configurable KeybindChord engine
+│   │   ├── command.rs                # 54 AppCommands & configurable KeybindChord engine
 │   │   ├── filter.rs                 # 4chan X regex & string post filtering engine
 │   │   ├── settings.rs               # AppSettings, CustomColors (19 tokens), persistence
 │   │   └── tab.rs                    # Hierarchical TabTree, drag-drop, session storage
@@ -81,7 +81,7 @@ rschan/
 │           ├── post_card.rs          # Post card header, flags, media, comments
 │           ├── gallery_card.rs       # Gallery grid card
 │           ├── nested_replies.rs     # Infinite recursive inline quote/reply nesting
-│           ├── rich_comment.rs       # Comment syntax highlighter & clickable backlinks
+│           ├── rich_comment.rs       # Selectable comment editor, syntax highlighter & clickable backlinks
 │           ├── page_layout.rs        # Standard page wrapper (Toolbar + Scrollable)
 │           └── search_bar.rs         # Bottom floating regex search bar
 ├── tests/                            # Unit & integration tests + real JSON fixtures
@@ -97,10 +97,10 @@ rschan/
 - **Tree Style Tab Sidebar (`model::tab`, `components::sidebar`):**
   - Unlimited parent-child depth (`12px` per level), container folders (`📁`), drag-and-drop with cycle prevention, inline rename (`F2`), middle-click close, unread badges (`+N` on threads, `[N]` on collapsed containers), and 3-cycle duplicate tab blink animation.
 - **Thread & Merged Container Views (`thread_view`, `container_merged_view`):**
-  - Precomputed O(1) reply backlink map (`HashMap<u64, Vec<u64>>`), infinite recursive inline quote nesting (`>>123456` left-click or `c`/`C`), right-click jump with Jump List history (`Ctrl+o`/`Ctrl+i`), wide-image text pushdown (`> 55%` card width), and 3 view modes (`All Posts`, `📷 Images`, `🖼 Gallery`).
+  - Precomputed O(1) reply backlink map (`HashMap<u64, Vec<u64>>`), selectable read-only comment text (`SelectCommentEditor` + `ChanHighlighter`) with hit-tested clickable quotes/URLs and full Vim keybinding pass-through, infinite recursive inline quote nesting (`>>123456` left-click or `c`/`C`), right-click jump with Jump List history (`Ctrl+o`/`Ctrl+i`), wide-image text pushdown (`> 55%` card width), and 3 view modes (`All Posts`, `📷 Images`, `🖼 Gallery`).
 - **Vim Keybinding Defaults (`model::command`):**
   - Navigation: `j`/`k` (next/prev post), `J`/`K` (next/prev nested reply), `g`/`G` (top/bottom), `t`/`b` (align selected top/bottom), `Ctrl+d`/`Ctrl+u` (page down/up), `Ctrl+o`/`Ctrl+i` (jump back/forward).
-  - Actions: `o`/`Enter` (open/expand), `Ctrl+g` (open in background), `e`/`E` (expand inline/all), `O` (open external/visit root), `c`/`C` (nest root/sub replies), `i` (images only), `v` (gallery), `s` (cycle catalog sort), `r` (refresh), `u` (auto-update).
+  - Actions: `o`/`Enter` (open/expand), `Ctrl+g` (open in background), `e`/`E` (expand inline/all), `O` (open external/visit root), `y` (copy post text), `p` (copy post original media), `c`/`C` (nest root/sub replies), `i` (images only), `v` (gallery), `s` (cycle catalog sort), `r` (refresh), `u` (auto-update).
   - Tabs & Overlays: `Ctrl+Tab`/`Ctrl+Shift+Tab`, `Ctrl+t` (new tab), `Ctrl+Shift+t` (new container), `Ctrl+w` (close), `Ctrl+b` (sidebar), `Ctrl+]`/`Ctrl+[` (indent/outdent), `Alt+p`/`Alt+c`/`Alt+j`/`Alt+k` (tree nav), `/` (search), `n`/`N` (next/prev match), `Ctrl+f` (filter input), `Ctrl+l` (URL bar), `Ctrl+,` (settings), `Escape` (close overlay).
 
 ---

@@ -73,6 +73,8 @@ pub enum AppCommand {
     SwitchChildTab,
     SwitchPrevSiblingTab,
     SwitchNextSiblingTab,
+    CopyPostText,
+    CopyPostMedia,
 }
 
 impl AppCommand {
@@ -141,6 +143,8 @@ impl AppCommand {
             AppCommand::SwitchChildTab,
             AppCommand::SwitchPrevSiblingTab,
             AppCommand::SwitchNextSiblingTab,
+            AppCommand::CopyPostText,
+            AppCommand::CopyPostMedia,
         ]
     }
 
@@ -209,6 +213,8 @@ impl AppCommand {
             AppCommand::SwitchChildTab => "switch_child_tab",
             AppCommand::SwitchPrevSiblingTab => "switch_prev_sibling_tab",
             AppCommand::SwitchNextSiblingTab => "switch_next_sibling_tab",
+            AppCommand::CopyPostText => "copy_post_text",
+            AppCommand::CopyPostMedia => "copy_post_media",
         }
     }
 
@@ -277,6 +283,8 @@ impl AppCommand {
             "switch_child_tab" => Some(AppCommand::SwitchChildTab),
             "switch_prev_sibling_tab" => Some(AppCommand::SwitchPrevSiblingTab),
             "switch_next_sibling_tab" => Some(AppCommand::SwitchNextSiblingTab),
+            "copy_post_text" => Some(AppCommand::CopyPostText),
+            "copy_post_media" => Some(AppCommand::CopyPostMedia),
             _ => None,
         }
     }
@@ -441,7 +449,9 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("toggle_video_playback".to_string(), vec!["Space".to_string()]);
     m.insert("toggle_video_mute".to_string(), vec!["m".to_string()]);
     m.insert("next_page".to_string(), vec![]);
-    m.insert("prev_page".to_string(), vec!["p".to_string()]);
+    m.insert("prev_page".to_string(), vec![]);
+    m.insert("copy_post_text".to_string(), vec!["y".to_string()]);
+    m.insert("copy_post_media".to_string(), vec!["p".to_string()]);
     m.insert("open_search".to_string(), vec!["/".to_string()]);
     m.insert("focus_filter_input".to_string(), vec!["Ctrl+f".to_string()]);
     m.insert("find_next".to_string(), vec!["n".to_string()]);
@@ -1237,6 +1247,57 @@ mod tests {
         assert_eq!(
             parse_key_command(&arrow_left, &Code::ArrowLeft, &Modifiers::ALT, false),
             Some(AppCommand::DecreaseIndent)
+        );
+    }
+
+    #[test]
+    fn test_parse_copy_post_text_and_media_keybinds() {
+        let empty_mod = Modifiers::empty();
+        let y_key = Key::Character("y".into());
+        let p_key = Key::Character("p".into());
+
+        // Default 'y' -> CopyPostText
+        assert_eq!(
+            parse_key_command(&y_key, &Code::KeyY, &empty_mod, false),
+            Some(AppCommand::CopyPostText)
+        );
+        // Ignored inside text input
+        assert_eq!(
+            parse_key_command(&y_key, &Code::KeyY, &empty_mod, true),
+            None
+        );
+
+        // Default 'p' -> CopyPostMedia
+        assert_eq!(
+            parse_key_command(&p_key, &Code::KeyP, &empty_mod, false),
+            Some(AppCommand::CopyPostMedia)
+        );
+        // Ignored inside text input
+        assert_eq!(
+            parse_key_command(&p_key, &Code::KeyP, &empty_mod, true),
+            None
+        );
+
+        // User-configured override for copy_post_text and copy_post_media
+        let mut custom = HashMap::new();
+        custom.insert("copy_post_text".to_string(), vec!["Ctrl+y".to_string()]);
+        custom.insert("copy_post_media".to_string(), vec!["Ctrl+p".to_string()]);
+
+        assert_eq!(
+            parse_key_command_with_config(&y_key, &Code::KeyY, &empty_mod, false, &custom),
+            None
+        );
+        assert_eq!(
+            parse_key_command_with_config(&y_key, &Code::KeyY, &Modifiers::CTRL, false, &custom),
+            Some(AppCommand::CopyPostText)
+        );
+        assert_eq!(
+            parse_key_command_with_config(&p_key, &Code::KeyP, &empty_mod, false, &custom),
+            None
+        );
+        assert_eq!(
+            parse_key_command_with_config(&p_key, &Code::KeyP, &Modifiers::CTRL, false, &custom),
+            Some(AppCommand::CopyPostMedia)
         );
     }
 }

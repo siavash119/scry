@@ -22,7 +22,7 @@ These modules have **zero GUI dependencies** and should be built and unit-tested
 
 ### Milestone 1C — Tab Tree, Keybindings, Filters & Settings (`model::tab`, `model::command`, `model::filter`, `model::settings`)
 - Implement `TabTree` n-ary hierarchy: `add_tab`, `add_child_tab`, `remove_tab`, `move_tab` (with cycle prevention), `increase_indent`, `decrease_indent`, `flatten_visible`, `collect_child_threads`, and JSON session persistence (`tab_tree_session.json`).
-- Implement `AppCommand` (52 commands), `KeybindChord::parse`, `default_keybinds`, and `compile_keybinds`.
+- Implement `AppCommand` (54 commands), `KeybindChord::parse`, `default_keybinds`, and `compile_keybinds`.
 - Implement 4chan X `FilterRule` parser (`parse_filter_line`) and matcher (`matches`) across all 14 `FilterField` categories.
 - Implement `AppSettings` and `CustomColors` (19 hex color tokens) with test-environment isolation.
 
@@ -44,7 +44,7 @@ When implementing in any GUI framework, maintain a single application state stru
 
 ### Milestone 4 — Thread View, Rich Comments, Nesting & Media
 - Implement **Thread View** with 3 modes: `All Posts`, `Images Only` (`i`), and `Gallery` (`v`).
-- Render `PostCard` with alternating backgrounds (`bg_card` / `bg_card_alt`), country flags (with emoji fallback), clickable URLs, greentext highlighting, and wrapping `Replies: >>...` backlinks computed in O(1) time.
+- Render `PostCard` with alternating backgrounds (`bg_card` / `bg_card_alt`), country flags (with emoji fallback), selectable read-only comment text with syntax highlighting (`SelectCommentEditor` + `ChanHighlighter`, hit-tested clickable URLs and quote links, and Vim keybind pass-through), clipboard copy actions (`y` for post text, `p` for original media), and wrapping `Replies: >>...` backlinks computed in O(1) time.
 - Implement **Infinite Recursive Inline Nesting**: left-clicking `>>123456` or pressing `c`/`C` expands quoted/reply posts inline; `J`/`K` navigates nested replies; right-clicking jumps to the post and records in the Jump List (`Ctrl+o` / `Ctrl+i`).
 - Implement **Media Pipeline**: proportional image scaling (`calculate_expanded_image_size`), dynamic wide-image text pushdown (`> 55%` width), animated GIF frame playback, native OS video player launch (`.webm` / `.mp4`), and reactive 100ms background thumbnail pop-in.
 - Enable **middle-click autoscrolling** across all view scrollables.
