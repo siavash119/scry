@@ -6,7 +6,7 @@ use iced::{Alignment, Element, Length, Widget};
 
 use crate::gui::components::post_card::build_thread_post_media;
 use crate::gui::components::rich_comment::{
-    render_comment_with_clickable_quotes, render_reply_backlinks, QuoteAction,
+    render_reply_backlinks, render_selectable_comment, QuoteAction,
 };
 use crate::gui::components::thread_view::post_path_card_id;
 use crate::gui::gif::GifAnimation;
@@ -65,12 +65,13 @@ pub fn render_nested_replies<'a, Message: 'a + Clone>(
     elapsed: Duration,
     viewport_height: f32,
     viewport_width: f32,
-    _comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
+    comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
     font_scale: f32,
     palette: &'a AppPalette,
     focused_nested_path: Option<&[u64]>,
     on_unnest: &(impl Fn(Vec<u64>, u64) -> Message + 'static),
-    _on_comment_action: &'a (impl Fn(Vec<u64>, u64, iced::widget::text_editor::Action) -> Message + 'static),
+    on_comment_action: &'a (impl Fn(Vec<u64>, u64, iced::widget::text_editor::Action) -> Message + 'static),
+    on_comment_right_click: &'a (impl Fn(Vec<u64>, u64, iced::Point) -> Message + 'static),
     on_quote_click: &'a (impl Fn(QuoteAction) -> Message + 'static),
     on_toggle_expand: &(impl Fn(Vec<u64>) -> Message + 'static),
     on_open_media_external: &(impl Fn(u64) -> Message + 'static),
@@ -188,11 +189,16 @@ pub fn render_nested_replies<'a, Message: 'a + Clone>(
             }
 
             if let Some(com) = &quoted_post.com {
-                nested_col = nested_col.push(render_comment_with_clickable_quotes(
+                nested_col = nested_col.push(render_selectable_comment(
                     com,
                     &child_path,
+                    quoted_post.no,
+                    comment_contents,
                     font_scale,
+                    11.0,
                     palette,
+                    on_comment_action,
+                    on_comment_right_click,
                     on_quote_click,
                 ));
             }
@@ -244,12 +250,13 @@ pub fn render_nested_replies<'a, Message: 'a + Clone>(
                 elapsed,
                 viewport_height,
                 viewport_width,
-                _comment_contents,
+                comment_contents,
                 font_scale,
                 palette,
                 focused_nested_path,
                 on_unnest,
-                _on_comment_action,
+                on_comment_action,
+                on_comment_right_click,
                 on_quote_click,
                 on_toggle_expand,
                 on_open_media_external,

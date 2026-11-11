@@ -167,6 +167,7 @@ impl ContentArea {
                             font_scale,
                             palette,
                             &tab_state.expanded_media,
+                            &tab_state.comment_contents,
                             gif_cache,
                             elapsed,
                             vp_w,

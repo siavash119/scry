@@ -87,6 +87,7 @@ impl IcedApp {
                     let state = self.tab_states.entry(id).or_default();
                     state.focused_idx = idx;
                     state.focused_nested_path = None;
+                    state.ensure_comment_content_at(idx);
                     self.update_container_unread_counts(id);
                 }
                 Task::none()
@@ -94,6 +95,9 @@ impl IcedApp {
             ContainerMessage::NestedPostFocused(path) => {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let state = self.tab_states.entry(id).or_default();
+                    if let Some(&post_no) = path.last() {
+                        state.ensure_comment_content_for_post_no(post_no);
+                    }
                     state.focused_nested_path = Some(path);
                 }
                 Task::none()
@@ -170,6 +174,7 @@ impl IcedApp {
                                 }
                                 state.focused_idx = idx;
                                 state.focused_nested_path = None;
+                                state.ensure_comment_content_at(idx);
                                 let target_id = crate::gui::components::container_merged_view::container_post_card_id(quoted_no);
                                 return iced::advanced::widget::operate(crate::gui::operation::find_bounds(target_id))
                                     .map(|placement| Message::PostBoundsResolved {
@@ -195,13 +200,18 @@ impl IcedApp {
             }
             ContainerMessage::CommentAction { path, post_no, action } => {
                 match action {
-                    iced::widget::text_editor::Action::Click(_, _) => {
+                    iced::widget::text_editor::Action::Click(_, kind) => {
                         if let Some(id) = self.tab_tree.active_tab_id {
                             let state = self.tab_states.entry(id).or_default();
                             if let Some(top_no) = path.first()
                                 && let Some(idx) = state.merged_posts.iter().position(|i| i.post.no == *top_no) {
                                     state.focused_idx = idx;
                                 }
+                            if path.len() > 1 {
+                                state.focused_nested_path = Some(path.clone());
+                            } else {
+                                state.focused_nested_path = None;
+                            }
                             let content = state.comment_contents.entry(path.clone()).or_insert_with(|| {
                                 let clean = state.merged_posts.iter()
                                     .find(|i| i.post.no == post_no)
@@ -210,14 +220,16 @@ impl IcedApp {
                                 iced::widget::text_editor::Content::with_text(&clean)
                             });
                             content.perform(action);
-                            let cursor = content.cursor();
-                            if let Some(line) = content.line(cursor.position.line)
-                                && let Some(target) = crate::model::api::quote_target_at_col(&line.text, cursor.position.index) {
-                                    return self.update(Message::Container(ContainerMessage::QuoteLeftClicked {
-                                        path,
-                                        target,
-                                    }));
-                                }
+                            if kind == iced::advanced::mouse::click::Kind::Single {
+                                let cursor = content.cursor();
+                                if let Some(line) = content.line(cursor.position.line)
+                                    && let Some(target) = crate::model::api::quote_target_at_col(&line.text, cursor.position.index) {
+                                        return self.update(Message::Container(ContainerMessage::QuoteLeftClicked {
+                                            path,
+                                            target,
+                                        }));
+                                    }
+                            }
                         }
                     }
                     iced::widget::text_editor::Action::Scroll { lines } => {
@@ -243,6 +255,28 @@ impl IcedApp {
                 }
                 Task::none()
             }
+            ContainerMessage::CommentRightClicked { path, post_no, point } => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    let content = state.comment_contents.entry(path).or_insert_with(|| {
+                        let clean = state.merged_posts.iter()
+                            .find(|i| i.post.no == post_no)
+                            .and_then(|i| i.post.clean_com())
+                            .unwrap_or_default();
+                        iced::widget::text_editor::Content::with_text(&clean)
+                    });
+                    content.perform(iced::widget::text_editor::Action::Click(
+                        point,
+                        iced::advanced::mouse::click::Kind::Single,
+                    ));
+                    let cursor = content.cursor();
+                    if let Some(line) = content.line(cursor.position.line)
+                        && let Some(target) = crate::model::api::quote_target_at_col(&line.text, cursor.position.index) {
+                            return self.update(Message::Container(ContainerMessage::QuoteRightClicked { target }));
+                        }
+                }
+                Task::none()
+            }
             ContainerMessage::RequestLoadGif(path) => {
                 if !self.gif_cache.contains_key(&path) {
                     return Task::perform(
@@ -263,6 +297,7 @@ impl IcedApp {
                     state.viewport_height = viewport.bounds.height;
                     state.viewport_width = viewport.bounds.width;
                     state.content_height = viewport.content.height;
+                    state.ensure_comment_contents_for_scroll();
                     self.update_container_unread_counts(id);
                 }
                 Task::none()

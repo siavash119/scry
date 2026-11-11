@@ -5,7 +5,8 @@ use iced::widget::{button, column, container, row, scrollable, text, text_editor
 use iced::{Alignment, Element, Length, Widget};
 
 pub use crate::gui::components::rich_comment::{
-    chan_highlighter_format, render_comment_with_clickable_quotes, ChanHighlight, ChanHighlighter, QuoteAction,
+    chan_highlighter_format, render_comment_with_clickable_quotes, render_selectable_comment,
+    ChanHighlight, ChanHighlighter, QuoteAction,
 };
 pub use crate::gui::media::{calculate_expanded_image_size, calculate_thumbnail_size};
 
@@ -54,6 +55,11 @@ pub enum ThreadMessage {
         path: Vec<u64>,
         post_no: u64,
         action: iced::widget::text_editor::Action,
+    },
+    CommentRightClicked {
+        path: Vec<u64>,
+        post_no: u64,
+        point: iced::Point,
     },
     OpenMediaExternal(u64),
     SelectPostAndSwitchView {
@@ -391,11 +397,16 @@ impl ThreadView {
         let reply_buttons = render_reply_backlinks(replies_to_this.clone(), &current_path, p.bg_input, 11.0, palette);
 
         let com_element: Option<Element<'a, ThreadMessage>> = post.com.as_ref().map(|com| {
-            render_comment_with_clickable_quotes(
+            render_selectable_comment(
                 com,
                 &current_path,
+                post.no,
+                comment_contents,
                 font_scale,
+                13.0,
                 palette,
+                |path, post_no, action| ThreadMessage::CommentAction { path, post_no, action },
+                |path, post_no, point| ThreadMessage::CommentRightClicked { path, post_no, point },
                 |action| match action {
                     QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
                     QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },
@@ -493,6 +504,7 @@ impl ThreadView {
                 target: QuoteTarget::Local(unnest_no),
             },
             &|path, post_no, action| ThreadMessage::CommentAction { path, post_no, action },
+            &|path, post_no, point| ThreadMessage::CommentRightClicked { path, post_no, point },
             &|action| match action {
                 QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
                 QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },

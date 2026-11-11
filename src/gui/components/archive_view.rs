@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use iced::widget::{button, column, container, image, mouse_area, row, scrollable, stack, text, Column, Row, Space};
+use iced::widget::{button, column, container, image, mouse_area, row, scrollable, stack, text, text_editor, Column, Row, Space};
 use iced::{Alignment, ContentFit, Element, Length, Widget};
 
 use crate::gui::app::state::matches_filter;
-use crate::gui::components::rich_comment::render_comment_static;
+use crate::gui::components::rich_comment::render_selectable_comment_static;
 use crate::gui::components::toolbar::{
     toolbar_button, toolbar_button_style, toolbar_toggle_button_style, Toolbar,
 };
@@ -35,6 +35,11 @@ pub enum ArchiveMessage {
     RebuildDatabase,
     ThreadFocused(usize),
     ToggleExpandMedia(u64),
+    CommentAction {
+        path: Vec<u64>,
+        thread_no: u64,
+        action: iced::widget::text_editor::Action,
+    },
     Scrolled(iced::widget::scrollable::Viewport),
 }
 
@@ -58,6 +63,7 @@ impl ArchiveView {
         font_scale: f32,
         palette: &'a AppPalette,
         expanded_media: &'a [Vec<u64>],
+        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
         gif_cache: &'a HashMap<PathBuf, GifAnimation>,
         elapsed: Duration,
         viewport_width: f32,
@@ -495,8 +501,22 @@ impl ArchiveView {
                         }
 
                         if let Some(ref com) = record.comment {
+                            let op_path = vec![thread_no];
                             body_content = body_content.push(
-                                render_comment_static(com, font_scale, palette),
+                                render_selectable_comment_static(
+                                    com,
+                                    &op_path,
+                                    thread_no,
+                                    comment_contents,
+                                    font_scale,
+                                    13.0,
+                                    palette,
+                                    |path, t_no, action| ArchiveMessage::CommentAction {
+                                        path,
+                                        thread_no: t_no,
+                                        action,
+                                    },
+                                ),
                             );
                         }
 

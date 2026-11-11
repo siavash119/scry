@@ -567,7 +567,9 @@ impl IcedApp {
             Message::MergedLoaded { tab_id, result } => {
                 self.is_refreshing = false;
                 if let Ok(posts) = result {
-                    self.tab_states.entry(tab_id).or_default().merged_posts = posts;
+                    let state = self.tab_states.entry(tab_id).or_default();
+                    state.merged_posts = posts;
+                    state.ensure_comment_contents();
                 }
                 Task::none()
             }
@@ -648,6 +650,7 @@ impl IcedApp {
                         let state = self.tab_states.entry(tab_id).or_default();
                         state.archive_threads = Some(threads);
                         state.archive_boards = boards;
+                        state.ensure_comment_contents();
                     }
                     Err(e) => {
                         tracing::error!(tab_id, error = %e, "Failed to load archive threads");
@@ -663,6 +666,7 @@ impl IcedApp {
                     Ok((report, threads, boards)) => {
                         state.archive_threads = Some(threads);
                         state.archive_boards = boards;
+                        state.ensure_comment_contents();
                         state.scan_status_message = Some(format!(
                             "Scan complete: {} threads indexed in {:.2?}",
                             report.threads_found, report.duration
@@ -892,6 +896,7 @@ impl IcedApp {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let state = self.tab_states.entry(id).or_default();
                     state.focused_idx = idx;
+                    state.ensure_comment_content_at(idx);
                 }
                 Task::none()
             }
@@ -906,10 +911,64 @@ impl IcedApp {
                 }
                 Task::none()
             }
+            ArchiveMessage::CommentAction { path, thread_no, action } => {
+                match action {
+                    iced::widget::text_editor::Action::Click(_, kind) => {
+                        if let Some(id) = self.tab_tree.active_tab_id {
+                            let state = self.tab_states.entry(id).or_default();
+                            if let Some(threads) = &state.archive_threads
+                                && let Some(idx) = threads.iter().position(|t| t.thread_no == thread_no) {
+                                    state.focused_idx = idx;
+                                }
+                            let clean_fallback = state.archive_threads.as_ref().and_then(|threads| {
+                                threads.iter().find(|t| t.thread_no == thread_no).and_then(|t| t.to_op_post().clean_com())
+                            });
+                            let content = state.comment_contents.entry(path).or_insert_with(|| {
+                                iced::widget::text_editor::Content::with_text(&clean_fallback.unwrap_or_default())
+                            });
+                            content.perform(action);
+                            if kind == iced::advanced::mouse::click::Kind::Single {
+                                let cursor = content.cursor();
+                                if let Some(line) = content.line(cursor.position.line)
+                                    && let Some(crate::model::api::post::QuoteTarget::Url(url)) =
+                                        crate::model::api::quote_target_at_col(&line.text, cursor.position.index)
+                                {
+                                    let _ = crate::gui::video::open_native_player(&url);
+                                }
+                            }
+                        }
+                    }
+                    iced::widget::text_editor::Action::Scroll { lines } => {
+                        let delta = (lines as f32) * 24.0;
+                        return scroll_by(
+                            Id::new(crate::gui::components::archive_view::ARCHIVE_SCROLLABLE_ID),
+                            AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
+                    }
+                    iced::widget::text_editor::Action::Edit(_) => {}
+                    action => {
+                        if let Some(id) = self.tab_tree.active_tab_id {
+                            let state = self.tab_states.entry(id).or_default();
+                            let clean_fallback = state.archive_threads.as_ref().and_then(|threads| {
+                                threads.iter().find(|t| t.thread_no == thread_no).and_then(|t| t.to_op_post().clean_com())
+                            });
+                            let content = state.comment_contents.entry(path).or_insert_with(|| {
+                                iced::widget::text_editor::Content::with_text(&clean_fallback.unwrap_or_default())
+                            });
+                            content.perform(action);
+                        }
+                    }
+                }
+                Task::none()
+            }
             ArchiveMessage::Scrolled(viewport) => {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let state = self.tab_states.entry(id).or_default();
                     state.scroll_y = viewport.absolute_offset().y;
+                    state.viewport_y = viewport.bounds.y;
+                    state.viewport_height = viewport.bounds.height;
+                    state.viewport_width = viewport.bounds.width;
+                    state.content_height = viewport.content.height;
+                    state.ensure_comment_contents_for_scroll();
                 }
                 Task::none()
             }
