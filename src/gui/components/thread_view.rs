@@ -10,7 +10,9 @@ pub use crate::gui::components::rich_comment::{
 pub use crate::gui::media::{calculate_expanded_image_size, calculate_thumbnail_size};
 
 use crate::gui::components::post_card::{build_thread_post_media, PostCard};
-use crate::gui::components::toolbar::Toolbar;
+use crate::gui::components::toolbar::{
+    toolbar_button, toolbar_disabled_button_style, toolbar_toggle_button, Toolbar,
+};
 use crate::gui::gif::GifAnimation;
 use crate::gui::theme::AppPalette;
 use crate::model::api::post::{Post, QuoteTarget};
@@ -126,58 +128,47 @@ impl ThreadView {
         focused_nested_path: Option<&'a [u64]>,
     ) -> Element<'a, ThreadMessage> {
         let p = *palette;
-        let back_btn = button(text(format!("← /{}/", board_code)))
-            .on_press(ThreadMessage::BackToBoard);
+        let back_btn = toolbar_button(format!("← /{}/", board_code), palette, ThreadMessage::BackToBoard);
 
         let total_posts = thread_data.map(|t| t.posts.len()).unwrap_or(0);
         let total_images = thread_data
             .map(|t| t.posts.iter().filter(|p| p.has_file()).count())
             .unwrap_or(0);
 
-        let all_btn = button(text("All Posts"))
-            .on_press(ThreadMessage::ViewModeChanged(ThreadViewMode::All))
-            .style(move |_theme, _status| iced::widget::button::Style {
-                background: if view_mode == ThreadViewMode::All { Some(p.accent.into()) } else { None },
-                text_color: p.text_primary,
-                border: iced::Border {
-                    radius: 4.0.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
+        let all_btn = toolbar_toggle_button(
+            "All Posts",
+            view_mode == ThreadViewMode::All,
+            palette,
+            ThreadMessage::ViewModeChanged(ThreadViewMode::All),
+        );
 
-        let images_btn = button(text("📷 Images"))
-            .on_press(ThreadMessage::ViewModeChanged(ThreadViewMode::ImagesOnly))
-            .style(move |_theme, _status| iced::widget::button::Style {
-                background: if view_mode == ThreadViewMode::ImagesOnly { Some(p.accent.into()) } else { None },
-                text_color: p.text_primary,
-                border: iced::Border {
-                    radius: 4.0.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
+        let images_btn = toolbar_toggle_button(
+            "📷 Images",
+            view_mode == ThreadViewMode::ImagesOnly,
+            palette,
+            ThreadMessage::ViewModeChanged(ThreadViewMode::ImagesOnly),
+        );
 
-        let gallery_btn = button(text("🖼 Gallery"))
-            .on_press(ThreadMessage::ViewModeChanged(ThreadViewMode::Gallery))
-            .style(move |_theme, _status| iced::widget::button::Style {
-                background: if view_mode == ThreadViewMode::Gallery { Some(p.accent.into()) } else { None },
-                text_color: p.text_primary,
-                border: iced::Border {
-                    radius: 4.0.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
+        let gallery_btn = toolbar_toggle_button(
+            "🖼 Gallery",
+            view_mode == ThreadViewMode::Gallery,
+            palette,
+            ThreadMessage::ViewModeChanged(ThreadViewMode::Gallery),
+        );
 
-        let auto_btn = button(text(if is_dead {
-            "⏱ Auto: OFF (Dead)"
-        } else if auto_update {
-            "⏱ Auto (30s): ON"
+        let auto_btn = if is_dead {
+            button(text("⏱ Auto: OFF (Dead)").size(12))
+                .padding([4, 8])
+                .style(move |_theme, _status| toolbar_disabled_button_style(&p))
+                .boxed()
         } else {
-            "⏱ Auto (30s): OFF"
-        }))
-        .on_press(ThreadMessage::ToggleAutoUpdate);
+            let label = if auto_update {
+                "⏱ Auto (30s): ON"
+            } else {
+                "⏱ Auto (30s): OFF"
+            };
+            toolbar_toggle_button(label, auto_update, palette, ThreadMessage::ToggleAutoUpdate)
+        };
 
         let mut toolbar = Toolbar::new(palette)
             .push_left(back_btn)

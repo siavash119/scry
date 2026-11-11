@@ -2,6 +2,7 @@ use iced::Widget;
 use iced::widget::{button, row, text, Container};
 use iced::{Element, Length};
 use crate::gui::app::Message;
+use crate::gui::components::toolbar::{toolbar_button, toolbar_button_style};
 use crate::gui::theme::AppPalette;
 
 pub struct Navbar {
@@ -17,9 +18,9 @@ impl Navbar {
 
     pub fn view(&self, palette: &AppPalette) -> Element<'_, Message> {
         let p = *palette;
-        let back_btn = button(text("◀")).on_press(Message::NavigateBack);
-        let forward_btn = button(text("▶")).on_press(Message::NavigateForward);
-        let refresh_btn = button(text("⟳")).on_press(Message::RefreshCurrentTab);
+        let back_btn = toolbar_button("◀", palette, Message::NavigateBack);
+        let forward_btn = toolbar_button("▶", palette, Message::NavigateForward);
+        let refresh_btn = toolbar_button("⟳", palette, Message::RefreshCurrentTab);
 
         let nav_controls = row![back_btn, forward_btn, refresh_btn].spacing(4);
 
@@ -29,16 +30,7 @@ impl Navbar {
                 .align_y(iced::Alignment::Center),
         )
         .padding([4, 8])
-        .style(move |_theme, _status| iced::widget::button::Style {
-            background: Some(p.bg_card.into()),
-            border: iced::Border {
-                color: p.border_color,
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            text_color: p.text_primary,
-            ..Default::default()
-        })
+        .style(move |_theme, status| toolbar_button_style(&p, status))
         .on_press(Message::OpenArchive { board_code: None });
 
         let settings_btn = button(
@@ -47,16 +39,7 @@ impl Navbar {
                 .align_y(iced::Alignment::Center),
         )
         .padding([4, 8])
-        .style(move |_theme, _status| iced::widget::button::Style {
-            background: Some(p.bg_card.into()),
-            border: iced::Border {
-                color: p.border_color,
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            text_color: p.text_primary,
-            ..Default::default()
-        })
+        .style(move |_theme, status| toolbar_button_style(&p, status))
         .on_press(Message::OpenSettings);
 
         let content = row![

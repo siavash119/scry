@@ -6,7 +6,9 @@ use iced::{Alignment, ContentFit, Element, Length, Widget};
 
 use crate::gui::app::state::matches_filter;
 use crate::gui::components::rich_comment::render_comment_static;
-use crate::gui::components::toolbar::Toolbar;
+use crate::gui::components::toolbar::{
+    toolbar_button, toolbar_button_style, toolbar_toggle_button_style, Toolbar,
+};
 use crate::gui::gif::GifAnimation;
 use crate::gui::media::{calculate_expanded_image_size, calculate_thumbnail_size};
 use crate::gui::theme::AppPalette;
@@ -88,74 +90,33 @@ impl ArchiveView {
         let board_btn = button(
             row![
                 text(selected_board_display.clone()).size(12),
-                text(if is_board_picker_open { " ▲" } else { " ▼" }).size(10).color(p.accent),
+                text(if is_board_picker_open { " ▲" } else { " ▼" }).size(10).color(if is_board_picker_open { p.accent } else { p.text_secondary }),
             ]
             .align_y(Alignment::Center),
         )
         .padding([4, 8])
-        .style(move |_theme, _status| iced::widget::button::Style {
-            background: if is_board_picker_open {
-                Some(p.bg_card_alt.into())
-            } else {
-                Some(p.bg_card.into())
-            },
-            text_color: if is_board_picker_open {
-                p.accent
-            } else {
-                p.text_primary
-            },
-            border: iced::Border {
-                color: if is_board_picker_open {
-                    p.accent
-                } else {
-                    p.border_color
-                },
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            ..Default::default()
-        })
+        .style(move |_theme, status| toolbar_toggle_button_style(&p, is_board_picker_open, status))
         .on_press(ArchiveMessage::ToggleBoardPicker);
 
         let full_media_btn = button(
             text(if full_media_only { "✓ 💾 Full Media" } else { "💾 Full Media" }).size(12),
         )
         .padding([4, 8])
-        .style(move |_theme, _status| iced::widget::button::Style {
-            background: if full_media_only {
-                Some(p.accent.into())
-            } else {
-                Some(p.bg_card.into())
-            },
-            text_color: if full_media_only {
-                p.text_primary
-            } else {
-                p.text_secondary
-            },
-            border: iced::Border {
-                color: if full_media_only {
-                    p.accent
-                } else {
-                    p.border_color
-                },
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            ..Default::default()
-        })
+        .style(move |_theme, status| toolbar_toggle_button_style(&p, full_media_only, status))
         .on_press(ArchiveMessage::ToggleFullMediaOnly);
 
-        let rescan_btn = button(text(if is_scanning { "⏳ Scanning..." } else { "🔄 Rescan Archive" }))
+        let rescan_btn = button(text(if is_scanning { "⏳ Scanning..." } else { "🔄 Rescan Archive" }).size(12))
             .padding([4, 8])
+            .style(move |_theme, status| {
+                if is_scanning {
+                    toolbar_toggle_button_style(&p, true, status)
+                } else {
+                    toolbar_button_style(&p, status)
+                }
+            })
             .on_press(ArchiveMessage::RescanArchive);
 
-        let rebuild_btn = button(text("↺ Rebuild DB"))
-            .padding([4, 8])
-            .style(move |_theme, _status| iced::widget::button::Style {
-                text_color: p.text_secondary,
-                ..Default::default()
-            })
-            .on_press(ArchiveMessage::RebuildDatabase);
+        let rebuild_btn = toolbar_button("↺ Rebuild DB", palette, ArchiveMessage::RebuildDatabase);
 
         let visible_count = threads
             .map(|records| {
