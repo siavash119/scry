@@ -1,4 +1,4 @@
-use rschan::iced_ui::app::IcedApp;
+use rschan::gui::app::IcedApp;
 
 fn main() -> iced::Result {
     tracing_subscriber::fmt()

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use crate::iced_ui::theme::{color_to_hex, hex_to_color, AppPalette, DARK_PALETTE, LIGHT_PALETTE};
+use crate::gui::theme::{color_to_hex, hex_to_color, AppPalette, DARK_PALETTE, LIGHT_PALETTE};
 use crate::model::command::default_keybinds;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

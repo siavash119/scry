@@ -1,3 +1,3 @@
 pub mod cli;
-pub mod iced_ui;
+pub mod gui;
 pub mod model;

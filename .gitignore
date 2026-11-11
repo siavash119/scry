@@ -1,6 +1,7 @@
 /target
 /release
 pictures/
+progress_reports/
 *.db
 *.db-wal
 *.db-shm

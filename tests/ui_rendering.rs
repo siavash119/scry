@@ -1,7 +1,7 @@
-use rschan::iced_ui::app::{IcedApp, Message};
-use rschan::iced_ui::components::board_view::BoardMessage;
-use rschan::iced_ui::components::sidebar::SidebarMessage;
-use rschan::iced_ui::components::thread_view::{ThreadMessage, ThreadViewMode};
+use rschan::gui::app::{IcedApp, Message};
+use rschan::gui::components::board_view::BoardMessage;
+use rschan::gui::components::sidebar::SidebarMessage;
+use rschan::gui::components::thread_view::{ThreadMessage, ThreadViewMode};
 use rschan::model::command::{parse_key_command, AppCommand};
 use rschan::model::settings::AppSettings;
 use rschan::model::tab::{TabKind, TabTree};
@@ -456,17 +456,17 @@ fn test_background_tab_auto_updates_and_shows_unread_count() {
     assert_eq!(app.tab_states[&t2].thread_data.as_ref().unwrap().posts.len(), 5);
 
     // 4. Focus post index 2 (first new post): unread_count decrements to 2
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::PostFocused(2)));
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::PostFocused(2)));
     assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 2);
     assert_eq!(app.tab_states[&t2].unread_count, 2);
 
     // 5. Focus post index 3: unread_count decrements to 1
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::PostFocused(3)));
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::PostFocused(3)));
     assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 1);
     assert_eq!(app.tab_states[&t2].unread_count, 1);
 
     // 6. Focus post index 4 (last new post): unread_count decrements to 0
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::PostFocused(4)));
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::PostFocused(4)));
     assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 0);
     assert_eq!(app.tab_states[&t2].unread_count, 0);
 }
@@ -492,12 +492,12 @@ fn test_original_media_only_retrieved_when_expanding() {
     assert!(!original_video_file.exists());
 
     // 2. Rendering or resolving thumbnail does NOT create or download the original video
-    let thumb_opt = rschan::iced_ui::media::resolve_thread_thumbnail(&temp_dir, "wsg", 777, &post);
+    let thumb_opt = rschan::gui::media::resolve_thread_thumbnail(&temp_dir, "wsg", 777, &post);
     assert_eq!(thumb_opt, None); // Thumbnail not downloaded yet
     assert!(!original_video_file.exists(), "Original media must NOT be requested by thumbnail view");
 
     // 3. Only when expanding is resolve_thread_media invoked
-    let (media_path, remote_url) = rschan::iced_ui::media::resolve_thread_media(&temp_dir, "wsg", 777, &post);
+    let (media_path, remote_url) = rschan::gui::media::resolve_thread_media(&temp_dir, "wsg", 777, &post);
     assert!(remote_url.contains("1700000000.webm"));
     assert_eq!(media_path, None); // Triggers on-demand background download only now
 
@@ -574,7 +574,7 @@ fn test_new_posts_badge_counter_lifecycle() {
     assert_eq!(app.tab_states[&t1].unread_count, 2);
 
     // 3. User clicks JumpToNewPosts -> unread_count resets to 0 and jumps to last post
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::JumpToNewPosts));
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::JumpToNewPosts));
     assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 0);
     assert_eq!(app.tab_states[&t1].unread_count, 0);
     assert_eq!(app.tab_states[&t1].focused_idx, 4);
@@ -737,14 +737,14 @@ fn test_e_keybind_from_board_view_expands_image_and_toggles() {
     assert!(app.tab_states[&board_tab_id].expanded_media.is_empty());
 
     // 8. Test clicking thumbnail via BoardMessage::ToggleExpandMedia
-    let _ = app.update(Message::Board(rschan::iced_ui::components::board_view::BoardMessage::ToggleExpandMedia(123456)));
+    let _ = app.update(Message::Board(rschan::gui::components::board_view::BoardMessage::ToggleExpandMedia(123456)));
     assert!(app.tab_states[&board_tab_id].expanded_media.contains(&vec![123456]));
 
     // 9. Verify CheckMediaExpandedBounds executes for board view
     let _ = app.update(Message::CheckMediaExpandedBounds(vec![123456]));
 
     // 10. Verify MediaExpandedBoundsResolved calculates scroll delta for BOARD_SCROLLABLE_ID
-    let placement = rschan::iced_ui::operation::WidgetPlacement {
+    let placement = rschan::gui::operation::WidgetPlacement {
         card_screen_bounds: iced::Rectangle { x: 0.0, y: 500.0, width: 600.0, height: 800.0 },
         viewport_screen_bounds: iced::Rectangle { x: 0.0, y: 50.0, width: 800.0, height: 600.0 },
     };
@@ -833,7 +833,7 @@ fn test_board_view_nested_reply_media_expansion() {
 
     // 2. Click reply thumbnail to expand
     let _ = app.update(Message::Board(
-        rschan::iced_ui::components::board_view::BoardMessage::ToggleExpandMedia(2001),
+        rschan::gui::components::board_view::BoardMessage::ToggleExpandMedia(2001),
     ));
     assert!(app.tab_states[&board_tab_id].expanded_media.contains(&vec![2001]));
 
@@ -842,7 +842,7 @@ fn test_board_view_nested_reply_media_expansion() {
 
     // 4. Click reply media again to collapse
     let _ = app.update(Message::Board(
-        rschan::iced_ui::components::board_view::BoardMessage::ToggleExpandMedia(2001),
+        rschan::gui::components::board_view::BoardMessage::ToggleExpandMedia(2001),
     ));
     assert!(!app.tab_states[&board_tab_id].expanded_media.contains(&vec![2001]));
 }
@@ -915,7 +915,7 @@ fn test_jk_navigation_skips_hidden_posts_when_filtering_images_only() {
 
     // Toggle Images Only view mode
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleImagesOnly));
-    assert_eq!(app.tab_states[&t1].view_mode, rschan::iced_ui::components::thread_view::ThreadViewMode::ImagesOnly);
+    assert_eq!(app.tab_states[&t1].view_mode, rschan::gui::components::thread_view::ThreadViewMode::ImagesOnly);
 
     // Press 'j' (NavigateNext): must skip post 1 and 2, jumping straight to visible post 3!
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
@@ -971,7 +971,7 @@ fn test_viewing_thread_does_not_download_original_media_until_expanded() {
     assert!(!original_file.exists(), "Viewing thread without expanding must NOT download original media");
 
     // 2. Expand the image
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::ToggleExpandMedia(vec![501])));
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::ToggleExpandMedia(vec![501])));
     assert!(app.tab_states[&t1].expanded_media.contains(&vec![501]));
 
     // 3. Rendering thread view with expanded image now resolves/downloads original media
@@ -1010,7 +1010,7 @@ fn test_downloaded_original_displays_immediately_on_message() {
     app.tab_states.entry(t1).or_default().thread_data = Some(thread);
 
     // 1. Expand the image (starts async download task)
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::ToggleExpandMedia(vec![999])));
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::ToggleExpandMedia(vec![999])));
     assert!(app.tab_states[&t1].expanded_media.contains(&vec![999]));
 
     // 2. Create the mock downloaded original file on disk
@@ -1044,7 +1044,7 @@ fn test_tall_image_expansion_aligns_within_viewport_bounds() {
 
     // 1. Case A: Card is taller than viewport (card_height 800 >= win_height 684)
     // Must align card top to win_top
-    let tall_placement = rschan::iced_ui::operation::WidgetPlacement {
+    let tall_placement = rschan::gui::operation::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 50.0,
             y: 350.0,
@@ -1062,7 +1062,7 @@ fn test_tall_image_expansion_aligns_within_viewport_bounds() {
     let _ = app.update(Message::MediaExpandedBoundsResolved(Some(tall_placement)));
 
     // 2. Case B: Card fits within viewport (card_height 500 < win_height 684)
-    let normal_placement = rschan::iced_ui::operation::WidgetPlacement {
+    let normal_placement = rschan::gui::operation::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 50.0,
             y: 250.0,
@@ -1093,7 +1093,7 @@ fn test_unexpanding_image_bounds_and_scroll_adjustment() {
 
     // When a post un-expands and its top was pulled above the viewport (e.g. card_top = 10.0, win_top = 50.0),
     // MediaExpandedBoundsResolved scrolls up (delta = -40.0) so the post header remains in view at win_top!
-    let collapsed_above_viewport = rschan::iced_ui::operation::WidgetPlacement {
+    let collapsed_above_viewport = rschan::gui::operation::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 50.0,
             y: 10.0,
@@ -1142,7 +1142,7 @@ fn test_expanding_video_triggers_local_download_and_save() {
     app.tab_states.entry(t1).or_default().focused_idx = 0;
 
     // 1. Expanding the video via ToggleExpandMedia triggers local download
-    let _task = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::ToggleExpandMedia(vec![601])));
+    let _task = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::ToggleExpandMedia(vec![601])));
 
     // 2. Expanding the video via OpenSelected ('o') triggers local download
     let _task_o = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
@@ -1171,7 +1171,7 @@ async fn test_download_and_open_video_opens_local_file() {
     let _ = std::fs::create_dir_all(target.parent().unwrap());
     std::fs::write(&target, vec![0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x00, 0x00, 0x00]).unwrap();
 
-    let (post_no, res) = rschan::iced_ui::app::download_and_open_video(temp_dir.clone(), "wsg".to_string(), 700, post).await;
+    let (post_no, res) = rschan::gui::app::download_and_open_video(temp_dir.clone(), "wsg".to_string(), 700, post).await;
     assert_eq!(post_no, 701);
     assert!(res.is_ok());
     assert_eq!(res.unwrap(), target);
@@ -1235,9 +1235,9 @@ fn test_board_view_renders_nested_replies() {
     let _ = app.view();
 
     // 2. Searching for text that only exists in a nested reply matches
-    assert!(rschan::iced_ui::app::is_thread_visible(&page_thread, "v", "nested reply 1", &[]));
-    assert!(rschan::iced_ui::app::is_thread_visible(&page_thread, "v", "Replier 2", &[]));
-    assert!(!rschan::iced_ui::app::is_thread_visible(&page_thread, "v", "nonexistent text", &[]));
+    assert!(rschan::gui::app::is_thread_visible(&page_thread, "v", "nested reply 1", &[]));
+    assert!(rschan::gui::app::is_thread_visible(&page_thread, "v", "Replier 2", &[]));
+    assert!(!rschan::gui::app::is_thread_visible(&page_thread, "v", "nonexistent text", &[]));
 }
 
 #[test]
@@ -1252,7 +1252,7 @@ fn test_jk_scroll_alignment_for_large_posts() {
     app.tab_tree.select_tab(t1);
 
     // Large post: height 900 > viewport height (700 - 16 = 684)
-    let large_placement = rschan::iced_ui::operation::WidgetPlacement {
+    let large_placement = rschan::gui::operation::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 50.0,
             y: 250.0,
@@ -1272,7 +1272,7 @@ fn test_jk_scroll_alignment_for_large_posts() {
     let _task_j = app.update(Message::PostBoundsResolved {
         placement: Some(large_placement),
         is_nav_down: true,
-        scroller_id: iced::widget::Id::new(rschan::iced_ui::components::thread_view::THREAD_SCROLLABLE_ID),
+        scroller_id: iced::widget::Id::new(rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
     });
 
     // 2. When scrolling up using 'k' (is_nav_down = false):
@@ -1280,7 +1280,7 @@ fn test_jk_scroll_alignment_for_large_posts() {
     let _task_k = app.update(Message::PostBoundsResolved {
         placement: Some(large_placement),
         is_nav_down: false,
-        scroller_id: iced::widget::Id::new(rschan::iced_ui::components::thread_view::THREAD_SCROLLABLE_ID),
+        scroller_id: iced::widget::Id::new(rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
     });
 }
 
@@ -1304,7 +1304,7 @@ fn test_quote_reply_left_click_nests_and_unnests_post() {
     app.tab_states.entry(t1).or_default().thread_data = Some(thread);
 
     // 1. Left-click quote >>100 on post 101: nests post 100
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
         path: vec![101],
         target: rschan::model::api::post::QuoteTarget::Local(100),
     }));
@@ -1314,7 +1314,7 @@ fn test_quote_reply_left_click_nests_and_unnests_post() {
     let _ = app.view();
 
     // 2. Left-click again: un-nests post 100
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
         path: vec![101],
         target: rschan::model::api::post::QuoteTarget::Local(100),
     }));
@@ -1343,7 +1343,7 @@ fn test_quote_reply_right_click_selects_and_scrolls_to_post() {
     app.tab_states.entry(t1).or_default().focused_idx = 2;
 
     // Right-click quote >>200: selects and scrolls to post 200 (focused_idx = 0)
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteRightClicked {
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteRightClicked {
         target: rschan::model::api::post::QuoteTarget::Local(200),
     }));
     assert_eq!(app.tab_states[&t1].focused_idx, 0, "Right click must select and scroll to quoted post");
@@ -1368,7 +1368,7 @@ fn test_cross_thread_quote_opens_sibling_tab_and_selects_post() {
     app.tab_tree.select_tab(current_thread_id);
 
     // Left-click cross reply to >>>/v/999#p9999
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
         path: vec![301],
         target: rschan::model::api::post::QuoteTarget::CrossThread {
             board_code: "v".to_string(),
@@ -1410,14 +1410,14 @@ fn test_recursive_deeper_nested_comments() {
     app.tab_states.entry(t1).or_default().thread_data = Some(thread);
 
     // 1. Click >>3 inside Post 4: nests Post 3 inside Post 4 [path: vec![4]]
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
         path: vec![4],
         target: rschan::model::api::post::QuoteTarget::Local(3),
     }));
     assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![4], 3)));
 
     // 2. Click >>2 inside the now-nested Post 3: nests Post 2 inside Post 3 under branch [4, 3]!
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
         path: vec![4, 3],
         target: rschan::model::api::post::QuoteTarget::Local(2),
     }));
@@ -1430,7 +1430,7 @@ fn test_recursive_deeper_nested_comments() {
     );
 
     // 3. Click >>1 inside the deeper-nested Post 2: nests Post 1 inside Post 2 under branch [4, 3, 2]!
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
         path: vec![4, 3, 2],
         target: rschan::model::api::post::QuoteTarget::Local(1),
     }));
@@ -1446,7 +1446,7 @@ fn test_recursive_deeper_nested_comments() {
     let _ = app.view();
 
     // 5. Un-nest Post 2 by clicking quote again on Post 3 [path: vec![4, 3]]
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
         path: vec![4, 3],
         target: rschan::model::api::post::QuoteTarget::Local(2),
     }));
@@ -1485,14 +1485,14 @@ fn test_expand_images_in_nested_replies() {
     app.tab_states.entry(t1).or_default().thread_data = Some(thread);
 
     // 1. Nest Post 20 under Post 10
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
         path: vec![10],
         target: rschan::model::api::post::QuoteTarget::Local(20),
     }));
     assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 20)));
 
     // 2. Expand image inside nested reply (Post 20 under Post 10)
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::ToggleExpandMedia(vec![10, 20])));
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::ToggleExpandMedia(vec![10, 20])));
     assert!(app.tab_states[&t1].expanded_media.contains(&vec![10, 20]), "Nested reply media must be marked expanded");
 
     // CRUCIAL: Original reply image MUST NOT be expanded!
@@ -1502,7 +1502,7 @@ fn test_expand_images_in_nested_replies() {
     let _ = app.view();
 
     // 4. Toggle expand again: collapses back to thumbnail
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::ToggleExpandMedia(vec![10, 20])));
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::ToggleExpandMedia(vec![10, 20])));
     assert!(!app.tab_states[&t1].expanded_media.contains(&vec![10, 20]), "Second toggle collapses nested reply media");
 
     let _ = app.view();
@@ -1510,7 +1510,7 @@ fn test_expand_images_in_nested_replies() {
 
 #[test]
 fn test_nested_reply_media_expansion_targets_nested_card_not_original() {
-    use rschan::iced_ui::components::thread_view::post_path_card_id;
+    use rschan::gui::components::thread_view::post_path_card_id;
 
     // Verify ID for top-level post vs nested post
     let original_id = post_path_card_id(&[20]);
@@ -1596,7 +1596,7 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
     assert_eq!(content_10.text(), "Original post text that must never disappear");
 
     // Select text on Post 10: selection is active and copyable
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::CommentAction {
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::CommentAction {
         path: vec![10],
         post_no: 10,
         action: iced::widget::text_editor::Action::SelectAll,
@@ -1605,7 +1605,7 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
     assert_eq!(content_10_selected.selection(), Some("Original post text that must never disappear".to_string()));
 
     // 3. Click the reply button for >>20 on Post 10 to nest it
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
         path: vec![10],
         target: rschan::model::api::post::QuoteTarget::Local(20),
     }));
@@ -1632,7 +1632,7 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
     );
 
     // 6. Click inline quote >>10 inside Post 20 to un-nest
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
         path: vec![10],
         target: rschan::model::api::post::QuoteTarget::Local(20),
     }));
@@ -1709,14 +1709,14 @@ fn test_quote_replies_clickable_in_nested_replies() {
     state.ensure_comment_contents();
 
     // 1. Nest Post 20 under Post 10
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
         path: vec![10],
         target: rschan::model::api::post::QuoteTarget::Local(20),
     }));
     assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 20)));
 
     // 2. Click quote reply >>10 inside the nested Post 20!
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
         path: vec![10, 20],
         target: rschan::model::api::post::QuoteTarget::Local(10),
     }));
@@ -1762,11 +1762,11 @@ fn test_clicking_post_card_selects_it() {
     state.focused_idx = 0;
 
     // 1. Clicking on Post 20's card selects it (focused_idx = 1)
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::PostFocused(1)));
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::PostFocused(1)));
     assert_eq!(app.tab_states[&t1].focused_idx, 1);
 
     // 2. Clicking inside Post 10's comment area also selects it (focused_idx = 0)
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::CommentAction {
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::CommentAction {
         path: vec![10],
         post_no: 10,
         action: iced::widget::text_editor::Action::Click(iced::Point::ORIGIN, iced::advanced::mouse::click::Kind::Single),
@@ -1779,7 +1779,7 @@ fn test_clicking_post_card_selects_it() {
 
 #[test]
 fn test_thumbnail_sizing_and_borderless_rendering() {
-    use rschan::iced_ui::components::thread_view::calculate_thumbnail_size;
+    use rschan::gui::components::thread_view::calculate_thumbnail_size;
     use iced::Length;
 
     // 1. Landscape 16:9 thumbnail with max size 200px (top-level post)
@@ -1813,7 +1813,7 @@ fn test_container_tab_jk_navigation_and_images() {
 
     let state = app.tab_states.entry(c1).or_default();
     state.merged_posts = vec![
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post {
                 no: 100,
                 resto: 0,
@@ -1829,7 +1829,7 @@ fn test_container_tab_jk_navigation_and_images() {
             board_code: "g".to_string(),
             thread_no: 100,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post {
                 no: 101,
                 resto: 100,
@@ -1839,7 +1839,7 @@ fn test_container_tab_jk_navigation_and_images() {
             board_code: "g".to_string(),
             thread_no: 100,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post {
                 no: 200,
                 resto: 0,
@@ -1882,13 +1882,13 @@ fn test_container_tab_jk_navigation_and_images() {
     assert_eq!(app.tab_states[&c1].focused_idx, 0);
 
     // 8. Test clicking a post card in container selects it
-    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::PostFocused(2)));
+    let _ = app.update(Message::Container(rschan::gui::components::container_merged_view::ContainerMessage::PostFocused(2)));
     assert_eq!(app.tab_states[&c1].focused_idx, 2);
 
     // 9. Test toggling media expansion in container via click
-    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::ToggleExpandMedia(vec![100])));
+    let _ = app.update(Message::Container(rschan::gui::components::container_merged_view::ContainerMessage::ToggleExpandMedia(vec![100])));
     assert!(app.tab_states[&c1].expanded_media.contains(&vec![100]));
-    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::ToggleExpandMedia(vec![100])));
+    let _ = app.update(Message::Container(rschan::gui::components::container_merged_view::ContainerMessage::ToggleExpandMedia(vec![100])));
     assert!(!app.tab_states[&c1].expanded_media.contains(&vec![100]));
 
     // 10. Test 'e' keybind (ToggleInlineExpand) expands selected post media in container tab
@@ -1912,7 +1912,7 @@ fn test_container_tab_jk_navigation_and_images() {
     assert!(app.tab_states[&c1].expanded_media.is_empty());
 
     // 12. Test GIF playback on container tab
-    let gif_post = rschan::iced_ui::components::container_merged_view::MergedPostItem {
+    let gif_post = rschan::gui::components::container_merged_view::MergedPostItem {
         post: rschan::model::api::post::Post {
             no: 300,
             resto: 0,
@@ -1988,7 +1988,7 @@ fn test_in_page_bottom_search_bar_flow() {
     assert!(app.is_search_open);
 
     // 3. Typing in search bar does NOT filter posts; searches among visible posts (case-insensitive & regex supported)
-    let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::QueryChanged(
+    let _ = app.update(Message::SearchBar(rschan::gui::components::search_bar::SearchBarMessage::QueryChanged(
         "rust".to_string(),
     )));
     assert_eq!(app.tab_states[&t1].in_page_search_query, "rust");
@@ -1998,21 +1998,21 @@ fn test_in_page_bottom_search_bar_flow() {
     assert_eq!(matches, vec![0, 2]); // Post 100 ("Rust Programming") and Post 102 ("RUST is very fast")
 
     // 4. Test regex support (e.g. `\d+`)
-    let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::QueryChanged(
+    let _ = app.update(Message::SearchBar(rschan::gui::components::search_bar::SearchBarMessage::QueryChanged(
         r"post \w+".to_string(),
     )));
     let regex_matches = app.tab_states[&t1].matching_visible_post_indices("g", &[]);
     assert_eq!(regex_matches, vec![0]); // Matches "post one"
 
     // 5. Back to "rust"
-    let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::QueryChanged(
+    let _ = app.update(Message::SearchBar(rschan::gui::components::search_bar::SearchBarMessage::QueryChanged(
         "rust".to_string(),
     )));
 
     // 6. Hitting 'Enter' (SearchBarMessage::Submit) navigates to first match relative to currently selected post,
     // puts focus onto the view (exits search text input), and keeps search bottom bar visible!
     app.tab_states.get_mut(&t1).unwrap().focused_idx = 0;
-    let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::Submit));
+    let _ = app.update(Message::SearchBar(rschan::gui::components::search_bar::SearchBarMessage::Submit));
     assert_eq!(app.tab_states[&t1].focused_idx, 2);
     assert!(app.is_search_open, "Search bottom bar must remain visible after hitting Enter");
 
@@ -2026,7 +2026,7 @@ fn test_in_page_bottom_search_bar_flow() {
 
     // 7. Enable "highlight matches"
     assert!(!app.tab_states[&t1].in_page_search_highlight);
-    let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::ToggleHighlight));
+    let _ = app.update(Message::SearchBar(rschan::gui::components::search_bar::SearchBarMessage::ToggleHighlight));
     assert!(app.tab_states[&t1].in_page_search_highlight);
 
     // Set scroll position before closing
@@ -2117,14 +2117,14 @@ fn test_search_on_board_view() {
     assert!(app.is_search_open);
 
     // 2. Type regex query: "thinkpad" (case-insensitive) matches thread 0 (OP sub) and thread 2 (reply com)
-    let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::QueryChanged(
+    let _ = app.update(Message::SearchBar(rschan::gui::components::search_bar::SearchBarMessage::QueryChanged(
         "thinkpad".to_string(),
     )));
     let matches = app.tab_states[&b1].matching_visible_post_indices("g", &[]);
     assert_eq!(matches, vec![0, 2], "Search on board view must find matches in OP and replies");
 
     // 3. Press Enter (Submit) navigates to first match relative to focused_idx 0 -> 2
-    let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::Submit));
+    let _ = app.update(Message::SearchBar(rschan::gui::components::search_bar::SearchBarMessage::Submit));
     assert_eq!(app.tab_states[&b1].focused_idx, 2);
     assert!(app.is_search_open);
 
@@ -2137,7 +2137,7 @@ fn test_search_on_board_view() {
     assert_eq!(app.tab_states[&b1].focused_idx, 2);
 
     // 6. Toggle highlight matches on board view
-    let _ = app.update(Message::SearchBar(rschan::iced_ui::components::search_bar::SearchBarMessage::ToggleHighlight));
+    let _ = app.update(Message::SearchBar(rschan::gui::components::search_bar::SearchBarMessage::ToggleHighlight));
     assert!(app.tab_states[&b1].in_page_search_highlight);
 
     // 7. Render view with search bar and match badges on board view
@@ -2363,7 +2363,7 @@ fn test_arrows_and_page_up_down_scroll_view_not_change_tabs() {
 
 #[test]
 fn test_mouse_drag_and_drop_tab_control_workflow() {
-    use rschan::iced_ui::components::sidebar::{DropPosition, DropTarget, SidebarMessage};
+    use rschan::gui::components::sidebar::{DropPosition, DropTarget, SidebarMessage};
 
     let mut app = create_test_app();
 
@@ -2462,7 +2462,7 @@ fn test_mouse_drag_and_drop_tab_control_workflow() {
 
 #[test]
 fn test_sidebar_tab_right_click_context_menu_workflow() {
-    use rschan::iced_ui::components::sidebar::SidebarMessage;
+    use rschan::gui::components::sidebar::SidebarMessage;
 
     let mut app = create_test_app();
     app.tab_tree = TabTree::new();
@@ -2520,7 +2520,7 @@ fn test_sidebar_tab_right_click_context_menu_workflow() {
 
 #[test]
 fn test_tab_rename_via_keybind_and_context_menu_workflow() {
-    use rschan::iced_ui::components::sidebar::SidebarMessage;
+    use rschan::gui::components::sidebar::SidebarMessage;
 
     let mut app = create_test_app();
     app.tab_tree = TabTree::new();
@@ -2609,7 +2609,7 @@ fn test_sidebar_resizable_workflow() {
 
 #[test]
 fn test_post_country_flags_rendering_and_emoji_conversion() {
-    use rschan::iced_ui::components::country_code_to_emoji;
+    use rschan::gui::components::country_code_to_emoji;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
 
@@ -2664,7 +2664,7 @@ fn test_post_country_flags_rendering_and_emoji_conversion() {
 
 #[test]
 fn test_tab_tooltip_when_title_cut_off_and_cutoff_calculation() {
-    use rschan::iced_ui::components::sidebar::{is_tab_title_cut_off, truncate_tab_title};
+    use rschan::gui::components::sidebar::{is_tab_title_cut_off, truncate_tab_title};
 
     // 1. Short title fits on standard 250px sidebar (no ellipsis, cut_off = false)
     assert!(!is_tab_title_cut_off("/g/ - Tech", 0, false, false, 250.0));
@@ -2751,7 +2751,7 @@ fn test_ctrl_l_keybind_focuses_board_url_input() {
 
 #[test]
 fn test_board_index_next_and_prev_page_navigation() {
-    use rschan::iced_ui::components::board_view::BoardMessage;
+    use rschan::gui::components::board_view::BoardMessage;
 
     let mut app = create_test_app();
     app.tab_tree = TabTree::new();
@@ -2829,7 +2829,7 @@ fn test_board_index_next_and_prev_page_navigation() {
 fn test_user_settings_storage_directory_workflow() {
     use iced::keyboard::key::Code;
     use iced::keyboard::{Key, Modifiers};
-    use rschan::iced_ui::components::sidebar::SidebarMessage;
+    use rschan::gui::components::sidebar::SidebarMessage;
     use rschan::model::command::{parse_key_command, AppCommand};
     use rschan::model::settings::AppSettings;
 
@@ -3037,7 +3037,7 @@ fn test_board_index_op_image_and_name_under_header() {
 
 #[test]
 fn test_middle_click_on_tab_closes_it() {
-    use rschan::iced_ui::components::sidebar::SidebarMessage;
+    use rschan::gui::components::sidebar::SidebarMessage;
 
     let mut app = create_test_app();
     app.tab_tree = TabTree::new();
@@ -3088,7 +3088,7 @@ fn test_middle_click_on_tab_closes_it() {
 
 #[test]
 fn test_refreshing_board_view_tab_scrolls_back_to_top() {
-    use rschan::iced_ui::components::board_view::BoardMessage;
+    use rschan::gui::components::board_view::BoardMessage;
     use rschan::model::api::index::{IndexPage, PageThread};
     use rschan::model::api::post::Post;
 
@@ -3148,7 +3148,7 @@ fn test_refreshing_board_view_tab_scrolls_back_to_top() {
 
 #[test]
 fn test_alternating_odd_even_post_and_nested_background_colors() {
-    use rschan::iced_ui::theme::{BG_CARD, BG_CARD_ALT, BG_INPUT, BG_INPUT_ALT};
+    use rschan::gui::theme::{BG_CARD, BG_CARD_ALT, BG_INPUT, BG_INPUT_ALT};
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
 
@@ -3305,14 +3305,14 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
     });
 
     // Pressing 'y' toggles images only mode
-    assert_eq!(app.tab_states[&t1].view_mode, rschan::iced_ui::components::thread_view::ThreadViewMode::All);
+    assert_eq!(app.tab_states[&t1].view_mode, rschan::gui::components::thread_view::ThreadViewMode::All);
     let _ = app.update(Message::KeyPressed {
         key: Key::Character("y".into()),
         code: Code::KeyY,
         modifiers: Modifiers::empty(),
         is_input_focused: false,
     });
-    assert_eq!(app.tab_states[&t1].view_mode, rschan::iced_ui::components::thread_view::ThreadViewMode::ImagesOnly);
+    assert_eq!(app.tab_states[&t1].view_mode, rschan::gui::components::thread_view::ThreadViewMode::ImagesOnly);
 
     // Pressing 'Ctrl+g' toggles gallery mode
     let _ = app.update(Message::KeyPressed {
@@ -3321,7 +3321,7 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
         modifiers: Modifiers::CTRL,
         is_input_focused: false,
     });
-    assert_eq!(app.tab_states[&t1].view_mode, rschan::iced_ui::components::thread_view::ThreadViewMode::Gallery);
+    assert_eq!(app.tab_states[&t1].view_mode, rschan::gui::components::thread_view::ThreadViewMode::Gallery);
 
     // Old default 'i' must NOT toggle images only when rebound
     let _ = app.update(Message::KeyPressed {
@@ -3330,7 +3330,7 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
         modifiers: Modifiers::empty(),
         is_input_focused: false,
     });
-    assert_eq!(app.tab_states[&t1].view_mode, rschan::iced_ui::components::thread_view::ThreadViewMode::Gallery);
+    assert_eq!(app.tab_states[&t1].view_mode, rschan::gui::components::thread_view::ThreadViewMode::Gallery);
 }
 
 #[test]
@@ -3338,7 +3338,7 @@ fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
     use rschan::model::api::client::{has_active_media_downloads, mark_media_updated, thread_thumbnails_dir, VALID_1X1_JPEG};
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
-    use rschan::iced_ui::media::resolve_thread_thumbnail;
+    use rschan::gui::media::resolve_thread_thumbnail;
 
     let temp_dir = std::env::temp_dir().join(format!("rschan_test_auto_image_load_{}", std::process::id()));
     let _ = std::fs::create_dir_all(&temp_dir);
@@ -3401,7 +3401,7 @@ fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
 
 #[test]
 fn test_toggle_images_only_navigation_and_scroll_preservation() {
-    use rschan::iced_ui::components::thread_view::{ThreadMessage, ThreadViewMode};
+    use rschan::gui::components::thread_view::{ThreadMessage, ThreadViewMode};
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
     use rschan::model::command::AppCommand;
@@ -3558,7 +3558,7 @@ fn test_expanded_image_pushes_text_under_image() {
 
 #[test]
 fn test_expanded_image_size_calculation_prevents_excess_padding() {
-    use rschan::iced_ui::components::thread_view::calculate_expanded_image_size;
+    use rschan::gui::components::thread_view::calculate_expanded_image_size;
     use iced::Length;
 
     // Post 110180370 in /g/ thread 110180341 is an ultrawide 2560x1080 image
@@ -3680,7 +3680,7 @@ fn test_board_view_selectable_post_text() {
 
     // 3. CommentAction updates text_editor selection/cursor and updates focused_idx
     let _ = app.update(Message::Board(
-        rschan::iced_ui::components::board_view::BoardMessage::CommentAction {
+        rschan::gui::components::board_view::BoardMessage::CommentAction {
             path: vec![1000],
             post_no: 1000,
             action: iced::widget::text_editor::Action::SelectAll,
@@ -3690,8 +3690,8 @@ fn test_board_view_selectable_post_text() {
 
 #[test]
 fn test_refactored_toolbar_builder() {
-    use rschan::iced_ui::components::toolbar::Toolbar;
-    use rschan::iced_ui::theme::DARK_PALETTE;
+    use rschan::gui::components::toolbar::Toolbar;
+    use rschan::gui::theme::DARK_PALETTE;
 
     #[derive(Debug, Clone)]
     #[allow(dead_code)]
@@ -3714,9 +3714,9 @@ fn test_refactored_toolbar_builder() {
 
 #[test]
 fn test_refactored_post_card_builder() {
-    use rschan::iced_ui::components::post_card::PostCard;
-    use rschan::iced_ui::components::rich_comment::render_comment_static;
-    use rschan::iced_ui::theme::DARK_PALETTE;
+    use rschan::gui::components::post_card::PostCard;
+    use rschan::gui::components::rich_comment::render_comment_static;
+    use rschan::gui::theme::DARK_PALETTE;
     use rschan::model::api::post::Post;
     use std::path::Path;
 
@@ -3752,8 +3752,8 @@ fn test_refactored_post_card_builder() {
 
 #[test]
 fn test_refactored_rich_comment_rendering() {
-    use rschan::iced_ui::components::rich_comment::{render_comment_static, render_comment_with_clickable_quotes, QuoteAction};
-    use rschan::iced_ui::theme::DARK_PALETTE;
+    use rschan::gui::components::rich_comment::{render_comment_static, render_comment_with_clickable_quotes, QuoteAction};
+    use rschan::gui::theme::DARK_PALETTE;
 
     #[derive(Debug, Clone)]
     #[allow(dead_code)]
@@ -3778,7 +3778,7 @@ fn test_refactored_rich_comment_rendering() {
 
 #[test]
 fn test_theme_resolution_and_custom_palette() {
-    use rschan::iced_ui::theme::{hex_to_color, color_to_hex, DARK_PALETTE, LIGHT_PALETTE};
+    use rschan::gui::theme::{hex_to_color, color_to_hex, DARK_PALETTE, LIGHT_PALETTE};
     use rschan::model::settings::{AppSettings, CustomColors};
 
     // 1. Default settings resolves to DARK_PALETTE
@@ -3809,8 +3809,8 @@ fn test_theme_resolution_and_custom_palette() {
 
 #[test]
 fn test_app_theme_switching_lifecycle() {
-    use rschan::iced_ui::app::{IcedApp, Message};
-    use rschan::iced_ui::theme::{DARK_PALETTE, LIGHT_PALETTE};
+    use rschan::gui::app::{IcedApp, Message};
+    use rschan::gui::theme::{DARK_PALETTE, LIGHT_PALETTE};
 
     let (mut app, _) = IcedApp::new();
     assert_eq!(app.active_palette, DARK_PALETTE);
@@ -3836,7 +3836,7 @@ fn test_app_theme_switching_lifecycle() {
         "#990000"
     );
     assert_eq!(
-        rschan::iced_ui::theme::color_to_hex(app.active_palette.bg_base),
+        rschan::gui::theme::color_to_hex(app.active_palette.bg_base),
         "#990000"
     );
 
@@ -3846,7 +3846,7 @@ fn test_app_theme_switching_lifecycle() {
 
 #[test]
 fn test_active_target_archive_dir_resolution() {
-    use rschan::iced_ui::app::IcedApp;
+    use rschan::gui::app::IcedApp;
     use rschan::model::tab::TabKind;
 
     let (mut app, _) = IcedApp::new();
@@ -4148,7 +4148,7 @@ fn test_first_tab_switch_after_launch_preserves_unread_count() {
     tree.select_tab(t1);
 
     // 2. Launch application with restored session tree
-    let (mut app, _) = rschan::iced_ui::app::IcedApp::new_with_tree(tree);
+    let (mut app, _) = rschan::gui::app::IcedApp::new_with_tree(tree);
     assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 5);
 
     let flat = app.tab_tree.flatten_visible();
@@ -4221,28 +4221,28 @@ fn test_4chan_x_post_filters_integration() {
     };
 
     // On /g/, crypto post should be hidden
-    assert!(!rschan::iced_ui::app::is_post_visible(
+    assert!(!rschan::gui::app::is_post_visible(
         &post_crypto,
         "g",
-        rschan::iced_ui::components::thread_view::ThreadViewMode::All,
+        rschan::gui::components::thread_view::ThreadViewMode::All,
         "",
         &app.compiled_filters,
     ));
 
     // Normal post is visible
-    assert!(rschan::iced_ui::app::is_post_visible(
+    assert!(rschan::gui::app::is_post_visible(
         &post_normal,
         "g",
-        rschan::iced_ui::components::thread_view::ThreadViewMode::All,
+        rschan::gui::components::thread_view::ThreadViewMode::All,
         "",
         &app.compiled_filters,
     ));
 
     // On /biz/, crypto post is visible (because boards:g was specified)
-    assert!(rschan::iced_ui::app::is_post_visible(
+    assert!(rschan::gui::app::is_post_visible(
         &post_crypto,
         "biz",
-        rschan::iced_ui::components::thread_view::ThreadViewMode::All,
+        rschan::gui::components::thread_view::ThreadViewMode::All,
         "",
         &app.compiled_filters,
     ));
@@ -4268,19 +4268,19 @@ fn test_4chan_x_post_filters_integration() {
     };
 
     // OP matching /general/ is hidden
-    assert!(!rschan::iced_ui::app::is_post_visible(
+    assert!(!rschan::gui::app::is_post_visible(
         &op_general,
         "v",
-        rschan::iced_ui::components::thread_view::ThreadViewMode::All,
+        rschan::gui::components::thread_view::ThreadViewMode::All,
         "",
         &app.compiled_filters,
     ));
 
     // Reply matching /general/ is NOT hidden (op:only was specified)
-    assert!(rschan::iced_ui::app::is_post_visible(
+    assert!(rschan::gui::app::is_post_visible(
         &reply_general,
         "v",
-        rschan::iced_ui::components::thread_view::ThreadViewMode::All,
+        rschan::gui::components::thread_view::ThreadViewMode::All,
         "",
         &app.compiled_filters,
     ));
@@ -4298,10 +4298,10 @@ fn test_4chan_x_post_filters_integration() {
         ..Default::default()
     };
 
-    assert!(!rschan::iced_ui::app::is_post_visible(
+    assert!(!rschan::gui::app::is_post_visible(
         &post_troll,
         "pol",
-        rschan::iced_ui::components::thread_view::ThreadViewMode::All,
+        rschan::gui::components::thread_view::ThreadViewMode::All,
         "",
         &app.compiled_filters,
     ));
@@ -4317,8 +4317,8 @@ fn test_settings_filter_tab_and_category_dropdown_navigation() {
     app.is_settings_open = true;
 
     // 1. Switch to Filters tab
-    let _ = app.update(Message::SettingsTabSelected(rschan::iced_ui::app::SettingsTab::Filters));
-    assert_eq!(app.settings_active_tab, rschan::iced_ui::app::SettingsTab::Filters);
+    let _ = app.update(Message::SettingsTabSelected(rschan::gui::app::SettingsTab::Filters));
+    assert_eq!(app.settings_active_tab, rschan::gui::app::SettingsTab::Filters);
 
     // 2. Select a category from the dropdown (e.g. "subject")
     let _ = app.update(Message::FilterCategorySelected("subject".to_string()));
@@ -4345,20 +4345,20 @@ fn test_settings_filter_tab_and_category_dropdown_navigation() {
         sub: Some("Indie Games General".to_string()),
         ..Default::default()
     };
-    assert!(!rschan::iced_ui::app::is_post_visible(
+    assert!(!rschan::gui::app::is_post_visible(
         &op_v,
         "v",
-        rschan::iced_ui::components::thread_view::ThreadViewMode::All,
+        rschan::gui::components::thread_view::ThreadViewMode::All,
         "",
         &app.compiled_filters,
     ));
 
     // Verify modal view renders without panic across all settings tabs
     for tab in [
-        rschan::iced_ui::app::SettingsTab::General,
-        rschan::iced_ui::app::SettingsTab::Theme,
-        rschan::iced_ui::app::SettingsTab::Keybinds,
-        rschan::iced_ui::app::SettingsTab::Filters,
+        rschan::gui::app::SettingsTab::General,
+        rschan::gui::app::SettingsTab::Theme,
+        rschan::gui::app::SettingsTab::Keybinds,
+        rschan::gui::app::SettingsTab::Filters,
     ] {
         let _ = app.update(Message::SettingsTabSelected(tab));
         let _ = app.view();
@@ -4614,7 +4614,7 @@ fn test_merged_container_invalidates_when_children_change() {
     let _ = app.update(Message::MergedLoaded {
         tab_id: container_id,
         result: Ok(vec![
-            rschan::iced_ui::components::container_merged_view::MergedPostItem {
+            rschan::gui::components::container_merged_view::MergedPostItem {
                 post: rschan::model::api::post::Post { no: 100, resto: 0, sub: Some("T1 OP".to_string()), ..Default::default() },
                 board_code: "g".to_string(),
                 thread_no: 100,
@@ -4676,16 +4676,16 @@ fn test_catalog_view_rendering_and_sorting() {
     drop(_view);
 
     // 3. Test sorting changed
-    let _ = app.update(Message::CatalogSortChanged(rschan::iced_ui::app::state::CatalogSort::Replies));
+    let _ = app.update(Message::CatalogSortChanged(rschan::gui::app::state::CatalogSort::Replies));
     let state = app.tab_states.get(&tab_id).unwrap();
-    assert_eq!(state.catalog_sort, rschan::iced_ui::app::state::CatalogSort::Replies);
+    assert_eq!(state.catalog_sort, rschan::gui::app::state::CatalogSort::Replies);
 
-    let _ = app.update(Message::CatalogSortChanged(rschan::iced_ui::app::state::CatalogSort::Images));
+    let _ = app.update(Message::CatalogSortChanged(rschan::gui::app::state::CatalogSort::Images));
     let state = app.tab_states.get(&tab_id).unwrap();
-    assert_eq!(state.catalog_sort, rschan::iced_ui::app::state::CatalogSort::Images);
+    assert_eq!(state.catalog_sort, rschan::gui::app::state::CatalogSort::Images);
 
     // 4. Test filter changed
-    let _ = app.update(Message::Catalog(rschan::iced_ui::components::catalog_view::CatalogMessage::FilterChanged("Desktop".to_string())));
+    let _ = app.update(Message::Catalog(rschan::gui::components::catalog_view::CatalogMessage::FilterChanged("Desktop".to_string())));
     let state = app.tab_states.get(&tab_id).unwrap();
     assert_eq!(state.search_filter, "Desktop");
 }
@@ -4728,8 +4728,8 @@ fn test_url_bar_opens_catalog_shorthand() {
     let mut app = create_test_app();
 
     // Enter "g/catalog" in URL input
-    let _ = app.update(Message::Sidebar(rschan::iced_ui::components::sidebar::SidebarMessage::UrlInputChanged("g/catalog".to_string())));
-    let _ = app.update(Message::Sidebar(rschan::iced_ui::components::sidebar::SidebarMessage::UrlSubmitted));
+    let _ = app.update(Message::Sidebar(rschan::gui::components::sidebar::SidebarMessage::UrlInputChanged("g/catalog".to_string())));
+    let _ = app.update(Message::Sidebar(rschan::gui::components::sidebar::SidebarMessage::UrlSubmitted));
 
     let active = app.tab_tree.get_active_tab().unwrap();
     assert!(matches!(&active.kind, TabKind::Catalog { board_code, .. } if board_code == "g"));
@@ -4748,7 +4748,7 @@ fn test_board_view_catalog_button_opens_catalog() {
     app.tab_tree.select_tab(board_tab);
 
     // Click 📋 Catalog button
-    let _ = app.update(Message::Board(rschan::iced_ui::components::board_view::BoardMessage::OpenCatalog("v".to_string())));
+    let _ = app.update(Message::Board(rschan::gui::components::board_view::BoardMessage::OpenCatalog("v".to_string())));
 
     let active = app.tab_tree.get_active_tab().unwrap();
     assert!(matches!(&active.kind, TabKind::Catalog { board_code, .. } if board_code == "v"));
@@ -4792,7 +4792,7 @@ fn test_catalog_view_only_selects_single_post() {
     drop(_view);
 
     // 3. Change sort to Replies: focused_idx resets to 0
-    let _ = app.update(Message::CatalogSortChanged(rschan::iced_ui::app::state::CatalogSort::Replies));
+    let _ = app.update(Message::CatalogSortChanged(rschan::gui::app::state::CatalogSort::Replies));
     let state = app.tab_states.get(&tab_id).unwrap();
     assert_eq!(state.focused_idx, 0);
 
@@ -4830,32 +4830,32 @@ fn test_catalog_view_s_keybind_cycles_sort_options() {
 
     // Initial sort is BumpOrder
     let state = app.tab_states.get(&tab_id).unwrap();
-    assert_eq!(state.catalog_sort, rschan::iced_ui::app::state::CatalogSort::BumpOrder);
+    assert_eq!(state.catalog_sort, rschan::gui::app::state::CatalogSort::BumpOrder);
 
     // 1. Press 's' (CycleCatalogSort) -> Date
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::CycleCatalogSort));
     let state = app.tab_states.get(&tab_id).unwrap();
-    assert_eq!(state.catalog_sort, rschan::iced_ui::app::state::CatalogSort::Date);
+    assert_eq!(state.catalog_sort, rschan::gui::app::state::CatalogSort::Date);
 
     // 2. Press 's' -> Replies
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::CycleCatalogSort));
     let state = app.tab_states.get(&tab_id).unwrap();
-    assert_eq!(state.catalog_sort, rschan::iced_ui::app::state::CatalogSort::Replies);
+    assert_eq!(state.catalog_sort, rschan::gui::app::state::CatalogSort::Replies);
 
     // 3. Press 's' -> Images
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::CycleCatalogSort));
     let state = app.tab_states.get(&tab_id).unwrap();
-    assert_eq!(state.catalog_sort, rschan::iced_ui::app::state::CatalogSort::Images);
+    assert_eq!(state.catalog_sort, rschan::gui::app::state::CatalogSort::Images);
 
     // 4. Press 's' -> BumpOrder (full cycle)
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::CycleCatalogSort));
     let state = app.tab_states.get(&tab_id).unwrap();
-    assert_eq!(state.catalog_sort, rschan::iced_ui::app::state::CatalogSort::BumpOrder);
+    assert_eq!(state.catalog_sort, rschan::gui::app::state::CatalogSort::BumpOrder);
 }
 
 #[test]
 fn test_clickable_url_highlighting_and_actions() {
-    use rschan::iced_ui::components::rich_comment::{ChanHighlight, ChanHighlighter};
+    use rschan::gui::components::rich_comment::{ChanHighlight, ChanHighlighter};
     use rschan::model::api::post::{quote_target_at_col, QuoteTarget};
 
     // 1. Verify ChanHighlighter produces ChanHighlight::Url
@@ -4881,7 +4881,7 @@ fn test_clickable_url_highlighting_and_actions() {
     );
     app.tab_tree.select_tab(tab_id);
 
-    let _ = app.update(Message::Thread(rschan::iced_ui::components::thread_view::ThreadMessage::QuoteLeftClicked {
+    let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
         path: vec![1],
         target: QuoteTarget::Url("mock://test".to_string()),
     }));
@@ -4897,7 +4897,7 @@ fn test_container_reply_nesting_and_actions() {
 
     let state = app.tab_states.entry(c1).or_default();
     state.merged_posts = vec![
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post {
                 no: 500,
                 resto: 0,
@@ -4907,7 +4907,7 @@ fn test_container_reply_nesting_and_actions() {
             board_code: "g".to_string(),
             thread_no: 500,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post {
                 no: 501,
                 resto: 500,
@@ -4917,7 +4917,7 @@ fn test_container_reply_nesting_and_actions() {
             board_code: "g".to_string(),
             thread_no: 500,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post {
                 no: 600,
                 resto: 0,
@@ -4931,7 +4931,7 @@ fn test_container_reply_nesting_and_actions() {
     state.ensure_comment_contents();
 
     // 2. Click quote backlink on post 500 to nest reply 501
-    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::QuoteLeftClicked {
+    let _ = app.update(Message::Container(rschan::gui::components::container_merged_view::ContainerMessage::QuoteLeftClicked {
         path: vec![500],
         target: rschan::model::api::post::QuoteTarget::Local(501),
     }));
@@ -4947,7 +4947,7 @@ fn test_container_reply_nesting_and_actions() {
     drop(_view);
 
     // 4. Click again to unnest
-    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::QuoteLeftClicked {
+    let _ = app.update(Message::Container(rschan::gui::components::container_merged_view::ContainerMessage::QuoteLeftClicked {
         path: vec![500],
         target: rschan::model::api::post::QuoteTarget::Local(501),
     }));
@@ -4975,7 +4975,7 @@ fn test_container_reply_nesting_and_actions() {
     );
 
     // 7. Test CommentAction::Click on quote link >>500 inside post 501
-    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::CommentAction {
+    let _ = app.update(Message::Container(rschan::gui::components::container_merged_view::ContainerMessage::CommentAction {
         path: vec![501],
         post_no: 501,
         action: iced::widget::text_editor::Action::Click(iced::Point::new(10.0, 0.0), iced::advanced::mouse::click::Kind::Single),
@@ -5033,32 +5033,32 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
     app.tab_tree.select_tab(c1);
     let state_c1 = app.tab_states.entry(c1).or_default();
     state_c1.merged_posts = vec![
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post { no: 100, resto: 0, ..Default::default() },
             board_code: "g".to_string(),
             thread_no: 100,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post { no: 200, resto: 0, ..Default::default() },
             board_code: "v".to_string(),
             thread_no: 200,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post { no: 101, resto: 100, ..Default::default() },
             board_code: "g".to_string(),
             thread_no: 100,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post { no: 201, resto: 200, ..Default::default() },
             board_code: "v".to_string(),
             thread_no: 200,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post { no: 102, resto: 100, ..Default::default() },
             board_code: "g".to_string(),
             thread_no: 100,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post { no: 202, resto: 200, ..Default::default() },
             board_code: "v".to_string(),
             thread_no: 200,
@@ -5066,7 +5066,7 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
     ];
 
     // 4. Focus on index 2 (post 101 of thread 100)
-    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::PostFocused(2)));
+    let _ = app.update(Message::Container(rschan::gui::components::container_merged_view::ContainerMessage::PostFocused(2)));
 
     // Thread 100 was read up to post 101 (index 1 of 3 -> 1 unread remaining)
     assert_eq!(app.tab_tree.nodes[&t1].unread_count, 1);
@@ -5128,17 +5128,17 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
     app.tab_tree.select_tab(c1);
     let state_c1 = app.tab_states.entry(c1).or_default();
     state_c1.merged_posts = vec![
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post { no: 100, resto: 0, ..Default::default() },
             board_code: "g".to_string(),
             thread_no: 100,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post { no: 101, resto: 100, ..Default::default() },
             board_code: "g".to_string(),
             thread_no: 100,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post { no: 102, resto: 100, ..Default::default() },
             board_code: "g".to_string(),
             thread_no: 100,
@@ -5253,32 +5253,32 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
     app.tab_tree.select_tab(c1);
     let state_c1 = app.tab_states.entry(c1).or_default();
     state_c1.merged_posts = vec![
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post { no: 100, resto: 0, ..Default::default() },
             board_code: "g".to_string(),
             thread_no: 100,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post { no: 101, resto: 100, ..Default::default() },
             board_code: "g".to_string(),
             thread_no: 100,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post { no: 200, resto: 0, ..Default::default() },
             board_code: "v".to_string(),
             thread_no: 200,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post { no: 201, resto: 200, ..Default::default() },
             board_code: "v".to_string(),
             thread_no: 200,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post { no: 202, resto: 200, ..Default::default() },
             board_code: "v".to_string(),
             thread_no: 200,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post { no: 203, resto: 200, ..Default::default() },
             board_code: "v".to_string(),
             thread_no: 200,
@@ -5286,7 +5286,7 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
     ];
 
     // 4. Focus post index 3 (post 201 of thread 200). We are way past all posts of t1 (posts 100, 101 are not in view)
-    let _ = app.update(Message::Container(rschan::iced_ui::components::container_merged_view::ContainerMessage::PostFocused(3)));
+    let _ = app.update(Message::Container(rschan::gui::components::container_merged_view::ContainerMessage::PostFocused(3)));
 
     // t1 has no posts remaining after index 3 in the container -> unread_count MUST be 0 even if unvisited!
     assert_eq!(app.tab_tree.nodes[&t1].unread_count, 0, "t1 unread count must update to 0 when we are past all its posts");
@@ -5439,7 +5439,7 @@ fn test_jk_navigation_uses_instant_scroll_animation() {
     );
     app.tab_tree.select_tab(t1);
 
-    let placement = rschan::iced_ui::operation::WidgetPlacement {
+    let placement = rschan::gui::operation::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 0.0,
             y: 400.0,
@@ -5458,13 +5458,13 @@ fn test_jk_navigation_uses_instant_scroll_animation() {
     let _task_j = app.update(Message::PostBoundsResolved {
         placement: Some(placement),
         is_nav_down: true,
-        scroller_id: iced::widget::Id::new(rschan::iced_ui::components::thread_view::THREAD_SCROLLABLE_ID),
+        scroller_id: iced::widget::Id::new(rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
     });
 
     let _task_k = app.update(Message::PostBoundsResolved {
         placement: Some(placement),
         is_nav_down: false,
-        scroller_id: iced::widget::Id::new(rschan::iced_ui::components::thread_view::THREAD_SCROLLABLE_ID),
+        scroller_id: iced::widget::Id::new(rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
     });
 }
 
@@ -5543,7 +5543,7 @@ fn test_archive_view_rendering_and_filtering() {
     drop(_view);
 
     // Verify filter changed
-    use rschan::iced_ui::components::archive_view::ArchiveMessage;
+    use rschan::gui::components::archive_view::ArchiveMessage;
     let _ = app.update(Message::Archive(ArchiveMessage::FilterChanged("Retro".to_string())));
     let state = app.tab_states.get(&tab_id).unwrap();
     assert_eq!(state.search_filter, "Retro");
@@ -5629,7 +5629,7 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
     });
 
     // 1. In-page search via bottom search bar ('/')
-    use rschan::iced_ui::components::search_bar::SearchBarMessage;
+    use rschan::gui::components::search_bar::SearchBarMessage;
     use rschan::model::command::AppCommand;
 
     let _ = app.update(Message::CommandTriggered(AppCommand::OpenSearch));
@@ -5714,7 +5714,7 @@ fn test_archive_view_delete_thread_and_files() {
     assert!(thread_dir.exists());
 
     // Dispatch DeleteThread
-    use rschan::iced_ui::components::archive_view::ArchiveMessage;
+    use rschan::gui::components::archive_view::ArchiveMessage;
     let _ = app.update(Message::Archive(ArchiveMessage::DeleteThread {
         board_code: "g".to_string(),
         thread_no: 8888,
@@ -5739,7 +5739,7 @@ fn test_archive_url_shorthand_and_navbar_routing() {
     let mut app = create_test_app();
 
     // 1. URL bar shorthand "archive"
-    use rschan::iced_ui::components::sidebar::SidebarMessage;
+    use rschan::gui::components::sidebar::SidebarMessage;
     app.sidebar_url_input = "archive".to_string();
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
     let active = app.tab_tree.get_active_tab().unwrap();
@@ -5757,7 +5757,7 @@ fn test_archive_url_shorthand_and_navbar_routing() {
     assert!(matches!(&active3.kind, TabKind::Archive { board_code: Some(b) } if b == "pol"));
 
     // 4. BoardView OpenArchive
-    use rschan::iced_ui::components::board_view::BoardMessage;
+    use rschan::gui::components::board_view::BoardMessage;
     let _ = app.update(Message::Board(BoardMessage::OpenArchive("v".to_string())));
     let active4 = app.tab_tree.get_active_tab().unwrap();
     assert!(matches!(&active4.kind, TabKind::Archive { board_code: Some(b) } if b == "v"));
@@ -5784,7 +5784,7 @@ fn test_dynamic_window_title_and_sidebar_archive_settings_controls() {
     assert_eq!(app.title(), "rschan - Custom Tab Name");
 
     // 4. Sidebar OpenArchives button opens Local Archive tab and updates window title
-    use rschan::iced_ui::components::sidebar::SidebarMessage;
+    use rschan::gui::components::sidebar::SidebarMessage;
     let _ = app.update(Message::Sidebar(SidebarMessage::OpenArchives));
     let active = app.tab_tree.get_active_tab().unwrap();
     assert!(matches!(active.kind, TabKind::Archive { board_code: None }));
@@ -5861,7 +5861,7 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
     });
 
     // Switch to Gallery mode
-    use rschan::iced_ui::components::thread_view::{ThreadMessage, ThreadViewMode};
+    use rschan::gui::components::thread_view::{ThreadMessage, ThreadViewMode};
     let _ = app.update(Message::Thread(ThreadMessage::ViewModeChanged(ThreadViewMode::Gallery)));
     assert_eq!(app.tab_states[&thread_id].view_mode, ThreadViewMode::Gallery);
 
@@ -5869,9 +5869,9 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
     let filters = &app.compiled_filters;
     let state = app.tab_states.get(&thread_id).unwrap();
     let thread_data = state.thread_data.as_ref().unwrap();
-    assert!(rschan::iced_ui::app::state::is_post_visible(&thread_data.posts[0], "g", ThreadViewMode::Gallery, "", filters));
-    assert!(!rschan::iced_ui::app::state::is_post_visible(&thread_data.posts[1], "g", ThreadViewMode::Gallery, "", filters));
-    assert!(rschan::iced_ui::app::state::is_post_visible(&thread_data.posts[2], "g", ThreadViewMode::Gallery, "", filters));
+    assert!(rschan::gui::app::state::is_post_visible(&thread_data.posts[0], "g", ThreadViewMode::Gallery, "", filters));
+    assert!(!rschan::gui::app::state::is_post_visible(&thread_data.posts[1], "g", ThreadViewMode::Gallery, "", filters));
+    assert!(rschan::gui::app::state::is_post_visible(&thread_data.posts[2], "g", ThreadViewMode::Gallery, "", filters));
 
     // View renders cleanly with cards, thumbnails, and media information
     let _view = app.view();
@@ -5973,7 +5973,7 @@ fn test_thread_view_media_right_click_opens_external() {
     drop(_view);
 
     // Dispatching OpenMediaExternal launches external viewer or download
-    use rschan::iced_ui::components::thread_view::ThreadMessage;
+    use rschan::gui::components::thread_view::ThreadMessage;
     let _task = app.update(Message::Thread(ThreadMessage::OpenMediaExternal(2000)));
 }
 
@@ -5982,7 +5982,7 @@ fn test_open_child_thread_replaces_newlines_with_space() {
     let mut app = create_test_app();
 
     // 1. OpenThread message with multiline title
-    use rschan::iced_ui::components::board_view::BoardMessage;
+    use rschan::gui::components::board_view::BoardMessage;
     let _ = app.update(Message::Board(BoardMessage::OpenThread {
         board_code: "g".to_string(),
         thread_no: 55555,
@@ -6018,7 +6018,7 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
     app.tab_tree.select_tab(c1);
     let state = app.tab_states.entry(c1).or_default();
     state.merged_posts = vec![
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post {
                 no: 100,
                 resto: 0,
@@ -6032,7 +6032,7 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
             board_code: "g".to_string(),
             thread_no: 100,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post {
                 no: 101,
                 resto: 100,
@@ -6042,7 +6042,7 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
             board_code: "g".to_string(),
             thread_no: 100,
         },
-        rschan::iced_ui::components::container_merged_view::MergedPostItem {
+        rschan::gui::components::container_merged_view::MergedPostItem {
             post: rschan::model::api::post::Post {
                 no: 200,
                 resto: 0,
@@ -6118,11 +6118,11 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
 
 #[test]
 fn test_regex_filtering_across_views() {
-    use rschan::iced_ui::app::state::{is_catalog_thread_visible, is_post_visible, is_thread_visible, matches_filter};
+    use rschan::gui::app::state::{is_catalog_thread_visible, is_post_visible, is_thread_visible, matches_filter};
     use rschan::model::api::catalog::CatalogThread;
     use rschan::model::api::post::Post;
     use rschan::model::api::index::PageThread;
-    use rschan::iced_ui::components::thread_view::ThreadViewMode;
+    use rschan::gui::components::thread_view::ThreadViewMode;
 
     // 1. matches_filter unit validation:
     // Regex alternation
@@ -6389,7 +6389,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
 
 #[test]
 fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
-    use rschan::iced_ui::app::state::{JumpList, JumpPosition};
+    use rschan::gui::app::state::{JumpList, JumpPosition};
     use rschan::model::api::post::{Post, QuoteTarget};
     use rschan::model::command::AppCommand;
 
@@ -6452,7 +6452,7 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
     );
 
     // Step B: Right-click quote >>120 to jump to post 120 (index 3)
-    use rschan::iced_ui::components::thread_view::ThreadMessage;
+    use rschan::gui::components::thread_view::ThreadMessage;
     let _ = app.update(Message::Thread(ThreadMessage::QuoteRightClicked {
         target: QuoteTarget::Local(120),
     }));
@@ -6518,7 +6518,7 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
 
 #[test]
 fn test_container_shift_o_jumps_in_same_merged_view() {
-    use rschan::iced_ui::components::container_merged_view::MergedPostItem;
+    use rschan::gui::components::container_merged_view::MergedPostItem;
     use rschan::model::api::post::Post;
     use rschan::model::command::AppCommand;
 
