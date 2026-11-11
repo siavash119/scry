@@ -164,6 +164,7 @@ impl ContainerMergedView {
             let gallery_grid = row(cards).spacing(12).wrap();
             scrollable(container(gallery_grid).padding(16))
                 .id(Id::new(CONTAINER_SCROLLABLE_ID))
+                .auto_scroll(true)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .on_scroll(|s| ContainerMessage::Scrolled(s.viewport))
@@ -314,6 +315,7 @@ impl ContainerMergedView {
 
             scrollable(post_list)
                 .id(Id::new(CONTAINER_SCROLLABLE_ID))
+                .auto_scroll(true)
                 .on_scroll(|scroll| ContainerMessage::Scrolled(scroll.viewport))
                 .height(Length::Fill)
                 .boxed()

@@ -255,6 +255,7 @@ impl BoardView {
 
         let body_content = scrollable(thread_list)
             .id(iced::widget::Id::new(BOARD_SCROLLABLE_ID))
+            .auto_scroll(true)
             .on_scroll(|scroll| BoardMessage::Scrolled(scroll.viewport))
             .height(Length::Fill);
 

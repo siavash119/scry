@@ -275,6 +275,7 @@ impl CatalogView {
             let grid = row(cards).spacing(12).wrap();
             scrollable(container(grid).padding(16).center_x(Length::Fill))
                 .id(iced::widget::Id::new(CATALOG_SCROLLABLE_ID))
+                .auto_scroll(true)
                 .height(Length::Fill)
                 .boxed()
         };
