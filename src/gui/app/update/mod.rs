@@ -769,6 +769,14 @@ impl IcedApp {
                 }
                 Task::none()
             }
+            ArchiveMessage::ToggleFullMediaOnly => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.archive_full_media_only = !state.archive_full_media_only;
+                    state.focused_idx = 0;
+                }
+                Task::none()
+            }
             ArchiveMessage::BoardSelected(selected) => {
                 let board_code = if selected == "All Boards" {
                     None

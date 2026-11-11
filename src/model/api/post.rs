@@ -320,30 +320,9 @@ impl Post {
         quotes
     }
 
-    /// Strips HTML tags and unescapes basic HTML entities for plaintext rendering.
+    /// Strips HTML tags, converts `<br>` into `\n`, and unescapes HTML entities for plaintext rendering.
     pub fn clean_comment(&self) -> String {
-        let Some(raw) = &self.com else { return String::new(); };
-
-        let mut out = String::with_capacity(raw.len());
-        let mut in_tag = false;
-
-        for ch in raw.chars() {
-            if ch == '<' {
-                in_tag = true;
-            } else if ch == '>' {
-                in_tag = false;
-            } else if !in_tag {
-                out.push(ch);
-            }
-        }
-
-        // Replace basic HTML entities
-        out.replace("&gt;", ">")
-            .replace("&lt;", "<")
-            .replace("&amp;", "&")
-            .replace("&quot;", "\"")
-            .replace("&#039;", "'")
-            .replace("<br>", "\n")
+        self.clean_com().unwrap_or_default()
     }
 }
 
@@ -735,4 +714,19 @@ pub fn parse_quote_target(text: &str) -> Option<QuoteTarget> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_clean_comment_preserves_br_newlines() {
+        let post = Post {
+            com: Some("Line 1<br>Line 2<br/>Line 3<br />Line 4 &gt;&gt;123456".to_string()),
+            ..Default::default()
+        };
+        let cleaned = post.clean_comment();
+        assert_eq!(cleaned, "Line 1\nLine 2\nLine 3\nLine 4 >>123456");
+    }
 }

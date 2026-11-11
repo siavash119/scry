@@ -5,6 +5,7 @@ use iced::widget::{button, column, container, image, mouse_area, pick_list, row,
 use iced::{Alignment, ContentFit, Element, Length, Widget};
 
 use crate::gui::app::state::matches_filter;
+use crate::gui::components::rich_comment::render_comment_static;
 use crate::gui::components::toolbar::Toolbar;
 use crate::gui::gif::GifAnimation;
 use crate::gui::media::{calculate_expanded_image_size, calculate_thumbnail_size};
@@ -24,6 +25,7 @@ pub enum ArchiveMessage {
     DeleteThread { board_code: String, thread_no: u64 },
     FilterChanged(String),
     BoardSelected(String),
+    ToggleFullMediaOnly,
     RescanArchive,
     RebuildDatabase,
     ThreadFocused(usize),
@@ -40,6 +42,7 @@ impl ArchiveView {
         threads: Option<&'a [ArchivedThreadRecord]>,
         all_boards: &'a [String],
         search_filter: &'a str,
+        full_media_only: bool,
         is_scanning: bool,
         scan_status_message: Option<&'a str>,
         storage_dir: &'a Path,
@@ -85,6 +88,34 @@ impl ArchiveView {
         .on_select(ArchiveMessage::BoardSelected)
         .padding([4, 8]);
 
+        let full_media_btn = button(
+            text(if full_media_only { "✓ 💾 Full Media" } else { "💾 Full Media" }).size(12),
+        )
+        .padding([4, 8])
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: if full_media_only {
+                Some(p.accent.into())
+            } else {
+                Some(p.bg_card.into())
+            },
+            text_color: if full_media_only {
+                p.text_primary
+            } else {
+                p.text_secondary
+            },
+            border: iced::Border {
+                color: if full_media_only {
+                    p.accent
+                } else {
+                    p.border_color
+                },
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(ArchiveMessage::ToggleFullMediaOnly);
+
         let rescan_btn = button(text(if is_scanning { "⏳ Scanning..." } else { "🔄 Rescan Archive" }))
             .padding([4, 8])
             .on_press(ArchiveMessage::RescanArchive);
@@ -97,11 +128,36 @@ impl ArchiveView {
             })
             .on_press(ArchiveMessage::RebuildDatabase);
 
-        let thread_count = threads.map(|t| t.len()).unwrap_or(0);
+        let visible_count = threads
+            .map(|records| {
+                records
+                    .iter()
+                    .filter(|r| {
+                        if full_media_only && !r.is_fully_archived {
+                            return false;
+                        }
+                        if !search_filter.trim().is_empty() {
+                            let no_str = r.thread_no.to_string();
+                            matches_filter(search_filter, &[
+                                &r.board,
+                                &no_str,
+                                r.subject.as_deref().unwrap_or_default(),
+                                r.comment.as_deref().unwrap_or_default(),
+                                r.author.as_deref().unwrap_or_default(),
+                            ])
+                        } else {
+                            true
+                        }
+                    })
+                    .count()
+            })
+            .unwrap_or(0);
+
         let mut toolbar = Toolbar::new(palette)
             .title(title_text)
-            .push_pill(format!("{} Threads", thread_count))
+            .push_pill(format!("{} Threads", visible_count))
             .push_left(board_picker)
+            .push_left(full_media_btn)
             .search("Filter", search_filter, ArchiveMessage::FilterChanged)
             .push_right(rescan_btn)
             .push_right(rebuild_btn);
@@ -131,6 +187,9 @@ impl ArchiveView {
                     .iter()
                     .enumerate()
                     .filter(|(_, r)| {
+                        if full_media_only && !r.is_fully_archived {
+                            return false;
+                        }
                         let no_str = r.thread_no.to_string();
                         matches_filter(search_filter, &[
                             &r.board,
@@ -145,6 +204,8 @@ impl ArchiveView {
                 if filtered.is_empty() {
                     let empty_msg = if records.is_empty() {
                         "No archived threads found in local database. Click 'Rescan Archive' to scan local folders."
+                    } else if full_media_only {
+                        "No archived threads match the full media filter."
                     } else {
                         "No archived threads match the active search filter."
                     };
@@ -239,15 +300,12 @@ impl ArchiveView {
                             );
                         }
 
-                        // Media status pill
-                        let media_badge = if record.has_original_media {
-                            text("💾 Full Media").size(s_meta).color(p.accent_green)
-                        } else if record.has_thumbnail {
-                            text("🖼 Thumbnail").size(s_meta).color(p.text_muted)
-                        } else {
-                            text("No Media").size(s_meta).color(p.text_muted)
-                        };
-                        header_row = header_row.push(media_badge.boxed());
+                        // Media status: only display Full Media if all original media is present in archive
+                        if record.is_fully_archived {
+                            header_row = header_row.push(
+                                text("💾 Full Media").size(s_meta).color(p.accent_green).boxed(),
+                            );
+                        }
 
                         if is_matched {
                             let match_tag = container(
@@ -441,7 +499,7 @@ impl ArchiveView {
 
                         if let Some(ref com) = record.comment {
                             body_content = body_content.push(
-                                text(com.clone()).size(s_body).color(p.text_primary).boxed(),
+                                render_comment_static(com, font_scale, palette),
                             );
                         }
 
