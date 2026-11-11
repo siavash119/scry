@@ -1,7 +1,17 @@
+use crate::model::api::post::QuoteTarget;
 pub use crate::model::session::{
     is_catalog_thread_visible, is_post_visible, is_thread_visible, matches_filter, CatalogSort,
     JumpList, JumpPosition, MediaToggleOutcome, MergedPostItem, NestedReplyPath, ThreadViewMode,
 };
+use crate::model::tab::TabKind;
+
+/// Outcome of a read-only `text_editor::Action` performed on a post comment buffer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CommentInteractionOutcome {
+    None,
+    ScrollDelta(f32),
+    QuoteClicked(QuoteTarget),
+}
 
 /// Preserved viewing state for an individual tab, specialized with Iced text editor content buffers.
 pub type TabSession = crate::model::session::TabSession<iced::widget::text_editor::Content>;
@@ -276,5 +286,151 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
                 );
             }
         }
+    }
+
+    pub fn clean_comment_for_post(&self, tab_kind: Option<&TabKind>, post_no: u64) -> String {
+        if let Some(kind) = tab_kind
+            && let Some((p, _, _)) = self.post_with_context_by_no(kind, post_no)
+            && let Some(clean) = p.clean_com()
+        {
+            return clean;
+        }
+        if let Some(clean) = self
+            .thread_data
+            .as_ref()
+            .and_then(|t| t.find_post(post_no))
+            .and_then(|p| p.clean_com())
+        {
+            return clean;
+        }
+        if let Some(clean) = self
+            .merged_posts
+            .iter()
+            .find(|i| i.post.no == post_no)
+            .and_then(|i| i.post.clean_com())
+        {
+            return clean;
+        }
+        if let Some(clean) = self.board_data.as_ref().and_then(|index| {
+            index.threads.iter().find_map(|t| {
+                t.posts
+                    .iter()
+                    .find(|p| p.no == post_no)
+                    .and_then(|p| p.clean_com())
+            })
+        }) {
+            return clean;
+        }
+        if let Some(clean) = self.archive_threads.as_ref().and_then(|threads| {
+            threads
+                .iter()
+                .find(|t| t.thread_no == post_no)
+                .and_then(|t| t.to_op_post().clean_com())
+        }) {
+            return clean;
+        }
+        String::new()
+    }
+
+    /// Processes a read-only `text_editor::Action` on a comment buffer, updating focus,
+    /// ignoring mutating edits, forwarding mouse-wheel scroll deltas, and hit-testing
+    /// single-click quote/URL activations.
+    pub fn apply_comment_action(
+        &mut self,
+        tab_kind: Option<&TabKind>,
+        path: NestedReplyPath,
+        post_no: u64,
+        action: iced::widget::text_editor::Action,
+    ) -> CommentInteractionOutcome {
+        match action {
+            iced::widget::text_editor::Action::Click(_, kind) => {
+                if let Some(&top_no) = path.first() {
+                    if let Some(thread) = &self.thread_data
+                        && let Some(idx) = thread.posts.iter().position(|p| p.no == top_no)
+                    {
+                        self.focused_idx = idx;
+                    } else if let Some(idx) =
+                        self.merged_posts.iter().position(|i| i.post.no == top_no)
+                    {
+                        self.focused_idx = idx;
+                    } else if let Some(index) = &self.board_data
+                        && let Some(idx) = index
+                            .threads
+                            .iter()
+                            .position(|t| t.op().map(|op| op.no == top_no).unwrap_or(false))
+                    {
+                        self.focused_idx = idx;
+                    } else if let Some(threads) = &self.archive_threads
+                        && let Some(idx) = threads
+                            .iter()
+                            .position(|t| t.thread_no == post_no || t.thread_no == top_no)
+                    {
+                        self.focused_idx = idx;
+                    }
+                }
+                if self.thread_data.is_some()
+                    || !self.merged_posts.is_empty()
+                    || matches!(tab_kind, Some(TabKind::Thread { .. } | TabKind::Container))
+                {
+                    if path.len() > 1 {
+                        self.focused_nested_path = Some(path.clone());
+                    } else {
+                        self.focused_nested_path = None;
+                    }
+                }
+                let clean = self.clean_comment_for_post(tab_kind, post_no);
+                let content = self
+                    .comment_contents
+                    .entry(path)
+                    .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                content.perform(action);
+                if kind == iced::advanced::mouse::click::Kind::Single {
+                    let cursor = content.cursor();
+                    if let Some(line) = content.line(cursor.position.line)
+                        && let Some(target) =
+                            crate::model::api::quote_target_at_col(&line.text, cursor.position.index)
+                    {
+                        return CommentInteractionOutcome::QuoteClicked(target);
+                    }
+                }
+                CommentInteractionOutcome::None
+            }
+            iced::widget::text_editor::Action::Scroll { lines } => {
+                CommentInteractionOutcome::ScrollDelta((lines as f32) * 24.0)
+            }
+            iced::widget::text_editor::Action::Edit(_) => CommentInteractionOutcome::None,
+            action => {
+                let clean = self.clean_comment_for_post(tab_kind, post_no);
+                let content = self
+                    .comment_contents
+                    .entry(path)
+                    .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                content.perform(action);
+                CommentInteractionOutcome::None
+            }
+        }
+    }
+
+    /// Hit-tests a right-click point inside a comment buffer and returns the `QuoteTarget` at the cursor.
+    pub fn apply_comment_right_click(
+        &mut self,
+        tab_kind: Option<&TabKind>,
+        path: NestedReplyPath,
+        post_no: u64,
+        point: iced::Point,
+    ) -> Option<QuoteTarget> {
+        let clean = self.clean_comment_for_post(tab_kind, post_no);
+        let content = self
+            .comment_contents
+            .entry(path)
+            .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+        content.perform(iced::widget::text_editor::Action::Click(
+            point,
+            iced::advanced::mouse::click::Kind::Single,
+        ));
+        let cursor = content.cursor();
+        content
+            .line(cursor.position.line)
+            .and_then(|line| crate::model::api::quote_target_at_col(&line.text, cursor.position.index))
     }
 }

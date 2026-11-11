@@ -82,6 +82,33 @@ impl CustomColors {
             match_highlight: hex_to_color(&self.match_highlight).unwrap_or(def.match_highlight),
         }
     }
+
+    /// Updates a named color token field on `CustomColors`, returning `true` if the field name is valid.
+    pub fn set_field(&mut self, field: &str, value: String) -> bool {
+        match field {
+            "bg_base" => self.bg_base = value,
+            "bg_surface" => self.bg_surface = value,
+            "bg_card" => self.bg_card = value,
+            "bg_card_alt" => self.bg_card_alt = value,
+            "bg_card_hover" => self.bg_card_hover = value,
+            "bg_input" => self.bg_input = value,
+            "bg_input_alt" => self.bg_input_alt = value,
+            "border_color" => self.border_color = value,
+            "border_subtle" => self.border_subtle = value,
+            "accent" => self.accent = value,
+            "accent_hover" => self.accent_hover = value,
+            "accent_green" => self.accent_green = value,
+            "accent_orange" => self.accent_orange = value,
+            "danger" => self.danger = value,
+            "danger_hover" => self.danger_hover = value,
+            "text_primary" => self.text_primary = value,
+            "text_secondary" => self.text_secondary = value,
+            "text_muted" => self.text_muted = value,
+            "match_highlight" => self.match_highlight = value,
+            _ => return false,
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -250,6 +277,29 @@ impl AppSettings {
         }
         rules
     }
+
+    /// Updates keybindings for `action` from a comma-separated string (`keys_str`),
+    /// stripping any conflicting `KeybindChord`s from all other actions.
+    pub fn update_action_keybinds(&mut self, action: &str, keys_str: &str) {
+        let keys: Vec<String> = keys_str
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        for (other_action, other_keys) in self.keybinds.iter_mut() {
+            if other_action != action {
+                other_keys.retain(|k| {
+                    let other_chord = crate::model::command::KeybindChord::parse(k);
+                    !keys.iter().any(|new_k| {
+                        crate::model::command::KeybindChord::parse(new_k) == other_chord
+                    })
+                });
+            }
+        }
+
+        self.keybinds.insert(action.to_string(), keys);
+    }
 }
 
 fn dirs_storage_dir() -> PathBuf {
@@ -358,5 +408,23 @@ mod tests {
         assert_eq!(reloaded.keybinds.get("open_settings"), Some(&vec!["F1".to_string(), "Ctrl+,".to_string()]));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_custom_colors_set_field_and_keybind_conflict_resolution() {
+        let mut colors = CustomColors::default();
+        assert!(colors.set_field("accent", "#112233".to_string()));
+        assert_eq!(colors.accent, "#112233");
+        assert!(!colors.set_field("nonexistent_token", "#000000".to_string()));
+
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.keybinds.get("navigate_next"), Some(&vec!["j".to_string()]));
+        settings.update_action_keybinds("navigate_prev", "j, Up");
+        assert_eq!(
+            settings.keybinds.get("navigate_prev"),
+            Some(&vec!["j".to_string(), "Up".to_string()])
+        );
+        // 'j' was stripped from navigate_next due to conflict resolution
+        assert_eq!(settings.keybinds.get("navigate_next"), Some(&Vec::<String>::new()));
     }
 }

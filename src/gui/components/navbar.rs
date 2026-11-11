@@ -2,6 +2,7 @@ use iced::Widget;
 use iced::widget::{button, row, text, Container};
 use iced::{Element, Length};
 use crate::gui::app::Message;
+use crate::gui::components::settings_modal::SettingsMessage;
 use crate::gui::components::toolbar::{toolbar_button, toolbar_button_style};
 use crate::gui::theme::AppPalette;
 
@@ -40,7 +41,7 @@ impl Navbar {
         )
         .padding([4, 8])
         .style(move |_theme, status| toolbar_button_style(&p, status))
-        .on_press(Message::OpenSettings);
+        .on_press(Message::Settings(SettingsMessage::Open));
 
         let content = row![
             nav_controls,

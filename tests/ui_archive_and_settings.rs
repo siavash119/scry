@@ -569,13 +569,14 @@ fn test_post_font_scaling_keybinds_and_view_rendering() {
     let _ = app.view();
 
     // 6. Test font scaling messages from Settings UI
-    let _ = app.update(Message::IncreaseFontSize);
+    use rschan::gui::components::settings_modal::SettingsMessage;
+    let _ = app.update(Message::Settings(SettingsMessage::IncreaseFontSize));
     assert_eq!(app.settings.post_font_scale, 1.1);
-    let _ = app.update(Message::DecreaseFontSize);
+    let _ = app.update(Message::Settings(SettingsMessage::DecreaseFontSize));
     assert_eq!(app.settings.post_font_scale, 1.0);
-    let _ = app.update(Message::DecreaseFontSize);
+    let _ = app.update(Message::Settings(SettingsMessage::DecreaseFontSize));
     assert_eq!(app.settings.post_font_scale, 0.9);
-    let _ = app.update(Message::ResetFontSize);
+    let _ = app.update(Message::Settings(SettingsMessage::ResetFontSize));
     assert_eq!(app.settings.post_font_scale, 1.0);
 }
 
@@ -583,6 +584,7 @@ fn test_post_font_scaling_keybinds_and_view_rendering() {
 fn test_ui_settings_modal_keybind_updates_in_app() {
     use iced::keyboard::key::{Code, Named};
     use iced::keyboard::{Key, Modifiers};
+    use rschan::gui::components::settings_modal::SettingsMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
 
@@ -609,34 +611,34 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
     state.focused_idx = 0;
 
     // 1. Open settings modal and render view
-    let _ = app.update(Message::OpenSettings);
-    assert!(app.is_settings_open);
+    let _ = app.update(Message::Settings(SettingsMessage::Open));
+    assert!(app.settings_modal.is_open);
     let _ = app.view();
 
     // 2. Typing commas works without being stripped in input state
-    let _ = app.update(Message::UpdateActionKeybinds {
+    let _ = app.update(Message::Settings(SettingsMessage::UpdateActionKeybinds {
         action: "navigate_next".to_string(),
         keys_str: "Ctrl+j,".to_string(),
-    });
+    }));
     assert_eq!(
-        app.settings_keybind_inputs.get("navigate_next").map(|s| s.as_str()),
+        app.settings_modal.keybind_inputs.get("navigate_next").map(|s| s.as_str()),
         Some("Ctrl+j,"),
         "Comma in progress must not be stripped from UI text input"
     );
 
     // 3. User finishes typing "Ctrl+j, Down":
-    let _ = app.update(Message::UpdateActionKeybinds {
+    let _ = app.update(Message::Settings(SettingsMessage::UpdateActionKeybinds {
         action: "navigate_next".to_string(),
         keys_str: "Ctrl+j, Down".to_string(),
-    });
+    }));
     assert_eq!(
         app.settings.keybinds.get("navigate_next"),
         Some(&vec!["Ctrl+j".to_string(), "Down".to_string()])
     );
 
     // Close settings modal
-    let _ = app.update(Message::CloseSettings);
-    assert!(!app.is_settings_open);
+    let _ = app.update(Message::Settings(SettingsMessage::Close));
+    assert!(!app.settings_modal.is_open);
 
     // 4. Default key 'j' must NOT work anymore because navigate_next was rebound to "Ctrl+j, Down"
     let _ = app.update(Message::KeyPressed {
@@ -666,21 +668,21 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
     assert_eq!(app.tab_states[&t1].focused_idx, 2, "Second keybind 'Down' must ALSO trigger navigate_next");
 
     // 7. Reset keybinds to defaults restores 'j'
-    let _ = app.update(Message::ResetKeybindsToDefault);
+    let _ = app.update(Message::Settings(SettingsMessage::ResetKeybindsToDefault));
     assert_eq!(
         app.settings.keybinds.get("navigate_next"),
         Some(&vec!["j".to_string()])
     );
 
     // 8. Custom keybindings for images only and gallery mode in thread view
-    let _ = app.update(Message::UpdateActionKeybinds {
+    let _ = app.update(Message::Settings(SettingsMessage::UpdateActionKeybinds {
         action: "toggle_images_only".to_string(),
         keys_str: "Ctrl+i, y".to_string(),
-    });
-    let _ = app.update(Message::UpdateActionKeybinds {
+    }));
+    let _ = app.update(Message::Settings(SettingsMessage::UpdateActionKeybinds {
         action: "toggle_gallery".to_string(),
         keys_str: "Ctrl+g, g".to_string(),
-    });
+    }));
 
     // Pressing 'y' toggles images only mode
     assert_eq!(app.tab_states[&t1].view_mode, rschan::gui::components::thread_view::ThreadViewMode::All);
@@ -830,26 +832,27 @@ fn test_theme_resolution_and_custom_palette() {
 #[test]
 fn test_app_theme_switching_lifecycle() {
     use rschan::gui::app::Message;
+    use rschan::gui::components::settings_modal::SettingsMessage;
     use rschan::gui::theme::{DARK_PALETTE, LIGHT_PALETTE};
 
     let mut app = create_test_app();
     assert_eq!(app.active_palette, DARK_PALETTE);
 
     // Switch to Light
-    let _ = app.update(Message::ThemeSelected("light".to_string()));
+    let _ = app.update(Message::Settings(SettingsMessage::ThemeSelected("light".to_string())));
     assert_eq!(app.settings.theme, "light");
     assert_eq!(app.active_palette, LIGHT_PALETTE);
 
     // Switch to Custom
-    let _ = app.update(Message::ThemeSelected("custom".to_string()));
+    let _ = app.update(Message::Settings(SettingsMessage::ThemeSelected("custom".to_string())));
     assert_eq!(app.settings.theme, "custom");
     assert!(app.settings.custom_colors.is_some());
 
     // Modify a custom color
-    let _ = app.update(Message::CustomColorInputChanged {
+    let _ = app.update(Message::Settings(SettingsMessage::CustomColorInputChanged {
         field: "bg_base".to_string(),
         value: "#990000".to_string(),
-    });
+    }));
 
     assert_eq!(
         app.settings.custom_colors.as_ref().unwrap().bg_base,
@@ -864,19 +867,20 @@ fn test_app_theme_switching_lifecycle() {
     let _ = app.view();
 
     // Restore dark theme
-    let _ = app.update(Message::ThemeSelected("dark".to_string()));
+    let _ = app.update(Message::Settings(SettingsMessage::ThemeSelected("dark".to_string())));
     assert_eq!(app.settings.theme, "dark");
 }
 
 #[test]
 fn test_4chan_x_post_filters_integration() {
+    use rschan::gui::components::settings_modal::SettingsMessage;
     let mut app = create_test_app();
 
     // 1. Add a 4chan X filter for comments on /g/
-    let _ = app.update(Message::UpdatePostFilter {
+    let _ = app.update(Message::Settings(SettingsMessage::UpdatePostFilter {
         category: "comment".to_string(),
         filter_text: "/bitcoin|crypto/i; boards:g;".to_string(),
-    });
+    }));
 
     assert_eq!(app.compiled_filters.len(), 1);
 
@@ -922,10 +926,10 @@ fn test_4chan_x_post_filters_integration() {
     ));
 
     // 2. Add an op:only filter
-    let _ = app.update(Message::UpdatePostFilter {
+    let _ = app.update(Message::Settings(SettingsMessage::UpdatePostFilter {
         category: "subject".to_string(),
         filter_text: "/general/i; op:only;".to_string(),
-    });
+    }));
 
     let op_general = rschan::model::api::post::Post {
         no: 200,
@@ -960,10 +964,10 @@ fn test_4chan_x_post_filters_integration() {
     ));
 
     // 3. String matching for Unique ID
-    let _ = app.update(Message::UpdatePostFilter {
+    let _ = app.update(Message::Settings(SettingsMessage::UpdatePostFilter {
         category: "id".to_string(),
         filter_text: "TrollId123; boards:pol;".to_string(),
-    });
+    }));
 
     let post_troll = rschan::model::api::post::Post {
         no: 300,
@@ -981,22 +985,23 @@ fn test_4chan_x_post_filters_integration() {
     ));
 
     // Verify settings modal view renders cleanly with filter inputs
-    app.is_settings_open = true;
+    app.settings_modal.is_open = true;
     let _ = app.view();
 }
 
 #[test]
 fn test_settings_filter_tab_and_category_dropdown_navigation() {
+    use rschan::gui::components::settings_modal::SettingsMessage;
     let mut app = create_test_app();
-    app.is_settings_open = true;
+    app.settings_modal.is_open = true;
 
     // 1. Switch to Filters tab
-    let _ = app.update(Message::SettingsTabSelected(rschan::gui::app::SettingsTab::Filters));
-    assert_eq!(app.settings_active_tab, rschan::gui::app::SettingsTab::Filters);
+    let _ = app.update(Message::Settings(SettingsMessage::TabSelected(rschan::gui::app::SettingsTab::Filters)));
+    assert_eq!(app.settings_modal.active_tab, rschan::gui::app::SettingsTab::Filters);
 
     // 2. Select a category from the dropdown (e.g. "subject")
-    let _ = app.update(Message::FilterCategorySelected("subject".to_string()));
-    assert_eq!(app.settings_active_filter_category, "subject");
+    let _ = app.update(Message::Settings(SettingsMessage::FilterCategorySelected("subject".to_string())));
+    assert_eq!(app.settings_modal.active_filter_category, "subject");
 
     // 3. Enter multiple lines of filter rules (processed line-by-line)
     let multiline_rules = r#"
@@ -1005,10 +1010,10 @@ fn test_settings_filter_tab_and_category_dropdown_navigation() {
 # Discussion threads
 /hiring/i; boards:g;
 "#;
-    let _ = app.update(Message::UpdatePostFilter {
+    let _ = app.update(Message::Settings(SettingsMessage::UpdatePostFilter {
         category: "subject".to_string(),
         filter_text: multiline_rules.to_string(),
-    });
+    }));
 
     // Both rules should be compiled line-by-line (comments ignored)
     assert_eq!(app.compiled_filters.len(), 2);
@@ -1034,13 +1039,14 @@ fn test_settings_filter_tab_and_category_dropdown_navigation() {
         rschan::gui::app::SettingsTab::Keybinds,
         rschan::gui::app::SettingsTab::Filters,
     ] {
-        let _ = app.update(Message::SettingsTabSelected(tab));
+        let _ = app.update(Message::Settings(SettingsMessage::TabSelected(tab)));
         let _ = app.view();
     }
 }
 
 #[test]
 fn test_jk_navigation_skips_posts_filtered_by_user_settings() {
+    use rschan::gui::components::settings_modal::SettingsMessage;
     let mut app = create_test_app();
 
     // 1. Thread tab on /g/
@@ -1071,10 +1077,10 @@ fn test_jk_navigation_skips_posts_filtered_by_user_settings() {
     });
 
     // 2. Add 4chan X filter for crypto / bitcoin
-    let _ = app.update(Message::UpdatePostFilter {
+    let _ = app.update(Message::Settings(SettingsMessage::UpdatePostFilter {
         category: "comment".to_string(),
         filter_text: "/crypto|bitcoin/i; boards:g;".to_string(),
-    });
+    }));
 
     // Initial focused post is 0
     assert_eq!(app.tab_states[&t1].focused_idx, 0);
@@ -1147,10 +1153,11 @@ fn test_refresh_board_with_first_post_filtered_selects_first_visible_thread() {
     };
 
     // 1. Filter the first post by post number (/105076684/)
-    let _ = app.update(Message::UpdatePostFilter {
+    use rschan::gui::components::settings_modal::SettingsMessage;
+    let _ = app.update(Message::Settings(SettingsMessage::UpdatePostFilter {
         category: "postid".to_string(),
         filter_text: "/105076684/; boards:g;".to_string(),
-    });
+    }));
 
     // 2. Load board index with the filtered thread 0
     let _ = app.update(Message::BoardLoaded {
@@ -1324,17 +1331,18 @@ fn test_text_input_fields_theme_styling() {
     let _ = app.view();
 
     // Open settings and switch to Storage tab
-    let _ = app.update(Message::OpenSettings);
-    let _ = app.update(Message::SettingsTabSelected(rschan::gui::app::SettingsTab::Storage));
+    use rschan::gui::components::settings_modal::SettingsMessage;
+    let _ = app.update(Message::Settings(SettingsMessage::Open));
+    let _ = app.update(Message::Settings(SettingsMessage::TabSelected(rschan::gui::app::SettingsTab::Storage)));
     let _ = app.view();
 
     // Switch theme to Light and verify inputs render cleanly
-    let _ = app.update(Message::ThemeSelected("light".to_string()));
+    let _ = app.update(Message::Settings(SettingsMessage::ThemeSelected("light".to_string())));
     assert_eq!(app.settings.theme, "light");
     let _ = app.view();
 
     // Restore dark theme
-    let _ = app.update(Message::ThemeSelected("dark".to_string()));
+    let _ = app.update(Message::Settings(SettingsMessage::ThemeSelected("dark".to_string())));
     assert_eq!(app.settings.theme, "dark");
 }
 
@@ -1733,6 +1741,7 @@ fn test_archive_url_shorthand_and_navbar_routing() {
 fn test_user_settings_storage_directory_workflow() {
     use iced::keyboard::key::Code;
     use iced::keyboard::{Key, Modifiers};
+    use rschan::gui::components::settings_modal::SettingsMessage;
     use rschan::gui::components::sidebar::SidebarMessage;
     use rschan::model::command::{parse_key_command, AppCommand};
     use rschan::model::settings::AppSettings;
@@ -1744,13 +1753,13 @@ fn test_user_settings_storage_directory_workflow() {
     );
 
     let mut app = create_test_app();
-    assert!(!app.is_settings_open);
+    assert!(!app.settings_modal.is_open);
 
     // 2. Open settings modal
-    let _ = app.update(Message::OpenSettings);
-    assert!(app.is_settings_open);
+    let _ = app.update(Message::Settings(SettingsMessage::Open));
+    assert!(app.settings_modal.is_open);
     assert_eq!(
-        app.settings_storage_input,
+        app.settings_modal.storage_input,
         app.settings.storage_directory.to_string_lossy()
     );
 
@@ -1761,77 +1770,77 @@ fn test_user_settings_storage_directory_workflow() {
     let custom_dir = std::env::temp_dir().join(format!("rschan_custom_storage_test_{}", std::process::id()));
     let custom_str = custom_dir.to_string_lossy().to_string();
 
-    let _ = app.update(Message::SettingsStorageInputChanged(custom_str.clone()));
-    assert_eq!(app.settings_storage_input, custom_str);
+    let _ = app.update(Message::Settings(SettingsMessage::StorageInputChanged(custom_str.clone())));
+    assert_eq!(app.settings_modal.storage_input, custom_str);
 
     // 5. Save storage directory
-    let _ = app.update(Message::SaveStorageDirectory);
+    let _ = app.update(Message::Settings(SettingsMessage::SaveStorageDirectory));
     assert_eq!(app.settings.storage_directory, custom_dir);
-    assert!(app.settings_status_message.as_ref().unwrap().contains("✓ Saved & Active"));
+    assert!(app.settings_modal.status_message.as_ref().unwrap().contains("✓ Saved & Active"));
     assert!(std::fs::metadata(&custom_dir).is_ok(), "Directory must be created on disk");
 
     // Clean up created custom directory
     let _ = std::fs::remove_dir_all(&custom_dir);
 
     // 6. Switch to new Storage settings tab
-    let _ = app.update(Message::SettingsTabSelected(rschan::gui::app::SettingsTab::Storage));
-    assert_eq!(app.settings_active_tab, rschan::gui::app::SettingsTab::Storage);
+    let _ = app.update(Message::Settings(SettingsMessage::TabSelected(rschan::gui::app::SettingsTab::Storage)));
+    assert_eq!(app.settings_modal.active_tab, rschan::gui::app::SettingsTab::Storage);
     let _ = app.view();
 
     // 6b. Test custom config path workflow
     let custom_config = std::env::temp_dir().join(format!("rschan_custom_cfg_{}.json", std::process::id()));
     let custom_cfg_str = custom_config.to_string_lossy().to_string();
-    let _ = app.update(Message::SettingsConfigInputChanged(custom_cfg_str.clone()));
-    let _ = app.update(Message::SaveConfigPath);
+    let _ = app.update(Message::Settings(SettingsMessage::ConfigInputChanged(custom_cfg_str.clone())));
+    let _ = app.update(Message::Settings(SettingsMessage::SaveConfigPath));
     assert_eq!(app.settings.config_path, Some(custom_config.clone()));
-    assert!(app.settings_status_message.as_ref().unwrap().contains("✓ Config Path Saved"));
-    let _ = app.update(Message::ResetConfigPathToDefault);
+    assert!(app.settings_modal.status_message.as_ref().unwrap().contains("✓ Config Path Saved"));
+    let _ = app.update(Message::Settings(SettingsMessage::ResetConfigPathToDefault));
     assert_eq!(app.settings.config_path, None);
-    assert!(app.settings_status_message.as_ref().unwrap().contains("✓ Config Path Reset"));
+    assert!(app.settings_modal.status_message.as_ref().unwrap().contains("✓ Config Path Reset"));
     let _ = std::fs::remove_file(&custom_config);
 
     // 6c. Test custom session path workflow
     let custom_session = std::env::temp_dir().join(format!("rschan_custom_sess_{}.json", std::process::id()));
     let custom_sess_str = custom_session.to_string_lossy().to_string();
-    let _ = app.update(Message::SettingsSessionInputChanged(custom_sess_str.clone()));
-    let _ = app.update(Message::SaveSessionPath);
+    let _ = app.update(Message::Settings(SettingsMessage::SessionInputChanged(custom_sess_str.clone())));
+    let _ = app.update(Message::Settings(SettingsMessage::SaveSessionPath));
     assert_eq!(app.settings.session_path, Some(custom_session.clone()));
-    assert!(app.settings_status_message.as_ref().unwrap().contains("✓ Session Path Saved"));
-    let _ = app.update(Message::ResetSessionPathToDefault);
+    assert!(app.settings_modal.status_message.as_ref().unwrap().contains("✓ Session Path Saved"));
+    let _ = app.update(Message::Settings(SettingsMessage::ResetSessionPathToDefault));
     assert_eq!(app.settings.session_path, None);
-    assert!(app.settings_status_message.as_ref().unwrap().contains("✓ Session Path Reset"));
+    assert!(app.settings_modal.status_message.as_ref().unwrap().contains("✓ Session Path Reset"));
     let _ = std::fs::remove_file(&custom_session);
 
     // 6d. Reset storage directory to default
     let default_dir = AppSettings::default_storage_dir();
-    let _ = app.update(Message::ResetStorageDirectoryToDefault);
+    let _ = app.update(Message::Settings(SettingsMessage::ResetStorageDirectoryToDefault));
     assert_eq!(app.settings.storage_directory, default_dir);
-    assert!(app.settings_status_message.as_ref().unwrap().contains("✓ Reset to Default"));
+    assert!(app.settings_modal.status_message.as_ref().unwrap().contains("✓ Reset to Default"));
 
     // 7. Toggle preferences
     let orig_archive = app.settings.auto_archive;
-    let _ = app.update(Message::ToggleSettingsAutoArchive);
+    let _ = app.update(Message::Settings(SettingsMessage::ToggleAutoArchive));
     assert_eq!(app.settings.auto_archive, !orig_archive);
 
     let orig_update = app.settings.auto_update_threads;
-    let _ = app.update(Message::ToggleSettingsAutoUpdate);
+    let _ = app.update(Message::Settings(SettingsMessage::ToggleAutoUpdate));
     assert_eq!(app.settings.auto_update_threads, !orig_update);
 
     // 8. Close settings modal via CloseSettings
-    let _ = app.update(Message::CloseSettings);
-    assert!(!app.is_settings_open);
+    let _ = app.update(Message::Settings(SettingsMessage::Close));
+    assert!(!app.settings_modal.is_open);
 
     // 9. Open via SidebarMessage::OpenSettings and dismiss via Esc (CloseOverlay)
     let _ = app.update(Message::Sidebar(SidebarMessage::OpenSettings));
-    assert!(app.is_settings_open);
+    assert!(app.settings_modal.is_open);
     let _ = app.update(Message::CommandTriggered(AppCommand::CloseOverlay));
-    assert!(!app.is_settings_open);
+    assert!(!app.settings_modal.is_open);
 
     // 10. Open via AppCommand::OpenSettings (Ctrl+,)
     let _ = app.update(Message::CommandTriggered(AppCommand::OpenSettings));
-    assert!(app.is_settings_open);
-    let _ = app.update(Message::CloseSettings);
-    assert!(!app.is_settings_open);
+    assert!(app.settings_modal.is_open);
+    let _ = app.update(Message::Settings(SettingsMessage::Close));
+    assert!(!app.settings_modal.is_open);
 }
 
 #[test]

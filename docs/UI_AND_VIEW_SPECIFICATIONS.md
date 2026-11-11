@@ -41,7 +41,7 @@ The root window (`1280x840` default, dynamic title `"rschan - {active_tab_title}
    - **Resizable Divider (Conditional on `sidebar_visible`):** `5px` wide full-height interactive bar (`border_color` normally, `accent` while dragging). Dragging resizes the sidebar; double-clicking resets width to `250px`.
    - **Main Content Area (Fill Remaining Width & Height):** Renders the active tab's view wrapped in a `PageLayout` (Top `Toolbar` + Scrollable Body + Conditional Bottom `SearchBar`).
 2. **Overlay Layer (Conditional):**
-   - **Settings Modal (`is_settings_open`):** Centered `780px` wide modal over a semi-transparent dark backdrop (`rgba(0, 0, 0, 0.7)`).
+   - **Settings Modal (`settings_modal.is_open`):** Centered `780px` wide modal (`SettingsModal::view`) over a semi-transparent dark backdrop (`rgba(0, 0, 0, 0.7)`).
 
 ---
 
@@ -164,9 +164,10 @@ All content view scrollables enable **native middle-click autoscrolling** (`.aut
 ### 6.1 Bottom In-Page Search Bar (`SearchBar`, key `/`)
 - Floating bottom bar with regex query input (`BOTTOM_SEARCH_INPUT_ID`), match counter (`"{current}/{total}"` or `"No matches"` in `danger`), `▲` Prev (`N`), `▼` Next (`n`), `Highlight` toggle, and `✕` Close (`Escape`).
 
-### 6.2 Settings Modal (`SettingsModal`, key `Ctrl+,`)
-Organized into 4 tabs:
-1. **`⚙ General`:** Storage directory input, Config file path input, Session file path input, `Save & Apply Paths` button, `Open in File Explorer` button, Auto-Archive toggle, Auto-Update (30s) toggle, and Post Font Scale controls (`0.5x` to `3.0x`).
-2. **`🎨 Theme & Colors`:** Preset selector (`Dark`, `Light`, `Custom`), base preset reset buttons, and 19 live hex color inputs with color swatch previews.
-3. **`⌨ Keybinds`:** Scrollable list of all 54 actions with comma-separated multi-chord text inputs, conflict resolution, and `↺ Reset Keybindings to Default`.
-4. **`🔍 Post Filters`:** Category dropdown (`pick_list` for all 14 `FilterField` categories), syntax reference box, multiline `text_editor` for 4chan X filter rules, and `💾 Save & Apply Filters` button.
+### 6.2 Settings Modal (`SettingsModal`, `src/gui/components/settings_modal.rs`, key `Ctrl+,`)
+Encapsulated in `SettingsModalState` and `Message::Settings(SettingsMessage)`, organized into 5 tabs:
+1. **`⚙ General`:** Auto-Archive toggle, Auto-Update (30s) toggle, and Post Font Scale controls (`0.6x` to `2.5x`).
+2. **`💾 Storage`:** Storage directory input, Config file path input, Session file path input, `Save & Apply` / `Reset to Default` buttons, and `Open in File Explorer` button.
+3. **`🎨 Theme & Colors`:** Preset selector (`Dark`, `Light`, `Custom`), base preset reset buttons, and 19 live hex color inputs (`CustomColors::set_field`) with color swatch previews.
+4. **`⌨ Keybinds`:** Scrollable list of all 54 actions with comma-separated multi-chord text inputs, conflict resolution (`AppSettings::update_action_keybinds`), and `↺ Reset Keybindings to Default`.
+5. **`🔍 Post Filters`:** Category dropdown (`pick_list` for all 14 `FilterField` categories), syntax reference box, multiline `text_editor` for 4chan X filter rules, and `↺ Reset Category`.

@@ -81,12 +81,7 @@ impl IcedApp {
             SidebarMessage::OpenArchives => {
                 self.update(Message::OpenArchive { board_code: None })
             }
-            SidebarMessage::OpenSettings => {
-                self.is_settings_open = true;
-                self.settings_storage_input = self.settings.storage_directory.to_string_lossy().to_string();
-                self.settings_status_message = None;
-                Task::none()
-            }
+            SidebarMessage::OpenSettings => self.open_settings(),
             SidebarMessage::DragStarted(id) => {
                 self.dragged_tab = Some(id);
                 self.drop_target = None;

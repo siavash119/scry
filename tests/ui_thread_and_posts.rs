@@ -1748,15 +1748,16 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     }
 
     // 4. Reconfigure keybinds via UpdateActionKeybinds ("copy_post_text" -> "Ctrl+y", "copy_post_media" -> "Ctrl+p")
+    use rschan::gui::components::settings_modal::SettingsMessage;
     app.last_clipboard_content = None;
-    let _ = app.update(Message::UpdateActionKeybinds {
+    let _ = app.update(Message::Settings(SettingsMessage::UpdateActionKeybinds {
         action: "copy_post_text".to_string(),
         keys_str: "Ctrl+y".to_string(),
-    });
-    let _ = app.update(Message::UpdateActionKeybinds {
+    }));
+    let _ = app.update(Message::Settings(SettingsMessage::UpdateActionKeybinds {
         action: "copy_post_media".to_string(),
         keys_str: "Ctrl+p".to_string(),
-    });
+    }));
 
     // Plain 'y' and 'p' no longer trigger copy when rebound
     let _ = app.update(Message::KeyPressed {

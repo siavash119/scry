@@ -382,6 +382,44 @@ where
     }
 }
 
+fn build_comment_editor<'a, Message: 'a + Clone>(
+    content: &'a text_editor::Content,
+    palette: &AppPalette,
+    font_scale: f32,
+    base_font_size: f32,
+    on_action: impl Fn(text_editor::Action) -> Message + 'a,
+) -> text_editor::TextEditor<'a, ChanHighlighter, Message> {
+    let p = *palette;
+    let scale = font_scale.clamp(0.5, 3.0);
+    let s_body = (base_font_size * scale).round();
+
+    text_editor(content)
+        .size(s_body)
+        .padding(0)
+        .key_binding(read_only_comment_key_binding)
+        .highlight_with::<ChanHighlighter>(
+            (),
+            move |highlight: ChanHighlight, _theme: &iced::Theme| match highlight {
+                ChanHighlight::Greentext => highlighter::Style {
+                    color: Some(p.accent_green),
+                    style: None,
+                },
+                ChanHighlight::Quote | ChanHighlight::Url => highlighter::Style {
+                    color: Some(p.accent),
+                    style: None,
+                },
+            },
+        )
+        .style(move |_theme, _status| text_editor::Style {
+            background: iced::Background::Color(iced::Color::TRANSPARENT),
+            border: iced::Border::default(),
+            placeholder: p.text_muted,
+            value: p.text_primary,
+            selection: p.accent,
+        })
+        .on_action(on_action)
+}
+
 /// Renders a selectable comment widget backed by `text_editor::Content` with syntax highlighting,
 /// left-click quote/URL activation, and right-click quote jumping, falling back to interactive
 /// clickable text when the buffer is not yet populated.
@@ -392,42 +430,20 @@ pub fn render_selectable_comment<'a>(
     post_no: u64,
     base_font_size: f32,
 ) -> Element<'a, PostStreamMessage> {
-    let palette = ctx.palette;
-    let font_scale = ctx.font_scale;
-    let comment_contents = &ctx.tab_state.comment_contents;
-    let p = *palette;
-    let scale = font_scale.clamp(0.5, 3.0);
-    let s_body = (base_font_size * scale).round();
-
-    if let Some(content) = comment_contents.get(current_path) {
+    if let Some(content) = ctx.tab_state.comment_contents.get(current_path) {
         let path_for_action = current_path.to_vec();
         let path_for_right = current_path.to_vec();
-        let editor = text_editor(content)
-            .size(s_body)
-            .padding(0)
-            .key_binding(read_only_comment_key_binding)
-            .highlight_with::<ChanHighlighter>((), move |highlight: ChanHighlight, _theme: &iced::Theme| match highlight {
-                ChanHighlight::Greentext => highlighter::Style {
-                    color: Some(p.accent_green),
-                    style: None,
-                },
-                ChanHighlight::Quote | ChanHighlight::Url => highlighter::Style {
-                    color: Some(p.accent),
-                    style: None,
-                },
-            })
-            .style(move |_theme, _status| text_editor::Style {
-                background: iced::Background::Color(iced::Color::TRANSPARENT),
-                border: iced::Border::default(),
-                placeholder: p.text_muted,
-                value: p.text_primary,
-                selection: p.accent,
-            })
-            .on_action(move |action| PostStreamMessage::CommentAction {
+        let editor = build_comment_editor(
+            content,
+            ctx.palette,
+            ctx.font_scale,
+            base_font_size,
+            move |action| PostStreamMessage::CommentAction {
                 path: path_for_action.clone(),
                 post_no,
                 action,
-            });
+            },
+        );
 
         RightClickArea::new(editor, move |point| PostStreamMessage::CommentRightClicked {
             path: path_for_right.clone(),
@@ -439,8 +455,8 @@ pub fn render_selectable_comment<'a>(
         render_comment_with_clickable_quotes(
             raw_com,
             current_path,
-            font_scale * (base_font_size / 13.0),
-            palette,
+            ctx.font_scale * (base_font_size / 13.0),
+            ctx.palette,
             |action| match action {
                 QuoteAction::LeftClicked { path, target } => PostStreamMessage::QuoteLeftClicked { path, target },
                 QuoteAction::RightClicked { target } => PostStreamMessage::QuoteRightClicked { target },
@@ -458,40 +474,18 @@ pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
     base_font_size: f32,
     on_action: impl Fn(Vec<u64>, u64, text_editor::Action) -> Message + 'a,
 ) -> Element<'a, Message> {
-    let palette = ctx.palette;
-    let font_scale = ctx.font_scale;
-    let comment_contents = &ctx.tab_state.comment_contents;
-    let p = *palette;
-    let scale = font_scale.clamp(0.5, 3.0);
-    let s_body = (base_font_size * scale).round();
-
-    if let Some(content) = comment_contents.get(current_path) {
+    if let Some(content) = ctx.tab_state.comment_contents.get(current_path) {
         let path_for_action = current_path.to_vec();
-        text_editor(content)
-            .size(s_body)
-            .padding(0)
-            .key_binding(read_only_comment_key_binding)
-            .highlight_with::<ChanHighlighter>((), move |highlight: ChanHighlight, _theme: &iced::Theme| match highlight {
-                ChanHighlight::Greentext => highlighter::Style {
-                    color: Some(p.accent_green),
-                    style: None,
-                },
-                ChanHighlight::Quote | ChanHighlight::Url => highlighter::Style {
-                    color: Some(p.accent),
-                    style: None,
-                },
-            })
-            .style(move |_theme, _status| text_editor::Style {
-                background: iced::Background::Color(iced::Color::TRANSPARENT),
-                border: iced::Border::default(),
-                placeholder: p.text_muted,
-                value: p.text_primary,
-                selection: p.accent,
-            })
-            .on_action(move |action| on_action(path_for_action.clone(), post_no, action))
-            .boxed()
+        build_comment_editor(
+            content,
+            ctx.palette,
+            ctx.font_scale,
+            base_font_size,
+            move |action| on_action(path_for_action.clone(), post_no, action),
+        )
+        .boxed()
     } else {
-        render_comment_static(raw_com, font_scale * (base_font_size / 13.0), palette)
+        render_comment_static(raw_com, ctx.font_scale * (base_font_size / 13.0), ctx.palette)
     }
 }
 

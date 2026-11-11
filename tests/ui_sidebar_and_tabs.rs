@@ -1034,9 +1034,9 @@ fn test_dynamic_window_title_and_sidebar_archive_settings_controls() {
     assert_eq!(app.title(), "rschan - Local Archive");
 
     // 5. Sidebar OpenSettings button opens settings modal
-    assert!(!app.is_settings_open);
+    assert!(!app.settings_modal.is_open);
     let _ = app.update(Message::Sidebar(SidebarMessage::OpenSettings));
-    assert!(app.is_settings_open);
+    assert!(app.settings_modal.is_open);
 
     // 6. View rendering succeeds without top navbar
     let _view = app.view();

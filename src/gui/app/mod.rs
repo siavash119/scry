@@ -4,6 +4,9 @@ pub mod tasks;
 pub mod update;
 pub mod view;
 
+pub use crate::gui::components::settings_modal::{
+    SettingsMessage, SettingsModal, SettingsModalState, SettingsTab,
+};
 pub use message::Message;
 pub use state::{is_post_visible, is_thread_visible, TabSession};
 pub use tasks::{
@@ -21,16 +24,6 @@ use crate::gui::components::sidebar::{DropTarget, SidebarMessage};
 use crate::gui::video::VideoPlayer;
 use crate::model::settings::AppSettings;
 use crate::model::tab::{TabId, TabKind, TabTree};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SettingsTab {
-    #[default]
-    General,
-    Storage,
-    Theme,
-    Keybinds,
-    Filters,
-}
 
 #[derive(Debug, Clone)]
 pub struct TabBlinkState {
@@ -58,16 +51,7 @@ pub struct IcedApp {
     pub renaming_tab: Option<TabId>,
     pub renaming_title: String,
     pub active_palette: crate::gui::theme::AppPalette,
-    pub is_settings_open: bool,
-    pub settings_active_tab: SettingsTab,
-    pub settings_active_filter_category: String,
-    pub settings_storage_input: String,
-    pub settings_config_input: String,
-    pub settings_session_input: String,
-    pub settings_status_message: Option<String>,
-    pub settings_keybind_inputs: HashMap<String, String>,
-    pub settings_filter_inputs: HashMap<String, iced::widget::text_editor::Content>,
-    pub default_editor_content: iced::widget::text_editor::Content,
+    pub settings_modal: SettingsModalState,
     pub compiled_filters: Vec<crate::model::filter::FilterRule>,
     pub window_width: f32,
     pub window_height: f32,
@@ -89,18 +73,8 @@ impl IcedApp {
         let active_palette = settings.resolve_palette();
         let video_player = VideoPlayer::new().ok();
         let storage_dir = settings.storage_directory.clone();
-        let initial_storage_input = storage_dir.to_string_lossy().to_string();
-        let initial_config_input = settings.config_path.as_ref()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| AppSettings::settings_file_path().to_string_lossy().to_string());
-        let initial_session_input = settings.session_path.as_ref()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| TabTree::session_file_path().to_string_lossy().to_string());
+        let settings_modal = SettingsModalState::new(&settings);
         let compiled_filters = settings.compile_filters();
-        let mut settings_filter_inputs = HashMap::new();
-        for (cat, text) in &settings.post_filters {
-            settings_filter_inputs.insert(cat.clone(), iced::widget::text_editor::Content::with_text(text));
-        }
 
         let has_active_tab = tab_tree.get_active_tab().is_some();
         let initial_task = if let Some(tab) = tab_tree.get_active_tab() {
@@ -156,16 +130,7 @@ impl IcedApp {
                 renaming_tab: None,
                 renaming_title: String::new(),
                 active_palette,
-                is_settings_open: false,
-                settings_active_tab: SettingsTab::General,
-                settings_active_filter_category: "comment".to_string(),
-                settings_storage_input: initial_storage_input,
-                settings_config_input: initial_config_input,
-                settings_session_input: initial_session_input,
-                settings_status_message: None,
-                settings_keybind_inputs: HashMap::new(),
-                settings_filter_inputs,
-                default_editor_content: iced::widget::text_editor::Content::new(),
+                settings_modal,
                 compiled_filters,
                 window_width: 1280.0,
                 window_height: 840.0,

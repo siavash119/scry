@@ -4,6 +4,7 @@ use iced::widget::Id;
 use crate::gui::components::board_view::BoardMessage;
 use crate::gui::components::container_merged_view::MergedPostItem;
 use crate::gui::components::search_bar::SearchBarMessage;
+use crate::gui::components::settings_modal::SettingsMessage;
 use crate::gui::components::sidebar::SidebarMessage;
 use crate::gui::components::PostStreamMessage;
 use crate::gui::operation::WidgetPlacement;
@@ -21,33 +22,7 @@ pub enum Message {
     AutoUpdateTick,
     AnimationTick,
     MediaDownloadTick,
-    OpenSettings,
-    CloseSettings,
-    ThemeSelected(String),
-    CustomColorInputChanged { field: String, value: String },
-    ResetCustomColors(String),
-    SettingsStorageInputChanged(String),
-    SaveStorageDirectory,
-    ResetStorageDirectoryToDefault,
-    OpenStorageDirectoryInFileManager,
-    SettingsConfigInputChanged(String),
-    SaveConfigPath,
-    ResetConfigPathToDefault,
-    SettingsSessionInputChanged(String),
-    SaveSessionPath,
-    ResetSessionPathToDefault,
-    ToggleSettingsAutoArchive,
-    ToggleSettingsAutoUpdate,
-    IncreaseFontSize,
-    DecreaseFontSize,
-    ResetFontSize,
-    ResetKeybindsToDefault,
-    UpdateActionKeybinds { action: String, keys_str: String },
-    SettingsTabSelected(crate::gui::app::SettingsTab),
-    FilterCategorySelected(String),
-    FilterAction(iced::widget::text_editor::Action),
-    UpdatePostFilter { category: String, filter_text: String },
-    SavePostFilters,
+    Settings(SettingsMessage),
     SidebarResizeStarted,
     SidebarResized(f32),
     SidebarResizeEnded,

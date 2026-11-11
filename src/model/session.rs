@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::api::catalog::CatalogThread;
 use crate::model::api::index::{IndexPage, PageThread};
-use crate::model::api::post::Post;
+use crate::model::api::post::{Post, QuoteTarget};
 use crate::model::api::Thread;
 use crate::model::db::ArchivedThreadRecord;
 use crate::model::filter::FilterRule;
@@ -123,6 +123,69 @@ pub enum MediaToggleOutcome {
         thread_no: u64,
         board_code: String,
     },
+}
+
+/// Pure domain scroll/focus target returned by `TabSession` navigation methods.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NavTarget {
+    None,
+    FocusCard {
+        item_no: u64,
+        nested_path: Option<NestedReplyPath>,
+        is_down: bool,
+    },
+    AlignCard {
+        item_no: u64,
+        nested_path: Option<NestedReplyPath>,
+        align_top: bool,
+    },
+    SnapStart,
+    SnapEnd,
+}
+
+/// Per-thread read progress computed from a `Container` tab's merged post stream and scroll metrics.
+#[derive(Debug, Clone, Default)]
+pub struct ContainerUnreadProgress {
+    pub is_at_bottom: bool,
+    pub remaining_in_container: HashMap<(String, u64), usize>,
+    pub max_seen_per_thread: HashMap<(String, u64), u64>,
+}
+
+/// Recursively collects all active nested post paths under `root_post_no` in visual pre-order depth-first traversal.
+pub fn collect_nested_paths_in_order(
+    root_post_no: u64,
+    nested_quotes: &[(NestedReplyPath, u64)],
+) -> Vec<NestedReplyPath> {
+    let mut result = Vec::new();
+
+    fn dfs(
+        current_path: NestedReplyPath,
+        nested_quotes: &[(NestedReplyPath, u64)],
+        result: &mut Vec<NestedReplyPath>,
+    ) {
+        let mut children = Vec::new();
+        for (parent_path, quoted_no) in nested_quotes {
+            if parent_path == &current_path {
+                if current_path.len() > 12 || current_path.last() == Some(quoted_no) {
+                    continue;
+                }
+                if !children.contains(quoted_no) {
+                    children.push(*quoted_no);
+                }
+            }
+        }
+        children.sort_unstable();
+
+        for child_no in children {
+            let mut next_path = current_path.clone();
+            next_path.push(child_no);
+            result.push(next_path.clone());
+            dfs(next_path, nested_quotes, result);
+        }
+    }
+
+    dfs(vec![root_post_no], nested_quotes, &mut result);
+    result
 }
 
 /// Per-tab session state owning loaded data (`Thread`, `IndexPage`, `CatalogThread`s,
@@ -918,6 +981,1292 @@ impl<C> TabSession<C> {
             Vec::new()
         }
     }
+
+    /// Advances focus to the next visible item in the active `PostStream` or `Catalog` (`j`).
+    pub fn navigate_next(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
+        if self.archive_board_picker_open {
+            let total = 1 + self.archive_boards.len();
+            self.archive_board_picker_idx = (self.archive_board_picker_idx + 1) % total;
+            return NavTarget::None;
+        }
+        match tab_kind {
+            TabKind::Thread { board_code, .. } => {
+                if let Some(thread) = &self.thread_data
+                    && !thread.posts.is_empty()
+                {
+                    let cur_i = self.focused_idx.min(thread.posts.len() - 1);
+                    let start_idx = if is_post_visible(
+                        &thread.posts[cur_i],
+                        board_code,
+                        self.view_mode,
+                        &self.search_filter,
+                        filters,
+                    ) {
+                        self.focused_idx + 1
+                    } else {
+                        self.focused_idx
+                    };
+                    let next_idx = (start_idx..thread.posts.len()).find(|&i| {
+                        is_post_visible(
+                            &thread.posts[i],
+                            board_code,
+                            self.view_mode,
+                            &self.search_filter,
+                            filters,
+                        )
+                    });
+
+                    if let Some(idx) = next_idx {
+                        let post_no = thread.posts[idx].no;
+                        let total_posts = thread.posts.len();
+                        self.focused_idx = idx;
+                        self.focused_nested_path = None;
+                        let first_unread = total_posts.saturating_sub(self.unread_count);
+                        if idx >= first_unread {
+                            let remaining = total_posts.saturating_sub(idx + 1);
+                            self.unread_count = self.unread_count.min(remaining);
+                        }
+                        return NavTarget::FocusCard {
+                            item_no: post_no,
+                            nested_path: None,
+                            is_down: true,
+                        };
+                    } else {
+                        self.unread_count = 0;
+                        return NavTarget::SnapEnd;
+                    }
+                }
+            }
+            TabKind::Board { board_code, .. } => {
+                if let Some(index) = &self.board_data
+                    && !index.threads.is_empty()
+                {
+                    let cur_i = self.focused_idx.min(index.threads.len() - 1);
+                    let start_idx = if is_thread_visible(
+                        &index.threads[cur_i],
+                        board_code,
+                        &self.search_filter,
+                        filters,
+                    ) {
+                        self.focused_idx + 1
+                    } else {
+                        self.focused_idx
+                    };
+                    let next_idx = (start_idx..index.threads.len()).find(|&i| {
+                        is_thread_visible(&index.threads[i], board_code, &self.search_filter, filters)
+                    });
+
+                    if let Some(idx) = next_idx {
+                        self.focused_idx = idx;
+                        if let Some(op) = index.threads.get(idx).and_then(|t| t.op()) {
+                            return NavTarget::FocusCard {
+                                item_no: op.no,
+                                nested_path: None,
+                                is_down: true,
+                            };
+                        }
+                        return NavTarget::None;
+                    } else {
+                        return NavTarget::SnapEnd;
+                    }
+                }
+            }
+            TabKind::Container if !self.merged_posts.is_empty() => {
+                let cur_i = self.focused_idx.min(self.merged_posts.len() - 1);
+                let start_idx = if is_post_visible(
+                    &self.merged_posts[cur_i].post,
+                    &self.merged_posts[cur_i].board_code,
+                    self.view_mode,
+                    &self.search_filter,
+                    filters,
+                ) {
+                    self.focused_idx + 1
+                } else {
+                    self.focused_idx
+                };
+                let next_idx = (start_idx..self.merged_posts.len()).find(|&i| {
+                    let item = &self.merged_posts[i];
+                    is_post_visible(
+                        &item.post,
+                        &item.board_code,
+                        self.view_mode,
+                        &self.search_filter,
+                        filters,
+                    )
+                });
+
+                if let Some(idx) = next_idx {
+                    self.focused_idx = idx;
+                    self.focused_nested_path = None;
+                    let post_no = self.merged_posts[idx].post.no;
+                    return NavTarget::FocusCard {
+                        item_no: post_no,
+                        nested_path: None,
+                        is_down: true,
+                    };
+                } else {
+                    return NavTarget::SnapEnd;
+                }
+            }
+            TabKind::Catalog { board_code, .. } => {
+                let target_info = {
+                    let visible = self.visible_catalog_threads(board_code, filters);
+                    if visible.is_empty() {
+                        None
+                    } else {
+                        let next_idx = (self.focused_idx + 1).min(visible.len() - 1);
+                        (next_idx != self.focused_idx).then(|| (next_idx, visible[next_idx].no))
+                    }
+                };
+                if let Some((next_idx, thread_no)) = target_info {
+                    self.focused_idx = next_idx;
+                    return NavTarget::FocusCard {
+                        item_no: thread_no,
+                        nested_path: None,
+                        is_down: true,
+                    };
+                } else {
+                    return NavTarget::SnapEnd;
+                }
+            }
+            TabKind::Archive { .. } => {
+                if let Some(threads) = &self.archive_threads {
+                    let next = (self.focused_idx + 1..threads.len())
+                        .find(|&i| is_archive_record_visible(&threads[i], &self.search_filter));
+                    if let Some(next_idx) = next {
+                        let thread_no = threads[next_idx].thread_no;
+                        self.focused_idx = next_idx;
+                        return NavTarget::FocusCard {
+                            item_no: thread_no,
+                            nested_path: None,
+                            is_down: true,
+                        };
+                    } else {
+                        return NavTarget::SnapEnd;
+                    }
+                }
+            }
+            _ => {}
+        }
+        NavTarget::None
+    }
+
+    /// Moves focus to the previous visible item in the active `PostStream` or `Catalog` (`k`).
+    pub fn navigate_prev(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
+        if self.archive_board_picker_open {
+            let total = 1 + self.archive_boards.len();
+            self.archive_board_picker_idx = self
+                .archive_board_picker_idx
+                .checked_sub(1)
+                .unwrap_or(total.saturating_sub(1));
+            return NavTarget::None;
+        }
+        match tab_kind {
+            TabKind::Thread { board_code, .. } => {
+                if let Some(thread) = &self.thread_data
+                    && !thread.posts.is_empty()
+                    && self.focused_idx > 0
+                    && let Some(idx) = (0..self.focused_idx).rfind(|&i| {
+                        is_post_visible(
+                            &thread.posts[i],
+                            board_code,
+                            self.view_mode,
+                            &self.search_filter,
+                            filters,
+                        )
+                    })
+                {
+                    let post_no = thread.posts[idx].no;
+                    self.focused_idx = idx;
+                    self.focused_nested_path = None;
+                    return NavTarget::FocusCard {
+                        item_no: post_no,
+                        nested_path: None,
+                        is_down: false,
+                    };
+                }
+                self.scroll_y = 0.0;
+                return NavTarget::SnapStart;
+            }
+            TabKind::Board { board_code, .. } => {
+                if let Some(index) = &self.board_data
+                    && !index.threads.is_empty()
+                    && self.focused_idx > 0
+                    && let Some(idx) = (0..self.focused_idx).rfind(|&i| {
+                        is_thread_visible(&index.threads[i], board_code, &self.search_filter, filters)
+                    })
+                {
+                    self.focused_idx = idx;
+                    if let Some(op) = index.threads.get(idx).and_then(|t| t.op()) {
+                        return NavTarget::FocusCard {
+                            item_no: op.no,
+                            nested_path: None,
+                            is_down: false,
+                        };
+                    }
+                    return NavTarget::None;
+                }
+                self.scroll_y = 0.0;
+                return NavTarget::SnapStart;
+            }
+            TabKind::Container => {
+                if !self.merged_posts.is_empty()
+                    && self.focused_idx > 0
+                    && let Some(idx) = (0..self.focused_idx).rfind(|&i| {
+                        let item = &self.merged_posts[i];
+                        is_post_visible(
+                            &item.post,
+                            &item.board_code,
+                            self.view_mode,
+                            &self.search_filter,
+                            filters,
+                        )
+                    })
+                {
+                    self.focused_idx = idx;
+                    self.focused_nested_path = None;
+                    let post_no = self.merged_posts[idx].post.no;
+                    return NavTarget::FocusCard {
+                        item_no: post_no,
+                        nested_path: None,
+                        is_down: false,
+                    };
+                }
+                self.scroll_y = 0.0;
+                return NavTarget::SnapStart;
+            }
+            TabKind::Catalog { board_code, .. } => {
+                let target_info = {
+                    let visible = self.visible_catalog_threads(board_code, filters);
+                    if !visible.is_empty() && self.focused_idx > 0 {
+                        let prev_idx = self.focused_idx - 1;
+                        Some((prev_idx, visible[prev_idx].no))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((prev_idx, thread_no)) = target_info {
+                    self.focused_idx = prev_idx;
+                    return NavTarget::FocusCard {
+                        item_no: thread_no,
+                        nested_path: None,
+                        is_down: false,
+                    };
+                }
+                self.scroll_y = 0.0;
+                return NavTarget::SnapStart;
+            }
+            TabKind::Archive { .. } => {
+                if let Some(threads) = &self.archive_threads {
+                    if let Some(prev_idx) = (0..self.focused_idx)
+                        .rfind(|&i| is_archive_record_visible(&threads[i], &self.search_filter))
+                    {
+                        let thread_no = threads[prev_idx].thread_no;
+                        self.focused_idx = prev_idx;
+                        return NavTarget::FocusCard {
+                            item_no: thread_no,
+                            nested_path: None,
+                            is_down: false,
+                        };
+                    }
+                    self.scroll_y = 0.0;
+                    return NavTarget::SnapStart;
+                }
+            }
+            _ => {}
+        }
+        NavTarget::None
+    }
+
+    /// Jumps focus to the first visible item and snaps to the top of the view (`g`).
+    pub fn navigate_top(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
+        self.scroll_y = 0.0;
+        match tab_kind {
+            TabKind::Thread { board_code, .. } => {
+                if let Some(thread) = &self.thread_data
+                    && let Some(first_idx) = (0..thread.posts.len()).find(|&i| {
+                        is_post_visible(
+                            &thread.posts[i],
+                            board_code,
+                            self.view_mode,
+                            &self.search_filter,
+                            filters,
+                        )
+                    })
+                {
+                    self.focused_idx = first_idx;
+                }
+                NavTarget::SnapStart
+            }
+            TabKind::Board { board_code, .. } => {
+                if let Some(index) = &self.board_data
+                    && let Some(first_idx) = (0..index.threads.len()).find(|&i| {
+                        is_thread_visible(&index.threads[i], board_code, &self.search_filter, filters)
+                    })
+                {
+                    self.focused_idx = first_idx;
+                }
+                NavTarget::SnapStart
+            }
+            TabKind::Container => {
+                self.focused_idx = (0..self.merged_posts.len())
+                    .find(|&i| {
+                        let item = &self.merged_posts[i];
+                        is_post_visible(
+                            &item.post,
+                            &item.board_code,
+                            self.view_mode,
+                            &self.search_filter,
+                            filters,
+                        )
+                    })
+                    .unwrap_or(0);
+                NavTarget::SnapStart
+            }
+            TabKind::Catalog { .. } => {
+                self.focused_idx = 0;
+                NavTarget::SnapStart
+            }
+            TabKind::Archive { .. } => {
+                self.focused_idx = self
+                    .archive_threads
+                    .as_ref()
+                    .and_then(|threads| {
+                        (0..threads.len())
+                            .find(|&i| is_archive_record_visible(&threads[i], &self.search_filter))
+                    })
+                    .unwrap_or(0);
+                NavTarget::SnapStart
+            }
+            _ => NavTarget::None,
+        }
+    }
+
+    /// Jumps focus to the last visible item and snaps to the bottom of the view (`G`).
+    pub fn navigate_bottom(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
+        match tab_kind {
+            TabKind::Thread { board_code, .. } => {
+                if let Some(thread) = &self.thread_data {
+                    if let Some(last_idx) = (0..thread.posts.len()).rfind(|&i| {
+                        is_post_visible(
+                            &thread.posts[i],
+                            board_code,
+                            self.view_mode,
+                            &self.search_filter,
+                            filters,
+                        )
+                    }) {
+                        self.focused_idx = last_idx;
+                    }
+                    self.unread_count = 0;
+                    return NavTarget::SnapEnd;
+                }
+            }
+            TabKind::Board { board_code, .. } => {
+                if let Some(index) = &self.board_data {
+                    if let Some(last_idx) = (0..index.threads.len()).rfind(|&i| {
+                        is_thread_visible(&index.threads[i], board_code, &self.search_filter, filters)
+                    }) {
+                        self.focused_idx = last_idx;
+                    }
+                    return NavTarget::SnapEnd;
+                }
+            }
+            TabKind::Container => {
+                if !self.merged_posts.is_empty() {
+                    self.focused_idx = (0..self.merged_posts.len())
+                        .rfind(|&i| {
+                            let item = &self.merged_posts[i];
+                            is_post_visible(
+                                &item.post,
+                                &item.board_code,
+                                self.view_mode,
+                                &self.search_filter,
+                                filters,
+                            )
+                        })
+                        .unwrap_or_else(|| self.merged_posts.len().saturating_sub(1));
+                }
+                return NavTarget::SnapEnd;
+            }
+            TabKind::Catalog { board_code, .. } => {
+                let visible_len = self.visible_catalog_threads(board_code, filters).len();
+                if visible_len > 0 {
+                    self.focused_idx = visible_len - 1;
+                }
+                return NavTarget::SnapEnd;
+            }
+            TabKind::Archive { .. } => {
+                if let Some(threads) = &self.archive_threads
+                    && !threads.is_empty()
+                {
+                    self.focused_idx = (0..threads.len())
+                        .rfind(|&i| is_archive_record_visible(&threads[i], &self.search_filter))
+                        .unwrap_or(threads.len() - 1);
+                }
+                return NavTarget::SnapEnd;
+            }
+            _ => {}
+        }
+        NavTarget::None
+    }
+
+    /// Resolves the target card to align to the top (`t`) or bottom (`b`) of the viewport.
+    pub fn selected_scroll_target(
+        &self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        align_top: bool,
+    ) -> NavTarget {
+        match tab_kind {
+            TabKind::Thread { board_code, .. } => {
+                if let Some(thread) = &self.thread_data {
+                    let post = thread
+                        .posts
+                        .get(self.focused_idx)
+                        .filter(|p| {
+                            is_post_visible(p, board_code, self.view_mode, &self.search_filter, filters)
+                        })
+                        .or_else(|| {
+                            if align_top {
+                                thread.posts.iter().find(|p| {
+                                    is_post_visible(
+                                        p,
+                                        board_code,
+                                        self.view_mode,
+                                        &self.search_filter,
+                                        filters,
+                                    )
+                                })
+                            } else {
+                                thread.posts.iter().rfind(|p| {
+                                    is_post_visible(
+                                        p,
+                                        board_code,
+                                        self.view_mode,
+                                        &self.search_filter,
+                                        filters,
+                                    )
+                                })
+                            }
+                        });
+                    if let Some(p) = post {
+                        return NavTarget::AlignCard {
+                            item_no: p.no,
+                            nested_path: None,
+                            align_top,
+                        };
+                    }
+                }
+            }
+            TabKind::Board { board_code, .. } => {
+                if let Some(index) = &self.board_data {
+                    let thread = index
+                        .threads
+                        .get(self.focused_idx)
+                        .filter(|t| is_thread_visible(t, board_code, &self.search_filter, filters))
+                        .or_else(|| {
+                            if align_top {
+                                index.threads.iter().find(|t| {
+                                    is_thread_visible(t, board_code, &self.search_filter, filters)
+                                })
+                            } else {
+                                index.threads.iter().rfind(|t| {
+                                    is_thread_visible(t, board_code, &self.search_filter, filters)
+                                })
+                            }
+                        });
+                    if let Some(op) = thread.and_then(|t| t.op()) {
+                        return NavTarget::AlignCard {
+                            item_no: op.no,
+                            nested_path: None,
+                            align_top,
+                        };
+                    }
+                }
+            }
+            TabKind::Container => {
+                let item = self
+                    .merged_posts
+                    .get(self.focused_idx)
+                    .filter(|i| {
+                        is_post_visible(
+                            &i.post,
+                            &i.board_code,
+                            self.view_mode,
+                            &self.search_filter,
+                            filters,
+                        )
+                    })
+                    .or_else(|| {
+                        if align_top {
+                            self.merged_posts.iter().find(|i| {
+                                is_post_visible(
+                                    &i.post,
+                                    &i.board_code,
+                                    self.view_mode,
+                                    &self.search_filter,
+                                    filters,
+                                )
+                            })
+                        } else {
+                            self.merged_posts.iter().rfind(|i| {
+                                is_post_visible(
+                                    &i.post,
+                                    &i.board_code,
+                                    self.view_mode,
+                                    &self.search_filter,
+                                    filters,
+                                )
+                            })
+                        }
+                    });
+                if let Some(item) = item {
+                    return NavTarget::AlignCard {
+                        item_no: item.post.no,
+                        nested_path: None,
+                        align_top,
+                    };
+                }
+            }
+            TabKind::Catalog { board_code, .. } => {
+                let visible = self.visible_catalog_threads(board_code, filters);
+                let thread = visible.get(self.focused_idx).or_else(|| {
+                    if align_top {
+                        visible.first()
+                    } else {
+                        visible.last()
+                    }
+                });
+                if let Some(t) = thread {
+                    return NavTarget::AlignCard {
+                        item_no: t.no,
+                        nested_path: None,
+                        align_top,
+                    };
+                }
+            }
+            _ => {}
+        }
+        NavTarget::None
+    }
+
+    /// Toggles inline expansion of all direct replies and quoted posts under the currently focused root post (`c`).
+    /// Returns `true` if newly nested replies were added, `false` if collapsed or no-op.
+    pub fn toggle_root_post_nesting(&mut self, tab_kind: &TabKind) -> bool {
+        match tab_kind {
+            TabKind::Thread { .. } => {
+                let Some(thread) = &self.thread_data else {
+                    return false;
+                };
+                let Some(post) = thread.posts.get(self.focused_idx) else {
+                    return false;
+                };
+                let post_no = post.no;
+                let has_nested = self
+                    .nested_quotes
+                    .iter()
+                    .any(|(p, _)| p.first() == Some(&post_no));
+
+                if has_nested {
+                    self.nested_quotes.retain(|(p, _)| p.first() != Some(&post_no));
+                    self.expanded_media
+                        .retain(|p| p == &vec![post_no] || p.first() != Some(&post_no));
+                    self.comment_contents
+                        .retain(|p, _| p == &vec![post_no] || p.first() != Some(&post_no));
+                    self.focused_nested_path = None;
+                    false
+                } else {
+                    let mut targets = Vec::new();
+                    for reply_no in thread.replies_to(post_no) {
+                        if reply_no != post_no
+                            && thread.find_post(reply_no).is_some()
+                            && !targets.contains(&reply_no)
+                        {
+                            targets.push(reply_no);
+                        }
+                    }
+                    for target in post.extract_quote_targets() {
+                        if let QuoteTarget::Local(q_no) = target
+                            && q_no != post_no
+                            && thread.find_post(q_no).is_some()
+                            && !targets.contains(&q_no)
+                        {
+                            targets.push(q_no);
+                        }
+                    }
+                    targets.sort_unstable();
+                    let added = !targets.is_empty();
+                    for target_no in targets {
+                        self.nested_quotes.push((vec![post_no], target_no));
+                    }
+                    added
+                }
+            }
+            TabKind::Container => {
+                let Some(item) = self.merged_posts.get(self.focused_idx) else {
+                    return false;
+                };
+                let post_no = item.post.no;
+                let has_nested = self
+                    .nested_quotes
+                    .iter()
+                    .any(|(p, _)| p.first() == Some(&post_no));
+
+                if has_nested {
+                    self.nested_quotes.retain(|(p, _)| p.first() != Some(&post_no));
+                    self.expanded_media
+                        .retain(|p| p == &vec![post_no] || p.first() != Some(&post_no));
+                    self.comment_contents
+                        .retain(|p, _| p == &vec![post_no] || p.first() != Some(&post_no));
+                    self.focused_nested_path = None;
+                    false
+                } else {
+                    let mut targets = Vec::new();
+                    for other in &self.merged_posts {
+                        for target in other.post.extract_quote_targets() {
+                            if let QuoteTarget::Local(q_no) = target
+                                && q_no == post_no
+                                && other.post.no != post_no
+                                && !targets.contains(&other.post.no)
+                            {
+                                targets.push(other.post.no);
+                            }
+                        }
+                    }
+                    for target in item.post.extract_quote_targets() {
+                        if let QuoteTarget::Local(q_no) = target
+                            && q_no != post_no
+                            && !targets.contains(&q_no)
+                        {
+                            targets.push(q_no);
+                        }
+                    }
+                    targets.sort_unstable();
+                    let added = !targets.is_empty();
+                    for target_no in targets {
+                        self.nested_quotes.push((vec![post_no], target_no));
+                    }
+                    added
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Toggles inline expansion of sub-replies and quoted posts under the currently focused `NestedReplyPath` (`C`).
+    /// Returns `true` if newly nested replies were added, `false` if collapsed or no-op.
+    pub fn toggle_sub_post_nesting(&mut self, tab_kind: &TabKind) -> bool {
+        match tab_kind {
+            TabKind::Thread { .. } => {
+                let Some(thread) = &self.thread_data else {
+                    return false;
+                };
+                let Some(r_no) = thread.posts.get(self.focused_idx).map(|p| p.no) else {
+                    return false;
+                };
+                let target_path = self
+                    .focused_nested_path
+                    .clone()
+                    .unwrap_or_else(|| vec![r_no]);
+                let Some(&target_no) = target_path.last() else {
+                    return false;
+                };
+                let has_sub = self.nested_quotes.iter().any(|(p, _)| p == &target_path);
+
+                if has_sub {
+                    self.nested_quotes
+                        .retain(|(p, _)| !p.starts_with(&target_path));
+                    self.expanded_media
+                        .retain(|p| !p.starts_with(&target_path) || p == &target_path);
+                    self.comment_contents
+                        .retain(|p, _| !p.starts_with(&target_path) || p == &target_path);
+                    false
+                } else if let Some(post) = thread.find_post(target_no) {
+                    let mut targets = Vec::new();
+                    for reply_no in thread.replies_to(target_no) {
+                        if !target_path.contains(&reply_no)
+                            && thread.find_post(reply_no).is_some()
+                            && !targets.contains(&reply_no)
+                        {
+                            targets.push(reply_no);
+                        }
+                    }
+                    for target in post.extract_quote_targets() {
+                        if let QuoteTarget::Local(q_no) = target
+                            && !target_path.contains(&q_no)
+                            && thread.find_post(q_no).is_some()
+                            && !targets.contains(&q_no)
+                        {
+                            targets.push(q_no);
+                        }
+                    }
+                    targets.sort_unstable();
+                    let added = !targets.is_empty();
+                    for target_item in targets {
+                        self.nested_quotes.push((target_path.clone(), target_item));
+                    }
+                    added
+                } else {
+                    false
+                }
+            }
+            TabKind::Container => {
+                let Some(r_no) = self.merged_posts.get(self.focused_idx).map(|i| i.post.no) else {
+                    return false;
+                };
+                let target_path = self
+                    .focused_nested_path
+                    .clone()
+                    .unwrap_or_else(|| vec![r_no]);
+                let Some(&target_no) = target_path.last() else {
+                    return false;
+                };
+                let has_sub = self.nested_quotes.iter().any(|(p, _)| p == &target_path);
+
+                if has_sub {
+                    self.nested_quotes
+                        .retain(|(p, _)| !p.starts_with(&target_path));
+                    self.expanded_media
+                        .retain(|p| !p.starts_with(&target_path) || p == &target_path);
+                    self.comment_contents
+                        .retain(|p, _| !p.starts_with(&target_path) || p == &target_path);
+                    false
+                } else if let Some(item) = self.merged_posts.iter().find(|i| i.post.no == target_no)
+                {
+                    let mut targets = Vec::new();
+                    for other in &self.merged_posts {
+                        for target in other.post.extract_quote_targets() {
+                            if let QuoteTarget::Local(q_no) = target
+                                && q_no == target_no
+                                && !target_path.contains(&other.post.no)
+                                && !targets.contains(&other.post.no)
+                            {
+                                targets.push(other.post.no);
+                            }
+                        }
+                    }
+                    for target in item.post.extract_quote_targets() {
+                        if let QuoteTarget::Local(q_no) = target
+                            && !target_path.contains(&q_no)
+                            && !targets.contains(&q_no)
+                        {
+                            targets.push(q_no);
+                        }
+                    }
+                    targets.sort_unstable();
+                    let added = !targets.is_empty();
+                    for target_item in targets {
+                        self.nested_quotes.push((target_path.clone(), target_item));
+                    }
+                    added
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Steps focus forward (`J`) or backward (`K`) through the inline `NestedReplyPath` tree under the current root post.
+    pub fn navigate_nested(&mut self, tab_kind: &TabKind, is_forward: bool) -> NavTarget {
+        let root_post_no = match tab_kind {
+            TabKind::Thread { .. } => self
+                .thread_data
+                .as_ref()
+                .and_then(|t| t.posts.get(self.focused_idx))
+                .map(|p| p.no),
+            TabKind::Container => self.merged_posts.get(self.focused_idx).map(|i| i.post.no),
+            _ => None,
+        };
+
+        let Some(root_no) = root_post_no else {
+            return NavTarget::None;
+        };
+
+        let nested_paths = collect_nested_paths_in_order(root_no, &self.nested_quotes);
+        if nested_paths.is_empty() {
+            return NavTarget::None;
+        }
+
+        let target_path = if is_forward {
+            match &self.focused_nested_path {
+                None => Some(nested_paths[0].clone()),
+                Some(cur_path) => {
+                    if let Some(pos) = nested_paths.iter().position(|p| p == cur_path) {
+                        if pos + 1 < nested_paths.len() {
+                            Some(nested_paths[pos + 1].clone())
+                        } else {
+                            None
+                        }
+                    } else {
+                        Some(nested_paths[0].clone())
+                    }
+                }
+            }
+        } else {
+            match &self.focused_nested_path {
+                None => nested_paths.last().cloned(),
+                Some(cur_path) => {
+                    if let Some(pos) = nested_paths.iter().position(|p| p == cur_path) {
+                        if pos > 0 {
+                            Some(nested_paths[pos - 1].clone())
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+            }
+        };
+
+        self.focused_nested_path = target_path.clone();
+        NavTarget::FocusCard {
+            item_no: root_no,
+            nested_path: target_path,
+            is_down: is_forward,
+        }
+    }
+
+    /// Steps focus to the next (`n`) or previous (`N`) in-page search match across all 5 `TabKind` views.
+    pub fn step_search_match(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        is_forward: bool,
+    ) -> NavTarget {
+        let board_code = match tab_kind {
+            TabKind::Board { board_code, .. }
+            | TabKind::Thread { board_code, .. }
+            | TabKind::Catalog { board_code, .. } => board_code.as_str(),
+            _ => "",
+        };
+        let matches = self.matching_visible_post_indices(board_code, filters);
+        if matches.is_empty() {
+            return NavTarget::None;
+        }
+
+        let curr_focused = self.focused_idx;
+        let target_idx = if is_forward {
+            matches
+                .iter()
+                .copied()
+                .find(|&i| i > curr_focused)
+                .unwrap_or(matches[0])
+        } else {
+            matches
+                .iter()
+                .copied()
+                .rfind(|&i| i < curr_focused)
+                .unwrap_or(*matches.last().unwrap())
+        };
+
+        self.focused_idx = target_idx;
+
+        match tab_kind {
+            TabKind::Thread { .. } => {
+                if let Some(p) = self.thread_data.as_ref().and_then(|t| t.posts.get(target_idx)) {
+                    return NavTarget::FocusCard {
+                        item_no: p.no,
+                        nested_path: None,
+                        is_down: is_forward,
+                    };
+                }
+            }
+            TabKind::Container => {
+                if let Some(item) = self.merged_posts.get(target_idx) {
+                    return NavTarget::FocusCard {
+                        item_no: item.post.no,
+                        nested_path: None,
+                        is_down: is_forward,
+                    };
+                }
+            }
+            TabKind::Board { .. } => {
+                if let Some(op) = self
+                    .board_data
+                    .as_ref()
+                    .and_then(|index| index.threads.get(target_idx))
+                    .and_then(|t| t.op())
+                {
+                    return NavTarget::FocusCard {
+                        item_no: op.no,
+                        nested_path: None,
+                        is_down: is_forward,
+                    };
+                }
+            }
+            TabKind::Archive { .. } => {
+                if let Some(r) = self
+                    .archive_threads
+                    .as_ref()
+                    .and_then(|archives| archives.get(target_idx))
+                {
+                    return NavTarget::FocusCard {
+                        item_no: r.thread_no,
+                        nested_path: None,
+                        is_down: is_forward,
+                    };
+                }
+            }
+            TabKind::Catalog { board_code, .. } => {
+                let visible = self.visible_catalog_threads(board_code, filters);
+                if let Some(thread) = visible.get(target_idx) {
+                    return NavTarget::FocusCard {
+                        item_no: thread.no,
+                        nested_path: None,
+                        is_down: is_forward,
+                    };
+                }
+            }
+            _ => {}
+        }
+        NavTarget::None
+    }
+
+    /// Ensures `focused_idx` points to a visible item rather than one hidden by user filters or view mode.
+    pub fn ensure_focused_visible(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) {
+        match tab_kind {
+            TabKind::Board { board_code, .. } => {
+                if let Some(index) = &self.board_data
+                    && !index.threads.is_empty()
+                {
+                    let is_current_visible = index
+                        .threads
+                        .get(self.focused_idx)
+                        .is_some_and(|t| {
+                            is_thread_visible(t, board_code, &self.search_filter, filters)
+                        });
+                    if !is_current_visible {
+                        self.focused_idx = (0..index.threads.len())
+                            .find(|&i| {
+                                is_thread_visible(
+                                    &index.threads[i],
+                                    board_code,
+                                    &self.search_filter,
+                                    filters,
+                                )
+                            })
+                            .unwrap_or(0);
+                    }
+                }
+            }
+            TabKind::Thread { board_code, .. } => {
+                if let Some(thread) = &self.thread_data
+                    && !thread.posts.is_empty()
+                {
+                    let is_current_visible = thread.posts.get(self.focused_idx).is_some_and(|p| {
+                        is_post_visible(p, board_code, self.view_mode, &self.search_filter, filters)
+                    });
+                    if !is_current_visible {
+                        self.focused_idx = (0..thread.posts.len())
+                            .find(|&i| {
+                                is_post_visible(
+                                    &thread.posts[i],
+                                    board_code,
+                                    self.view_mode,
+                                    &self.search_filter,
+                                    filters,
+                                )
+                            })
+                            .unwrap_or(0);
+                    }
+                }
+            }
+            TabKind::Container if !self.merged_posts.is_empty() => {
+                let is_current_visible = self
+                    .merged_posts
+                    .get(self.focused_idx)
+                    .is_some_and(|item| {
+                        is_post_visible(
+                            &item.post,
+                            &item.board_code,
+                            self.view_mode,
+                            &self.search_filter,
+                            filters,
+                        )
+                    });
+                if !is_current_visible {
+                    self.focused_idx = (0..self.merged_posts.len())
+                        .find(|&i| {
+                            let item = &self.merged_posts[i];
+                            is_post_visible(
+                                &item.post,
+                                &item.board_code,
+                                self.view_mode,
+                                &self.search_filter,
+                                filters,
+                            )
+                        })
+                        .unwrap_or(0);
+                }
+            }
+            TabKind::Catalog { board_code, .. } => {
+                let count = self.visible_catalog_threads(board_code, filters).len();
+                if count > 0 && self.focused_idx >= count {
+                    self.focused_idx = count - 1;
+                }
+            }
+            TabKind::Archive { .. } => {
+                if let Some(threads) = &self.archive_threads
+                    && !threads.is_empty()
+                {
+                    let is_current_visible = threads
+                        .get(self.focused_idx)
+                        .is_some_and(|r| is_archive_record_visible(r, &self.search_filter));
+                    if !is_current_visible {
+                        self.focused_idx = (0..threads.len())
+                            .find(|&i| is_archive_record_visible(&threads[i], &self.search_filter))
+                            .unwrap_or(0);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Steps backward in `jump_list` (`Ctrl+o`) and applies the target position to the active stream.
+    pub fn jump_backward_in_tab(&mut self, tab_kind: &TabKind) -> NavTarget {
+        let cur_pos = match tab_kind {
+            TabKind::Thread { .. } => self
+                .thread_data
+                .as_ref()
+                .and_then(|t| t.posts.get(self.focused_idx))
+                .map(|p| JumpPosition {
+                    post_no: p.no,
+                    nested_path: self.focused_nested_path.clone(),
+                }),
+            TabKind::Container => self
+                .merged_posts
+                .get(self.focused_idx)
+                .map(|i| JumpPosition {
+                    post_no: i.post.no,
+                    nested_path: self.focused_nested_path.clone(),
+                }),
+            _ => None,
+        };
+
+        if let Some(cur) = cur_pos
+            && let Some(target) = self.jump_list.jump_backward(cur)
+        {
+            return self.apply_jump_position(tab_kind, target);
+        }
+        NavTarget::None
+    }
+
+    /// Steps forward in `jump_list` (`Ctrl+i`) and applies the target position to the active stream.
+    pub fn jump_forward_in_tab(&mut self, tab_kind: &TabKind) -> NavTarget {
+        if let Some(target) = self.jump_list.jump_forward() {
+            return self.apply_jump_position(tab_kind, target);
+        }
+        NavTarget::None
+    }
+
+    /// Applies a `JumpPosition` to `focused_idx` and `focused_nested_path`, returning the `NavTarget` to align.
+    pub fn apply_jump_position(&mut self, tab_kind: &TabKind, pos: JumpPosition) -> NavTarget {
+        match tab_kind {
+            TabKind::Thread { .. } => {
+                if let Some(thread) = &self.thread_data
+                    && let Some(idx) = thread.posts.iter().position(|p| p.no == pos.post_no)
+                {
+                    self.focused_idx = idx;
+                    self.focused_nested_path = pos.nested_path.clone();
+                    return NavTarget::AlignCard {
+                        item_no: pos.post_no,
+                        nested_path: pos.nested_path,
+                        align_top: true,
+                    };
+                }
+            }
+            TabKind::Container => {
+                if let Some(idx) = self
+                    .merged_posts
+                    .iter()
+                    .position(|i| i.post.no == pos.post_no)
+                {
+                    self.focused_idx = idx;
+                    self.focused_nested_path = pos.nested_path.clone();
+                    return NavTarget::AlignCard {
+                        item_no: pos.post_no,
+                        nested_path: pos.nested_path,
+                        align_top: true,
+                    };
+                }
+            }
+            _ => {}
+        }
+        NavTarget::None
+    }
+
+    /// Applies a fetched/updated `Thread` to `TabSession`, updating `is_dead`, `unread_count`,
+    /// `focused_idx`, and `thread_data`.
+    /// Returns `(is_dead, unread_count, focused_pending_target_post, is_initial_load)`.
+    pub fn apply_loaded_thread(
+        &mut self,
+        remote_thread: Thread,
+        is_active_tab: bool,
+        node_unread: usize,
+    ) -> (bool, usize, Option<u64>, bool) {
+        let is_dead = remote_thread.is_dead();
+        if is_dead {
+            self.is_dead = true;
+        }
+        let prev_opt = self.thread_data.as_ref().map(|t| t.posts.len());
+        let new_total = remote_thread.posts.len();
+
+        if let Some(target_post) = self.pending_target_post.take()
+            && let Some(idx) = remote_thread.posts.iter().position(|p| p.no == target_post)
+        {
+            self.focused_idx = idx;
+            self.thread_data = Some(remote_thread);
+            return (is_dead, self.unread_count, Some(target_post), false);
+        }
+
+        if let Some(prev) = prev_opt {
+            let new_posts = new_total.saturating_sub(prev);
+            if new_posts > 0 {
+                let was_at_bottom = is_active_tab
+                    && (self.focused_idx + 1 >= prev
+                        || (self.content_height > self.viewport_height
+                            && self.scroll_y > 0.0
+                            && self.scroll_y >= self.content_height - self.viewport_height - 60.0));
+
+                if was_at_bottom {
+                    self.unread_count = 0;
+                    self.focused_idx = new_total.saturating_sub(1);
+                } else {
+                    if self.unread_count == 0 && node_unread > 0 {
+                        self.unread_count = node_unread;
+                    }
+                    self.unread_count += new_posts;
+                }
+            }
+        } else if node_unread > 0 {
+            self.unread_count = node_unread;
+        }
+
+        let is_initial_load = prev_opt.is_none();
+        if is_initial_load {
+            self.scroll_y = 0.0;
+        }
+        self.thread_data = Some(remote_thread);
+
+        (is_dead, self.unread_count, None, is_initial_load)
+    }
+
+    /// Chronologically merges and deduplicates posts from child threads into `Vec<MergedPostItem>`.
+    pub fn build_merged_posts(
+        threads: impl IntoIterator<Item = (String, u64, Thread)>,
+    ) -> Vec<MergedPostItem> {
+        let mut combined: Vec<MergedPostItem> = Vec::new();
+        for (board_code, thread_no, thread) in threads {
+            for post in thread.posts {
+                combined.push(MergedPostItem {
+                    post,
+                    board_code: board_code.clone(),
+                    thread_no,
+                });
+            }
+        }
+        combined.sort_by_key(|i| i.post.time);
+        combined.dedup_by_key(|i| (i.board_code.clone(), i.thread_no, i.post.no));
+        combined
+    }
+
+    /// Computes per-child-thread read progress from the container's `merged_posts` and scroll/focus metrics.
+    pub fn compute_container_unread_progress(&self) -> Option<ContainerUnreadProgress> {
+        let total_posts = self.merged_posts.len();
+        if total_posts == 0 {
+            return None;
+        }
+
+        let is_at_bottom = self.content_height > self.viewport_height
+            && self.scroll_y > 0.0
+            && self.scroll_y >= self.content_height - self.viewport_height - 60.0;
+
+        let max_reached = if is_at_bottom {
+            total_posts.saturating_sub(1)
+        } else {
+            let mut reached = self.focused_idx;
+            if self.scroll_y > 0.0
+                && self.content_height > self.viewport_height
+                && self.viewport_height > 0.0
+            {
+                let scroll_bottom = self.scroll_y + self.viewport_height;
+                let progress = (scroll_bottom / self.content_height).clamp(0.0, 1.0);
+                let passed_posts = ((total_posts as f32) * progress).floor() as usize;
+                if passed_posts > 0 {
+                    reached = reached.max(passed_posts - 1);
+                }
+            }
+            reached.min(total_posts.saturating_sub(1))
+        };
+
+        let mut remaining_in_container: HashMap<(String, u64), usize> = HashMap::new();
+        if max_reached + 1 < total_posts {
+            for item in &self.merged_posts[(max_reached + 1)..] {
+                let key = (item.board_code.clone(), item.thread_no);
+                *remaining_in_container.entry(key).or_insert(0) += 1;
+            }
+        }
+
+        let mut max_seen_per_thread: HashMap<(String, u64), u64> = HashMap::new();
+        for item in &self.merged_posts[..=max_reached] {
+            let key = (item.board_code.clone(), item.thread_no);
+            let entry = max_seen_per_thread.entry(key).or_insert(item.post.no);
+            if item.post.no > *entry {
+                *entry = item.post.no;
+            }
+        }
+
+        Some(ContainerUnreadProgress {
+            is_at_bottom,
+            remaining_in_container,
+            max_seen_per_thread,
+        })
+    }
+
+    /// Reconciles a child thread tab's `unread_count` against the parent container's `ContainerUnreadProgress`.
+    pub fn reconcile_child_unread(
+        &mut self,
+        child_node_unread: usize,
+        max_seen_post_no: Option<u64>,
+        container_remaining: usize,
+        container_at_bottom: bool,
+    ) -> usize {
+        if let Some(max_post_no) = max_seen_post_no {
+            if self.unread_count == 0 && child_node_unread > 0 {
+                self.unread_count = child_node_unread;
+            }
+            if let Some(thread) = &self.thread_data {
+                if let Some(pos) = thread.posts.iter().position(|p| p.no == max_post_no) {
+                    let total = thread.posts.len();
+                    let remaining = total.saturating_sub(pos + 1);
+                    self.unread_count = self.unread_count.min(remaining);
+                }
+            } else {
+                self.unread_count = self.unread_count.min(container_remaining);
+            }
+        } else if container_at_bottom {
+            self.unread_count = 0;
+        }
+        self.unread_count
+    }
+}
+
+pub fn is_archive_record_visible(record: &ArchivedThreadRecord, search_filter: &str) -> bool {
+    let no_str = record.thread_no.to_string();
+    matches_filter(
+        search_filter,
+        &[
+            &record.board,
+            &no_str,
+            record.subject.as_deref().unwrap_or_default(),
+            record.comment.as_deref().unwrap_or_default(),
+            record.author.as_deref().unwrap_or_default(),
+        ],
+    )
 }
 
 pub fn matches_filter(pattern: &str, fields: &[&str]) -> bool {
@@ -1193,5 +2542,119 @@ mod tests {
         assert_eq!(session.focused_idx, 0);
         assert_eq!(session.jump_list.history.len(), 1);
         assert_eq!(session.jump_list.history[0].post_no, 102);
+    }
+
+    #[test]
+    fn test_tab_session_navigation_nesting_and_search_stepping() {
+        let mut session: TabSession<()> = TabSession {
+            thread_data: Some(sample_thread()),
+            unread_count: 3,
+            ..Default::default()
+        };
+        let kind = TabKind::thread("g".to_string(), 100, "OP".to_string(), "4chan".to_string());
+
+        // NavigateNext advances focus and decrements unread_count
+        let nav1 = session.navigate_next(&kind, &[]);
+        assert_eq!(
+            nav1,
+            NavTarget::FocusCard {
+                item_no: 101,
+                nested_path: None,
+                is_down: true
+            }
+        );
+        assert_eq!(session.focused_idx, 1);
+        assert_eq!(session.unread_count, 2);
+
+        // NavigateBottom selects last visible post and clears unread_count
+        let nav_bot = session.navigate_bottom(&kind, &[]);
+        assert_eq!(nav_bot, NavTarget::SnapEnd);
+        assert_eq!(session.focused_idx, 3);
+        assert_eq!(session.unread_count, 0);
+
+        // NavigateTop selects first visible post (respecting ImagesOnly)
+        session.view_mode = ThreadViewMode::ImagesOnly;
+        session.search_filter = "102".to_string();
+        let nav_top = session.navigate_top(&kind, &[]);
+        assert_eq!(nav_top, NavTarget::SnapStart);
+        assert_eq!(session.focused_idx, 2);
+        session.view_mode = ThreadViewMode::All;
+        session.search_filter.clear();
+
+        // Root post nesting ('c') on post 101 (quotes 100, replied to by 102)
+        session.focused_idx = 1;
+        assert!(session.toggle_root_post_nesting(&kind));
+        assert_eq!(
+            session.nested_quotes,
+            vec![(vec![101], 100), (vec![101], 102)]
+        );
+
+        // NavigateNested ('J' / 'K') cycles through nested paths and back to root
+        assert_eq!(
+            session.navigate_nested(&kind, true),
+            NavTarget::FocusCard {
+                item_no: 101,
+                nested_path: Some(vec![101, 100]),
+                is_down: true
+            }
+        );
+        assert_eq!(
+            session.navigate_nested(&kind, true),
+            NavTarget::FocusCard {
+                item_no: 101,
+                nested_path: Some(vec![101, 102]),
+                is_down: true
+            }
+        );
+        assert_eq!(
+            session.navigate_nested(&kind, true),
+            NavTarget::FocusCard {
+                item_no: 101,
+                nested_path: None,
+                is_down: true
+            }
+        );
+
+        // In-page search match stepping ('n' / 'N')
+        session.in_page_search_query = "reply".to_string();
+        let step1 = session.step_search_match(&kind, &[], true);
+        assert_eq!(
+            step1,
+            NavTarget::FocusCard {
+                item_no: 102,
+                nested_path: None,
+                is_down: true
+            }
+        );
+        assert_eq!(session.focused_idx, 2);
+    }
+
+    #[test]
+    fn test_container_unread_progress_and_child_reconciliation() {
+        let merged = TabSession::<()>::build_merged_posts(vec![
+            ("g".to_string(), 100, sample_thread()),
+        ]);
+        assert_eq!(merged.len(), 4);
+
+        let container_session: TabSession<()> = TabSession {
+            merged_posts: merged,
+            focused_idx: 1, // Reached up to post 101 (index 1), leaving 102 and 103 unread in container
+            ..Default::default()
+        };
+        let progress = container_session
+            .compute_container_unread_progress()
+            .expect("progress should exist");
+        assert!(!progress.is_at_bottom);
+        assert_eq!(progress.max_seen_per_thread.get(&("g".to_string(), 100)), Some(&101));
+        assert_eq!(progress.remaining_in_container.get(&("g".to_string(), 100)), Some(&2));
+
+        let mut child_session: TabSession<()> = TabSession {
+            thread_data: Some(sample_thread()),
+            unread_count: 3,
+            ..Default::default()
+        };
+        let new_unread = child_session.reconcile_child_unread(3, Some(101), 2, false);
+        assert_eq!(new_unread, 2);
+        assert_eq!(child_session.unread_count, 2);
     }
 }
