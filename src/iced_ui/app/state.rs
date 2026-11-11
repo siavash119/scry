@@ -14,6 +14,72 @@ pub enum CatalogSort {
     Images,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JumpPosition {
+    pub post_no: u64,
+    pub nested_path: Option<Vec<u64>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JumpList {
+    pub history: Vec<JumpPosition>,
+    pub index: usize,
+}
+
+impl JumpList {
+    pub const MAX_ENTRIES: usize = 100;
+
+    pub fn record_jump(&mut self, pos: JumpPosition) {
+        if self.index < self.history.len() {
+            self.history.truncate(self.index);
+        }
+
+        if self.history.last() == Some(&pos) {
+            return;
+        }
+
+        self.history.push(pos);
+        if self.history.len() > Self::MAX_ENTRIES {
+            self.history.remove(0);
+        }
+        self.index = self.history.len();
+    }
+
+    pub fn jump_backward(&mut self, current_pos: JumpPosition) -> Option<JumpPosition> {
+        if self.history.is_empty() {
+            return None;
+        }
+
+        if self.index == self.history.len() {
+            if self.history.last() != Some(&current_pos) {
+                self.history.push(current_pos);
+                if self.history.len() > Self::MAX_ENTRIES {
+                    self.history.remove(0);
+                }
+                self.index = self.history.len().saturating_sub(1);
+            } else {
+                self.index = self.history.len().saturating_sub(1);
+            }
+        }
+
+        if self.index > 0 {
+            self.index -= 1;
+            self.history.get(self.index).cloned()
+        } else {
+            None
+        }
+    }
+
+    pub fn jump_forward(&mut self) -> Option<JumpPosition> {
+        if self.index + 1 < self.history.len() {
+            self.index += 1;
+            self.history.get(self.index).cloned()
+        } else {
+            None
+        }
+    }
+}
+
 /// Preserved viewing state for an individual tab.
 #[derive(Debug, Clone)]
 pub struct TabViewState {
@@ -47,6 +113,7 @@ pub struct TabViewState {
     pub pending_scroll_target: Option<u64>,
     pub pending_media_check_path: Option<Vec<u64>>,
     pub focused_nested_path: Option<Vec<u64>>,
+    pub jump_list: JumpList,
 }
 
 impl Default for TabViewState {
@@ -66,6 +133,7 @@ impl Default for TabViewState {
             pending_scroll_target: None,
             pending_media_check_path: None,
             focused_nested_path: None,
+            jump_list: JumpList::default(),
             focused_idx: 0,
             unread_count: 0,
             scroll_y: 0.0,

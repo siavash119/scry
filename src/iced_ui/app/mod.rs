@@ -230,6 +230,22 @@ impl IcedApp {
                     is_input_focused,
                 })
             }
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(button)) => {
+                let is_input_focused = matches!(status, iced::event::Status::Captured);
+                if !is_input_focused {
+                    match button {
+                        iced::mouse::Button::Back => {
+                            Some(Message::CommandTriggered(crate::model::command::AppCommand::JumpBackward))
+                        }
+                        iced::mouse::Button::Forward => {
+                            Some(Message::CommandTriggered(crate::model::command::AppCommand::JumpForward))
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            }
             _ => None,
         });
 

@@ -210,7 +210,7 @@
   - Web URLs (`http://`, `https://`) highlighted in accent blue and clickable to launch directly in the default system web browser via native OS handlers (`xdg-open` / `open` / `cmd /C start`).
 - **Interactive Quote & Reply Backlinks:**
   - Left-click on `>>123456`: inlines and nests the quoted post directly inside the card in a tree structure.
-  - Right-click on `>>123456`: jumps directly to and centers the referenced post in the viewport.
+  - Right-click on `>>123456`, reply backlinks, or nested reply post numbers: jumps directly to and centers the referenced post in the viewport.
   - Cross-thread (`>>>/g/123456`) and cross-board (`>>>/v/`) links automatically open target threads/boards in sibling tabs.
 - **Wrapping Reply Backlinks:**
   - Reply backlinks (`Replies: >>123456 ...`) wrap onto multiple lines (`row.wrap().vertical_spacing(4)`), preventing horizontal card overflow on popular posts.
@@ -264,6 +264,7 @@
 - **Conflict Resolution:** Rebinding an action removes old keys from other actions and cleanly overrides defaults without zombie fallback triggers.
 - **Vim Navigation Defaults:**
   - Post Navigation: Next post (`j`), Prev post (`k`), Next nested reply (`J`, `Shift+j`), Prev nested reply (`K`, `Shift+k`), Top of thread (`g`), Bottom of thread (`G`).
+  - Jump List Navigation: Jump backward (`Ctrl+o`), Jump forward (`Ctrl+i`) across up to 100 recorded jumps per view.
   - View Scrolling: Scroll selected to top (`t`), bottom (`b`), page up (`Ctrl+u`, `PageUp`), page down (`Ctrl+d`, `PageDown`), line scroll (`ArrowUp`/`ArrowDown`).
   - Opening & Expanding: Open selected (`o`, `Enter` - expands image inline when nested reply selected), Expand media (`e`), Expand all media (`E`), Open image in external viewer / visit nested reply in thread (`O`, `Shift+o`).
   - Tab Management: Cycle next/prev tab (`Ctrl+Tab`, `Ctrl+Shift+Tab`), New tab (`Ctrl+t`), New container (`Ctrl+Shift+t`, `Ctrl+n`), Close tab (`Ctrl+w`), Toggle sidebar (`Ctrl+b`).

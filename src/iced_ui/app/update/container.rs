@@ -162,7 +162,14 @@ impl IcedApp {
                         if let Some(id) = self.tab_tree.active_tab_id {
                             let state = self.tab_states.entry(id).or_default();
                             if let Some(idx) = state.merged_posts.iter().position(|i| i.post.no == quoted_no) {
+                                if let Some(cur_item) = state.merged_posts.get(state.focused_idx) {
+                                    state.jump_list.record_jump(crate::iced_ui::app::state::JumpPosition {
+                                        post_no: cur_item.post.no,
+                                        nested_path: state.focused_nested_path.clone(),
+                                    });
+                                }
                                 state.focused_idx = idx;
+                                state.focused_nested_path = None;
                                 let target_id = crate::iced_ui::components::container_merged_view::container_post_card_id(quoted_no);
                                 return iced::advanced::widget::operate(crate::iced_ui::operation::find_bounds(target_id))
                                     .map(|placement| Message::PostBoundsResolved {

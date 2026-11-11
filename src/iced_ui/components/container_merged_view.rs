@@ -8,8 +8,7 @@ use std::time::Duration;
 
 use crate::iced_ui::components::post_card::{build_thread_post_media, PostCard};
 use crate::iced_ui::components::rich_comment::{
-    chan_highlighter_format, render_comment_with_clickable_quotes, render_reply_backlinks,
-    ChanHighlighter, QuoteAction,
+    render_comment_with_clickable_quotes, render_reply_backlinks, QuoteAction,
 };
 use crate::iced_ui::components::thread_view::ThreadViewMode;
 use crate::iced_ui::components::toolbar::Toolbar;
@@ -91,8 +90,6 @@ impl ContainerMergedView {
         focused_nested_path: Option<&'a [u64]>,
     ) -> Element<'a, ContainerMessage> {
         let p = *palette;
-        let scale = font_scale.clamp(0.5, 3.0);
-        let s_body = (13.0 * scale).round();
 
         let total_posts = merged_posts.len();
         let total_images = merged_posts.iter().filter(|i| i.post.has_file()).count();
@@ -276,42 +273,18 @@ impl ContainerMergedView {
                     );
 
                     // Comment element with interactive quotes
-                    let com_element: Option<Element<'a, ContainerMessage>> = if let Some(com) = &post.com {
-                        if let Some(content) = comment_contents.get(&current_path) {
-                            let post_no = post.no;
-                            let path_cloned = current_path.clone();
-                            let editor = text_editor(content)
-                                .size(s_body)
-                                .padding(0)
-                                .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
-                                .style(move |_theme, _status| iced::widget::text_editor::Style {
-                                    background: iced::Background::Color(iced::Color::TRANSPARENT),
-                                    border: iced::Border::default(),
-                                    placeholder: p.text_muted,
-                                    value: p.text_primary,
-                                    selection: p.accent,
-                                })
-                                .on_action(move |action| ContainerMessage::CommentAction {
-                                    path: path_cloned.clone(),
-                                    post_no,
-                                    action,
-                                });
-                            Some(editor.boxed())
-                        } else {
-                            Some(render_comment_with_clickable_quotes(
-                                com,
-                                &current_path,
-                                font_scale,
-                                palette,
-                                |action| match action {
-                                    QuoteAction::LeftClicked { path, target } => ContainerMessage::QuoteLeftClicked { path, target },
-                                    QuoteAction::RightClicked { target } => ContainerMessage::QuoteRightClicked { target },
-                                },
-                            ))
-                        }
-                    } else {
-                        None
-                    };
+                    let com_element: Option<Element<'a, ContainerMessage>> = post.com.as_ref().map(|com| {
+                        render_comment_with_clickable_quotes(
+                            com,
+                            &current_path,
+                            font_scale,
+                            palette,
+                            |action| match action {
+                                QuoteAction::LeftClicked { path, target } => ContainerMessage::QuoteLeftClicked { path, target },
+                                QuoteAction::RightClicked { target } => ContainerMessage::QuoteRightClicked { target },
+                            },
+                        )
+                    });
 
                     let is_root_focused = is_focused && focused_nested_path.is_none();
 
@@ -423,6 +396,7 @@ impl ContainerMergedView {
             &ContainerMessage::ToggleExpandMedia,
             &ContainerMessage::OpenPostExternal,
             &ContainerMessage::NestedPostFocused,
+            &|no| ContainerMessage::QuoteRightClicked { target: QuoteTarget::Local(no) },
         )
     }
 

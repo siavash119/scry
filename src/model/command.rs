@@ -54,6 +54,8 @@ pub enum AppCommand {
     NavigateNextNested,
     NavigatePrevNested,
     ToggleSubNesting,
+    JumpBackward,
+    JumpForward,
     ScrollViewUp,
     ScrollViewDown,
     ScrollViewPageUp,
@@ -115,6 +117,8 @@ impl AppCommand {
             AppCommand::NavigateNextNested,
             AppCommand::NavigatePrevNested,
             AppCommand::ToggleSubNesting,
+            AppCommand::JumpBackward,
+            AppCommand::JumpForward,
             AppCommand::ScrollViewUp,
             AppCommand::ScrollViewDown,
             AppCommand::ScrollViewPageUp,
@@ -176,6 +180,8 @@ impl AppCommand {
             AppCommand::NavigateNextNested => "navigate_next_nested",
             AppCommand::NavigatePrevNested => "navigate_prev_nested",
             AppCommand::ToggleSubNesting => "toggle_sub_nesting",
+            AppCommand::JumpBackward => "jump_backward",
+            AppCommand::JumpForward => "jump_forward",
             AppCommand::ScrollViewUp => "scroll_view_up",
             AppCommand::ScrollViewDown => "scroll_view_down",
             AppCommand::ScrollViewPageUp => "scroll_view_page_up",
@@ -237,6 +243,8 @@ impl AppCommand {
             "navigate_next_nested" => Some(AppCommand::NavigateNextNested),
             "navigate_prev_nested" => Some(AppCommand::NavigatePrevNested),
             "toggle_sub_nesting" => Some(AppCommand::ToggleSubNesting),
+            "jump_backward" => Some(AppCommand::JumpBackward),
+            "jump_forward" => Some(AppCommand::JumpForward),
             "scroll_view_up" => Some(AppCommand::ScrollViewUp),
             "scroll_view_down" => Some(AppCommand::ScrollViewDown),
             "scroll_view_page_up" => Some(AppCommand::ScrollViewPageUp),
@@ -426,6 +434,8 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("navigate_next_nested".to_string(), vec!["J".to_string(), "Shift+j".to_string(), "Shift+Down".to_string()]);
     m.insert("navigate_prev_nested".to_string(), vec!["K".to_string(), "Shift+k".to_string(), "Shift+Up".to_string()]);
     m.insert("toggle_sub_nesting".to_string(), vec!["C".to_string(), "Shift+c".to_string()]);
+    m.insert("jump_backward".to_string(), vec!["Ctrl+o".to_string()]);
+    m.insert("jump_forward".to_string(), vec!["Ctrl+i".to_string()]);
     m.insert("scroll_view_up".to_string(), vec!["ArrowUp".to_string()]);
     m.insert("scroll_view_down".to_string(), vec!["ArrowDown".to_string()]);
     m.insert("scroll_view_page_up".to_string(), vec!["Ctrl+u".to_string(), "PageUp".to_string()]);

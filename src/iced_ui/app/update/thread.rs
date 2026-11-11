@@ -269,7 +269,14 @@ impl IcedApp {
                     state.view_mode = mode;
                     if let Some(thread) = &state.thread_data
                         && let Some(idx) = thread.posts.iter().position(|p| p.no == post_no) {
+                            if let Some(cur_p) = thread.posts.get(state.focused_idx) {
+                                state.jump_list.record_jump(crate::iced_ui::app::state::JumpPosition {
+                                    post_no: cur_p.no,
+                                    nested_path: state.focused_nested_path.clone(),
+                                });
+                            }
                             state.focused_idx = idx;
+                            state.focused_nested_path = None;
                             state.pending_scroll_target = Some(post_no);
                         }
                 }
@@ -374,7 +381,14 @@ impl IcedApp {
                             let state = self.tab_states.entry(id).or_default();
                             if let Some(thread) = &state.thread_data
                                 && let Some(idx) = thread.posts.iter().position(|p| p.no == quoted_no) {
+                                    if let Some(cur_p) = thread.posts.get(state.focused_idx) {
+                                        state.jump_list.record_jump(crate::iced_ui::app::state::JumpPosition {
+                                            post_no: cur_p.no,
+                                            nested_path: state.focused_nested_path.clone(),
+                                        });
+                                    }
                                     state.focused_idx = idx;
+                                    state.focused_nested_path = None;
                                     let target_id = post_card_id(quoted_no);
                                     return iced::advanced::widget::operate(find_bounds(target_id))
                                         .map(|placement| Message::PostBoundsResolved {

@@ -6386,3 +6386,191 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
         Some(rschan::model::command::AppCommand::TogglePostNesting)
     );
 }
+
+#[test]
+fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
+    use rschan::iced_ui::app::state::{JumpList, JumpPosition};
+    use rschan::model::api::post::{Post, QuoteTarget};
+    use rschan::model::command::AppCommand;
+
+    // 1. Test JumpList unit semantics (cap at 100 entries, backward and forward traversal)
+    let mut jl = JumpList::default();
+    for i in 1..=150 {
+        jl.record_jump(JumpPosition {
+            post_no: i,
+            nested_path: None,
+        });
+    }
+    // Capped at 100 entries
+    assert_eq!(jl.history.len(), 100);
+    // Oldest entry (1..50 dropped, starts at 51)
+    assert_eq!(jl.history.first().unwrap().post_no, 51);
+    assert_eq!(jl.history.last().unwrap().post_no, 150);
+
+    // 2. In-App Jump List navigation flow
+    let mut app = create_test_app();
+    let t_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "Jump List Test".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t_id);
+
+    let p100 = Post { no: 100, resto: 0, com: Some("OP 100".to_string()), ..Default::default() };
+    let p105 = Post { no: 105, resto: 100, com: Some(">>100 Reply 105".to_string()), ..Default::default() };
+    let p110 = Post { no: 110, resto: 100, com: Some(">>105 Reply 110".to_string()), ..Default::default() };
+    let p120 = Post { no: 120, resto: 100, com: Some(">>110 Reply 120".to_string()), ..Default::default() };
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![p100, p105, p110, p120],
+    };
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t_id,
+        result: Ok(thread),
+    });
+
+    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 0;
+
+    // Nest 105 under 100
+    let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostNesting));
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNextNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105]));
+
+    // Step A: Visit reply 105 in thread via 'O' (OpenImageExternal)
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenImageExternal));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 1); // Post 105
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, None);
+
+    // Jump list now contains the original position at post 100 with nested path [100, 105]
+    assert_eq!(
+        app.tab_states[&t_id].jump_list.history.first(),
+        Some(&JumpPosition {
+            post_no: 100,
+            nested_path: Some(vec![100, 105]),
+        })
+    );
+
+    // Step B: Right-click quote >>120 to jump to post 120 (index 3)
+    use rschan::iced_ui::components::thread_view::ThreadMessage;
+    let _ = app.update(Message::Thread(ThreadMessage::QuoteRightClicked {
+        target: QuoteTarget::Local(120),
+    }));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 3); // Post 120
+
+    // Step C: Press Ctrl+o (JumpBackward) -> should jump back to post 105 (index 1)
+    let _ = app.update(Message::CommandTriggered(AppCommand::JumpBackward));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 1); // Back at post 105!
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, None);
+
+    // Step D: Press Ctrl+o again -> should jump back to post 100 with nested path [100, 105]
+    let _ = app.update(Message::CommandTriggered(AppCommand::JumpBackward));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 0); // Back at post 100!
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105]));
+
+    // Step E: Press Ctrl+i (JumpForward) -> jumps forward to post 105
+    let _ = app.update(Message::CommandTriggered(AppCommand::JumpForward));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 1);
+
+    // Step F: Press Ctrl+i again -> jumps forward to post 120
+    let _ = app.update(Message::CommandTriggered(AppCommand::JumpForward));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 3);
+
+    // Step G: Test Mouse Back button navigates through the jump list
+    let _ = app.update(Message::CommandTriggered(AppCommand::JumpBackward));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 1); // Back at post 105!
+
+    // Step H: Test Mouse Forward button navigates forward in the jump list
+    let _ = app.update(Message::CommandTriggered(AppCommand::JumpForward));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 3); // Forward at post 120!
+
+    // Step I: Right-clicking a nested quoted reply jumps to that post
+    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 0; // Focus post 100
+    let _ = app.update(Message::Thread(ThreadMessage::QuoteRightClicked {
+        target: QuoteTarget::Local(110),
+    }));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 2, "Right clicking quoted reply >>110 must jump to post 110 (index 2)");
+
+    // Mouse Back button returns to post 100
+    let _ = app.update(Message::CommandTriggered(AppCommand::JumpBackward));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 0, "Mouse Back button must return to post 100");
+
+    // 3. Keybinding chord parsing checks
+    assert_eq!(
+        rschan::model::command::parse_key_command(
+            &iced::keyboard::Key::Character("o".into()),
+            &iced::keyboard::key::Code::KeyO,
+            &iced::keyboard::Modifiers::CTRL,
+            false,
+        ),
+        Some(AppCommand::JumpBackward)
+    );
+    assert_eq!(
+        rschan::model::command::parse_key_command(
+            &iced::keyboard::Key::Character("i".into()),
+            &iced::keyboard::key::Code::KeyI,
+            &iced::keyboard::Modifiers::CTRL,
+            false,
+        ),
+        Some(AppCommand::JumpForward)
+    );
+}
+
+#[test]
+fn test_container_shift_o_jumps_in_same_merged_view() {
+    use rschan::iced_ui::components::container_merged_view::MergedPostItem;
+    use rschan::model::api::post::Post;
+    use rschan::model::command::AppCommand;
+
+    let mut app = create_test_app();
+    let c_id = app.tab_tree.add_container(None, "Merged Container".to_string());
+    app.tab_tree.select_tab(c_id);
+
+    let p200 = Post { no: 200, resto: 0, com: Some("OP 200".to_string()), ..Default::default() };
+    let p205 = Post { no: 205, resto: 200, com: Some(">>200 Reply 205".to_string()), ..Default::default() };
+    let p300 = Post { no: 300, resto: 0, com: Some("OP 300".to_string()), ..Default::default() };
+
+    {
+        let state = app.tab_states.entry(c_id).or_default();
+        state.merged_posts = vec![
+            MergedPostItem {
+                board_code: "g".to_string(),
+                thread_no: 200,
+                post: p200,
+            },
+            MergedPostItem {
+                board_code: "g".to_string(),
+                thread_no: 200,
+                post: p205,
+            },
+            MergedPostItem {
+                board_code: "g".to_string(),
+                thread_no: 300,
+                post: p300,
+            },
+        ];
+        state.focused_idx = 0;
+        state.nested_quotes.push((vec![200], 205));
+        state.focused_nested_path = Some(vec![200, 205]);
+    }
+
+    // When nested reply [200, 205] is selected in merged view, Shift+o (OpenImageExternal)
+    // should jump to post 205 directly in the same merged view without switching tabs!
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenImageExternal));
+
+    assert_eq!(app.tab_tree.active_tab_id, Some(c_id), "Must remain on the merged container tab");
+    let state = &app.tab_states[&c_id];
+    assert_eq!(state.focused_idx, 1, "Must jump to post 205 (index 1) in same merged container view");
+    assert_eq!(state.focused_nested_path, None, "focused_nested_path must be reset after visiting");
+
+    // Jump list recorded the jump, so JumpBackward (Ctrl+o) returns to post 200 with nested path
+    let _ = app.update(Message::CommandTriggered(AppCommand::JumpBackward));
+    let state = &app.tab_states[&c_id];
+    assert_eq!(state.focused_idx, 0, "Must jump back to post 200");
+    assert_eq!(state.focused_nested_path, Some(vec![200, 205]), "Must restore nested path selection");
+
+    // JumpForward (Ctrl+i) moves forward to post 205 again
+    let _ = app.update(Message::CommandTriggered(AppCommand::JumpForward));
+    let state = &app.tab_states[&c_id];
+    assert_eq!(state.focused_idx, 1, "Must jump forward to post 205");
+}

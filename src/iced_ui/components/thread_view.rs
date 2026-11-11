@@ -374,8 +374,6 @@ impl ThreadView {
         focused_nested_path: Option<&'a [u64]>,
     ) -> Element<'a, ThreadMessage> {
         let p = *palette;
-        let scale = font_scale.clamp(0.5, 3.0);
-        let s_body = (13.0 * scale).round();
         let current_path = vec![post.no];
 
         let (file_info_element, media_element, should_push_down) = build_thread_post_media(
@@ -399,39 +397,18 @@ impl ThreadView {
         let replies_to_this = replies_map.get(&post.no).unwrap_or(&empty_replies);
         let reply_buttons = render_reply_backlinks(replies_to_this.clone(), &current_path, p.bg_input, 11.0, palette);
 
-        let com_element: Option<Element<'a, ThreadMessage>> = if let Some(com) = &post.com {
-            if let Some(content) = comment_contents.get(&current_path) {
-                let post_no = post.no;
-                let path_cloned = current_path.clone();
-                let editor = text_editor(content)
-                    .size(s_body)
-                    .padding(0)
-                    .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
-                    .style(move |_theme, _status| iced::widget::text_editor::Style {
-                        background: iced::Background::Color(iced::Color::TRANSPARENT),
-                        border: iced::Border::default(),
-                        placeholder: p.text_muted,
-                        value: p.text_primary,
-                        selection: p.accent,
-                    })
-                    .on_action(move |action| ThreadMessage::CommentAction { path: path_cloned.clone(), post_no, action });
-
-                Some(editor.boxed())
-            } else {
-                Some(render_comment_with_clickable_quotes(
-                    com,
-                    &current_path,
-                    font_scale,
-                    palette,
-                    |action| match action {
-                        QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
-                        QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },
-                    },
-                ))
-            }
-        } else {
-            None
-        };
+        let com_element: Option<Element<'a, ThreadMessage>> = post.com.as_ref().map(|com| {
+            render_comment_with_clickable_quotes(
+                com,
+                &current_path,
+                font_scale,
+                palette,
+                |action| match action {
+                    QuoteAction::LeftClicked { path, target } => ThreadMessage::QuoteLeftClicked { path, target },
+                    QuoteAction::RightClicked { target } => ThreadMessage::QuoteRightClicked { target },
+                },
+            )
+        });
 
         let nested_elements = Self::render_nested_replies(
             &current_path,
@@ -530,6 +507,7 @@ impl ThreadView {
             &ThreadMessage::ToggleExpandMedia,
             &ThreadMessage::OpenMediaExternal,
             &ThreadMessage::NestedPostFocused,
+            &|no| ThreadMessage::QuoteRightClicked { target: QuoteTarget::Local(no) },
         )
     }
 

@@ -6,8 +6,7 @@ use iced::{Alignment, Element, Length, Widget};
 
 use crate::iced_ui::components::post_card::build_thread_post_media;
 use crate::iced_ui::components::rich_comment::{
-    chan_highlighter_format, render_comment_with_clickable_quotes, render_reply_backlinks,
-    ChanHighlighter, QuoteAction,
+    render_comment_with_clickable_quotes, render_reply_backlinks, QuoteAction,
 };
 use crate::iced_ui::components::thread_view::post_path_card_id;
 use crate::iced_ui::gif::GifAnimation;
@@ -66,16 +65,17 @@ pub fn render_nested_replies<'a, Message: 'a + Clone>(
     elapsed: Duration,
     viewport_height: f32,
     viewport_width: f32,
-    comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
+    _comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
     font_scale: f32,
     palette: &'a AppPalette,
     focused_nested_path: Option<&[u64]>,
     on_unnest: &(impl Fn(Vec<u64>, u64) -> Message + 'static),
-    on_comment_action: &'a (impl Fn(Vec<u64>, u64, iced::widget::text_editor::Action) -> Message + 'static),
+    _on_comment_action: &'a (impl Fn(Vec<u64>, u64, iced::widget::text_editor::Action) -> Message + 'static),
     on_quote_click: &'a (impl Fn(QuoteAction) -> Message + 'static),
     on_toggle_expand: &(impl Fn(Vec<u64>) -> Message + 'static),
     on_open_media_external: &(impl Fn(u64) -> Message + 'static),
     on_focus_nested: &'a (impl Fn(Vec<u64>) -> Message + 'static),
+    on_right_click_nested: &'a (impl Fn(u64) -> Message + 'static),
 ) -> Vec<Element<'a, Message>> {
     let mut elements: Vec<Element<'a, Message>> = Vec::new();
     let p = *palette;
@@ -126,8 +126,16 @@ pub fn render_nested_replies<'a, Message: 'a + Clone>(
                 format!("↳ #{}", quoted_post.no)
             };
 
+            let post_number_btn = mouse_area(
+                text(header_title)
+                    .size((11.0 * scale).round())
+                    .color(p.accent),
+            )
+            .on_right_press(on_right_click_nested(quoted_post.no))
+            .interaction(iced::mouse::Interaction::Pointer);
+
             let mut nested_header = row![
-                text(header_title).size((11.0 * scale).round()).color(p.accent),
+                post_number_btn,
             ]
             .spacing(6)
             .align_y(Alignment::Center);
@@ -180,33 +188,13 @@ pub fn render_nested_replies<'a, Message: 'a + Clone>(
             }
 
             if let Some(com) = &quoted_post.com {
-                if let Some(content) = comment_contents.get(&child_path) {
-                    let post_no = quoted_post.no;
-                    let path_cloned = child_path.clone();
-                    let on_comment = on_comment_action;
-                    let editor = text_editor(content)
-                        .size(s_nested)
-                        .padding(0)
-                        .highlight_with::<ChanHighlighter>((), chan_highlighter_format)
-                        .style(move |_theme, _status| iced::widget::text_editor::Style {
-                            background: iced::Background::Color(iced::Color::TRANSPARENT),
-                            border: iced::Border::default(),
-                            placeholder: p.text_muted,
-                            value: p.text_primary,
-                            selection: p.accent,
-                        })
-                        .on_action(move |action| on_comment(path_cloned.clone(), post_no, action));
-
-                    nested_col = nested_col.push(editor.boxed());
-                } else {
-                    nested_col = nested_col.push(render_comment_with_clickable_quotes(
-                        com,
-                        &child_path,
-                        font_scale,
-                        palette,
-                        on_quote_click,
-                    ));
-                }
+                nested_col = nested_col.push(render_comment_with_clickable_quotes(
+                    com,
+                    &child_path,
+                    font_scale,
+                    palette,
+                    on_quote_click,
+                ));
             }
 
             let is_expanded = quoted_post.has_file() && expanded_media.contains(&child_path);
@@ -256,16 +244,17 @@ pub fn render_nested_replies<'a, Message: 'a + Clone>(
                 elapsed,
                 viewport_height,
                 viewport_width,
-                comment_contents,
+                _comment_contents,
                 font_scale,
                 palette,
                 focused_nested_path,
                 on_unnest,
-                on_comment_action,
+                _on_comment_action,
                 on_quote_click,
                 on_toggle_expand,
                 on_open_media_external,
                 on_focus_nested,
+                on_right_click_nested,
             );
 
             for child in deeper_children {

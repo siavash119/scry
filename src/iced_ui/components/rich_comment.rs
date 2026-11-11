@@ -125,6 +125,117 @@ pub enum QuoteAction {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommentToken<'a> {
+    Text(&'a str),
+    Quote {
+        text: &'a str,
+        target: QuoteTarget,
+    },
+    Url {
+        text: &'a str,
+        url: String,
+    },
+}
+
+/// Tokenizes a single comment line into text segments, quote targets (>>123456, >>>/board/thread), and URLs.
+pub fn tokenize_comment_line<'a>(line: &'a str) -> Vec<CommentToken<'a>> {
+    let mut tokens = Vec::new();
+    let mut remainder = line;
+
+    while !remainder.is_empty() {
+        let quote3_idx = remainder.find(">>>/");
+        let quote2_idx = remainder.find(">>");
+        let http_idx = remainder.find("http://");
+        let https_idx = remainder.find("https://");
+
+        let mut next_match: Option<(usize, &str)> = None;
+
+        if let Some(idx) = quote3_idx {
+            next_match = Some((idx, ">>>/"));
+        }
+        if let Some(idx) = quote2_idx
+            && (next_match.is_none() || idx < next_match.unwrap().0) {
+                next_match = Some((idx, ">>"));
+            }
+        if let Some(idx) = http_idx
+            && (next_match.is_none() || idx < next_match.unwrap().0) {
+                next_match = Some((idx, "http://"));
+            }
+        if let Some(idx) = https_idx
+            && (next_match.is_none() || idx < next_match.unwrap().0) {
+                next_match = Some((idx, "https://"));
+            }
+
+        let Some((start_idx, kind)) = next_match else {
+            tokens.push(CommentToken::Text(remainder));
+            break;
+        };
+
+        if start_idx > 0 {
+            tokens.push(CommentToken::Text(&remainder[..start_idx]));
+        }
+
+        let match_str = &remainder[start_idx..];
+
+        if kind == ">>" && !match_str.starts_with(">>>") {
+            let after_prefix = &match_str[2..];
+            let digit_len: usize = after_prefix
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .map(|c| c.len_utf8())
+                .sum();
+            if digit_len > 0 {
+                let token_len = 2 + digit_len;
+                let token_text = &match_str[..token_len];
+                let post_no = after_prefix[..digit_len].parse::<u64>().unwrap();
+                tokens.push(CommentToken::Quote {
+                    text: token_text,
+                    target: QuoteTarget::Local(post_no),
+                });
+                remainder = &match_str[token_len..];
+                continue;
+            }
+        } else if kind == ">>>/" || match_str.starts_with(">>>/") {
+            let end_len: usize = match_str
+                .chars()
+                .take_while(|c| !c.is_whitespace() && *c != ')' && *c != ']' && *c != '"' && *c != '\'')
+                .map(|c| c.len_utf8())
+                .sum();
+            let token_text = &match_str[..end_len];
+            if let Some(target) = parse_quote_target(token_text) {
+                tokens.push(CommentToken::Quote {
+                    text: token_text,
+                    target,
+                });
+                remainder = &match_str[end_len..];
+                continue;
+            }
+        } else if kind == "http://" || kind == "https://" {
+            let end_len: usize = match_str
+                .chars()
+                .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '\'')
+                .map(|c| c.len_utf8())
+                .sum();
+            let raw_url = &match_str[..end_len];
+            let clean_url = raw_url.trim_end_matches(['.', ',', ')', ']', ';', '"', '\'']);
+            let clean_len = clean_url.len();
+            tokens.push(CommentToken::Url {
+                text: &match_str[..clean_len],
+                url: clean_url.to_string(),
+            });
+            remainder = &match_str[clean_len..];
+            continue;
+        }
+
+        let advance = kind.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        tokens.push(CommentToken::Text(&match_str[..advance]));
+        remainder = &match_str[advance..];
+    }
+
+    tokens
+}
+
 /// Renders HTML-decoded comment text with syntax coloring (greentext in green, quotes in blue)
 /// and interactive mouse areas for quote backlinks (left click to expand, right click to jump).
 pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
@@ -147,50 +258,51 @@ pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
         }
 
         let is_greentext = trimmed.starts_with('>') && !trimmed.starts_with(">>");
-        let mut line_row = row![].spacing(4);
-        let mut text_buffer = String::new();
+        let default_color = if is_greentext { palette.accent_green } else { palette.text_primary };
+        let mut line_row = row![].spacing(0);
 
-        let flush_buffer = |buf: &mut String, is_green: bool, p: &AppPalette| -> Option<Element<'a, Message>> {
-            if buf.is_empty() {
-                return None;
-            }
-            let color = if is_green { p.accent_green } else { p.text_primary };
-            let el = text(buf.clone()).size(s_body).color(color).boxed();
-            buf.clear();
-            Some(el)
-        };
-
-        for word in line.split_whitespace() {
-            if let Some(target) = parse_quote_target(word) {
-                if let Some(text_el) = flush_buffer(&mut text_buffer, is_greentext, palette) {
-                    line_row = line_row.push(text_el);
+        for token in tokenize_comment_line(line) {
+            match token {
+                CommentToken::Text(t) => {
+                    line_row = line_row.push(
+                        text(t.to_string())
+                            .size(s_body)
+                            .color(default_color)
+                            .boxed(),
+                    );
                 }
+                CommentToken::Quote { text: t, target } => {
+                    let quote_link = mouse_area(
+                        text(t.to_string())
+                            .size(s_body)
+                            .color(palette.accent),
+                    )
+                    .on_press(map_action(QuoteAction::LeftClicked {
+                        path: current_path.to_vec(),
+                        target: target.clone(),
+                    }))
+                    .on_right_press(map_action(QuoteAction::RightClicked {
+                        target,
+                    }))
+                    .interaction(iced::mouse::Interaction::Pointer);
 
-                let quote_link = mouse_area(
-                    text(word.to_string())
-                        .size(s_body)
-                        .color(palette.accent),
-                )
-                .on_press(map_action(QuoteAction::LeftClicked {
-                    path: current_path.to_vec(),
-                    target: target.clone(),
-                }))
-                .on_right_press(map_action(QuoteAction::RightClicked {
-                    target,
-                }))
-                .interaction(iced::mouse::Interaction::Pointer);
-
-                line_row = line_row.push(quote_link.boxed());
-            } else {
-                if !text_buffer.is_empty() {
-                    text_buffer.push(' ');
+                    line_row = line_row.push(quote_link.boxed());
                 }
-                text_buffer.push_str(word);
-            }
-        }
+                CommentToken::Url { text: t, url } => {
+                    let url_link = mouse_area(
+                        text(t.to_string())
+                            .size(s_body)
+                            .color(palette.accent),
+                    )
+                    .on_press(map_action(QuoteAction::LeftClicked {
+                        path: current_path.to_vec(),
+                        target: QuoteTarget::Url(url),
+                    }))
+                    .interaction(iced::mouse::Interaction::Pointer);
 
-        if let Some(text_el) = flush_buffer(&mut text_buffer, is_greentext, palette) {
-            line_row = line_row.push(text_el);
+                    line_row = line_row.push(url_link.boxed());
+                }
+            }
         }
 
         com_column = com_column.push(line_row.wrap().boxed());
@@ -292,4 +404,46 @@ pub fn render_reply_backlinks<'a, Message: 'a + Clone>(
     }
 
     Some(r_row.wrap().vertical_spacing(4).boxed())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_tokenize_comment_line() {
+        let tokens = tokenize_comment_line("Check out >>123456 and (>>789012)! Also https://example.com");
+        assert_eq!(tokens.len(), 6);
+        assert_eq!(tokens[0], CommentToken::Text("Check out "));
+        assert_eq!(tokens[1], CommentToken::Quote {
+            text: ">>123456",
+            target: QuoteTarget::Local(123456),
+        });
+        assert_eq!(tokens[2], CommentToken::Text(" and ("));
+        assert_eq!(tokens[3], CommentToken::Quote {
+            text: ">>789012",
+            target: QuoteTarget::Local(789012),
+        });
+        assert_eq!(tokens[4], CommentToken::Text(")! Also "));
+        assert_eq!(tokens[5], CommentToken::Url {
+            text: "https://example.com",
+            url: "https://example.com".to_string(),
+        });
+    }
+
+    #[test]
+    fn test_tokenize_cross_thread_quote() {
+        let tokens = tokenize_comment_line("See >>>/g/110111460 for details.");
+        assert_eq!(tokens.len(), 3);
+        assert_eq!(tokens[0], CommentToken::Text("See "));
+        assert_eq!(tokens[1], CommentToken::Quote {
+            text: ">>>/g/110111460",
+            target: QuoteTarget::CrossThread {
+                board_code: "g".to_string(),
+                thread_no: 110111460,
+                post_no: None,
+            },
+        });
+        assert_eq!(tokens[2], CommentToken::Text(" for details."));
+    }
 }

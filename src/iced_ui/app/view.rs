@@ -540,6 +540,8 @@ impl IcedApp {
             ("navigate_prev", "Navigate Prev Post"),
             ("navigate_next_nested", "Select Next Nested Reply (J)"),
             ("navigate_prev_nested", "Select Prev Nested Reply (K)"),
+            ("jump_backward", "Jump Backward in Jump List (Ctrl+o)"),
+            ("jump_forward", "Jump Forward in Jump List (Ctrl+i)"),
             ("open_selected", "Open Selected"),
             ("toggle_images_only", "Toggle Images Only Mode"),
             ("toggle_gallery", "Toggle Gallery Mode"),
