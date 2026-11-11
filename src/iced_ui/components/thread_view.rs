@@ -37,6 +37,7 @@ pub enum ThreadMessage {
     CloseOverlay,
     BacklinkClicked(u64),
     PostFocused(usize),
+    NestedPostFocused(Vec<u64>),
     Scrolled(iced::widget::scrollable::Viewport),
     JumpToNewPosts,
     RequestLoadGif(PathBuf),
@@ -122,6 +123,7 @@ impl ThreadView {
         palette: &'a AppPalette,
         is_dead: bool,
         filters: &'a [crate::model::filter::FilterRule],
+        focused_nested_path: Option<&'a [u64]>,
     ) -> Element<'a, ThreadMessage> {
         let p = *palette;
         let back_btn = button(text(format!("← /{}/", board_code)))
@@ -307,6 +309,7 @@ impl ThreadView {
                         comment_contents,
                         font_scale,
                         palette,
+                        focused_nested_path,
                     );
                     post_list = post_list.push(card);
                 }
@@ -368,6 +371,7 @@ impl ThreadView {
         comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
         font_scale: f32,
         palette: &'a AppPalette,
+        focused_nested_path: Option<&'a [u64]>,
     ) -> Element<'a, ThreadMessage> {
         let p = *palette;
         let scale = font_scale.clamp(0.5, 3.0);
@@ -445,11 +449,14 @@ impl ThreadView {
             comment_contents,
             font_scale,
             palette,
+            focused_nested_path,
         );
+
+        let is_root_focused = is_focused && focused_nested_path.is_none();
 
         let mut post_card = PostCard::new(post, storage_dir, idx, palette)
             .id(post_card_id(post.no))
-            .focused(is_focused)
+            .focused(is_root_focused)
             .matched(is_matched)
             .font_scale(font_scale)
             .show_badges(true, true, true)
@@ -483,6 +490,7 @@ impl ThreadView {
         comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
         font_scale: f32,
         palette: &'a AppPalette,
+        focused_nested_path: Option<&'a [u64]>,
     ) -> Vec<Element<'a, ThreadMessage>> {
         let find_post = move |no| {
             thread_data.and_then(|t| t.find_post(no)).map(|post| {
@@ -509,6 +517,7 @@ impl ThreadView {
             comment_contents,
             font_scale,
             palette,
+            focused_nested_path,
             &|path, unnest_no| ThreadMessage::QuoteLeftClicked {
                 path,
                 target: QuoteTarget::Local(unnest_no),
@@ -520,6 +529,7 @@ impl ThreadView {
             },
             &ThreadMessage::ToggleExpandMedia,
             &ThreadMessage::OpenMediaExternal,
+            &ThreadMessage::NestedPostFocused,
         )
     }
 

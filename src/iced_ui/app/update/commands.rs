@@ -13,7 +13,7 @@ use crate::iced_ui::components::catalog_view::{catalog_thread_card_id, CATALOG_S
 use crate::iced_ui::components::container_merged_view::{container_post_card_id, CONTAINER_SCROLLABLE_ID};
 use crate::iced_ui::components::search_bar::BOTTOM_SEARCH_INPUT_ID;
 use crate::iced_ui::components::sidebar::{SIDEBAR_URL_INPUT_ID, TAB_RENAME_INPUT_ID};
-use crate::iced_ui::components::thread_view::{post_card_id, ThreadMessage, ThreadViewMode, THREAD_SCROLLABLE_ID};
+use crate::iced_ui::components::thread_view::{post_card_id, post_path_card_id, ThreadMessage, ThreadViewMode, THREAD_SCROLLABLE_ID};
 use crate::iced_ui::operation::find_bounds;
 use crate::model::api::post::QuoteTarget;
 use crate::model::command::AppCommand;
@@ -147,6 +147,7 @@ impl IcedApp {
                                             let post_no = thread.posts[idx].no;
                                             let total_posts = thread.posts.len();
                                             state.focused_idx = idx;
+                                            state.focused_nested_path = None;
                                             state.ensure_comment_content_at(idx);
                                             let first_unread = total_posts.saturating_sub(state.unread_count);
                                             if idx >= first_unread {
@@ -223,6 +224,7 @@ impl IcedApp {
 
                                     if let Some(idx) = next_idx {
                                         state.focused_idx = idx;
+                                        state.focused_nested_path = None;
                                         let post_no = state.merged_posts[idx].post.no;
                                         let target_id = if state.view_mode == ThreadViewMode::Gallery {
                                             crate::iced_ui::components::container_merged_view::container_gallery_post_card_id(post_no)
@@ -317,6 +319,7 @@ impl IcedApp {
                                         if let Some(idx) = prev_idx {
                                             let post_no = thread.posts[idx].no;
                                             state.focused_idx = idx;
+                                            state.focused_nested_path = None;
                                             state.ensure_comment_content_at(idx);
                                             let target_id = if state.view_mode == ThreadViewMode::Gallery {
                                                 crate::iced_ui::components::thread_view::gallery_post_card_id(post_no)
@@ -379,6 +382,7 @@ impl IcedApp {
 
                                     if let Some(idx) = prev_idx {
                                         state.focused_idx = idx;
+                                        state.focused_nested_path = None;
                                         let post_no = state.merged_posts[idx].post.no;
                                         let target_id = if state.view_mode == ThreadViewMode::Gallery {
                                             crate::iced_ui::components::container_merged_view::container_gallery_post_card_id(post_no)
@@ -707,6 +711,33 @@ impl IcedApp {
                                         }
                             }
                             TabKind::Container => {
+                                if let Some(ref path) = state.focused_nested_path.clone() {
+                                    let target_no = *path.last().unwrap();
+                                    if let Some(item) = state.merged_posts.iter().find(|i| i.post.no == target_no)
+                                        && item.post.has_file() {
+                                            if state.expanded_media.contains(path) {
+                                                state.expanded_media.retain(|p| p != path);
+                                                state.pending_media_check_path = Some(path.clone());
+                                                return Task::none();
+                                            } else {
+                                                state.expanded_media.push(path.clone());
+                                                state.pending_media_check_path = Some(path.clone());
+                                                let s_dir = self.settings.storage_directory.clone();
+                                                let b_code = item.board_code.clone();
+                                                let t_no = item.thread_no;
+                                                let post_cloned = item.post.clone();
+                                                return Task::perform(
+                                                    download_thread_post_original(s_dir, b_code, t_no, post_cloned),
+                                                    move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                                        tab_id: id,
+                                                        post_no: p_no,
+                                                        result,
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    return Task::none();
+                                }
                                 if state.view_mode == ThreadViewMode::Gallery {
                                     if let Some(item) = state.merged_posts.get(state.focused_idx)
                                         && item.post.has_file() {
@@ -725,6 +756,34 @@ impl IcedApp {
                                 }
                             }
                             TabKind::Thread { board_code, thread_no, .. } => {
+                                if let Some(ref path) = state.focused_nested_path.clone() {
+                                    let target_no = *path.last().unwrap();
+                                    if let Some(thread) = &state.thread_data
+                                        && let Some(post) = thread.find_post(target_no)
+                                        && post.has_file() {
+                                            if state.expanded_media.contains(path) {
+                                                state.expanded_media.retain(|p| p != path);
+                                                state.pending_media_check_path = Some(path.clone());
+                                                return Task::none();
+                                            } else {
+                                                state.expanded_media.push(path.clone());
+                                                state.pending_media_check_path = Some(path.clone());
+                                                let s_dir = self.settings.storage_directory.clone();
+                                                let b_code = board_code.clone();
+                                                let t_no = *thread_no;
+                                                let post_cloned = post.clone();
+                                                return Task::perform(
+                                                    download_thread_post_original(s_dir, b_code, t_no, post_cloned),
+                                                    move |(p_no, result)| Message::OriginalMediaDownloaded {
+                                                        tab_id: id,
+                                                        post_no: p_no,
+                                                        result,
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    return Task::none();
+                                }
                                 if state.view_mode == ThreadViewMode::Gallery {
                                     if let Some(thread) = &state.thread_data
                                         && let Some(post) = thread.posts.get(state.focused_idx)
@@ -769,6 +828,37 @@ impl IcedApp {
             AppCommand::OpenImageExternal => {
                 if let Some(id) = active_id {
                     let state = self.tab_states.entry(id).or_default();
+                    if let Some(ref path) = state.focused_nested_path.clone() {
+                        let target_no = *path.last().unwrap();
+                        if let Some(tab) = self.tab_tree.get_active_tab() {
+                            match &tab.kind {
+                                TabKind::Thread { .. } => {
+                                    if let Some(thread) = &state.thread_data
+                                        && let Some(idx) = thread.posts.iter().position(|p| p.no == target_no) {
+                                            state.focused_idx = idx;
+                                            state.focused_nested_path = None;
+                                            let target_id = post_card_id(target_no);
+                                            return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
+                                                Message::ScrollSelectedToTopResolved {
+                                                    placement,
+                                                    scroller_id: Id::new(THREAD_SCROLLABLE_ID),
+                                                }
+                                            });
+                                        }
+                                }
+                                TabKind::Container => {
+                                    let target_info = state.merged_posts.iter().find(|i| i.post.no == target_no)
+                                        .map(|item| (item.board_code.clone(), item.thread_no));
+                                    if let Some((b_code, t_no)) = target_info {
+                                        state.focused_nested_path = None;
+                                        return self.open_cross_thread_tab(b_code, t_no, Some(target_no));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        return Task::none();
+                    }
                     if let Some(tab) = self.tab_tree.get_active_tab()
                         && let TabKind::Container = &tab.kind {
                             let target = state.merged_posts.get(state.focused_idx).map(|item| (item.board_code.clone(), item.thread_no, item.post.no));
@@ -1214,6 +1304,7 @@ impl IcedApp {
                                             state.nested_quotes.retain(|(p, _)| p.first() != Some(&post_no));
                                             state.expanded_media.retain(|p| p == &vec![post_no] || p.first() != Some(&post_no));
                                             state.comment_contents.retain(|p, _| p == &vec![post_no] || p.first() != Some(&post_no));
+                                            state.focused_nested_path = None;
                                         } else {
                                             let mut targets = Vec::new();
 
@@ -1247,6 +1338,7 @@ impl IcedApp {
                                         state.nested_quotes.retain(|(p, _)| p.first() != Some(&post_no));
                                         state.expanded_media.retain(|p| p == &vec![post_no] || p.first() != Some(&post_no));
                                         state.comment_contents.retain(|p, _| p == &vec![post_no] || p.first() != Some(&post_no));
+                                        state.focused_nested_path = None;
                                     } else {
                                         let mut targets = Vec::new();
 
@@ -1269,6 +1361,205 @@ impl IcedApp {
                                         targets.sort_unstable();
                                         for target_no in targets {
                                             state.nested_quotes.push((vec![post_no], target_no));
+                                        }
+                                        state.ensure_comment_contents();
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            AppCommand::NavigateNextNested => {
+                if let Some(id) = active_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    if let Some(tab) = self.tab_tree.get_active_tab() {
+                        let (root_post_no, scroller_id) = match &tab.kind {
+                            TabKind::Thread { .. } => {
+                                let no = state.thread_data.as_ref()
+                                    .and_then(|t| t.posts.get(state.focused_idx))
+                                    .map(|p| p.no);
+                                (no, Id::new(THREAD_SCROLLABLE_ID))
+                            }
+                            TabKind::Container => {
+                                let no = state.merged_posts.get(state.focused_idx).map(|i| i.post.no);
+                                (no, Id::new(CONTAINER_SCROLLABLE_ID))
+                            }
+                            _ => (None, Id::new(THREAD_SCROLLABLE_ID)),
+                        };
+
+                        if let Some(root_no) = root_post_no {
+                            let nested_paths = crate::iced_ui::components::nested_replies::collect_nested_paths_in_order(
+                                root_no,
+                                &state.nested_quotes,
+                            );
+
+                            if !nested_paths.is_empty() {
+                                let next_target = match &state.focused_nested_path {
+                                    None => Some(nested_paths[0].clone()),
+                                    Some(cur_path) => {
+                                        if let Some(pos) = nested_paths.iter().position(|p| p == cur_path) {
+                                            if pos + 1 < nested_paths.len() {
+                                                Some(nested_paths[pos + 1].clone())
+                                            } else {
+                                                None // Loop back to root post
+                                            }
+                                        } else {
+                                            Some(nested_paths[0].clone())
+                                        }
+                                    }
+                                };
+
+                                let target_id = if let Some(ref path) = next_target {
+                                    state.focused_nested_path = Some(path.clone());
+                                    post_path_card_id(path)
+                                } else {
+                                    state.focused_nested_path = None;
+                                    post_card_id(root_no)
+                                };
+
+                                return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
+                                    Message::PostBoundsResolved {
+                                        placement,
+                                        is_nav_down: true,
+                                        scroller_id: scroller_id.clone(),
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            AppCommand::NavigatePrevNested => {
+                if let Some(id) = active_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    if let Some(tab) = self.tab_tree.get_active_tab() {
+                        let (root_post_no, scroller_id) = match &tab.kind {
+                            TabKind::Thread { .. } => {
+                                let no = state.thread_data.as_ref()
+                                    .and_then(|t| t.posts.get(state.focused_idx))
+                                    .map(|p| p.no);
+                                (no, Id::new(THREAD_SCROLLABLE_ID))
+                            }
+                            TabKind::Container => {
+                                let no = state.merged_posts.get(state.focused_idx).map(|i| i.post.no);
+                                (no, Id::new(CONTAINER_SCROLLABLE_ID))
+                            }
+                            _ => (None, Id::new(THREAD_SCROLLABLE_ID)),
+                        };
+
+                        if let Some(root_no) = root_post_no {
+                            let nested_paths = crate::iced_ui::components::nested_replies::collect_nested_paths_in_order(
+                                root_no,
+                                &state.nested_quotes,
+                            );
+
+                            if !nested_paths.is_empty() {
+                                let prev_target = match &state.focused_nested_path {
+                                    None => Some(nested_paths.last().unwrap().clone()), // Loop to last nested
+                                    Some(cur_path) => {
+                                        if let Some(pos) = nested_paths.iter().position(|p| p == cur_path) {
+                                            if pos > 0 {
+                                                Some(nested_paths[pos - 1].clone())
+                                            } else {
+                                                None // Loop to root post
+                                            }
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                };
+
+                                let target_id = if let Some(ref path) = prev_target {
+                                    state.focused_nested_path = Some(path.clone());
+                                    post_path_card_id(path)
+                                } else {
+                                    state.focused_nested_path = None;
+                                    post_card_id(root_no)
+                                };
+
+                                return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
+                                    Message::PostBoundsResolved {
+                                        placement,
+                                        is_nav_down: false,
+                                        scroller_id: scroller_id.clone(),
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            AppCommand::ToggleSubNesting => {
+                if let Some(id) = active_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    if let Some(tab) = self.tab_tree.get_active_tab() {
+                        match &tab.kind {
+                            TabKind::Thread { .. } => {
+                                if let Some(thread) = &state.thread_data {
+                                    let root_no = thread.posts.get(state.focused_idx).map(|p| p.no);
+                                    if let Some(r_no) = root_no {
+                                        let target_path = state.focused_nested_path.clone().unwrap_or_else(|| vec![r_no]);
+                                        let target_no = *target_path.last().unwrap();
+                                        let has_sub = state.nested_quotes.iter().any(|(p, _)| p == &target_path);
+
+                                        if has_sub {
+                                            state.nested_quotes.retain(|(p, _)| !p.starts_with(&target_path));
+                                            state.expanded_media.retain(|p| !p.starts_with(&target_path) || p == &target_path);
+                                            state.comment_contents.retain(|p, _| !p.starts_with(&target_path) || p == &target_path);
+                                        } else if let Some(post) = thread.find_post(target_no) {
+                                            let mut targets = Vec::new();
+                                            for reply_no in thread.replies_to(target_no) {
+                                                if !target_path.contains(&reply_no) && thread.find_post(reply_no).is_some() && !targets.contains(&reply_no) {
+                                                    targets.push(reply_no);
+                                                }
+                                            }
+                                            for target in post.extract_quote_targets() {
+                                                if let QuoteTarget::Local(q_no) = target
+                                                    && !target_path.contains(&q_no) && thread.find_post(q_no).is_some() && !targets.contains(&q_no) {
+                                                        targets.push(q_no);
+                                                    }
+                                            }
+                                            targets.sort_unstable();
+                                            for target_item in targets {
+                                                state.nested_quotes.push((target_path.clone(), target_item));
+                                            }
+                                            state.ensure_comment_contents();
+                                        }
+                                    }
+                                }
+                            }
+                            TabKind::Container => {
+                                let root_no = state.merged_posts.get(state.focused_idx).map(|i| i.post.no);
+                                if let Some(r_no) = root_no {
+                                    let target_path = state.focused_nested_path.clone().unwrap_or_else(|| vec![r_no]);
+                                    let target_no = *target_path.last().unwrap();
+                                    let has_sub = state.nested_quotes.iter().any(|(p, _)| p == &target_path);
+
+                                    if has_sub {
+                                        state.nested_quotes.retain(|(p, _)| !p.starts_with(&target_path));
+                                        state.expanded_media.retain(|p| !p.starts_with(&target_path) || p == &target_path);
+                                        state.comment_contents.retain(|p, _| !p.starts_with(&target_path) || p == &target_path);
+                                    } else if let Some(item) = state.merged_posts.iter().find(|i| i.post.no == target_no) {
+                                        let mut targets = Vec::new();
+                                        for other in &state.merged_posts {
+                                            for target in other.post.extract_quote_targets() {
+                                                if let QuoteTarget::Local(q_no) = target
+                                                    && q_no == target_no && !target_path.contains(&other.post.no) && !targets.contains(&other.post.no) {
+                                                        targets.push(other.post.no);
+                                                    }
+                                            }
+                                        }
+                                        for target in item.post.extract_quote_targets() {
+                                            if let QuoteTarget::Local(q_no) = target
+                                                && !target_path.contains(&q_no) && !targets.contains(&q_no) {
+                                                    targets.push(q_no);
+                                                }
+                                        }
+                                        targets.sort_unstable();
+                                        for target_item in targets {
+                                            state.nested_quotes.push((target_path.clone(), target_item));
                                         }
                                         state.ensure_comment_contents();
                                     }

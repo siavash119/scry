@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use iced::widget::{button, column, container, row, text, text_editor, Space};
+use iced::widget::{button, column, container, mouse_area, row, text, text_editor, Space};
 use iced::{Alignment, Element, Length, Widget};
 
 use crate::iced_ui::components::post_card::build_thread_post_media;
@@ -21,6 +21,39 @@ pub struct NestedPostInfo<'a> {
     pub show_board_code: bool,
 }
 
+/// Recursively collects all active nested post paths under `root_post_no` in visual pre-order depth-first traversal.
+pub fn collect_nested_paths_in_order(
+    root_post_no: u64,
+    nested_quotes: &[(Vec<u64>, u64)],
+) -> Vec<Vec<u64>> {
+    let mut result = Vec::new();
+
+    fn dfs(current_path: Vec<u64>, nested_quotes: &[(Vec<u64>, u64)], result: &mut Vec<Vec<u64>>) {
+        let mut children = Vec::new();
+        for (parent_path, quoted_no) in nested_quotes {
+            if parent_path == &current_path {
+                if current_path.len() > 12 || current_path.last() == Some(quoted_no) {
+                    continue;
+                }
+                if !children.contains(quoted_no) {
+                    children.push(*quoted_no);
+                }
+            }
+        }
+        children.sort_unstable();
+
+        for child_no in children {
+            let mut next_path = current_path.clone();
+            next_path.push(child_no);
+            result.push(next_path.clone());
+            dfs(next_path, nested_quotes, result);
+        }
+    }
+
+    dfs(vec![root_post_no], nested_quotes, &mut result);
+    result
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_nested_replies<'a, Message: 'a + Clone>(
     current_path: &[u64],
@@ -36,11 +69,13 @@ pub fn render_nested_replies<'a, Message: 'a + Clone>(
     comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
     font_scale: f32,
     palette: &'a AppPalette,
+    focused_nested_path: Option<&[u64]>,
     on_unnest: &(impl Fn(Vec<u64>, u64) -> Message + 'static),
     on_comment_action: &'a (impl Fn(Vec<u64>, u64, iced::widget::text_editor::Action) -> Message + 'static),
     on_quote_click: &'a (impl Fn(QuoteAction) -> Message + 'static),
     on_toggle_expand: &(impl Fn(Vec<u64>) -> Message + 'static),
     on_open_media_external: &(impl Fn(u64) -> Message + 'static),
+    on_focus_nested: &'a (impl Fn(Vec<u64>) -> Message + 'static),
 ) -> Vec<Element<'a, Message>> {
     let mut elements: Vec<Element<'a, Message>> = Vec::new();
     let p = *palette;
@@ -224,11 +259,13 @@ pub fn render_nested_replies<'a, Message: 'a + Clone>(
                 comment_contents,
                 font_scale,
                 palette,
+                focused_nested_path,
                 on_unnest,
                 on_comment_action,
                 on_quote_click,
                 on_toggle_expand,
                 on_open_media_external,
+                on_focus_nested,
             );
 
             for child in deeper_children {
@@ -241,6 +278,10 @@ pub fn render_nested_replies<'a, Message: 'a + Clone>(
                 p.bg_input_alt
             };
 
+            let is_nested_focused = focused_nested_path == Some(child_path.as_slice());
+            let border_color = if is_nested_focused { p.accent } else { p.border_color };
+            let border_width = if is_nested_focused { 2.0 } else { 1.0 };
+
             let nested_card = container(nested_card_col)
                 .id(post_path_card_id(&child_path))
                 .padding(8)
@@ -248,16 +289,20 @@ pub fn render_nested_replies<'a, Message: 'a + Clone>(
                 .style(move |_theme| iced::widget::container::Style {
                     background: Some(nested_bg.into()),
                     border: iced::Border {
-                        color: p.accent,
-                        width: 1.0,
+                        color: border_color,
+                        width: border_width,
                         radius: 4.0.into(),
                     },
                     ..Default::default()
                 });
 
+            let interactive_card = mouse_area(nested_card)
+                .on_press(on_focus_nested(child_path.clone()))
+                .interaction(iced::mouse::Interaction::Pointer);
+
             let indented_nested = row![
                 Space::new().width(Length::Fixed(20.0)),
-                nested_card,
+                interactive_card,
             ]
             .spacing(4)
             .width(Length::Fill);

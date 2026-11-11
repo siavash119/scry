@@ -6216,3 +6216,173 @@ fn test_regex_filtering_across_views() {
         record.author.as_deref().unwrap_or_default(),
     ]));
 }
+
+#[test]
+fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
+    use rschan::model::api::post::Post;
+    let mut app = create_test_app();
+
+    let t_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        TabKind::thread("g".to_string(), 100, "Nested Replies Test".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t_id);
+
+    let p100 = Post {
+        no: 100,
+        resto: 0,
+        com: Some("OP post 100".to_string()),
+        ..Default::default()
+    };
+    let p105 = Post {
+        no: 105,
+        resto: 100,
+        com: Some(">>100 Reply 105 to OP".to_string()),
+        tim: Some(1700000105),
+        ext: Some(".jpg".to_string()),
+        w: Some(800),
+        h: Some(600),
+        ..Default::default()
+    };
+    let p108 = Post {
+        no: 108,
+        resto: 100,
+        com: Some(">>105 Reply 108 to 105".to_string()),
+        ..Default::default()
+    };
+    let p110 = Post {
+        no: 110,
+        resto: 100,
+        com: Some(">>100 Reply 110 to OP".to_string()),
+        tim: Some(1700000110),
+        ext: Some(".png".to_string()),
+        w: Some(1024),
+        h: Some(768),
+        ..Default::default()
+    };
+
+    let thread = rschan::model::api::Thread {
+        posts: vec![p100, p105, p108, p110],
+    };
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t_id,
+        result: Ok(thread),
+    });
+
+    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 0;
+
+    // 1. Keybind 'c' (TogglePostNesting) nests direct replies to root post 100
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::TogglePostNesting));
+    let state = &app.tab_states[&t_id];
+    assert!(state.nested_quotes.contains(&(vec![100], 105)));
+    assert!(state.nested_quotes.contains(&(vec![100], 110)));
+    assert_eq!(state.focused_nested_path, None);
+
+    // 2. Keybind 'J' (NavigateNextNested) selects the first nested reply: [100, 105]
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNextNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105]));
+
+    // 3. Keybind 'C' (ToggleSubNesting) nests replies to the selected nested reply 105
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleSubNesting));
+    assert!(app.tab_states[&t_id].nested_quotes.contains(&(vec![100, 105], 108)));
+
+    // 4. Keybind 'J' navigates recursively down into [100, 105, 108]
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNextNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105, 108]));
+
+    // 5. Next 'J' moves to sibling branch [100, 110]
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNextNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 110]));
+
+    // 6. Next 'J' reaches the end and loops back to root post (None)
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNextNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, None);
+
+    // 7. Keybind 'K' (NavigatePrevNested) loops backwards to last nested reply: [100, 110]
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrevNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 110]));
+
+    // 8. Keybind 'K' moves back to [100, 105, 108]
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrevNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105, 108]));
+
+    // 9. Keybind 'K' moves back to [100, 105]
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrevNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105]));
+
+    // 10. When nested reply is selected, 'o' (OpenSelected) expands image inline
+    assert!(!app.tab_states[&t_id].expanded_media.contains(&vec![100, 105]));
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
+    assert!(app.tab_states[&t_id].expanded_media.contains(&vec![100, 105]));
+
+    // Pressing 'o' again collapses the nested reply image
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
+    assert!(!app.tab_states[&t_id].expanded_media.contains(&vec![100, 105]));
+
+    // 11. When nested reply 105 is selected, 'O' (OpenImageExternal) visits the reply in the thread
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenImageExternal));
+    assert_eq!(
+        app.tab_states[&t_id].focused_idx, 1,
+        "'O' must visit the reply post (index 1 for post 105) in the thread"
+    );
+    assert_eq!(
+        app.tab_states[&t_id].focused_nested_path, None,
+        "'O' must reset focused_nested_path after visiting reply"
+    );
+
+    // 12. Move focus back to post 100, select nested reply [100, 105], then press 'c'
+    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 0;
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNextNested));
+    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105]));
+
+    // 'c' always un-nests at the root level:
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::TogglePostNesting));
+    assert!(
+        app.tab_states[&t_id].nested_quotes.is_empty(),
+        "'c' must always un-nest all replies at root level"
+    );
+    assert_eq!(
+        app.tab_states[&t_id].focused_nested_path, None,
+        "'c' must reset focused_nested_path when un-nesting"
+    );
+
+    // 13. Keybind configuration parsing checks
+    assert_eq!(
+        rschan::model::command::parse_key_command(
+            &iced::keyboard::Key::Character("J".into()),
+            &iced::keyboard::key::Code::KeyJ,
+            &iced::keyboard::Modifiers::SHIFT,
+            false,
+        ),
+        Some(rschan::model::command::AppCommand::NavigateNextNested)
+    );
+    assert_eq!(
+        rschan::model::command::parse_key_command(
+            &iced::keyboard::Key::Character("K".into()),
+            &iced::keyboard::key::Code::KeyK,
+            &iced::keyboard::Modifiers::SHIFT,
+            false,
+        ),
+        Some(rschan::model::command::AppCommand::NavigatePrevNested)
+    );
+    assert_eq!(
+        rschan::model::command::parse_key_command(
+            &iced::keyboard::Key::Character("C".into()),
+            &iced::keyboard::key::Code::KeyC,
+            &iced::keyboard::Modifiers::SHIFT,
+            false,
+        ),
+        Some(rschan::model::command::AppCommand::ToggleSubNesting)
+    );
+    assert_eq!(
+        rschan::model::command::parse_key_command(
+            &iced::keyboard::Key::Character("c".into()),
+            &iced::keyboard::key::Code::KeyC,
+            &iced::keyboard::Modifiers::empty(),
+            false,
+        ),
+        Some(rschan::model::command::AppCommand::TogglePostNesting)
+    );
+}

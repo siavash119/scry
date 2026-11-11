@@ -263,14 +263,14 @@
 - **Key Chord Normalization:** Parses single keys, arrow keys, function keys, and modifiers (`Ctrl`, `Alt`, `Shift`, `Ctrl+]`, `Alt+Up`, `Escape`, `F2`).
 - **Conflict Resolution:** Rebinding an action removes old keys from other actions and cleanly overrides defaults without zombie fallback triggers.
 - **Vim Navigation Defaults:**
-  - Post Navigation: Next post (`j`), Prev post (`k`), Top of thread (`g`), Bottom of thread (`G`).
-  - View Scrolling: Scroll selected to top (`t`), bottom (`b`), page up (`PageUp`), page down (`PageDown`), line scroll (`ArrowUp`/`ArrowDown`).
-  - Opening & Expanding: Open selected (`o`, `Enter`), Expand media (`e`), Expand all media (`E`), Open image in external viewer (`O`).
+  - Post Navigation: Next post (`j`), Prev post (`k`), Next nested reply (`J`, `Shift+j`), Prev nested reply (`K`, `Shift+k`), Top of thread (`g`), Bottom of thread (`G`).
+  - View Scrolling: Scroll selected to top (`t`), bottom (`b`), page up (`Ctrl+u`, `PageUp`), page down (`Ctrl+d`, `PageDown`), line scroll (`ArrowUp`/`ArrowDown`).
+  - Opening & Expanding: Open selected (`o`, `Enter` - expands image inline when nested reply selected), Expand media (`e`), Expand all media (`E`), Open image in external viewer / visit nested reply in thread (`O`, `Shift+o`).
   - Tab Management: Cycle next/prev tab (`Ctrl+Tab`, `Ctrl+Shift+Tab`), New tab (`Ctrl+t`), New container (`Ctrl+Shift+t`, `Ctrl+n`), Close tab (`Ctrl+w`), Toggle sidebar (`Ctrl+b`).
   - Tab Hierarchy & Tree Navigation: Indent (`Ctrl+]`, `Ctrl+Right`, `Alt+Right`), Outdent (`Ctrl+[`, `Ctrl+Left`, `Alt+Left`), Move tab up/down (`Ctrl+Shift+Up`/`Down`, `Alt+Up`/`Down`), Switch to parent tab (`Alt+p`, `Alt+h`), Switch to child tab (`Alt+c`, `Alt+l`), Switch next sibling (`Alt+j`, loops), Switch prev sibling (`Alt+k`, loops).
   - Tree State: Collapse branch (`ArrowLeft`), Expand branch (`ArrowRight`), Rename tab (`F2`).
   - App Overlays: Open in-page search (`/`), Focus filter posts input (`Ctrl+f`), Search next/prev (`n`/`N`), Open settings (`Ctrl+,`), Focus URL bar (`Ctrl+l`), Close overlay (`Escape`).
-  - View Toggles: Cycle catalog sort (`s`), Toggle images only (`i`), Toggle gallery (`v`), Toggle post nesting (`c`), Toggle auto-update (`u`), Video mute (`m`), Play/pause (`Space`).
+  - View Toggles: Cycle catalog sort (`s`), Toggle images only (`i`), Toggle gallery (`v`), Toggle root post nesting (`c`), Toggle sub-post nesting (`C`, `Shift+c`), Toggle auto-update (`u`), Video mute (`m`), Play/pause (`Space`).
   - Font Sizing: Increase font (`Ctrl+=`, `Ctrl++`), Decrease font (`Ctrl+-`), Reset font (`Ctrl+0`).
 
 ### 11. User Settings Modal

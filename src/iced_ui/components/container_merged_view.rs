@@ -40,6 +40,7 @@ pub enum ContainerMessage {
     FilterChanged(String),
     Refresh,
     PostFocused(usize),
+    NestedPostFocused(Vec<u64>),
     ToggleExpandMedia(Vec<u64>),
     OpenPostExternal(u64),
     RequestLoadGif(PathBuf),
@@ -87,6 +88,7 @@ impl ContainerMergedView {
         font_scale: f32,
         palette: &'a AppPalette,
         filters: &[crate::model::filter::FilterRule],
+        focused_nested_path: Option<&'a [u64]>,
     ) -> Element<'a, ContainerMessage> {
         let p = *palette;
         let scale = font_scale.clamp(0.5, 3.0);
@@ -311,9 +313,11 @@ impl ContainerMergedView {
                         None
                     };
 
+                    let is_root_focused = is_focused && focused_nested_path.is_none();
+
                     let card = PostCard::new(post, storage_dir, idx, palette)
                         .id(container_post_card_id(post.no))
-                        .focused(is_focused)
+                        .focused(is_root_focused)
                         .matched(is_matched)
                         .font_scale(font_scale)
                         .push_leading_header(source_badge)
@@ -340,6 +344,7 @@ impl ContainerMergedView {
                         comment_contents,
                         font_scale,
                         palette,
+                        focused_nested_path,
                     );
                     for child in nested_children {
                         card_col = card_col.push(child);
@@ -378,6 +383,7 @@ impl ContainerMergedView {
         comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
         font_scale: f32,
         palette: &'a AppPalette,
+        focused_nested_path: Option<&'a [u64]>,
     ) -> Vec<Element<'a, ContainerMessage>> {
         let find_post = move |no| {
             merged_posts.iter().find(|i| i.post.no == no).map(|item| {
@@ -404,6 +410,7 @@ impl ContainerMergedView {
             comment_contents,
             font_scale,
             palette,
+            focused_nested_path,
             &|path, unnest_no| ContainerMessage::QuoteLeftClicked {
                 path,
                 target: QuoteTarget::Local(unnest_no),
@@ -415,6 +422,7 @@ impl ContainerMergedView {
             },
             &ContainerMessage::ToggleExpandMedia,
             &ContainerMessage::OpenPostExternal,
+            &ContainerMessage::NestedPostFocused,
         )
     }
 

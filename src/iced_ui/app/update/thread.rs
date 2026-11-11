@@ -85,8 +85,16 @@ impl IcedApp {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let state = self.tab_states.entry(id).or_default();
                     state.focused_idx = idx;
+                    state.focused_nested_path = None;
                     state.ensure_comment_content_at(idx);
                     self.update_thread_unread_count(id);
+                }
+                Task::none()
+            }
+            ThreadMessage::NestedPostFocused(path) => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.focused_nested_path = Some(path);
                 }
                 Task::none()
             }

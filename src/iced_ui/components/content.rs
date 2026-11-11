@@ -101,6 +101,7 @@ impl ContentArea {
                             palette,
                             is_dead,
                             filters,
+                            tab_state.focused_nested_path.as_deref(),
                         )
                         .map(Message::Thread)
                         .boxed()
@@ -127,6 +128,7 @@ impl ContentArea {
                             font_scale,
                             palette,
                             filters,
+                            tab_state.focused_nested_path.as_deref(),
                         )
                         .map(Message::Container)
                         .boxed()

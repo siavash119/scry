@@ -84,8 +84,17 @@ impl IcedApp {
             }
             ContainerMessage::PostFocused(idx) => {
                 if let Some(id) = self.tab_tree.active_tab_id {
-                    self.tab_states.entry(id).or_default().focused_idx = idx;
+                    let state = self.tab_states.entry(id).or_default();
+                    state.focused_idx = idx;
+                    state.focused_nested_path = None;
                     self.update_container_unread_counts(id);
+                }
+                Task::none()
+            }
+            ContainerMessage::NestedPostFocused(path) => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.focused_nested_path = Some(path);
                 }
                 Task::none()
             }

@@ -46,6 +46,7 @@ pub struct TabViewState {
     pub scan_status_message: Option<String>,
     pub pending_scroll_target: Option<u64>,
     pub pending_media_check_path: Option<Vec<u64>>,
+    pub focused_nested_path: Option<Vec<u64>>,
 }
 
 impl Default for TabViewState {
@@ -64,6 +65,7 @@ impl Default for TabViewState {
             pending_target_post: None,
             pending_scroll_target: None,
             pending_media_check_path: None,
+            focused_nested_path: None,
             focused_idx: 0,
             unread_count: 0,
             scroll_y: 0.0,

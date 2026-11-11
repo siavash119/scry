@@ -51,6 +51,9 @@ pub enum AppCommand {
     ResetFontSize,
     CloseOverlay,
     TogglePostNesting,
+    NavigateNextNested,
+    NavigatePrevNested,
+    ToggleSubNesting,
     ScrollViewUp,
     ScrollViewDown,
     ScrollViewPageUp,
@@ -109,6 +112,9 @@ impl AppCommand {
             AppCommand::ResetFontSize,
             AppCommand::CloseOverlay,
             AppCommand::TogglePostNesting,
+            AppCommand::NavigateNextNested,
+            AppCommand::NavigatePrevNested,
+            AppCommand::ToggleSubNesting,
             AppCommand::ScrollViewUp,
             AppCommand::ScrollViewDown,
             AppCommand::ScrollViewPageUp,
@@ -167,6 +173,9 @@ impl AppCommand {
             AppCommand::ResetFontSize => "reset_font_size",
             AppCommand::CloseOverlay => "close_overlay",
             AppCommand::TogglePostNesting => "toggle_post_nesting",
+            AppCommand::NavigateNextNested => "navigate_next_nested",
+            AppCommand::NavigatePrevNested => "navigate_prev_nested",
+            AppCommand::ToggleSubNesting => "toggle_sub_nesting",
             AppCommand::ScrollViewUp => "scroll_view_up",
             AppCommand::ScrollViewDown => "scroll_view_down",
             AppCommand::ScrollViewPageUp => "scroll_view_page_up",
@@ -225,6 +234,9 @@ impl AppCommand {
             "reset_font_size" => Some(AppCommand::ResetFontSize),
             "close_overlay" => Some(AppCommand::CloseOverlay),
             "toggle_post_nesting" => Some(AppCommand::TogglePostNesting),
+            "navigate_next_nested" => Some(AppCommand::NavigateNextNested),
+            "navigate_prev_nested" => Some(AppCommand::NavigatePrevNested),
+            "toggle_sub_nesting" => Some(AppCommand::ToggleSubNesting),
             "scroll_view_up" => Some(AppCommand::ScrollViewUp),
             "scroll_view_down" => Some(AppCommand::ScrollViewDown),
             "scroll_view_page_up" => Some(AppCommand::ScrollViewPageUp),
@@ -411,6 +423,9 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("reset_font_size".to_string(), vec!["Ctrl+0".to_string()]);
     m.insert("close_overlay".to_string(), vec!["Escape".to_string()]);
     m.insert("toggle_post_nesting".to_string(), vec!["c".to_string()]);
+    m.insert("navigate_next_nested".to_string(), vec!["J".to_string(), "Shift+j".to_string(), "Shift+Down".to_string()]);
+    m.insert("navigate_prev_nested".to_string(), vec!["K".to_string(), "Shift+k".to_string(), "Shift+Up".to_string()]);
+    m.insert("toggle_sub_nesting".to_string(), vec!["C".to_string(), "Shift+c".to_string()]);
     m.insert("scroll_view_up".to_string(), vec!["ArrowUp".to_string()]);
     m.insert("scroll_view_down".to_string(), vec!["ArrowDown".to_string()]);
     m.insert("scroll_view_page_up".to_string(), vec!["Ctrl+u".to_string(), "PageUp".to_string()]);
