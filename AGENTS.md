@@ -128,3 +128,20 @@ cargo run -- rebuild-db
 - **4chan Endpoints Specification:** https://github.com/4chan/4chan-API/blob/master/pages/Endpoints.md
 - **4chan X Userscript Reference:** https://github.com/ccd0/4chan-x
 - **Iced GUI Documentation:** https://docs.iced.rs/iced/
+
+---
+
+## Agent skills
+
+### Issue tracker
+
+Local markdown files under `.scratch/<feature-slug>/`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five canonical triage roles (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
