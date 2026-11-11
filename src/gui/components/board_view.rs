@@ -1,22 +1,25 @@
 use iced::Widget;
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
-use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_editor, Space};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Space};
 use iced::{Alignment, Element, Length};
 
 use crate::gui::components::post_card::{build_thread_post_media, PostCard};
 use crate::gui::components::rich_comment::render_selectable_comment_static;
 use crate::gui::components::toolbar::{toolbar_button, toolbar_disabled_button_style, Toolbar};
-use crate::gui::gif::GifAnimation;
-use crate::gui::theme::AppPalette;
-use crate::model::api::index::IndexPage;
+use crate::gui::components::ViewContext;
 use crate::model::api::post::Post;
 
 #[derive(Debug, Clone)]
 pub enum BoardMessage {
-    OpenThread { board_code: String, thread_no: u64, title: String },
-    OpenThreadBackground { board_code: String, thread_no: u64, title: String },
+    OpenThread {
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    },
+    OpenThreadBackground {
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    },
     OpenCatalog(String),
     OpenArchive(String),
     FilterChanged(String),
@@ -42,27 +45,16 @@ pub fn thread_card_id(thread_no: u64) -> iced::widget::Id {
 pub struct BoardView;
 
 impl BoardView {
-    #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
         board_code: &'a str,
         page: usize,
-        index_page: Option<&'a IndexPage>,
-        search_filter: &'a str,
-        is_refreshing: bool,
-        storage_dir: &'a Path,
-        focused_idx: usize,
-        highlight_matches: Option<&[usize]>,
-        font_scale: f32,
-        palette: &'a AppPalette,
-        expanded_media: &'a [Vec<u64>],
-        gif_cache: &'a HashMap<PathBuf, GifAnimation>,
-        elapsed: Duration,
-        viewport_height: f32,
-        viewport_width: f32,
-        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
-        filters: &'a [crate::model::filter::FilterRule],
+        ctx: ViewContext<'a, '_>,
     ) -> Element<'a, BoardMessage> {
+        let palette = ctx.palette;
         let p = *palette;
+        let index_page = ctx.tab_state.board_data.as_ref();
+        let search_filter = &ctx.tab_state.search_filter;
+        let focused_idx = ctx.tab_state.focused_idx;
 
         let prev_btn: Element<'_, BoardMessage> = if page > 1 {
             toolbar_button("◀ Prev", palette, BoardMessage::PrevPage)
@@ -73,8 +65,16 @@ impl BoardView {
                 .boxed()
         };
         let next_btn = toolbar_button("Next ▶", palette, BoardMessage::NextPage);
-        let catalog_btn = toolbar_button("📋 Catalog", palette, BoardMessage::OpenCatalog(board_code.to_string()));
-        let archive_btn = toolbar_button("💾 Archive", palette, BoardMessage::OpenArchive(board_code.to_string()));
+        let catalog_btn = toolbar_button(
+            "📋 Catalog",
+            palette,
+            BoardMessage::OpenCatalog(board_code.to_string()),
+        );
+        let archive_btn = toolbar_button(
+            "💾 Archive",
+            palette,
+            BoardMessage::OpenArchive(board_code.to_string()),
+        );
 
         let toolbar_container = Toolbar::new(palette)
             .title(format!("/{}/ - Board Index", board_code))
@@ -84,21 +84,24 @@ impl BoardView {
             .search("Filter", search_filter, BoardMessage::FilterChanged)
             .push_right(prev_btn)
             .push_right(next_btn)
-            .refresh(is_refreshing, BoardMessage::Refresh)
+            .refresh(ctx.is_refreshing, BoardMessage::Refresh)
             .view();
 
-        // Thread List
         let mut thread_list = column![].spacing(8).padding(12);
 
         if let Some(index) = index_page {
             for (idx, thread) in index.threads.iter().enumerate() {
-                if !crate::gui::app::state::is_thread_visible(thread, board_code, search_filter, filters) {
+                if !crate::gui::app::state::is_thread_visible(
+                    thread,
+                    board_code,
+                    search_filter,
+                    ctx.filters,
+                ) {
                     continue;
                 }
                 if let Some(op) = thread.op() {
-
                     let is_focused = idx == focused_idx;
-                    let is_matched = highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
+                    let is_matched = ctx.highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
                     let thread_no = op.no;
                     let tab_title = format!("/{}/ - {}", board_code, op.tab_title(36));
                     let b_code = board_code.to_string();
@@ -118,7 +121,7 @@ impl BoardView {
                                     ..Default::default()
                                 },
                                 ..Default::default()
-                            })
+                            }),
                     )
                     .on_middle_press(BoardMessage::OpenThreadBackground {
                         board_code: b_code.clone(),
@@ -132,32 +135,26 @@ impl BoardView {
                         .size(11)
                         .color(p.text_muted);
 
-                    let is_expanded = op.has_file() && expanded_media.contains(&vec![op.no]);
                     let (file_info, media, should_push_down) = build_thread_post_media(
-                        storage_dir,
+                        ctx.with_thumbnail_size(175.0),
                         board_code,
                         op.no,
                         op,
                         &[op.no],
-                        is_expanded,
-                        gif_cache,
-                        elapsed,
-                        viewport_width,
-                        viewport_height,
-                        175.0,
-                        palette,
                         BoardMessage::ToggleExpandMedia(op.no),
                         None,
                     );
 
                     let mut extra_children = Vec::new();
 
-                    // If posts are omitted, show an informational note
                     let omitted_posts = op.omitted_posts.unwrap_or(0);
                     let omitted_images = op.omitted_images.unwrap_or(0);
                     if omitted_posts > 0 {
                         let omitted_str = if omitted_images > 0 {
-                            format!("… {} posts and {} images omitted. Click to view.", omitted_posts, omitted_images)
+                            format!(
+                                "… {} posts and {} images omitted. Click to view.",
+                                omitted_posts, omitted_images
+                            )
                         } else {
                             format!("… {} posts omitted. Click to view.", omitted_posts)
                         };
@@ -169,44 +166,34 @@ impl BoardView {
                         );
                     }
 
-                    // Render nested replies under the OP
                     for reply in thread.replies() {
-                        let indented_reply = Self::view_board_reply(
-                            reply,
-                            board_code,
-                            op.no,
-                            storage_dir,
-                            font_scale,
-                            palette,
-                            comment_contents,
-                            expanded_media,
-                            gif_cache,
-                            elapsed,
-                            viewport_height,
-                            viewport_width,
-                        );
+                        let indented_reply =
+                            Self::view_board_reply(reply, board_code, op.no, ctx);
                         extra_children.push(indented_reply);
                     }
 
                     let op_path = vec![op.no];
-                    let comment_element: Option<Element<'a, BoardMessage>> = op.com.as_ref().map(|com| {
-                        render_selectable_comment_static(
-                            com,
-                            &op_path,
-                            op.no,
-                            comment_contents,
-                            font_scale,
-                            13.0,
-                            palette,
-                            |path, post_no, action| BoardMessage::CommentAction { path, post_no, action },
-                        )
-                    });
+                    let comment_element: Option<Element<'a, BoardMessage>> =
+                        op.com.as_ref().map(|com| {
+                            render_selectable_comment_static(
+                                ctx,
+                                com,
+                                &op_path,
+                                op.no,
+                                13.0,
+                                |path, post_no, action| BoardMessage::CommentAction {
+                                    path,
+                                    post_no,
+                                    action,
+                                },
+                            )
+                        });
 
-                    let mut op_card = PostCard::new(op, storage_dir, idx, palette)
+                    let mut op_card = PostCard::new(op, ctx.storage_dir, idx, palette)
                         .id(thread_card_id(op.no))
                         .focused(is_focused)
                         .matched(is_matched)
-                        .font_scale(font_scale)
+                        .font_scale(ctx.font_scale)
                         .number_color(if is_focused { p.accent } else { p.text_muted })
                         .padding(12.0)
                         .background(p.bg_card)
@@ -253,34 +240,24 @@ impl BoardView {
     }
 
     /// Renders an indented preview reply post under an OP on the board index.
-    #[allow(clippy::too_many_arguments)]
     fn view_board_reply<'a>(
         reply: &'a Post,
         board_code: &'a str,
         thread_no: u64,
-        storage_dir: &'a Path,
-        font_scale: f32,
-        palette: &'a AppPalette,
-        comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
-        expanded_media: &'a [Vec<u64>],
-        gif_cache: &'a HashMap<PathBuf, GifAnimation>,
-        elapsed: Duration,
-        viewport_height: f32,
-        viewport_width: f32,
+        ctx: ViewContext<'a, '_>,
     ) -> Element<'a, BoardMessage> {
+        let palette = ctx.palette;
         let p = *palette;
-        let scale = font_scale.clamp(0.5, 3.0);
+        let scale = ctx.font_scale.clamp(0.5, 3.0);
         let s_nested = (11.0 * scale).round();
 
-        let mut reply_header = row![
-            text(format!("↳ #{}", reply.no)).size(s_nested).color(p.accent),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
+        let mut reply_header = row![text(format!("↳ #{}", reply.no)).size(s_nested).color(p.accent)]
+            .spacing(6)
+            .align_y(Alignment::Center);
 
         if let Some(code) = &reply.country {
             let flag_widget = crate::gui::components::render_flag_badge(
-                storage_dir,
+                ctx.storage_dir,
                 code,
                 reply.country_name.as_deref(),
                 palette,
@@ -306,24 +283,16 @@ impl BoardView {
 
         let mut reply_top_col = column![reply_header].spacing(1);
 
-        let is_expanded = reply.has_file() && expanded_media.contains(&vec![reply.no]);
         let indent_offset = 48.0;
-        let nested_available_w = (viewport_width - indent_offset).max(200.0);
-        let available_h = (viewport_height - 110.0).max(200.0);
+        let nested_available_w = (ctx.viewport_width - indent_offset).max(200.0);
+        let available_h = (ctx.viewport_height - 110.0).max(200.0);
 
         let (reply_file_info, reply_media, should_push_down) = build_thread_post_media(
-            storage_dir,
+            ctx.with_layout(nested_available_w, available_h, 90.0),
             board_code,
             thread_no,
             reply,
             &[reply.no],
-            is_expanded,
-            gif_cache,
-            elapsed,
-            nested_available_w,
-            available_h,
-            90.0,
-            palette,
             BoardMessage::ToggleExpandMedia(reply.no),
             None,
         );
@@ -337,14 +306,16 @@ impl BoardView {
         let reply_path = vec![reply.no];
         let reply_com_column: Element<'a, BoardMessage> = if let Some(com) = &reply.com {
             render_selectable_comment_static(
+                ctx,
                 com,
                 &reply_path,
                 reply.no,
-                comment_contents,
-                font_scale,
                 11.0,
-                palette,
-                |path, post_no, action| BoardMessage::CommentAction { path, post_no, action },
+                |path, post_no, action| BoardMessage::CommentAction {
+                    path,
+                    post_no,
+                    action,
+                },
             )
         } else {
             iced::widget::Space::new().width(0).height(0).boxed()
@@ -355,7 +326,9 @@ impl BoardView {
                 reply_card_col = reply_card_col.push(media);
                 reply_card_col = reply_card_col.push(reply_com_column);
             } else {
-                let reply_body_row = row![media, reply_com_column].spacing(6).align_y(Alignment::Start);
+                let reply_body_row = row![media, reply_com_column]
+                    .spacing(6)
+                    .align_y(Alignment::Start);
                 reply_card_col = reply_card_col.push(reply_body_row.boxed());
             }
         } else {
@@ -376,12 +349,9 @@ impl BoardView {
                 ..Default::default()
             });
 
-        row![
-            Space::new().width(Length::Fixed(24.0)),
-            reply_box,
-        ]
-        .spacing(4)
-        .width(Length::Fill)
-        .boxed()
+        row![Space::new().width(Length::Fixed(24.0)), reply_box]
+            .spacing(4)
+            .width(Length::Fill)
+            .boxed()
     }
 }

@@ -9,15 +9,17 @@ This document specifies the framework-agnostic domain model, network engine, loc
 To allow the GUI layer to be swapped or rebuilt in any framework (e.g., Iced, egui, gpui, Slint, GTK4, Qt, Dioxus), the application is strictly divided into two layers:
 
 1. **Core Model Layer (`src/model/` & `src/cli.rs`):**
-   - **API & Multi-Site Engine (`model::api`):** URL routing, HTTP caching (`If-Modified-Since`), JSON deserialization, HTML sanitization, comment tokenization, and background media downloading.
+   - **API & Multi-Site Engine (`model::api`):** URL routing, unified conditional-GET pipeline (`fetch_cached_json`) over a local-substitutable `TransportBackend` seam (`Reqwest` or `Fixture`), JSON deserialization, HTML sanitization, comment tokenization, and background media downloading.
+   - **Canonical Local Archive Coordinator (`model::archive_store`):** Single owner (`ArchiveStore`) of the `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/` directory layout, atomic `.part` file writes, magic-byte media validation (`is_real_media_file`), ghost-post merging, and SQLite indexing.
    - **Local Archive Database (`model::db`):** SQLite index (`archive.db`) for instant local search, filtering, and directory rescanning.
+   - **Per-Tab Session Domain State (`model::session`):** Framework-independent `TabSession<C>` owning per-tab data, view mode (`ThreadViewMode`), catalog sort (`CatalogSort`), inline quote nesting (`nested_quotes`), media expansion (`expanded_media`), Jump List (`JumpList`), and domain transitions (`toggle_quote_at_path`, `toggle_media_at_path`, `toggle_all_inline_media`, `apply_view_mode`, `apply_search_filter`, `jump_to_local_post`, `focused_post_with_context`, `focused_text_for_copy`, `update_unread_count`).
    - **Tab Tree State (`model::tab`):** Hierarchical n-ary tab tree with drag-and-drop reordering, indentation, branch collapsing, unread counters, and JSON session persistence.
-   - **Command & Keybinding Engine (`model::command`):** 52 semantic application commands (`AppCommand`), chord parser (`KeybindChord`), and user-configurable multi-chord mapping.
+   - **Command & Keybinding Engine (`model::command`):** 54 semantic application commands (`AppCommand`), chord parser (`KeybindChord`), and user-configurable multi-chord mapping.
    - **4chan X Filter Engine (`model::filter`):** Regex and exact-string rule compiler and post matcher across 14 filter categories.
    - **Settings & Theme Data (`model::settings`):** JSON-serialized user preferences, path overrides, and 19 hex color tokens.
 
 2. **Presentation / GUI Layer (`src/gui/`):**
-   - Holds per-tab view state (`TabViewState`), dispatches asynchronous tasks, and renders declarative views from the model state.
+   - Instantiates `TabSession<iced::widget::text_editor::Content>`, dispatches asynchronous tasks, handles unified post-stream messages (`PostStreamMessage`), and renders declarative views using `ViewContext`.
 
 ---
 
@@ -83,7 +85,16 @@ Raw 4chan `com` HTML must be converted into clean, display-ready lines and inter
 
 ---
 
-## 4. Local Filesystem Archive & Caching (`model::api::client`)
+## 4. Local Filesystem Archive & Caching (`model::archive_store` & `model::api::client`)
+
+### `ArchiveStore` Coordinator (`src/model/archive_store.rs`)
+All path construction, media validation, atomic writes, and SQLite synchronization are owned by `ArchiveStore::new(storage_dir)`. No GUI or CLI module constructs `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/` paths manually.
+- **Path & Lookup Methods:** `year_month_from_unix(ts)`, `thread_dir(board, op_time, thread_no)`, `index_dir(board, op_time)`, `catalog_path(board)`, `flag_path(country_code)`, `find_existing_thread_dir(board, thread_no)`, `get_existing_thread_media(board, thread_no, post)`, `resolve_post_media(board, thread_no, post, is_expanded)`.
+- **Board-Index Thumbnail Promotion:** When `resolve_post_media` locates a valid fallback thumbnail in `{board}/{YYYY-MM}/index/thumbnails/{tim}s.jpg` (before the thread's own thumbnail has finished downloading), it automatically promotes/copies that thumbnail into `{board}/{YYYY-MM}/{thread_no}/thumbnails/{tim}s.jpg` if the thread directory exists on disk.
+- **Persistence & Indexing:** `load_cached_thread`, `save_and_merge_thread` (atomic `.part` write + ghost post preservation + SQLite upsert), `mark_thread_dead_on_404` (`archived = Some(1)`), `sync_thread_archive_status`, `rescan_all_to_db`.
+
+### `ChanClient` Conditional-GET Pipeline & Transport Seam (`src/model/api/client.rs`)
+- `ChanClient` executes all JSON fetches (`get_boards`, `get_catalog`, `get_threads`, `get_index_page`, `get_thread`, `get_archive_list`) through a single generic conditional-GET pipeline (`fetch_cached_json`) over an internal `TransportBackend` enum (`TransportBackend::Reqwest` in production, `TransportBackend::Fixture(Arc<dyn Fn(&str, Option<SystemTime>) -> Result<TransportResponse, ApiError>>)` in deterministic offline tests).
 
 ### Directory Layout
 Root archive directory defaults to `dirs::data_dir()/rschan/archives/` (configurable via settings or `-d` CLI flag):

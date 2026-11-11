@@ -1,12 +1,11 @@
 pub(crate) mod board;
 pub(crate) mod commands;
-pub(crate) mod container;
 pub(crate) mod media;
 pub(crate) mod navigation;
+pub(crate) mod post_stream;
 pub(crate) mod search;
 pub(crate) mod settings;
 pub(crate) mod sidebar;
-pub(crate) mod thread;
 
 use iced::widget::operation::scrollable::{scroll_by, scroll_to, AbsoluteOffset};
 use iced::widget::Id;
@@ -134,14 +133,14 @@ impl IcedApp {
                                 node.is_dead = true;
                             }
                             if state.thread_data.is_none() {
-                                let storage_dir = self.settings.storage_directory.clone();
+                                let store = crate::model::archive_store::ArchiveStore::new(&self.settings.storage_directory);
                                 if let Some(node) = self.tab_tree.nodes.get(&tab_id)
                                     && let TabKind::Thread { board_code, thread_no, .. } = &node.kind
-                                    && let Some(cached_text) = crate::model::api::client::load_thread_archive(&storage_dir, board_code, *thread_no)
-                                    && let Ok(cached_thread) = crate::model::api::parse_thread(&cached_text) {
-                                        state.thread_data = Some(cached_thread);
-                                        state.ensure_comment_contents();
-                                    }
+                                    && let Some(cached_thread) = store.load_thread(board_code, *thread_no)
+                                {
+                                    state.thread_data = Some(cached_thread);
+                                    state.ensure_comment_contents();
+                                }
                             }
                         }
                     }
@@ -567,14 +566,14 @@ impl IcedApp {
                                 node.is_dead = true;
                             }
                             if state.thread_data.is_none() {
-                                let storage_dir = self.settings.storage_directory.clone();
+                                let store = crate::model::archive_store::ArchiveStore::new(&self.settings.storage_directory);
                                 if let Some(node) = self.tab_tree.nodes.get(&tab_id)
                                     && let TabKind::Thread { board_code, thread_no, .. } = &node.kind
-                                    && let Some(cached_text) = crate::model::api::client::load_thread_archive(&storage_dir, board_code, *thread_no)
-                                    && let Ok(cached_thread) = crate::model::api::parse_thread(&cached_text) {
-                                        state.thread_data = Some(cached_thread);
-                                        state.ensure_comment_contents();
-                                    }
+                                    && let Some(cached_thread) = store.load_thread(board_code, *thread_no)
+                                {
+                                    state.thread_data = Some(cached_thread);
+                                    state.ensure_comment_contents();
+                                }
                             }
                         }
                     }
@@ -699,8 +698,7 @@ impl IcedApp {
             Message::Catalog(cat_msg) => self.handle_catalog_message(cat_msg),
             Message::Archive(archive_msg) => self.handle_archive_message(archive_msg),
             Message::Board(board_msg) => self.handle_board_message(board_msg),
-            Message::Thread(thread_msg) => self.handle_thread_message(thread_msg),
-            Message::Container(container_msg) => self.handle_container_message(container_msg),
+            Message::PostStream(post_stream_msg) => self.handle_post_stream_message(post_stream_msg),
             Message::SearchBar(search_msg) => self.handle_search_message(search_msg),
             Message::WindowResized { width, height } => {
                 self.window_width = width;
@@ -793,14 +791,8 @@ impl IcedApp {
                 self.open_child_thread_tab_in_background(board_code, thread_no, title)
             }
             ArchiveMessage::DeleteThread { board_code, thread_no } => {
-                let storage_dir = self.settings.storage_directory.clone();
-                if let Ok(db) = crate::model::db::ArchiveDatabase::open_or_create(&storage_dir) {
-                    let _ = db.delete_thread(&board_code, thread_no);
-                }
-                if let Some(folder) = crate::model::api::client::find_thread_archive_dir(&storage_dir, &board_code, thread_no)
-                    && folder.exists() {
-                        let _ = std::fs::remove_dir_all(&folder);
-                    }
+                let store = crate::model::archive_store::ArchiveStore::new(&self.settings.storage_directory);
+                store.delete_thread(&board_code, thread_no);
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let state = self.tab_states.entry(id).or_default();
                     if let Some(ref mut threads) = state.archive_threads {

@@ -4,7 +4,8 @@ use common::create_test_app;
 use rschan::gui::app::Message;
 use rschan::gui::components::board_view::BoardMessage;
 use rschan::gui::components::sidebar::SidebarMessage;
-use rschan::gui::components::thread_view::{ThreadMessage, ThreadViewMode};
+use rschan::gui::components::thread_view::ThreadViewMode;
+use rschan::gui::components::PostStreamMessage;
 use rschan::model::command::{parse_key_command, AppCommand};
 use rschan::model::settings::AppSettings;
 use rschan::model::tab::{TabKind, TabTree};
@@ -19,13 +20,13 @@ fn test_iced_app_search_filter_and_view_mode_toggle() {
     let _ = app.update(Message::Board(BoardMessage::FilterChanged("linux".to_string())));
     assert_eq!(app.tab_states[&active_id].search_filter, "linux");
 
-    let _ = app.update(Message::Thread(ThreadMessage::FilterChanged("rust".to_string())));
+    let _ = app.update(Message::PostStream(PostStreamMessage::FilterChanged("rust".to_string())));
     assert_eq!(app.tab_states[&active_id].search_filter, "rust");
 
-    let _ = app.update(Message::Thread(ThreadMessage::ViewModeChanged(ThreadViewMode::Gallery)));
+    let _ = app.update(Message::PostStream(PostStreamMessage::ViewModeChanged(ThreadViewMode::Gallery)));
     assert_eq!(app.tab_states[&active_id].view_mode, ThreadViewMode::Gallery);
 
-    let _ = app.update(Message::Thread(ThreadMessage::ViewModeChanged(ThreadViewMode::ImagesOnly)));
+    let _ = app.update(Message::PostStream(PostStreamMessage::ViewModeChanged(ThreadViewMode::ImagesOnly)));
     assert_eq!(app.tab_states[&active_id].view_mode, ThreadViewMode::ImagesOnly);
 }
 
@@ -34,10 +35,10 @@ fn test_auto_thread_updater_toggle() {
     let mut app = create_test_app();
     let initial_setting = app.settings.auto_update_threads;
 
-    let _ = app.update(Message::Thread(ThreadMessage::ToggleAutoUpdate));
+    let _ = app.update(Message::PostStream(PostStreamMessage::ToggleAutoUpdate));
     assert_eq!(app.settings.auto_update_threads, !initial_setting);
 
-    let _ = app.update(Message::Thread(ThreadMessage::ToggleAutoUpdate));
+    let _ = app.update(Message::PostStream(PostStreamMessage::ToggleAutoUpdate));
     assert_eq!(app.settings.auto_update_threads, initial_setting);
 }
 
@@ -120,9 +121,9 @@ fn test_keyboard_commands_dispatch_in_iced_app() {
     assert!(!app.is_search_open, "Focusing filter posts input must close in-page search bar");
 
     // 6. Media expansion toggle (e, E)
-    let _ = app.update(Message::Thread(ThreadMessage::ToggleExpandMedia(vec![999])));
+    let _ = app.update(Message::PostStream(PostStreamMessage::ToggleExpandMedia(vec![999])));
     assert!(app.tab_states[&active_id].expanded_media.contains(&vec![999]));
-    let _ = app.update(Message::Thread(ThreadMessage::ToggleExpandMedia(vec![999])));
+    let _ = app.update(Message::PostStream(PostStreamMessage::ToggleExpandMedia(vec![999])));
     assert!(!app.tab_states[&active_id].expanded_media.contains(&vec![999]));
 
     // 7. Vim navigation (j, k, g, G) on board view
@@ -1339,18 +1340,19 @@ fn test_text_input_fields_theme_styling() {
 
 #[test]
 fn test_auto_archiving_and_loading_local_files() {
-    use rschan::model::api::client::{load_thread_archive, save_thread_archive};
+    use rschan::model::archive_store::ArchiveStore;
 
     let temp_dir = std::env::temp_dir().join(format!("rschan_archive_test_{}", std::process::id()));
+    let store = ArchiveStore::new(&temp_dir);
     let mut app = create_test_app();
     app.settings.storage_directory = temp_dir.clone();
 
     // 1. Manually write an archived thread file
     let sample_thread_json = r#"{"posts":[{"no":888999,"time":1600000000,"name":"Anonymous","sub":"Local Archived Subject","com":"This is a saved thread."}]}"#;
-    save_thread_archive(&temp_dir, "g", 888999, sample_thread_json);
+    store.save_thread_json("g", 888999, sample_thread_json);
 
     // Verify it is on disk
-    let loaded_content = load_thread_archive(&temp_dir, "g", 888999).expect("Should load archived thread");
+    let loaded_content = store.load_thread_json("g", 888999).expect("Should load archived thread");
     assert!(loaded_content.contains("Local Archived Subject"));
 
     // 2. Open thread in App: because network will fail for dummy 888999, it automatically falls back to local archive!
@@ -1360,7 +1362,7 @@ fn test_auto_archiving_and_loading_local_files() {
     assert_eq!(active.title, "/g/ - #888999");
 
     // 3. Verify list_archived_threads sees the thread
-    let archived = rschan::model::api::client::list_archived_threads(&temp_dir);
+    let archived = store.list_archived_threads();
     assert_eq!(archived.len(), 1);
     assert_eq!(archived[0].thread_no, 888999);
     assert_eq!(archived[0].board, "g");
@@ -1376,7 +1378,7 @@ fn test_active_target_archive_dir_resolution() {
     let mut app = create_test_app();
     let base_storage = app.settings.storage_directory.clone();
 
-    // 1. Thread tab active: resolves to thread archive folder
+    // 1. Thread tab active: resolves to canonical {storage_dir}/{board}/{YYYY-MM}/{thread_no} folder
     let thread_tab_id = app.tab_tree.add_tab(
         None,
         "/g/ - #110111460".to_string(),
@@ -1385,7 +1387,7 @@ fn test_active_target_archive_dir_resolution() {
     app.tab_tree.select_tab(thread_tab_id);
 
     let thread_dir = app.active_target_archive_dir();
-    assert_eq!(thread_dir, base_storage.join("g").join("110111460"));
+    assert_eq!(thread_dir, base_storage.join("g").join("2024-10").join("110111460"));
 
     // 2. Thread tab with slash-padded board code: /vt/
     let vt_thread_tab_id = app.tab_tree.add_tab(
@@ -1394,7 +1396,7 @@ fn test_active_target_archive_dir_resolution() {
         TabKind::thread("/vt/".to_string(), 55555, "".to_string(), "4chan".to_string()),
     );
     app.tab_tree.select_tab(vt_thread_tab_id);
-    assert_eq!(app.active_target_archive_dir(), base_storage.join("vt").join("55555"));
+    assert_eq!(app.active_target_archive_dir(), base_storage.join("vt").join("2024-10").join("55555"));
 
     // 3. Board tab active: resolves to board archive folder
     let board_tab_id = app.tab_tree.add_tab(

@@ -21,20 +21,9 @@ impl IcedApp {
                 self.settings.sidebar_width
             };
             Some(
-                Sidebar::view(
-                    &self.tab_tree,
-                    &self.sidebar_url_input,
-                    self.dragged_tab,
-                    self.drop_target,
-                    self.context_menu_tab,
-                    self.renaming_tab,
-                    &self.renaming_title,
-                    width,
-                    palette,
-                    self.tab_blink.as_ref(),
-                )
-                .map(Message::Sidebar)
-                .boxed(),
+                Sidebar::view(self, width)
+                    .map(Message::Sidebar)
+                    .boxed(),
             )
         } else {
             None
@@ -46,19 +35,7 @@ impl IcedApp {
             .and_then(|id| self.tab_states.get(&id))
             .unwrap_or(&self.default_state);
 
-        let content_area = ContentArea::view(
-            &self.tab_tree,
-            active_state,
-            self.is_refreshing,
-            self.settings.auto_update_threads,
-            self.settings.post_font_scale,
-            &self.settings.storage_directory,
-            &self.gif_cache,
-            self.animation_start.elapsed(),
-            self.is_search_open,
-            palette,
-            &self.compiled_filters,
-        );
+        let content_area = ContentArea::view(self, active_state);
 
         let mut main_body = row![].width(Length::Fill).height(Length::Fill);
         if let Some(s) = sidebar {

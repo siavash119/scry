@@ -5,7 +5,7 @@ pub mod update;
 pub mod view;
 
 pub use message::Message;
-pub use state::{is_post_visible, is_thread_visible, TabViewState};
+pub use state::{is_post_visible, is_thread_visible, TabSession};
 pub use tasks::{
     download_and_load_clipboard_media, download_and_open_video, download_thread_post_original,
     load_media_clipboard_content,
@@ -42,8 +42,8 @@ pub struct IcedApp {
     pub tab_tree: TabTree,
     pub settings: AppSettings,
     pub navbar: Navbar,
-    pub tab_states: HashMap<TabId, TabViewState>,
-    pub default_state: TabViewState,
+    pub tab_states: HashMap<TabId, TabSession>,
+    pub default_state: TabSession,
     pub sidebar_url_input: String,
     pub is_refreshing: bool,
     pub sidebar_visible: bool,
@@ -120,7 +120,7 @@ impl IcedApp {
         let mut tab_states = HashMap::new();
         for (&id, node) in &tab_tree.nodes {
             if node.unread_count > 0 || node.is_dead {
-                let state = TabViewState {
+                let state = TabSession {
                     unread_count: node.unread_count,
                     is_dead: node.is_dead,
                     viewport_width: (1280.0_f32 - 250.0).max(400.0),
@@ -137,7 +137,7 @@ impl IcedApp {
                 settings,
                 navbar: Navbar::new(),
                 tab_states,
-                default_state: TabViewState {
+                default_state: TabSession {
                     viewport_width: (1280.0_f32 - 250.0).max(400.0),
                     viewport_height: (840.0_f32 - 80.0).max(300.0),
                     ..Default::default()
@@ -191,38 +191,41 @@ impl IcedApp {
     }
 
     /// Resolves the archive target directory corresponding to the active view:
-    /// - Thread View: `{storage_dir}/{board}/{thread_no}`
+    /// - Thread View: `{storage_dir}/{board}/{YYYY-MM}/{thread_no}`
     /// - Board View: `{storage_dir}/{board}`
-    /// - Container View (with focused post): `{storage_dir}/{board}/{thread_no}`
+    /// - Container View (with focused post): `{storage_dir}/{board}/{YYYY-MM}/{thread_no}`
     /// - Fallback: `{storage_dir}`
     pub fn active_target_archive_dir(&self) -> std::path::PathBuf {
         let storage_dir = self.settings.storage_directory.clone();
+        let store = crate::model::archive_store::ArchiveStore::new(&storage_dir);
         if let Some(tab) = self.tab_tree.get_active_tab() {
             match &tab.kind {
                 TabKind::Thread { board_code, thread_no, .. } => {
-                    let clean_board = board_code.trim_matches('/').to_lowercase();
-                    crate::model::api::client::find_thread_archive_dir(&storage_dir, &clean_board, *thread_no)
-                        .unwrap_or_else(|| storage_dir.join(clean_board).join(thread_no.to_string()))
+                    let op_time = self
+                        .tab_tree
+                        .active_tab_id
+                        .and_then(|id| self.tab_states.get(&id))
+                        .and_then(|s| s.thread_data.as_ref())
+                        .and_then(|t| t.op().map(|op| op.time))
+                        .unwrap_or(1729324800);
+                    store.resolve_thread_dir(board_code, op_time, *thread_no)
                 }
                 TabKind::Board { board_code, .. } => {
-                    let clean_board = board_code.trim_matches('/').to_lowercase();
-                    storage_dir.join(clean_board)
+                    storage_dir.join(crate::model::archive_store::ArchiveStore::clean_board(board_code))
                 }
                 TabKind::Container => {
                     if let Some(id) = self.tab_tree.active_tab_id
                         && let Some(state) = self.tab_states.get(&id)
-                        && let Some(item) = state.merged_posts.get(state.focused_idx) {
-                            let clean_board = item.board_code.trim_matches('/').to_lowercase();
-                            crate::model::api::client::find_thread_archive_dir(&storage_dir, &clean_board, item.thread_no)
-                                .unwrap_or_else(|| storage_dir.join(clean_board).join(item.thread_no.to_string()))
-                        } else {
-                            storage_dir
-                        }
+                        && let Some(item) = state.merged_posts.get(state.focused_idx)
+                    {
+                        store.resolve_thread_dir(&item.board_code, item.post.time, item.thread_no)
+                    } else {
+                        storage_dir
+                    }
                 }
                 TabKind::Archive { board_code } => {
                     if let Some(b) = board_code {
-                        let clean_board = b.trim_matches('/').to_lowercase();
-                        storage_dir.join(clean_board)
+                        storage_dir.join(crate::model::archive_store::ArchiveStore::clean_board(b))
                     } else {
                         storage_dir
                     }

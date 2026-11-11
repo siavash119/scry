@@ -1,7 +1,5 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
-use iced::widget::{button, column, container, mouse_area, row, text, text_editor, Space};
+use iced::widget::{button, column, container, mouse_area, row, text, Space};
 use iced::{Alignment, Element, Length, Widget};
 
 use crate::gui::components::post_card::build_thread_post_media;
@@ -9,9 +7,8 @@ use crate::gui::components::rich_comment::{
     render_reply_backlinks, render_selectable_comment, QuoteAction,
 };
 use crate::gui::components::thread_view::post_path_card_id;
-use crate::gui::gif::GifAnimation;
-use crate::gui::theme::AppPalette;
-use crate::model::api::post::Post;
+use crate::gui::components::{PostStreamMessage, ViewContext};
+use crate::model::api::post::{Post, QuoteTarget};
 
 pub struct NestedPostInfo<'a> {
     pub post: &'a Post,
@@ -53,35 +50,18 @@ pub fn collect_nested_paths_in_order(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn render_nested_replies<'a, Message: 'a + Clone>(
+pub fn render_nested_replies<'a>(
     current_path: &[u64],
     find_post: &impl Fn(u64) -> Option<NestedPostInfo<'a>>,
     replies_map: &HashMap<u64, Vec<u64>>,
-    nested_quotes: &'a [(Vec<u64>, u64)],
-    storage_dir: &'a Path,
-    expanded_media: &'a [Vec<u64>],
-    gif_cache: &'a HashMap<PathBuf, GifAnimation>,
-    elapsed: Duration,
-    viewport_height: f32,
-    viewport_width: f32,
-    comment_contents: &'a HashMap<Vec<u64>, text_editor::Content>,
-    font_scale: f32,
-    palette: &'a AppPalette,
-    focused_nested_path: Option<&[u64]>,
-    on_unnest: &(impl Fn(Vec<u64>, u64) -> Message + 'static),
-    on_comment_action: &'a (impl Fn(Vec<u64>, u64, iced::widget::text_editor::Action) -> Message + 'static),
-    on_comment_right_click: &'a (impl Fn(Vec<u64>, u64, iced::Point) -> Message + 'static),
-    on_quote_click: &'a (impl Fn(QuoteAction) -> Message + 'static),
-    on_toggle_expand: &(impl Fn(Vec<u64>) -> Message + 'static),
-    on_open_media_external: &(impl Fn(u64) -> Message + 'static),
-    on_focus_nested: &'a (impl Fn(Vec<u64>) -> Message + 'static),
-    on_right_click_nested: &'a (impl Fn(u64) -> Message + 'static),
-) -> Vec<Element<'a, Message>> {
-    let mut elements: Vec<Element<'a, Message>> = Vec::new();
+    ctx: ViewContext<'a, '_>,
+) -> Vec<Element<'a, PostStreamMessage>> {
+    let mut elements: Vec<Element<'a, PostStreamMessage>> = Vec::new();
+    let palette = ctx.palette;
     let p = *palette;
-    let scale = font_scale.clamp(0.5, 3.0);
+    let scale = ctx.font_scale.clamp(0.5, 3.0);
     let s_nested = (11.0 * scale).round();
+    let nested_quotes = &ctx.tab_state.nested_quotes;
 
     if nested_quotes.is_empty() {
         return elements;
@@ -109,7 +89,10 @@ pub fn render_nested_replies<'a, Message: 'a + Clone>(
             let unnest_path = current_path.to_vec();
             let unnest_no = quoted_no;
             let unnest_btn = button(text("✕").size(10))
-                .on_press(on_unnest(unnest_path, unnest_no))
+                .on_press(PostStreamMessage::QuoteLeftClicked {
+                    path: unnest_path,
+                    target: QuoteTarget::Local(unnest_no),
+                })
                 .padding([1, 4])
                 .style(move |_theme, _status| iced::widget::button::Style {
                     background: Some(p.danger.into()),
@@ -132,18 +115,16 @@ pub fn render_nested_replies<'a, Message: 'a + Clone>(
                     .size((11.0 * scale).round())
                     .color(p.accent),
             )
-            .on_right_press(on_right_click_nested(quoted_post.no))
+            .on_right_press(PostStreamMessage::QuoteRightClicked {
+                target: QuoteTarget::Local(quoted_post.no),
+            })
             .interaction(iced::mouse::Interaction::Pointer);
 
-            let mut nested_header = row![
-                post_number_btn,
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center);
+            let mut nested_header = row![post_number_btn].spacing(6).align_y(Alignment::Center);
 
             if let Some(code) = &quoted_post.country {
                 let flag_widget = crate::gui::components::render_flag_badge(
-                    storage_dir,
+                    ctx.storage_dir,
                     code,
                     quoted_post.country_name.as_deref(),
                     palette,
@@ -183,46 +164,40 @@ pub fn render_nested_replies<'a, Message: 'a + Clone>(
                 p.bg_card,
                 10.0,
                 palette,
-                on_quote_click,
+                |action| match action {
+                    QuoteAction::LeftClicked { path, target } => {
+                        PostStreamMessage::QuoteLeftClicked { path, target }
+                    }
+                    QuoteAction::RightClicked { target } => {
+                        PostStreamMessage::QuoteRightClicked { target }
+                    }
+                },
             ) {
                 nested_col = nested_col.push(r_row);
             }
 
             if let Some(com) = &quoted_post.com {
                 nested_col = nested_col.push(render_selectable_comment(
+                    ctx,
                     com,
                     &child_path,
                     quoted_post.no,
-                    comment_contents,
-                    font_scale,
                     11.0,
-                    palette,
-                    on_comment_action,
-                    on_comment_right_click,
-                    on_quote_click,
                 ));
             }
 
-            let is_expanded = quoted_post.has_file() && expanded_media.contains(&child_path);
             let indent_offset = (child_path.len() as f32 * 20.0) + 48.0;
-            let nested_available_w = (viewport_width - indent_offset).max(200.0);
-            let available_h = (viewport_height - 110.0).max(200.0);
+            let nested_available_w = (ctx.viewport_width - indent_offset).max(200.0);
+            let available_h = (ctx.viewport_height - 110.0).max(200.0);
 
             let (_, nested_media, should_push_down) = build_thread_post_media(
-                storage_dir,
+                ctx.with_layout(nested_available_w, available_h, 110.0),
                 info.board_code,
                 info.thread_no,
                 quoted_post,
                 &child_path,
-                is_expanded,
-                gif_cache,
-                elapsed,
-                nested_available_w,
-                available_h,
-                110.0,
-                palette,
-                on_toggle_expand(child_path.clone()),
-                Some(on_open_media_external(quoted_post.no)),
+                PostStreamMessage::ToggleExpandMedia(child_path.clone()),
+                Some(PostStreamMessage::OpenMediaExternal(quoted_post.no)),
             );
 
             let mut nested_card_col = column![].spacing(6);
@@ -239,30 +214,7 @@ pub fn render_nested_replies<'a, Message: 'a + Clone>(
             }
 
             // Recursively render deeper nested replies using child_path
-            let deeper_children = render_nested_replies(
-                &child_path,
-                find_post,
-                replies_map,
-                nested_quotes,
-                storage_dir,
-                expanded_media,
-                gif_cache,
-                elapsed,
-                viewport_height,
-                viewport_width,
-                comment_contents,
-                font_scale,
-                palette,
-                focused_nested_path,
-                on_unnest,
-                on_comment_action,
-                on_comment_right_click,
-                on_quote_click,
-                on_toggle_expand,
-                on_open_media_external,
-                on_focus_nested,
-                on_right_click_nested,
-            );
+            let deeper_children = render_nested_replies(&child_path, find_post, replies_map, ctx);
 
             for child in deeper_children {
                 nested_card_col = nested_card_col.push(child);
@@ -274,7 +226,8 @@ pub fn render_nested_replies<'a, Message: 'a + Clone>(
                 p.bg_input_alt
             };
 
-            let is_nested_focused = focused_nested_path == Some(child_path.as_slice());
+            let is_nested_focused =
+                ctx.tab_state.focused_nested_path.as_deref() == Some(child_path.as_slice());
             let border_color = if is_nested_focused { p.accent } else { p.border_color };
             let border_width = if is_nested_focused { 2.0 } else { 1.0 };
 
@@ -293,7 +246,7 @@ pub fn render_nested_replies<'a, Message: 'a + Clone>(
                 });
 
             let interactive_card = mouse_area(nested_card)
-                .on_press(on_focus_nested(child_path.clone()))
+                .on_press(PostStreamMessage::NestedPostFocused(child_path.clone()))
                 .interaction(iced::mouse::Interaction::Pointer);
 
             let indented_nested = row![

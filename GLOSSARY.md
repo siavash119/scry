@@ -1,0 +1,41 @@
+# rschan
+
+Offline-first desktop imageboard client and local SQLite archiver with a hierarchical Tree Style Tab sidebar, recursive inline reply nesting, and Vim keyboard navigation.
+
+## Language
+
+### Browsing & Navigation
+
+**TabSession**:
+The per-tab browsing state holding loaded board/thread/catalog/archive data, post focus, inline nested reply expansion paths, expanded media state, unread post counter, and jump history.
+_Avoid_: TabViewState, TabContext, ViewModel
+
+**MergedPostItem**:
+A post from a child thread tab projected into a parent Container folder's chronological stream, tagged with its originating board code and thread number.
+_Avoid_: ContainerPost, FlattenedPost
+
+**NestedReplyPath**:
+An ordered chain of post numbers (`Vec<u64>`, starting at a root post number and ending at the inline-expanded quoted or replying post number) that uniquely identifies an inline nested reply card at any recursion depth.
+_Avoid_: QuoteChain, ReplyTreeKey
+
+**JumpList**:
+A per-tab bounded history stack of prior `(post_no, Option<NestedReplyPath>)` focus positions recorded before quote-jump navigation (`Ctrl+o` / `Ctrl+i`).
+_Avoid_: ScrollHistory, BackStack
+
+**PostStream**:
+A scrollable sequence of post cards (Thread, Merged Container, Board Index preview, or Archive Explorer) sharing focus navigation, selectable comments, inline quote nesting, and media expansion.
+_Avoid_: PostList, FeedView
+
+### Archiving & Media
+
+**ArchiveStore**:
+The local storage authority owning the `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/` directory hierarchy, magic-byte media verification, atomic `.part` file writes, and SQLite `archive.db` indexing.
+_Avoid_: StorageManager, FileCache, DiskHelper
+
+**GhostPost**:
+A post previously saved in a local `thread.json` archive that has since been deleted from the remote imageboard and is preserved locally with `deleted = Some(1)`.
+_Avoid_: OrphanPost, TombstonePost
+
+**FullMediaArchive**:
+An archived thread whose OP and reply attachments (`{tim}{ext}`) all exist on disk as verified media files rather than thumbnails alone.
+_Avoid_: CompleteThread, OfflineThread

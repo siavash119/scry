@@ -1,6 +1,7 @@
 use std::path::PathBuf;
-use crate::model::api::client::{is_real_media_file, thread_archive_dir, thread_thumbnails_dir, ChanClient};
+use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::{parse_target_url, ChanSite, ParsedTarget};
+use crate::model::archive_store::ArchiveStore;
 use crate::model::settings::AppSettings;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,9 +233,10 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
         .await
         .map_err(|e| format!("Failed to fetch thread /{}/{}: {}", clean_board, thread_no, e))?;
 
+    let store = ArchiveStore::new(&storage_dir);
     let op_time = thread.op().map(|op| op.time).unwrap_or(0);
-    let thread_dir = thread_archive_dir(&storage_dir, &clean_board, op_time, thread_no);
-    let thumb_dir = thread_thumbnails_dir(&storage_dir, &clean_board, op_time, thread_no);
+    let thread_dir = store.thread_dir(&clean_board, op_time, thread_no);
+    let thumb_dir = store.thread_thumbnails_dir(&clean_board, op_time, thread_no);
     let _ = std::fs::create_dir_all(&thread_dir);
     let _ = std::fs::create_dir_all(&thumb_dir);
 
@@ -287,7 +289,7 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
             let remote_url = format!("https://i.4cdn.org/{}/{}", clean_board, filename);
             let dest = thread_dir.join(&filename);
 
-            if dest.exists() && is_real_media_file(&dest) {
+            if ArchiveStore::is_real_media_file(&dest) {
                 tracing::debug!(
                     index = i + 1,
                     total = media_posts.len(),
@@ -488,7 +490,7 @@ mod tests {
         assert!(summary.post_count > 0);
 
         // Verify folder and file structure:
-        let ym = crate::model::api::client::year_month_from_timestamp(1729324800);
+        let ym = ArchiveStore::year_month_from_timestamp(1729324800);
         // 1. Thread JSON: {temp_dir}/g/{YYYY-MM}/100000000/thread.json
         let thread_json = temp_dir.join("g").join(&ym).join("100000000").join("thread.json");
         assert!(thread_json.exists(), "thread.json must exist at expected location");
@@ -524,7 +526,7 @@ mod tests {
         };
 
         let summary = run_cli_download(args).await.unwrap();
-        let ym = crate::model::api::client::year_month_from_timestamp(1729324800);
+        let ym = ArchiveStore::year_month_from_timestamp(1729324800);
         assert_eq!(summary.archive_dir, custom_archive_dir.join("g").join(&ym).join("100000000"));
         assert!(custom_archive_dir.join("g").join(&ym).join("100000000").join("thread.json").exists());
 

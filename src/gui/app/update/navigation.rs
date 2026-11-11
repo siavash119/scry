@@ -11,8 +11,8 @@ use crate::gui::components::catalog_view::{catalog_thread_card_id, CATALOG_SCROL
 use crate::gui::components::container_merged_view::{container_post_card_id, CONTAINER_SCROLLABLE_ID};
 use crate::gui::components::thread_view::{post_card_id, THREAD_SCROLLABLE_ID};
 use crate::gui::operation::find_bounds;
-use crate::model::api::client::{load_cached_file, load_thread_archive};
-use crate::model::api::{parse_catalog, parse_index_page, parse_thread, CatalogExt};
+use crate::model::api::{parse_catalog, parse_index_page, CatalogExt};
+use crate::model::archive_store::ArchiveStore;
 use crate::model::tab::TabKind;
 
 impl IcedApp {
@@ -162,7 +162,8 @@ impl IcedApp {
                         let scroll_y = state.scroll_y;
                         return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
                     }
-                    if let Some(cached_text) = load_cached_file(&storage_dir, board_code, &format!("index_page_{}.json", page))
+                    let store = ArchiveStore::new(&storage_dir);
+                    if let Some(cached_text) = store.load_cached_file(board_code, &format!("index_page_{}.json", page))
                         && let Ok(index) = parse_index_page(&cached_text) {
                             state.board_data = Some(index);
                             state.ensure_comment_contents();
@@ -192,8 +193,8 @@ impl IcedApp {
                         let scroll_y = state.scroll_y;
                         return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
                     }
-                    if let Some(cached_text) = load_thread_archive(&storage_dir, board_code, *thread_no)
-                        && let Ok(thread) = parse_thread(&cached_text) {
+                    let store = ArchiveStore::new(&storage_dir);
+                    if let Some(thread) = store.load_thread(board_code, *thread_no) {
                             if thread.is_dead() {
                                 state.is_dead = true;
                                 if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
@@ -230,7 +231,8 @@ impl IcedApp {
                         let scroll_y = state.scroll_y;
                         return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
                     }
-                    if let Some(cached_text) = load_cached_file(&storage_dir, board_code, "catalog.json")
+                    let store = ArchiveStore::new(&storage_dir);
+                    if let Some(cached_text) = store.load_cached_file(board_code, "catalog.json")
                         && let Ok(catalog) = parse_catalog(&cached_text) {
                             state.catalog_data = Some(catalog.all_threads().into_iter().cloned().collect());
                             let scroll_y = state.scroll_y;

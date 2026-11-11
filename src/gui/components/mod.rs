@@ -14,12 +14,103 @@ pub mod gallery_card;
 pub mod nested_replies;
 pub mod page_layout;
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 use iced::Widget;
 use iced::widget::{container, image, text, tooltip};
 use iced::{Element, Length};
+use crate::gui::app::TabSession;
+use crate::gui::gif::GifAnimation;
 use crate::gui::theme::AppPalette;
-use crate::model::api::client::{country_flag_path, is_real_media_file, spawn_background_flag_download};
+use crate::model::api::client::spawn_background_flag_download;
+use crate::model::api::post::QuoteTarget;
+use crate::model::archive_store::ArchiveStore;
+use crate::model::filter::FilterRule;
+use crate::model::session::ThreadViewMode;
+
+/// Shared rendering context passed across all view components (`ThreadView`, `ContainerMergedView`,
+/// `BoardView`, `CatalogView`, `ArchiveView`, `nested_replies`, and `post_card`).
+#[derive(Clone, Copy)]
+pub struct ViewContext<'a, 'h> {
+    pub tab_state: &'a TabSession,
+    pub storage_dir: &'a Path,
+    pub gif_cache: &'a HashMap<PathBuf, GifAnimation>,
+    pub elapsed: Duration,
+    pub viewport_width: f32,
+    pub viewport_height: f32,
+    pub max_thumbnail_size: f32,
+    pub highlight_matches: Option<&'h [usize]>,
+    pub font_scale: f32,
+    pub palette: &'a AppPalette,
+    pub filters: &'a [FilterRule],
+    pub is_refreshing: bool,
+}
+
+impl<'a, 'h> ViewContext<'a, 'h> {
+    pub fn with_layout(self, viewport_width: f32, viewport_height: f32, max_thumbnail_size: f32) -> Self {
+        Self {
+            viewport_width,
+            viewport_height,
+            max_thumbnail_size,
+            ..self
+        }
+    }
+
+    pub fn with_thumbnail_size(self, max_thumbnail_size: f32) -> Self {
+        Self {
+            max_thumbnail_size,
+            ..self
+        }
+    }
+}
+
+/// Unified interaction messages for post stream views (`ThreadView` and `ContainerMergedView`).
+#[derive(Debug, Clone)]
+pub enum PostStreamMessage {
+    ViewModeChanged(ThreadViewMode),
+    FilterChanged(String),
+    Refresh,
+    ToggleAutoUpdate,
+    BackToBoard,
+    ToggleExpandMedia(Vec<u64>),
+    PlayVideo(String),
+    StopVideo,
+    CloseOverlay,
+    BacklinkClicked(u64),
+    PostFocused(usize),
+    NestedPostFocused(Vec<u64>),
+    Scrolled(iced::widget::scrollable::Viewport),
+    JumpToNewPosts,
+    RequestLoadGif(PathBuf),
+    QuoteLeftClicked {
+        path: Vec<u64>,
+        target: QuoteTarget,
+    },
+    QuoteRightClicked {
+        target: QuoteTarget,
+    },
+    CommentAction {
+        path: Vec<u64>,
+        post_no: u64,
+        action: iced::widget::text_editor::Action,
+    },
+    CommentRightClicked {
+        path: Vec<u64>,
+        post_no: u64,
+        point: iced::Point,
+    },
+    OpenMediaExternal(u64),
+    SelectPostAndSwitchView {
+        post_no: u64,
+        mode: ThreadViewMode,
+    },
+    OpenThread {
+        board_code: String,
+        thread_no: u64,
+        post_no: u64,
+    },
+}
 
 /// Converts a 2-letter ISO country code into its Unicode flag emoji representation (e.g. "US" -> "🇺🇸").
 pub fn country_code_to_emoji(code: &str) -> String {
@@ -44,8 +135,9 @@ pub fn render_flag_badge<'a, Message: 'a>(
     country_name: Option<&'a str>,
     palette: &AppPalette,
 ) -> Element<'a, Message> {
-    let flag_path = country_flag_path(storage_dir, country_code);
-    let has_image = flag_path.exists() && is_real_media_file(&flag_path);
+    let store = ArchiveStore::new(storage_dir);
+    let flag_path = store.country_flag_path(country_code);
+    let has_image = ArchiveStore::is_real_media_file(&flag_path);
 
     if !has_image {
         spawn_background_flag_download(country_code, &flag_path);
