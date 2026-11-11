@@ -718,6 +718,7 @@ impl IcedApp {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let state = self.tab_states.entry(id).or_default();
                     state.search_filter = query;
+                    state.focused_idx = 0;
                     self.ensure_focused_item_visible(id);
                 }
                 Task::none()

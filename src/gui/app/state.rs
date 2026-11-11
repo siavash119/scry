@@ -456,6 +456,23 @@ impl TabViewState {
                         || re.is_match(&r.board)
                 })
                 .collect()
+        } else if self.catalog_data.is_some() {
+            let visible = self.visible_catalog_threads(board_code, filters);
+            (0..visible.len())
+                .filter(|&i| {
+                    let thread = visible[i];
+                    let sub = thread.clean_sub();
+                    let com = thread.clean_com();
+                    let name = &thread.name;
+                    let no_str = thread.no.to_string();
+                    let fn_str = thread.filename.as_deref().unwrap_or_default();
+                    re.is_match(sub)
+                        || re.is_match(com)
+                        || re.is_match(name)
+                        || re.is_match(&no_str)
+                        || re.is_match(fn_str)
+                })
+                .collect()
         } else {
             Vec::new()
         }
@@ -593,10 +610,12 @@ pub fn is_catalog_thread_visible(
         }
     }
 
-    let sub = dummy_op.clean_sub().unwrap_or_default();
-    let com = dummy_op.clean_com().unwrap_or_default();
-    let name = dummy_op.clean_name();
+    let sub = thread.clean_sub();
+    let com = thread.clean_com();
+    let name = &thread.name;
     let no_str = thread.no.to_string();
+    let fn_str = thread.filename.as_deref().unwrap_or_default();
+    let tag_str = thread.tag.as_deref().unwrap_or_default();
 
-    matches_filter(search_filter, &[&sub, &com, &name, &no_str])
+    matches_filter(search_filter, &[sub, com, name, &no_str, fn_str, tag_str])
 }

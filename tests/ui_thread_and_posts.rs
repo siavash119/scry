@@ -1123,7 +1123,7 @@ fn test_clickable_url_highlighting_and_actions() {
 
     let _ = app.update(Message::Thread(rschan::gui::components::thread_view::ThreadMessage::QuoteLeftClicked {
         path: vec![1],
-        target: QuoteTarget::Url("mock://test".to_string()),
+        target: QuoteTarget::Url("https://crates.io".to_string()),
     }));
 }
 
