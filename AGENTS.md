@@ -134,6 +134,9 @@
   - Tracks new unread replies per thread with a highlighted badge (`+N`).
   - Cumulative unread badge on collapsed container tabs (`[N]`).
   - Scrolling to the bottom of a thread clears the unread counter automatically.
+- **Duplicate Tab Blink & Flash Animation:**
+  - Attempting to open an already-open thread (via `Ctrl+g`, middle-click, or Ctrl-click in Catalog, Board Index, or Archive views) preserves the current view without changing active focus.
+  - Automatically triggers a 3-cycle visual flash/blink on the target tab in the tab tree sidebar (alternating between accent background and match highlight border) to immediately draw the user's attention to where it is already open.
 - **Session Persistence:**
   - Automatically saves the complete tab tree structure, active tab ID, and collapse states to `dirs::data_local_dir()/rschan/tab_tree_session.json`.
   - Restores the entire session seamlessly on application launch.
@@ -266,7 +269,7 @@
   - Post Navigation: Next post (`j`), Prev post (`k`), Next nested reply (`J`, `Shift+j`), Prev nested reply (`K`, `Shift+k`), Top of thread (`g`), Bottom of thread (`G`).
   - Jump List Navigation: Jump backward (`Ctrl+o`), Jump forward (`Ctrl+i`) across up to 100 recorded jumps per view.
   - View Scrolling: Scroll selected to top (`t`), bottom (`b`), page up (`Ctrl+u`, `PageUp`), page down (`Ctrl+d`, `PageDown`), line scroll (`ArrowUp`/`ArrowDown`).
-  - Opening & Expanding: Open selected (`o`, `Enter` - expands image inline when nested reply selected), Expand media (`e`), Expand all media (`E`), Open image in external viewer / visit nested reply in thread (`O`, `Shift+o`).
+  - Opening & Expanding: Open selected (`o`, `Enter` - expands image inline when nested reply selected), Open thread in background (`Ctrl+g`, middle-click, Ctrl-click), Expand media (`e`), Expand all media (`E`), Open image in external viewer / visit nested reply in thread (`O`, `Shift+o`).
   - Tab Management: Cycle next/prev tab (`Ctrl+Tab`, `Ctrl+Shift+Tab`), New tab (`Ctrl+t`), New container (`Ctrl+Shift+t`, `Ctrl+n`), Close tab (`Ctrl+w`), Toggle sidebar (`Ctrl+b`).
   - Tab Hierarchy & Tree Navigation: Indent (`Ctrl+]`, `Ctrl+Right`, `Alt+Right`), Outdent (`Ctrl+[`, `Ctrl+Left`, `Alt+Left`), Move tab up/down (`Ctrl+Shift+Up`/`Down`, `Alt+Up`/`Down`), Switch to parent tab (`Alt+p`, `Alt+h`), Switch to child tab (`Alt+c`, `Alt+l`), Switch next sibling (`Alt+j`, loops), Switch prev sibling (`Alt+k`, loops).
   - Tree State: Collapse branch (`ArrowLeft`), Expand branch (`ArrowRight`), Rename tab (`F2`).

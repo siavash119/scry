@@ -2,7 +2,7 @@ use iced::Widget;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use iced::widget::{button, column, container, row, scrollable, text, text_editor, Space};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, text, text_editor, Space};
 use iced::{Alignment, Element, Length};
 
 use crate::gui::components::post_card::{build_thread_post_media, PostCard};
@@ -16,6 +16,7 @@ use crate::model::api::post::Post;
 #[derive(Debug, Clone)]
 pub enum BoardMessage {
     OpenThread { board_code: String, thread_no: u64, title: String },
+    OpenThreadBackground { board_code: String, thread_no: u64, title: String },
     OpenCatalog(String),
     OpenArchive(String),
     FilterChanged(String),
@@ -108,21 +109,28 @@ impl BoardView {
                     let tab_title = format!("/{}/ - {}", board_code, op.tab_title(36));
                     let b_code = board_code.to_string();
 
-                    let open_btn = button(text("Open Thread →"))
-                        .on_press(BoardMessage::OpenThread {
-                            board_code: b_code.clone(),
-                            thread_no,
-                            title: tab_title,
-                        })
-                        .style(move |_theme, _status| iced::widget::button::Style {
-                            background: Some(p.accent.into()),
-                            text_color: p.text_primary,
-                            border: iced::Border {
-                                radius: 4.0.into(),
+                    let open_btn = mouse_area(
+                        button(text("Open Thread →"))
+                            .on_press(BoardMessage::OpenThread {
+                                board_code: b_code.clone(),
+                                thread_no,
+                                title: tab_title.clone(),
+                            })
+                            .style(move |_theme, _status| iced::widget::button::Style {
+                                background: Some(p.accent.into()),
+                                text_color: p.text_primary,
+                                border: iced::Border {
+                                    radius: 4.0.into(),
+                                    ..Default::default()
+                                },
                                 ..Default::default()
-                            },
-                            ..Default::default()
-                        });
+                            })
+                    )
+                    .on_middle_press(BoardMessage::OpenThreadBackground {
+                        board_code: b_code.clone(),
+                        thread_no,
+                        title: tab_title.clone(),
+                    });
 
                     let replies_count = op.replies.unwrap_or(thread.replies().len() as u32);
                     let images_count = op.images.unwrap_or(0);
@@ -226,7 +234,12 @@ impl BoardView {
                         .file_info(file_info)
                         .media(media, should_push_down)
                         .comment(comment_element)
-                        .on_press(BoardMessage::ThreadFocused(idx));
+                        .on_press(BoardMessage::ThreadFocused(idx))
+                        .on_middle_press(BoardMessage::OpenThreadBackground {
+                            board_code: b_code,
+                            thread_no,
+                            title: tab_title,
+                        });
 
                     for child in extra_children {
                         op_card = op_card.push_extra_child(child);

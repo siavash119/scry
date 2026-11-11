@@ -105,6 +105,7 @@ impl Sidebar {
         renaming_title: &'a str,
         width: f32,
         palette: &'a AppPalette,
+        tab_blink: Option<&'a crate::gui::app::TabBlinkState>,
     ) -> Element<'a, SidebarMessage> {
         let p = *palette;
         let input_widget = text_input("Open /board/ or URL...", url_input)
@@ -281,18 +282,35 @@ impl Sidebar {
                 tab_list = tab_list.push(indicator.boxed());
             }
 
+            let is_blinking = tab_blink.map(|b| {
+                if b.tab_id == id {
+                    let elapsed = b.start_time.elapsed();
+                    if elapsed < std::time::Duration::from_millis(700) {
+                        (elapsed.as_millis() / 180) % 2 == 0
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }).unwrap_or(false);
+
+            let tab_text_color = if is_active {
+                p.text_primary
+            } else if is_blinking {
+                p.accent
+            } else if is_drag_child {
+                p.text_muted
+            } else {
+                p.text_secondary
+            };
+
             let tab_btn = button(
                 text(label)
                     .size(13)
                     .wrapping(iced::widget::text::Wrapping::None)
                     .ellipsis(Ellipsis::End)
-                    .color(if is_active {
-                        p.text_primary
-                    } else if is_drag_child {
-                        p.text_muted
-                    } else {
-                        p.text_secondary
-                    }),
+                    .color(tab_text_color),
             )
             .on_press(if is_dragging {
                 SidebarMessage::Drop
@@ -302,7 +320,9 @@ impl Sidebar {
             .width(Length::Fill)
             .padding([5, 6])
             .style(move |_theme, status| {
-                let bg = if is_drag_root {
+                let bg = if is_blinking {
+                    Some(iced::Color { a: 0.22, ..p.accent }.into())
+                } else if is_drag_root {
                     Some(p.bg_input.into())
                 } else if is_target_into {
                     Some(p.bg_card.into())
@@ -314,7 +334,13 @@ impl Sidebar {
                     None
                 };
 
-                let border = if is_drag_root || is_target_into {
+                let border = if is_blinking {
+                    iced::Border {
+                        color: p.accent,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    }
+                } else if is_drag_root || is_target_into {
                     iced::Border {
                         color: p.accent,
                         width: 2.0,

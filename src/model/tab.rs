@@ -273,8 +273,8 @@ impl TabTree {
         self.add_tab(parent_id, title, TabKind::Container)
     }
 
-    /// Adds a new tab into the tree.
-    pub fn add_tab(&mut self, parent_id: Option<TabId>, title: String, kind: TabKind) -> TabId {
+    /// Adds a new tab into the tree without focusing/selecting it.
+    pub fn add_tab_unfocused(&mut self, parent_id: Option<TabId>, title: String, kind: TabKind) -> TabId {
         let single_line_title = title.replace("\r\n", " ").replace(['\n', '\r'], " ");
         let clean_title = single_line_title.split_whitespace().collect::<Vec<_>>().join(" ");
         let id = self.next_id();
@@ -293,6 +293,12 @@ impl TabTree {
             self.root_tabs.push(id);
         }
 
+        id
+    }
+
+    /// Adds a new tab into the tree and selects it.
+    pub fn add_tab(&mut self, parent_id: Option<TabId>, title: String, kind: TabKind) -> TabId {
+        let id = self.add_tab_unfocused(parent_id, title, kind);
         self.active_tab_id = Some(id);
         id
     }

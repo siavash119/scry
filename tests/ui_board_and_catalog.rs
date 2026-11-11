@@ -740,3 +740,161 @@ fn test_catalog_view_s_keybind_cycles_sort_options() {
     let state = app.tab_states.get(&tab_id).unwrap();
     assert_eq!(state.catalog_sort, rschan::gui::app::state::CatalogSort::BumpOrder);
 }
+
+#[test]
+fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
+    let mut app = create_test_app();
+    let board_tab_id = app.tab_tree.active_tab_id.unwrap();
+
+    // Set up board index with threads
+    let board_index = rschan::model::api::index::IndexPage {
+        threads: vec![
+            rschan::model::api::index::PageThread {
+                posts: vec![
+                    rschan::model::api::post::Post {
+                        no: 1001,
+                        resto: 0,
+                        sub: Some("Thread 1001".to_string()),
+                        com: Some("Body 1001".to_string()),
+                        ..Default::default()
+                    },
+                ],
+            },
+            rschan::model::api::index::PageThread {
+                posts: vec![
+                    rschan::model::api::post::Post {
+                        no: 1002,
+                        resto: 0,
+                        sub: Some("Thread 1002".to_string()),
+                        com: Some("Body 1002".to_string()),
+                        ..Default::default()
+                    },
+                ],
+            },
+        ],
+    };
+    app.tab_states.entry(board_tab_id).or_default().board_data = Some(board_index);
+    app.tab_states.entry(board_tab_id).or_default().focused_idx = 0;
+
+    // 1. Test Ctrl+g keybind in board view: opens thread 1001 in background
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenThreadBackground));
+    assert_eq!(app.tab_tree.active_tab_id, Some(board_tab_id), "Active tab must not change");
+    let thread_1001_id = app.tab_tree.nodes.iter().find_map(|(id, node)| match &node.kind {
+        TabKind::Thread { thread_no: 1001, .. } => Some(*id),
+        _ => None,
+    }).expect("Thread 1001 must be opened as tab");
+    assert_eq!(app.tab_tree.nodes.get(&thread_1001_id).unwrap().parent_id, Some(board_tab_id));
+
+    // 2. Trigger Ctrl+g AGAIN when thread is already open: must trigger tab blinking!
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenThreadBackground));
+    assert_eq!(app.tab_tree.active_tab_id, Some(board_tab_id), "Active tab must still not change");
+    assert!(app.tab_blink.is_some(), "Tab blink must be triggered when thread is already open");
+    assert_eq!(app.tab_blink.as_ref().unwrap().tab_id, thread_1001_id);
+
+    // Verify view renders with blinking highlight without panic
+    let _view = app.view();
+    drop(_view);
+
+    // 3. Middle-click in board view opens thread 1002 in background
+    app.tab_blink = None;
+    let _ = app.update(Message::Board(rschan::gui::components::board_view::BoardMessage::OpenThreadBackground {
+        board_code: "g".to_string(),
+        thread_no: 1002,
+        title: "/g/ - Thread 1002".to_string(),
+    }));
+    assert_eq!(app.tab_tree.active_tab_id, Some(board_tab_id));
+    let thread_1002_id = app.tab_tree.nodes.iter().find_map(|(id, node)| match &node.kind {
+        TabKind::Thread { thread_no: 1002, .. } => Some(*id),
+        _ => None,
+    }).expect("Thread 1002 must be opened");
+
+    // Middle-click again: blinks thread 1002!
+    let _ = app.update(Message::Board(rschan::gui::components::board_view::BoardMessage::OpenThreadBackground {
+        board_code: "g".to_string(),
+        thread_no: 1002,
+        title: "/g/ - Thread 1002".to_string(),
+    }));
+    assert_eq!(app.tab_blink.as_ref().unwrap().tab_id, thread_1002_id);
+
+    // 4. Ctrl-click in board view: OpenThread with CTRL modifier opens in background
+    app.tab_blink = None;
+    app.current_modifiers = iced::keyboard::Modifiers::CTRL;
+    let _ = app.update(Message::Board(rschan::gui::components::board_view::BoardMessage::OpenThread {
+        board_code: "g".to_string(),
+        thread_no: 1003,
+        title: "/g/ - Thread 1003".to_string(),
+    }));
+    assert_eq!(app.tab_tree.active_tab_id, Some(board_tab_id));
+    let thread_1003_id = app.tab_tree.nodes.iter().find_map(|(id, node)| match &node.kind {
+        TabKind::Thread { thread_no: 1003, .. } => Some(*id),
+        _ => None,
+    }).expect("Thread 1003 must be opened via Ctrl-click");
+
+    // Ctrl-click again: blinks thread 1003!
+    let _ = app.update(Message::Board(rschan::gui::components::board_view::BoardMessage::OpenThread {
+        board_code: "g".to_string(),
+        thread_no: 1003,
+        title: "/g/ - Thread 1003".to_string(),
+    }));
+    assert_eq!(app.tab_blink.as_ref().unwrap().tab_id, thread_1003_id);
+
+    // 5. Test Catalog view background opening and blinking
+    app.tab_blink = None;
+    app.current_modifiers = iced::keyboard::Modifiers::empty();
+    let catalog_tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - Catalog".to_string(),
+        TabKind::Catalog { board_code: "g".to_string(), site: "4chan".to_string() },
+    );
+    app.tab_tree.select_tab(catalog_tab_id);
+
+    let catalog_response: rschan::model::api::catalog::CatalogResponse = vec![
+        rschan::model::api::catalog::CatalogPage {
+            page: 1,
+            threads: vec![
+                rschan::model::api::catalog::CatalogThread {
+                    no: 2001,
+                    sub: Some("Catalog Thread 2001".to_string()),
+                    com: Some("Com 2001".to_string()),
+                    ..Default::default()
+                },
+            ],
+        },
+    ];
+    let _ = app.update(Message::CatalogLoaded {
+        tab_id: catalog_tab_id,
+        result: Ok(catalog_response),
+    });
+    app.tab_states.entry(catalog_tab_id).or_default().focused_idx = 0;
+
+    // Ctrl+g in catalog view
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenThreadBackground));
+    assert_eq!(app.tab_tree.active_tab_id, Some(catalog_tab_id));
+    let thread_2001_id = app.tab_tree.nodes.iter().find_map(|(id, node)| match &node.kind {
+        TabKind::Thread { thread_no: 2001, .. } => Some(*id),
+        _ => None,
+    }).expect("Thread 2001 must be opened from catalog");
+
+    // Ctrl+g again in catalog view: blinks tab!
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenThreadBackground));
+    assert_eq!(app.tab_blink.as_ref().unwrap().tab_id, thread_2001_id);
+
+    // Middle-click in catalog view
+    app.tab_blink = None;
+    let _ = app.update(Message::Catalog(rschan::gui::components::catalog_view::CatalogMessage::OpenThreadBackground {
+        board_code: "g".to_string(),
+        thread_no: 2001,
+        title: "/g/ - Thread 2001".to_string(),
+    }));
+    assert_eq!(app.tab_blink.as_ref().unwrap().tab_id, thread_2001_id);
+
+    // Ctrl-click in catalog view
+    app.tab_blink = None;
+    app.current_modifiers = iced::keyboard::Modifiers::CTRL;
+    let _ = app.update(Message::Catalog(rschan::gui::components::catalog_view::CatalogMessage::OpenThread {
+        board_code: "g".to_string(),
+        thread_no: 2001,
+        title: "/g/ - Thread 2001".to_string(),
+    }));
+    assert_eq!(app.tab_blink.as_ref().unwrap().tab_id, thread_2001_id);
+}

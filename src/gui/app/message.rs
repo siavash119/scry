@@ -85,6 +85,8 @@ pub enum Message {
         modifiers: iced::keyboard::Modifiers,
         is_input_focused: bool,
     },
+    ModifiersChanged(iced::keyboard::Modifiers),
+    TabBlinkTick,
     CommandTriggered(AppCommand),
     Sidebar(SidebarMessage),
     Board(BoardMessage),

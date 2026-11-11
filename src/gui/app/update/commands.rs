@@ -825,6 +825,44 @@ impl IcedApp {
                     }
                 }
             }
+            AppCommand::OpenThreadBackground => {
+                if let Some(id) = active_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    if let Some(tab) = self.tab_tree.get_active_tab() {
+                        match &tab.kind {
+                            TabKind::Catalog { board_code, .. } => {
+                                let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
+                                if let Some(thread) = visible.get(state.focused_idx) {
+                                    let thread_no = thread.no;
+                                    let b_code = board_code.clone();
+                                    let title = format!("/{}/ - {}", board_code, thread.display_title());
+                                    return self.open_child_thread_tab_in_background(b_code, thread_no, title);
+                                }
+                            }
+                            TabKind::Board { board_code, .. } => {
+                                if let Some(index) = &state.board_data
+                                    && let Some(thread) = index.threads.get(state.focused_idx)
+                                        && let Some(op) = thread.op() {
+                                            let thread_no = op.no;
+                                            let b_code = board_code.clone();
+                                            let title = format!("/{}/ - {}", board_code, op.tab_title(36));
+                                            return self.open_child_thread_tab_in_background(b_code, thread_no, title);
+                                        }
+                            }
+                            TabKind::Archive { .. } => {
+                                if let Some(threads) = &state.archive_threads
+                                    && let Some(record) = threads.get(state.focused_idx) {
+                                        let b_code = record.board.clone();
+                                        let t_no = record.thread_no;
+                                        let title = format!("/{}/ - {}", b_code, record.subject.as_deref().or(record.comment.as_deref()).unwrap_or("Thread"));
+                                        return self.open_child_thread_tab_in_background(b_code, t_no, title);
+                                    }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
             AppCommand::OpenImageExternal => {
                 if let Some(id) = active_id {
                     let state = self.tab_states.entry(id).or_default();
