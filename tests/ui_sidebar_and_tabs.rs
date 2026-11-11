@@ -489,7 +489,7 @@ fn test_tab_rename_via_keybind_and_context_menu_workflow() {
     let _ = app.update(Message::Sidebar(SidebarMessage::TabContextMenu(t1)));
     assert_eq!(app.context_menu_tab, Some(t1));
 
-    // Render view confirms "Rename Tab (F2)" option is present
+    // Render view confirms "Rename Tab" option is present
     let _ = app.view();
 
     let _ = app.update(Message::Sidebar(SidebarMessage::StartRename(t1)));
