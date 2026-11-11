@@ -74,6 +74,12 @@ pub struct CatalogThread {
     pub last_modified: Option<u64>,
     #[serde(default)]
     pub last_replies: Vec<Post>,
+    #[serde(skip)]
+    pub cached_clean_sub: std::sync::OnceLock<String>,
+    #[serde(skip)]
+    pub cached_clean_com: std::sync::OnceLock<String>,
+    #[serde(skip)]
+    pub cached_display_title: std::sync::OnceLock<String>,
 }
 
 fn default_name() -> String {
@@ -112,30 +118,38 @@ impl CatalogThread {
         Some(site.image_url(board, tim, ext))
     }
 
-    pub fn display_title(&self) -> String {
-        if let Some(sub) = &self.sub && !sub.trim().is_empty() {
-            let decoded = crate::model::api::post::decode_html_entities(sub.trim());
-            let single_line = decoded.replace("\r\n", " ").replace(['\n', '\r'], " ");
-            single_line.split_whitespace().collect::<Vec<_>>().join(" ")
-        } else if let Some(com) = &self.com && !com.trim().is_empty() {
-            let clean = Post {
-                no: self.no,
-                time: self.time,
-                name: self.name.clone(),
-                com: Some(com.clone()),
-                ..Default::default()
-            }.clean_comment();
-            let single_line = clean.replace("\r\n", " ").replace(['\n', '\r'], " ");
-            let collapsed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
-            let truncated: String = collapsed.chars().take(80).collect();
-            if collapsed.chars().count() > 80 {
-                format!("{}...", truncated)
+    pub fn clean_sub(&self) -> &str {
+        self.cached_clean_sub.get_or_init(|| {
+            self.sub.as_deref().map(crate::model::api::clean_html_comment).unwrap_or_default()
+        })
+    }
+
+    pub fn clean_com(&self) -> &str {
+        self.cached_clean_com.get_or_init(|| {
+            self.com.as_deref().map(crate::model::api::clean_html_comment).unwrap_or_default()
+        })
+    }
+
+    pub fn display_title(&self) -> &str {
+        self.cached_display_title.get_or_init(|| {
+            if let Some(sub) = &self.sub && !sub.trim().is_empty() {
+                let decoded = crate::model::api::post::decode_html_entities(sub.trim());
+                let single_line = decoded.replace("\r\n", " ").replace(['\n', '\r'], " ");
+                single_line.split_whitespace().collect::<Vec<_>>().join(" ")
+            } else if let Some(com) = &self.com && !com.trim().is_empty() {
+                let clean = self.clean_com();
+                let single_line = clean.replace("\r\n", " ").replace(['\n', '\r'], " ");
+                let collapsed = single_line.split_whitespace().collect::<Vec<_>>().join(" ");
+                let truncated: String = collapsed.chars().take(80).collect();
+                if collapsed.chars().count() > 80 {
+                    format!("{}...", truncated)
+                } else {
+                    truncated
+                }
             } else {
-                truncated
+                format!("Thread #{}", self.no)
             }
-        } else {
-            format!("Thread #{}", self.no)
-        }
+        })
     }
 }
 
