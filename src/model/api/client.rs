@@ -1098,6 +1098,30 @@ impl ChanClient {
             return Ok(dest);
         }
 
+        // Deduplicate in-flight downloads so multiple triggers never double-request
+        {
+            let mut downloading = match DOWNLOADING_FILES.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if !downloading.insert(dest.clone()) {
+                return Ok(dest); // Already downloading in another concurrent task
+            }
+            ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
+        }
+
+        struct DownloadGuard(PathBuf);
+        impl Drop for DownloadGuard {
+            fn drop(&mut self) {
+                if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
+                    dl.remove(&self.0);
+                }
+                ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
+                mark_media_updated();
+            }
+        }
+        let _guard = DownloadGuard(dest.clone());
+
         let resolved_url = media_url.to_string();
 
         let temp_dest = thread_dir.join(format!("{}.part", filename));

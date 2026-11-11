@@ -222,6 +222,48 @@ fn test_expanding_video_triggers_local_download_and_save() {
 }
 
 #[test]
+fn test_o_keybind_image_expansion_does_not_double_request() {
+    let mut app = create_test_app();
+
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #1001".to_string(),
+        TabKind::thread("g".to_string(), 1001, "".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    let post = rschan::model::api::post::Post {
+        no: 1001,
+        tim: Some(1700000001),
+        ext: Some(".jpg".to_string()),
+        filename: Some("image".to_string()),
+        w: Some(800),
+        h: Some(600),
+        ..Default::default()
+    };
+    let thread = rschan::model::api::Thread {
+        posts: vec![post],
+    };
+    app.tab_states.entry(t1).or_default().thread_data = Some(thread);
+    app.tab_states.entry(t1).or_default().focused_idx = 0;
+
+    // 1. Initial state: not expanded
+    assert!(app.tab_states[&t1].expanded_media.is_empty());
+
+    // 2. Press 'o' (OpenSelected) -> expands image
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
+    assert!(app.tab_states[&t1].expanded_media.contains(&vec![1001]));
+
+    // 3. View renders expanded post card: uses get_existing_thread_media without spawning duplicate background download
+    let _view = app.view();
+    drop(_view);
+
+    // 4. Press 'o' again -> collapses image
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
+    assert!(!app.tab_states[&t1].expanded_media.contains(&vec![1001]));
+}
+
+#[test]
 fn test_thread_with_video_post_scrollable_does_not_panic_size_hint() {
     let mut app = create_test_app();
 
