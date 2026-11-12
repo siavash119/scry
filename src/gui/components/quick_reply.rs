@@ -1609,6 +1609,7 @@ impl QuickReplyPanel {
             .boxed()
         } else {
             let editor_content = comment_editor.unwrap_or(&win_state.empty_comment_editor);
+            let highlighter_settings = ChanHighlighter::settings_for_content(editor_content);
             text_editor(editor_content)
                 .id(iced::widget::Id::new(QUICK_REPLY_COMMENT_INPUT_ID))
                 .placeholder("Write comment or >>quote...")
@@ -1620,7 +1621,7 @@ impl QuickReplyPanel {
                 .size(12)
                 .style(move |_t, status| text_editor_style(&p, status))
                 .highlight_with::<ChanHighlighter>(
-                    (),
+                    highlighter_settings,
                     move |highlight: ChanHighlight, _theme: &iced::Theme| match highlight {
                         ChanHighlight::Greentext => iced::advanced::text::highlighter::Style {
                             color: Some(p.accent_green),
