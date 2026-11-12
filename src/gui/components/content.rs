@@ -126,15 +126,17 @@ impl ContentArea {
             let search_element: Element<'a, Message> = if is_search_open {
                 let current_match_idx =
                     matches.iter().position(|&idx| idx == tab_state.focused_idx);
-                crate::gui::components::search_bar::SearchBar::view(
-                    &tab_state.in_page_search_query,
-                    matches.len(),
-                    current_match_idx,
-                    tab_state.in_page_search_highlight,
-                    palette,
+                crate::gui::components::quick_reply::capture_focused_keyboard(
+                    crate::gui::components::search_bar::SearchBar::view(
+                        &tab_state.in_page_search_query,
+                        matches.len(),
+                        current_match_idx,
+                        tab_state.in_page_search_highlight,
+                        palette,
+                    )
+                    .map(Message::SearchBar)
+                    .boxed(),
                 )
-                .map(Message::SearchBar)
-                .boxed()
             } else {
                 iced::widget::Space::new().width(0).height(0).boxed()
             };

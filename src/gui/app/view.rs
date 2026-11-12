@@ -5,7 +5,7 @@ use iced::{Element, Length};
 use crate::gui::app::message::Message;
 use crate::gui::app::IcedApp;
 use crate::gui::components::content::ContentArea;
-use crate::gui::components::quick_reply::QuickReplyPanel;
+use crate::gui::components::quick_reply::{capture_focused_keyboard, QuickReplyPanel};
 use crate::gui::components::settings_modal::SettingsModal;
 use crate::gui::components::sidebar::Sidebar;
 
@@ -13,16 +13,16 @@ impl IcedApp {
     pub fn view_window(&self, window_id: iced::window::Id) -> Element<'_, Message> {
         if Some(window_id) == self.quick_reply_window.detached_window_id {
             let target_id = self.quick_reply_target_tab_id();
-            let draft = target_id
+            let target_state = target_id
                 .and_then(|id| self.tab_states.get(&id))
-                .map(|s| &s.draft)
-                .unwrap_or(&self.default_state.draft);
+                .unwrap_or(&self.default_state);
             let tab_kind = target_id
                 .and_then(|id| self.tab_tree.nodes.get(&id))
                 .map(|n| &n.kind)
                 .unwrap_or(&crate::model::tab::TabKind::Container);
             return QuickReplyPanel::view(
-                draft,
+                &target_state.draft,
+                target_state.draft_comment_content.as_ref(),
                 tab_kind,
                 &self.quick_reply_window,
                 self.cookie_store.has_active_pass(),
@@ -46,7 +46,9 @@ impl IcedApp {
             } else {
                 self.settings.sidebar_width
             };
-            Some(Sidebar::view(self, width).map(Message::Sidebar).boxed())
+            Some(capture_focused_keyboard(
+                Sidebar::view(self, width).map(Message::Sidebar).boxed(),
+            ))
         } else {
             None
         };
@@ -105,6 +107,7 @@ impl IcedApp {
             layers.push(
                 QuickReplyPanel::view(
                     &state.draft,
+                    state.draft_comment_content.as_ref(),
                     &node.kind,
                     &self.quick_reply_window,
                     self.cookie_store.has_active_pass(),
@@ -119,20 +122,19 @@ impl IcedApp {
         }
 
         if self.settings_modal.is_open {
-            layers.push(
+            layers.push(capture_focused_keyboard(
                 SettingsModal::view(&self.settings_modal, &self.settings, &self.active_palette)
                     .map(Message::Settings)
                     .boxed(),
-            );
+            ));
         }
 
-        if layers.len() == 1 {
-            layers.pop().unwrap()
-        } else {
-            iced::widget::Stack::with_children(layers)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .boxed()
-        }
+        // Always wrap in `Stack` even when `layers.len() == 1` so opening/closing Quick Reply (`q`/`Q`)
+        // or the Settings modal never changes the root widget type from `Container` to `Stack`
+        // (which would cause Iced's widget tree diff to recreate child `Scrollable` states and reset scroll to top).
+        iced::widget::Stack::with_children(layers)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed()
     }
 }

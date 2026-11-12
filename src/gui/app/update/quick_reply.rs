@@ -96,7 +96,8 @@ impl IcedApp {
         }
     }
 
-    /// Ensures the target tab's `PostDraft` is initialized with the default post name.
+    /// Ensures the target tab's `PostDraft` is initialized with the default post name
+    /// and its multi-line comment editor buffer is synchronized.
     /// Does not automatically load a captcha (captcha is loaded only on explicit user click or keybind).
     pub(crate) fn prepare_quick_reply_for_tab(&mut self, tab_id: TabId) -> Task<Message> {
         if self.resolve_posting_target(tab_id).is_none() {
@@ -107,6 +108,7 @@ impl IcedApp {
         if state.draft.name.is_empty() && !default_name.is_empty() {
             state.draft.name = default_name;
         }
+        state.sync_draft_comment_editor();
         Task::none()
     }
 
@@ -199,6 +201,36 @@ impl IcedApp {
                 state.draft.is_collapsed = !state.draft.is_collapsed;
                 Task::none()
             }
+            QuickReplyMessage::TogglePreviewMode => {
+                let is_edit = {
+                    let state = self.tab_states.entry(target_id).or_default();
+                    state.draft.preview_mode = !state.draft.preview_mode;
+                    if !state.draft.preview_mode {
+                        state.sync_draft_comment_editor();
+                    }
+                    !state.draft.preview_mode
+                };
+                if is_edit {
+                    focus(Id::new(QUICK_REPLY_COMMENT_INPUT_ID))
+                } else {
+                    Task::none()
+                }
+            }
+            QuickReplyMessage::SetPreviewMode(preview) => {
+                let is_edit = {
+                    let state = self.tab_states.entry(target_id).or_default();
+                    state.draft.preview_mode = preview;
+                    if !state.draft.preview_mode {
+                        state.sync_draft_comment_editor();
+                    }
+                    !state.draft.preview_mode
+                };
+                if is_edit {
+                    focus(Id::new(QUICK_REPLY_COMMENT_INPUT_ID))
+                } else {
+                    Task::none()
+                }
+            }
             QuickReplyMessage::NameChanged(val) => {
                 self.tab_states.entry(target_id).or_default().draft.name = val;
                 Task::none()
@@ -225,12 +257,21 @@ impl IcedApp {
                 Task::none()
             }
             QuickReplyMessage::CommentChanged(val) => {
-                self.tab_states.entry(target_id).or_default().draft.comment = val;
+                let state = self.tab_states.entry(target_id).or_default();
+                state.draft.comment = val;
+                state.sync_draft_comment_editor();
+                Task::none()
+            }
+            QuickReplyMessage::CommentEditorAction(action) => {
+                let state = self.tab_states.entry(target_id).or_default();
+                state.apply_draft_comment_action(action);
                 Task::none()
             }
             QuickReplyMessage::AppendCommentNewline => {
-                let draft = &mut self.tab_states.entry(target_id).or_default().draft;
-                draft.comment.push('\n');
+                let state = self.tab_states.entry(target_id).or_default();
+                state.draft.comment.push('\n');
+                state.draft.preview_mode = false;
+                state.sync_draft_comment_editor();
                 focus(Id::new(QUICK_REPLY_COMMENT_INPUT_ID))
             }
             QuickReplyMessage::QuotePost(post_no) => {
@@ -241,6 +282,7 @@ impl IcedApp {
                 {
                     let state = self.tab_states.entry(target_id).or_default();
                     state.quote_post_into_draft(post_no, None, &default_name);
+                    state.sync_draft_comment_editor();
                 }
                 let prep_task = self.prepare_quick_reply_for_tab(target_id);
                 let focus_task = focus(Id::new(QUICK_REPLY_COMMENT_INPUT_ID));
@@ -560,6 +602,7 @@ impl IcedApp {
                                 state.rebuild_comment_contents();
                             }
                             state.draft.clear_after_submit();
+                            state.sync_draft_comment_editor();
                             state.draft.status_info = if outcome.post_no > 0 {
                                 Some(format!("✓ Posted #{}!", outcome.post_no))
                             } else {
@@ -706,6 +749,11 @@ impl IcedApp {
                     ),
                     min_size: Some(iced::Size::new(320.0, 240.0)),
                     level,
+                    #[cfg(target_os = "linux")]
+                    platform_specific: iced::window::settings::PlatformSpecific {
+                        application_id: "rschan,post".to_string(),
+                        override_redirect: false,
+                    },
                     ..Default::default()
                 });
                 self.quick_reply_window.detached_window_id = Some(win_id);
