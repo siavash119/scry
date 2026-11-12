@@ -693,6 +693,168 @@ pub fn annotate_you_quotes(
     out
 }
 
+/// A parsed token inside a single cleaned comment line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommentToken<'a> {
+    Text(&'a str),
+    Quote {
+        text: &'a str,
+        target: QuoteTarget,
+    },
+    Url {
+        text: &'a str,
+        url: String,
+    },
+}
+
+/// A parsed token inside a comment line paired with its byte range (`start..end`) in `line`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentSpan<'a> {
+    pub range: std::ops::Range<usize>,
+    pub token: CommentToken<'a>,
+}
+
+/// Tokenizes a single cleaned comment line into byte-indexed [`CommentSpan`]s for
+/// plain text segments, quote targets (`>>123456`, `>>123456 (You)`, `>>>/board/thread`), and URLs.
+pub fn tokenize_comment_spans<'a>(line: &'a str) -> Vec<CommentSpan<'a>> {
+    let mut spans = Vec::new();
+    let mut offset = 0usize;
+
+    while offset < line.len() {
+        let remainder = &line[offset..];
+        let quote3_idx = remainder.find(">>>/");
+        let quote2_idx = remainder.find(">>");
+        let http_idx = remainder.find("http://");
+        let https_idx = remainder.find("https://");
+
+        let mut next_match: Option<(usize, &str)> = None;
+
+        if let Some(idx) = quote3_idx {
+            next_match = Some((idx, ">>>/"));
+        }
+        if let Some(idx) = quote2_idx
+            && next_match.is_none_or(|(cur, _)| idx < cur)
+        {
+            next_match = Some((idx, ">>"));
+        }
+        if let Some(idx) = http_idx
+            && next_match.is_none_or(|(cur, _)| idx < cur)
+        {
+            next_match = Some((idx, "http://"));
+        }
+        if let Some(idx) = https_idx
+            && next_match.is_none_or(|(cur, _)| idx < cur)
+        {
+            next_match = Some((idx, "https://"));
+        }
+
+        let Some((rel_idx, kind)) = next_match else {
+            spans.push(CommentSpan {
+                range: offset..line.len(),
+                token: CommentToken::Text(remainder),
+            });
+            break;
+        };
+
+        if rel_idx > 0 {
+            spans.push(CommentSpan {
+                range: offset..(offset + rel_idx),
+                token: CommentToken::Text(&remainder[..rel_idx]),
+            });
+        }
+
+        let token_start = offset + rel_idx;
+        let match_str = &line[token_start..];
+
+        if kind == ">>" && !match_str.starts_with(">>>") {
+            let after_prefix = &match_str[2..];
+            let digit_len: usize = after_prefix
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .map(|c| c.len_utf8())
+                .sum();
+            if digit_len > 0
+                && let Ok(post_no) = after_prefix[..digit_len].parse::<u64>()
+            {
+                let mut token_len = 2 + digit_len;
+                if match_str[token_len..].starts_with(" (You)") {
+                    token_len += " (You)".len();
+                }
+                let token_end = token_start + token_len;
+                spans.push(CommentSpan {
+                    range: token_start..token_end,
+                    token: CommentToken::Quote {
+                        text: &line[token_start..token_end],
+                        target: QuoteTarget::Local(post_no),
+                    },
+                });
+                offset = token_end;
+                continue;
+            }
+        } else if kind == ">>>/" || match_str.starts_with(">>>/") {
+            let end_len: usize = match_str
+                .chars()
+                .take_while(|c| {
+                    !c.is_whitespace() && *c != ')' && *c != ']' && *c != '"' && *c != '\''
+                })
+                .map(|c| c.len_utf8())
+                .sum();
+            let token_text = &match_str[..end_len];
+            if let Some(target) = parse_quote_target(token_text) {
+                let token_end = token_start + end_len;
+                spans.push(CommentSpan {
+                    range: token_start..token_end,
+                    token: CommentToken::Quote {
+                        text: token_text,
+                        target,
+                    },
+                });
+                offset = token_end;
+                continue;
+            }
+        } else if kind == "http://" || kind == "https://" {
+            let end_len: usize = match_str
+                .chars()
+                .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '\'')
+                .map(|c| c.len_utf8())
+                .sum();
+            let raw_url = &match_str[..end_len];
+            let clean_url = raw_url.trim_end_matches(['.', ',', ')', ']', ';', '"', '\'']);
+            let clean_len = clean_url.len();
+            if clean_len > 0 {
+                let token_end = token_start + clean_len;
+                spans.push(CommentSpan {
+                    range: token_start..token_end,
+                    token: CommentToken::Url {
+                        text: &match_str[..clean_len],
+                        url: clean_url.to_string(),
+                    },
+                });
+                offset = token_end;
+                continue;
+            }
+        }
+
+        let advance = kind.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        let token_end = token_start + advance;
+        spans.push(CommentSpan {
+            range: token_start..token_end,
+            token: CommentToken::Text(&match_str[..advance]),
+        });
+        offset = token_end;
+    }
+
+    spans
+}
+
+/// Tokenizes a single comment line into [`CommentToken`] segments.
+pub fn tokenize_comment_line<'a>(line: &'a str) -> Vec<CommentToken<'a>> {
+    tokenize_comment_spans(line)
+        .into_iter()
+        .map(|s| s.token)
+        .collect()
+}
+
 /// Extracts the link or quote target at a given character column in a line of text.
 pub fn quote_target_at_col(line: &str, col: usize) -> Option<QuoteTarget> {
     if line.is_empty() {
@@ -710,7 +872,17 @@ pub fn quote_target_at_col(line: &str, col: usize) -> Option<QuoteTarget> {
         return None;
     }
 
-    // Find the word bounds around byte_idx
+    for span in tokenize_comment_spans(line) {
+        if span.range.contains(&byte_idx) {
+            match span.token {
+                CommentToken::Quote { target, .. } => return Some(target),
+                CommentToken::Url { url, .. } => return Some(QuoteTarget::Url(url)),
+                CommentToken::Text(_) => break,
+            }
+        }
+    }
+
+    // Fallback to word-boundary check (e.g. clicking outer punctuation around a quote token)
     let before = &line[..byte_idx];
     let start_byte = before
         .rfind(char::is_whitespace)
@@ -724,18 +896,6 @@ pub fn quote_target_at_col(line: &str, col: usize) -> Option<QuoteTarget> {
         .unwrap_or(line.len());
 
     let word = &line[start_byte..end_byte];
-    if word.starts_with("(You)")
-        && start_byte > 1
-    {
-        let prev_trimmed = line[..start_byte].trim_end();
-        let prev_start = prev_trimmed
-            .rfind(char::is_whitespace)
-            .map(|idx| idx + prev_trimmed[idx..].chars().next().unwrap().len_utf8())
-            .unwrap_or(0);
-        if let Some(target) = parse_quote_target(&prev_trimmed[prev_start..]) {
-            return Some(target);
-        }
-    }
     parse_quote_target(word)
 }
 
@@ -797,5 +957,54 @@ mod tests {
         };
         let cleaned = post.clean_comment();
         assert_eq!(cleaned, "Line 1\nLine 2\nLine 3\nLine 4 >>123456");
+    }
+
+    #[test]
+    fn test_tokenize_comment_spans_and_hit_test() {
+        let line = "Check >>123456 (You) and >>>/g/999#p1000 or https://4chan.org/test!";
+        let spans = tokenize_comment_spans(line);
+        assert!(spans.iter().any(|s| {
+            s.token
+                == CommentToken::Quote {
+                    text: ">>123456 (You)",
+                    target: QuoteTarget::Local(123456),
+                }
+                && &line[s.range.clone()] == ">>123456 (You)"
+        }));
+        assert!(spans.iter().any(|s| {
+            s.token
+                == CommentToken::Quote {
+                    text: ">>>/g/999#p1000",
+                    target: QuoteTarget::CrossThread {
+                        board_code: "g".to_string(),
+                        thread_no: 999,
+                        post_no: Some(1000),
+                    },
+                }
+                && &line[s.range.clone()] == ">>>/g/999#p1000"
+        }));
+        assert!(spans.iter().any(|s| {
+            s.token
+                == CommentToken::Url {
+                    text: "https://4chan.org/test!",
+                    url: "https://4chan.org/test!".to_string(),
+                }
+                || (matches!(&s.token, CommentToken::Url { url, .. } if url == "https://4chan.org/test!")
+                    && &line[s.range.clone()] == "https://4chan.org/test!")
+        }));
+
+        assert_eq!(quote_target_at_col(line, 8), Some(QuoteTarget::Local(123456)));
+        assert_eq!(
+            quote_target_at_col(line, 28),
+            Some(QuoteTarget::CrossThread {
+                board_code: "g".to_string(),
+                thread_no: 999,
+                post_no: Some(1000),
+            })
+        );
+        assert_eq!(
+            quote_target_at_col(line, 48),
+            Some(QuoteTarget::Url("https://4chan.org/test!".to_string()))
+        );
     }
 }

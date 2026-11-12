@@ -7,8 +7,12 @@ Offline-first desktop imageboard client and local SQLite archiver with a hierarc
 ### Browsing & Navigation
 
 **TabSession**:
-The per-tab browsing state holding loaded board/thread/catalog/archive data, post focus, inline nested reply expansion paths, expanded media state, expanded OP comment state, unread post counter, per-thread auto-refresh timer and toggle state, and jump history.
+The per-tab browsing state holding loaded board, thread, catalog, or archive data, post focus, inline nested reply expansion paths, expanded media and OP comment state, unread and `(You)` post counters, per-thread auto-refresh toggle state, and jump history.
 _Avoid_: TabViewState, TabContext, ViewModel
+
+**PostDraft**:
+The per-tab reply or new-thread composition state owning author fields, file attachment options, preview mode, and interactive CAPTCHA challenge progress.
+_Avoid_: ReplyForm, ComposerState, DraftModel
 
 **MergedPostItem**:
 A post from a child thread tab projected into a parent Container folder's chronological stream, tagged with its originating board code and thread number.

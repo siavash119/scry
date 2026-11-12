@@ -7,16 +7,25 @@ pub struct WidgetPlacement {
     pub viewport_screen_bounds: Rectangle,
 }
 
-/// Computes the vertical scroll adjustment needed to keep a collapsed post card or
-/// parent nested reply card visible inside the scrollable viewport (with 12px vertical inset).
-///
-/// - If `card_top < win_top`, scrolls up (`card_top - win_top`) so the card's top edge aligns with `win_top`.
-/// - If `card_bottom > win_bottom` and the card fits within the viewport (`card_height <= win_height`),
-///   scrolls down (`card_bottom - win_bottom`) so the entire card is visible.
-/// - If `card_bottom > win_bottom` on a card taller than the viewport whose top edge is in the lower half
-///   or below the viewport, aligns `card_top` to `win_top`.
-/// - Returns `None` when the card is already in view (`|delta| <= 1.0`).
-pub fn compute_collapse_scroll_delta(placement: &WidgetPlacement) -> Option<f32> {
+/// Alignment rule applied when resolving a widget's screen bounds against the active scrollable viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollAlignmentMode {
+    /// Step-wise focus navigation (`j` when `is_down == true`, `k` when `is_down == false`).
+    FocusStep { is_down: bool },
+    /// Explicit edge alignment (`t` when `align_top == true`, `b` when `align_top == false`).
+    AlignEdge { align_top: bool },
+    /// Post-expansion media visibility check (`o` / `e` / thumbnail click).
+    ExpandedMedia,
+    /// Post-collapse card visibility check (collapsing OP comment overflow or inline nested replies).
+    CollapsedCard,
+}
+
+/// Computes the vertical scroll adjustment needed to satisfy `mode` inside the scrollable
+/// viewport (with a unified `12.0`px vertical inset matching `PostStream` padding).
+pub fn compute_placement_scroll_delta(
+    placement: &WidgetPlacement,
+    mode: ScrollAlignmentMode,
+) -> Option<f32> {
     let card_top = placement.card_screen_bounds.y;
     let card_bottom = placement.card_screen_bounds.y + placement.card_screen_bounds.height;
     let card_height = placement.card_screen_bounds.height;
@@ -25,25 +34,71 @@ pub fn compute_collapse_scroll_delta(placement: &WidgetPlacement) -> Option<f32>
         placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 12.0;
     let win_height = (win_bottom - win_top).max(0.0);
 
-    let delta = if card_top < win_top {
-        card_top - win_top
-    } else if card_bottom > win_bottom {
-        if card_height <= win_height {
-            card_bottom - win_bottom
-        } else if card_top > win_bottom || card_top + (win_height * 0.5) > win_bottom {
-            card_top - win_top
-        } else {
-            0.0
+    match mode {
+        ScrollAlignmentMode::FocusStep { is_down } => {
+            if is_down {
+                if card_height > win_height {
+                    let d = card_top - win_top;
+                    (d.abs() > 1.0).then_some(d)
+                } else if card_bottom > win_bottom {
+                    Some(card_bottom - win_bottom)
+                } else if card_top < win_top {
+                    Some(card_top - win_top)
+                } else {
+                    None
+                }
+            } else if card_height > win_height {
+                let d = card_bottom - win_bottom;
+                (d.abs() > 1.0).then_some(d)
+            } else if card_top < win_top {
+                Some(card_top - win_top)
+            } else if card_bottom > win_bottom {
+                Some(card_bottom - win_bottom)
+            } else {
+                None
+            }
         }
-    } else {
-        0.0
-    };
-
-    if delta.abs() > 1.0 {
-        Some(delta)
-    } else {
-        None
+        ScrollAlignmentMode::AlignEdge { align_top } => {
+            let d = if align_top {
+                card_top - win_top
+            } else {
+                card_bottom - win_bottom
+            };
+            (d.abs() > 0.5).then_some(d)
+        }
+        ScrollAlignmentMode::ExpandedMedia => {
+            let d = if card_height >= win_height || card_top < win_top {
+                card_top - win_top
+            } else if card_bottom > win_bottom {
+                card_bottom - win_bottom
+            } else {
+                0.0
+            };
+            (d.abs() > 1.0).then_some(d)
+        }
+        ScrollAlignmentMode::CollapsedCard => {
+            let d = if card_top < win_top {
+                card_top - win_top
+            } else if card_bottom > win_bottom {
+                if card_height <= win_height {
+                    card_bottom - win_bottom
+                } else if card_top > win_bottom || card_top + (win_height * 0.5) > win_bottom {
+                    card_top - win_top
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            (d.abs() > 1.0).then_some(d)
+        }
     }
+}
+
+/// Computes the vertical scroll adjustment needed to keep a collapsed post card or
+/// parent nested reply card visible inside the scrollable viewport (with 12px vertical inset).
+pub fn compute_collapse_scroll_delta(placement: &WidgetPlacement) -> Option<f32> {
+    compute_placement_scroll_delta(placement, ScrollAlignmentMode::CollapsedCard)
 }
 
 pub fn find_bounds(target: Id) -> impl Operation<Option<WidgetPlacement>> {
@@ -95,5 +150,78 @@ pub fn find_bounds(target: Id) -> impl Operation<Option<WidgetPlacement>> {
         target,
         current_scrollable: None,
         placement: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn placement(card_y: f32, card_h: f32, vp_y: f32, vp_h: f32) -> WidgetPlacement {
+        WidgetPlacement {
+            card_screen_bounds: Rectangle {
+                x: 0.0,
+                y: card_y,
+                width: 600.0,
+                height: card_h,
+            },
+            viewport_screen_bounds: Rectangle {
+                x: 0.0,
+                y: vp_y,
+                width: 800.0,
+                height: vp_h,
+            },
+        }
+    }
+
+    #[test]
+    fn test_compute_placement_scroll_delta_all_modes() {
+        // Viewport [100..500] -> inset window is [112..488] (height 376)
+        // 1. Card already inside [112..488] -> None for FocusStep, ExpandedMedia, CollapsedCard
+        let inside = placement(150.0, 100.0, 100.0, 400.0);
+        assert_eq!(
+            compute_placement_scroll_delta(&inside, ScrollAlignmentMode::FocusStep { is_down: true }),
+            None
+        );
+        assert_eq!(
+            compute_placement_scroll_delta(&inside, ScrollAlignmentMode::ExpandedMedia),
+            None
+        );
+        assert_eq!(
+            compute_placement_scroll_delta(&inside, ScrollAlignmentMode::CollapsedCard),
+            None
+        );
+        // AlignEdge aligns to top (150 - 112 = 38) or bottom (250 - 488 = -238)
+        assert_eq!(
+            compute_placement_scroll_delta(&inside, ScrollAlignmentMode::AlignEdge { align_top: true }),
+            Some(38.0)
+        );
+        assert_eq!(
+            compute_placement_scroll_delta(&inside, ScrollAlignmentMode::AlignEdge { align_top: false }),
+            Some(-238.0)
+        );
+
+        // 2. Oversized card (height 500 > 376):
+        // FocusStep down aligns top (80 - 112 = -32), FocusStep up aligns bottom (580 - 488 = 92)
+        let tall = placement(80.0, 500.0, 100.0, 400.0);
+        assert_eq!(
+            compute_placement_scroll_delta(&tall, ScrollAlignmentMode::FocusStep { is_down: true }),
+            Some(-32.0)
+        );
+        assert_eq!(
+            compute_placement_scroll_delta(&tall, ScrollAlignmentMode::FocusStep { is_down: false }),
+            Some(92.0)
+        );
+        assert_eq!(
+            compute_placement_scroll_delta(&tall, ScrollAlignmentMode::ExpandedMedia),
+            Some(-32.0)
+        );
+
+        // 3. Collapsed card above viewport (card [20..80], win_top = 112) -> scrolls up by -92
+        let collapsed_above = placement(20.0, 60.0, 100.0, 400.0);
+        assert_eq!(
+            compute_placement_scroll_delta(&collapsed_above, ScrollAlignmentMode::CollapsedCard),
+            Some(-92.0)
+        );
     }
 }

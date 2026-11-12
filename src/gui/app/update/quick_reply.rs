@@ -53,7 +53,7 @@ impl IcedApp {
             _ => {}
         }
 
-        let unread_you = {
+        {
             let state = self.tab_states.entry(tab_id).or_default();
             let changed = state.you_posts != you_map;
             state.you_posts = you_map;
@@ -61,12 +61,8 @@ impl IcedApp {
             if changed && !state.comment_contents.is_empty() {
                 state.rebuild_comment_contents();
             }
-            state.unread_you_count
-        };
-
-        if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-            node.unread_you_count = unread_you;
         }
+        self.sync_tab_unread_badges(tab_id);
     }
 
     /// Resolves `(board_code, Option<thread_no>)` for posting on `tab_id`.
@@ -205,7 +201,7 @@ impl IcedApp {
         let default_pwd = self.settings.deletion_password.clone();
         let is_now_you = store.toggle_user_post(&board_code, thread_no, post_no, &default_pwd);
 
-        let unread_you = {
+        {
             let state = self.tab_states.entry(tab_id).or_default();
             if is_now_you {
                 state.you_posts.insert(post_no, default_pwd);
@@ -222,12 +218,8 @@ impl IcedApp {
             }
             state.recalculate_unread_you_count();
             state.rebuild_comment_contents();
-            state.unread_you_count
-        };
-
-        if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-            node.unread_you_count = unread_you;
         }
+        self.sync_tab_unread_badges(tab_id);
     }
 
     pub(crate) fn handle_quick_reply_message(&mut self, msg: QuickReplyMessage) -> Task<Message> {
@@ -481,61 +473,35 @@ impl IcedApp {
                 self.set_captcha_focus_for_tab(target_id, !is_currently_focused)
             }
             QuickReplyMessage::CaptchaPrevTask => {
-                let draft = &mut self.tab_states.entry(target_id).or_default().draft;
-                draft.active_captcha_task_idx = draft.active_captcha_task_idx.saturating_sub(1);
-                draft.focused_captcha_item_idx = draft
-                    .captcha_task_selections
-                    .get(draft.active_captcha_task_idx)
-                    .copied()
-                    .flatten()
-                    .unwrap_or(0);
+                self.tab_states
+                    .entry(target_id)
+                    .or_default()
+                    .draft
+                    .prev_captcha_task();
                 Task::none()
             }
             QuickReplyMessage::CaptchaNextTask => {
-                let draft = &mut self.tab_states.entry(target_id).or_default().draft;
-                if let Some(ch) = &draft.captcha_challenge
-                    && !ch.tasks.is_empty()
-                {
-                    draft.active_captcha_task_idx =
-                        (draft.active_captcha_task_idx + 1).min(ch.tasks.len() - 1);
-                    draft.focused_captcha_item_idx = draft
-                        .captcha_task_selections
-                        .get(draft.active_captcha_task_idx)
-                        .copied()
-                        .flatten()
-                        .unwrap_or(0);
-                }
+                self.tab_states
+                    .entry(target_id)
+                    .or_default()
+                    .draft
+                    .next_captcha_task();
                 Task::none()
             }
             QuickReplyMessage::CaptchaMoveFocus { dx, dy } => {
-                let draft = &mut self.tab_states.entry(target_id).or_default().draft;
-                if let Some(ch) = &draft.captcha_challenge {
-                    if !ch.tasks.is_empty() {
-                        let task_idx = draft
-                            .active_captcha_task_idx
-                            .min(ch.tasks.len().saturating_sub(1));
-                        let num_items = ch.tasks[task_idx].items_png.len();
-                        if num_items > 0 {
-                            let cols = if num_items <= 4 { 2i32 } else { 3i32 };
-                            let cur = draft.focused_captcha_item_idx.min(num_items - 1) as i32;
-                            let next =
-                                (cur + dx + dy * cols).clamp(0, num_items as i32 - 1) as usize;
-                            draft.focused_captcha_item_idx = next;
-                        }
-                    } else {
-                        let max_slide =
-                            (ch.bg_width.saturating_sub(ch.img_width) as f32).max(50.0);
-                        draft.captcha_slider_offset =
-                            (draft.captcha_slider_offset + (dx as f32) * 5.0).clamp(0.0, max_slide);
-                    }
-                }
+                self.tab_states
+                    .entry(target_id)
+                    .or_default()
+                    .draft
+                    .move_captcha_focus(dx as isize, dy as isize);
                 Task::none()
             }
             QuickReplyMessage::CaptchaActivateFocused => {
-                let draft = &mut self.tab_states.entry(target_id).or_default().draft;
-                let task_idx = draft.active_captcha_task_idx;
-                let item_idx = draft.focused_captcha_item_idx;
-                draft.select_captcha_task_item(task_idx, item_idx);
+                self.tab_states
+                    .entry(target_id)
+                    .or_default()
+                    .draft
+                    .activate_focused_captcha_item();
                 Task::none()
             }
             QuickReplyMessage::LoadCaptcha => {

@@ -963,6 +963,220 @@ pub fn parse_key_command(
     parse_key_command_with_config(key, code, modifiers, is_input_focused, &default_keybinds())
 }
 
+/// Snapshot of modal and overlay state needed to arbitrate a key press before global keybind matching.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeyPressContext {
+    pub settings_open: bool,
+    pub delete_confirm_has_file: Option<bool>,
+    pub qr_open: bool,
+    pub qr_captcha_focused: bool,
+    pub qr_captcha_complete: bool,
+    pub is_input_focused: bool,
+}
+
+/// Pure domain outcome of arbitrating a key press across active modals, overlays, and global keybindings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyPressAction {
+    None,
+    Command(AppCommand),
+    FocusWidget { reverse: bool },
+    SettingsCycleTab { next: bool },
+    SettingsSelectTabIndex(usize),
+    ConfirmDelete { image_only: bool },
+    QrPasteOrAttachClipboard,
+    QrToggleSage,
+    QrToggleSpoiler,
+    QrToggleRandomizeFilename,
+    QrTogglePin,
+    QrToggleDetach,
+    CaptchaUnfocus,
+    CaptchaSelectDigit(usize),
+    CaptchaMoveFocus { dx: i32, dy: i32 },
+    CaptchaPrevTask,
+    CaptchaActivateFocused,
+    CaptchaSubmit,
+}
+
+/// Arbitrates a key press across active modal layers (`SettingsModal`, inline delete confirmation,
+/// `QuickReply` composer, mouseless CAPTCHA wizard, and global `AppCommand` keybindings).
+pub fn resolve_key_press(
+    key: &Key,
+    code: &Code,
+    modifiers: &Modifiers,
+    ctx: KeyPressContext,
+    config: &HashMap<String, Vec<String>>,
+) -> KeyPressAction {
+    let ctrl = modifiers.control() || modifiers.command();
+    let is_escape = matches!(key, Key::Named(Named::Escape)) || *code == Code::Escape;
+    let is_tab_key = *code == Code::Tab
+        || matches!(key, Key::Named(Named::Tab))
+        || matches!(
+            key,
+            Key::Character(s)
+                if s.eq_ignore_ascii_case("tab")
+                    || s.eq_ignore_ascii_case("backtab")
+                    || s == "ISO_Left_Tab"
+        );
+    let is_backtab = modifiers.shift()
+        || matches!(
+            key,
+            Key::Character(s) if s.eq_ignore_ascii_case("backtab") || s == "ISO_Left_Tab"
+        );
+
+    // 1. Settings Modal keyboard navigation & background isolation
+    if ctx.settings_open {
+        if is_escape {
+            return KeyPressAction::Command(AppCommand::CloseOverlay);
+        }
+        if ctrl && !modifiers.alt() {
+            if is_tab_key {
+                return KeyPressAction::SettingsCycleTab { next: !is_backtab };
+            }
+            if matches!(key, Key::Named(Named::PageDown)) || *code == Code::PageDown {
+                return KeyPressAction::SettingsCycleTab { next: true };
+            }
+            if matches!(key, Key::Named(Named::PageUp)) || *code == Code::PageUp {
+                return KeyPressAction::SettingsCycleTab { next: false };
+            }
+        }
+        if modifiers.alt() && !ctrl && !modifiers.shift() {
+            let digit_idx = match code {
+                Code::Digit1 | Code::Numpad1 => Some(0),
+                Code::Digit2 | Code::Numpad2 => Some(1),
+                Code::Digit3 | Code::Numpad3 => Some(2),
+                Code::Digit4 | Code::Numpad4 => Some(3),
+                Code::Digit5 | Code::Numpad5 => Some(4),
+                Code::Digit6 | Code::Numpad6 => Some(5),
+                _ => match key {
+                    Key::Character(c) if c.len() == 1 => {
+                        let ch = c.chars().next().unwrap_or('\0');
+                        ('1'..='6').contains(&ch).then(|| (ch as u8 - b'1') as usize)
+                    }
+                    _ => None,
+                },
+            };
+            if let Some(idx) = digit_idx {
+                return KeyPressAction::SettingsSelectTabIndex(idx);
+            }
+        }
+        if !ctrl && !modifiers.alt() && is_tab_key {
+            return KeyPressAction::FocusWidget {
+                reverse: is_backtab,
+            };
+        }
+        return KeyPressAction::None;
+    }
+
+    // 2. Inline Post Delete Confirmation Bar keyboard handling
+    if let Some(has_file) = ctx.delete_confirm_has_file {
+        if is_escape {
+            return KeyPressAction::Command(AppCommand::CloseOverlay);
+        }
+        if matches!(key, Key::Named(Named::Enter)) || *code == Code::Enter {
+            return KeyPressAction::ConfirmDelete {
+                image_only: modifiers.alt() && has_file,
+            };
+        }
+    }
+
+    // 3. Quick Reply composer shortcuts
+    if ctx.qr_open {
+        if !ctrl && !modifiers.alt() && matches!(key, Key::Named(Named::Tab)) {
+            return KeyPressAction::FocusWidget {
+                reverse: modifiers.shift(),
+            };
+        }
+        if ctrl
+            && !modifiers.alt()
+            && !modifiers.shift()
+            && !ctx.is_input_focused
+            && matches!(code, Code::KeyV)
+        {
+            return KeyPressAction::QrPasteOrAttachClipboard;
+        }
+        if modifiers.alt() && !ctrl && !modifiers.shift() {
+            let alt_ch = match code {
+                Code::KeyS => Some('s'),
+                Code::KeyP => Some('p'),
+                Code::KeyF => Some('f'),
+                Code::KeyI => Some('i'),
+                Code::KeyD => Some('d'),
+                _ => match key {
+                    Key::Character(s) if s.len() == 1 => {
+                        s.chars().next().map(|c| c.to_ascii_lowercase())
+                    }
+                    _ => None,
+                },
+            };
+            match alt_ch {
+                Some('s') => return KeyPressAction::QrToggleSage,
+                Some('p') => return KeyPressAction::QrToggleSpoiler,
+                Some('f') => return KeyPressAction::QrToggleRandomizeFilename,
+                Some('i') => return KeyPressAction::QrTogglePin,
+                Some('d') => return KeyPressAction::QrToggleDetach,
+                _ => {}
+            }
+        }
+    }
+
+    // 4. Mouseless CAPTCHA solver controls when CAPTCHA challenge is focused
+    if ctx.qr_captcha_focused && !ctx.is_input_focused && !ctrl && !modifiers.alt() {
+        match key {
+            Key::Character(c) if c == "i" && !modifiers.shift() => {
+                return KeyPressAction::CaptchaUnfocus;
+            }
+            Key::Character(c) if c.len() == 1 => {
+                let ch = c.chars().next().unwrap_or('\0');
+                if ('1'..='9').contains(&ch) {
+                    return KeyPressAction::CaptchaSelectDigit((ch as u8 - b'0') as usize);
+                }
+                match ch {
+                    'h' => return KeyPressAction::CaptchaMoveFocus { dx: -1, dy: 0 },
+                    'l' => return KeyPressAction::CaptchaMoveFocus { dx: 1, dy: 0 },
+                    'k' => return KeyPressAction::CaptchaMoveFocus { dx: 0, dy: -1 },
+                    'j' => return KeyPressAction::CaptchaMoveFocus { dx: 0, dy: 1 },
+                    _ => {}
+                }
+            }
+            Key::Named(Named::ArrowLeft) => {
+                return KeyPressAction::CaptchaMoveFocus { dx: -1, dy: 0 };
+            }
+            Key::Named(Named::ArrowRight) => {
+                return KeyPressAction::CaptchaMoveFocus { dx: 1, dy: 0 };
+            }
+            Key::Named(Named::ArrowUp) => {
+                return KeyPressAction::CaptchaMoveFocus { dx: 0, dy: -1 };
+            }
+            Key::Named(Named::ArrowDown) => {
+                return KeyPressAction::CaptchaMoveFocus { dx: 0, dy: 1 };
+            }
+            Key::Named(Named::Backspace) => {
+                return KeyPressAction::CaptchaPrevTask;
+            }
+            Key::Named(Named::Space) => {
+                return KeyPressAction::CaptchaActivateFocused;
+            }
+            Key::Named(Named::Enter) => {
+                return if ctx.qr_captcha_complete {
+                    KeyPressAction::CaptchaSubmit
+                } else {
+                    KeyPressAction::CaptchaActivateFocused
+                };
+            }
+            _ => {}
+        }
+    }
+
+    // 5. Global AppCommand lookup
+    if let Some(cmd) =
+        parse_key_command_with_config(key, code, modifiers, ctx.is_input_focused, config)
+    {
+        KeyPressAction::Command(cmd)
+    } else {
+        KeyPressAction::None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1579,6 +1793,79 @@ mod tests {
         assert_eq!(
             parse_key_command(&Key::Character("o".into()), &Code::KeyO, &alt, true),
             None
+        );
+    }
+
+    #[test]
+    fn test_resolve_key_press_modal_arbitration() {
+        let cfg = default_keybinds();
+        let empty = Modifiers::empty();
+        let ctrl = Modifiers::CTRL;
+        let alt = Modifiers::ALT;
+
+        // 1. Settings modal captures keys, cycles tabs on Ctrl+Tab, selects tab on Alt+2, closes on Escape
+        let settings_ctx = KeyPressContext {
+            settings_open: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_key_press(&Key::Character("j".into()), &Code::KeyJ, &empty, settings_ctx, &cfg),
+            KeyPressAction::None
+        );
+        assert_eq!(
+            resolve_key_press(&Key::Named(Named::Tab), &Code::Tab, &ctrl, settings_ctx, &cfg),
+            KeyPressAction::SettingsCycleTab { next: true }
+        );
+        assert_eq!(
+            resolve_key_press(&Key::Character("2".into()), &Code::Digit2, &alt, settings_ctx, &cfg),
+            KeyPressAction::SettingsSelectTabIndex(1)
+        );
+        assert_eq!(
+            resolve_key_press(&Key::Named(Named::Escape), &Code::Escape, &empty, settings_ctx, &cfg),
+            KeyPressAction::Command(AppCommand::CloseOverlay)
+        );
+
+        // 2. Delete confirmation bar handles Enter and Alt+Enter (when has_file = true)
+        let del_ctx = KeyPressContext {
+            delete_confirm_has_file: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_key_press(&Key::Named(Named::Enter), &Code::Enter, &empty, del_ctx, &cfg),
+            KeyPressAction::ConfirmDelete { image_only: false }
+        );
+        assert_eq!(
+            resolve_key_press(&Key::Named(Named::Enter), &Code::Enter, &alt, del_ctx, &cfg),
+            KeyPressAction::ConfirmDelete { image_only: true }
+        );
+
+        // 3. Mouseless CAPTCHA solver handles digits 1..9, h/j/k/l, Backspace, Enter
+        let cap_ctx = KeyPressContext {
+            qr_open: true,
+            qr_captcha_focused: true,
+            qr_captcha_complete: false,
+            is_input_focused: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_key_press(&Key::Character("3".into()), &Code::Digit3, &empty, cap_ctx, &cfg),
+            KeyPressAction::CaptchaSelectDigit(3)
+        );
+        assert_eq!(
+            resolve_key_press(&Key::Character("l".into()), &Code::KeyL, &empty, cap_ctx, &cfg),
+            KeyPressAction::CaptchaMoveFocus { dx: 1, dy: 0 }
+        );
+        assert_eq!(
+            resolve_key_press(&Key::Named(Named::Enter), &Code::Enter, &empty, cap_ctx, &cfg),
+            KeyPressAction::CaptchaActivateFocused
+        );
+        let cap_done_ctx = KeyPressContext {
+            qr_captcha_complete: true,
+            ..cap_ctx
+        };
+        assert_eq!(
+            resolve_key_press(&Key::Named(Named::Enter), &Code::Enter, &empty, cap_done_ctx, &cfg),
+            KeyPressAction::CaptchaSubmit
         );
     }
 }

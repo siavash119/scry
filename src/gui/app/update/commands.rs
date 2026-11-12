@@ -1,13 +1,12 @@
 use iced::widget::operation::focus;
-use iced::widget::operation::scrollable::{scroll_to, AbsoluteOffset};
 use iced::widget::Id;
 use iced::Task;
 
 use crate::gui::app::message::Message;
-use crate::gui::app::state::is_post_visible;
-use crate::gui::app::tasks::{download_thread_post_original, fetch_board};
+use crate::gui::app::state::{ExternalAction, SelectionAction};
+use crate::gui::app::tasks::download_thread_post_original;
 use crate::gui::app::IcedApp;
-use crate::gui::components::board_view::{BoardMessage, BOARD_SCROLLABLE_ID};
+use crate::gui::components::board_view::BoardMessage;
 use crate::gui::components::container_merged_view::{container_post_card_id, CONTAINER_SCROLLABLE_ID};
 use crate::gui::components::search_bar::BOTTOM_SEARCH_INPUT_ID;
 use crate::gui::components::sidebar::{SIDEBAR_URL_INPUT_ID, TAB_RENAME_INPUT_ID};
@@ -131,7 +130,7 @@ impl IcedApp {
                         Some(tab) => tab.kind.clone(),
                         None => return Task::none(),
                     };
-                    let (nav, view_mode, unread) = {
+                    let (nav, view_mode) = {
                         let state = self.tab_states.entry(id).or_default();
                         let nav = state.navigate_next(&tab_kind, &self.compiled_filters);
                         if let NavTarget::FocusCard { item_no, .. } = nav {
@@ -142,15 +141,10 @@ impl IcedApp {
                                 state.ensure_comment_content_at(idx);
                             }
                         }
-                        (nav, state.view_mode, state.unread_count)
+                        (nav, state.view_mode)
                     };
-                    if matches!(tab_kind, TabKind::Thread { .. })
-                        && let Some(node) = self.tab_tree.nodes.get_mut(&id)
-                    {
-                        node.unread_count = unread;
-                        if unread == 0 {
-                            node.unread_you_count = 0;
-                        }
+                    if matches!(tab_kind, TabKind::Thread { .. }) {
+                        self.sync_tab_unread_badges(id);
                     }
                     return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
                 }
@@ -197,18 +191,13 @@ impl IcedApp {
                         Some(tab) => tab.kind.clone(),
                         None => return Task::none(),
                     };
-                    let (nav, view_mode, unread) = {
+                    let (nav, view_mode) = {
                         let state = self.tab_states.entry(id).or_default();
                         let nav = state.navigate_bottom(&tab_kind, &self.compiled_filters);
-                        (nav, state.view_mode, state.unread_count)
+                        (nav, state.view_mode)
                     };
-                    if matches!(tab_kind, TabKind::Thread { .. })
-                        && let Some(node) = self.tab_tree.nodes.get_mut(&id)
-                    {
-                        node.unread_count = unread;
-                        if unread == 0 {
-                            node.unread_you_count = 0;
-                        }
+                    if matches!(tab_kind, TabKind::Thread { .. }) {
+                        self.sync_tab_unread_badges(id);
                     }
                     return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
                 }
@@ -242,183 +231,77 @@ impl IcedApp {
                 }
             }
             AppCommand::OpenSelected => {
-                if let Some(id) = active_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    if state.archive_board_picker_open {
-                        let mut options = vec!["All Boards".to_string()];
-                        for b in &state.archive_boards {
-                            options.push(b.trim_start_matches('/').to_string());
-                        }
-                        if let Some(choice) = options.get(state.archive_board_picker_idx).cloned() {
-                            return self.handle_archive_message(crate::gui::components::archive_view::ArchiveMessage::BoardSelected(choice));
-                        }
+                if let Some(id) = active_id
+                    && let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone())
+                {
+                    let (view_mode, gallery_post_no, action) = {
+                        let state = self.tab_states.entry(id).or_default();
+                        let view_mode = state.view_mode;
+                        let gallery_post_no = if view_mode == ThreadViewMode::Gallery
+                            && state.focused_nested_path.is_none()
+                            && matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container)
+                        {
+                            state
+                                .focused_post_with_context(&tab_kind, &self.compiled_filters)
+                                .filter(|(p, _, _)| p.has_file())
+                                .map(|(p, _, _)| p.no)
+                        } else {
+                            None
+                        };
+                        let action = if gallery_post_no.is_some() {
+                            SelectionAction::None
+                        } else {
+                            state.activate_selected(&tab_kind, &self.compiled_filters)
+                        };
+                        (view_mode, gallery_post_no, action)
+                    };
+                    if view_mode == ThreadViewMode::Gallery
+                        && let Some(p_no) = gallery_post_no
+                    {
+                        return self.update(Message::PostStream(
+                            PostStreamMessage::OpenMediaExternal(p_no),
+                        ));
                     }
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        match &tab.kind {
-                            TabKind::Board { board_code, .. } => {
-                                if let Some(index) = &state.board_data
-                                    && let Some(thread) = index.threads.get(state.focused_idx)
-                                        && let Some(op) = thread.op() {
-                                            let thread_no = op.no;
-                                            let title = format!("/{}/ - {}", board_code, op.tab_title(36));
-                                            let b_code = board_code.clone();
-                                            return self.update(Message::Board(BoardMessage::OpenThread {
-                                                board_code: b_code,
-                                                thread_no,
-                                                title,
-                                            }));
-                                        }
-                            }
-                            TabKind::Container => {
-                                if let Some(ref path) = state.focused_nested_path.clone() {
-                                    let target_no = *path.last().unwrap();
-                                    if let Some(item) = state.merged_posts.iter().find(|i| i.post.no == target_no)
-                                        && item.post.has_file() {
-                                            if state.expanded_media.contains(path) {
-                                                state.expanded_media.retain(|p| p != path);
-                                                state.pending_media_check_path = Some(path.clone());
-                                                return Task::none();
-                                            } else {
-                                                state.expanded_media.push(path.clone());
-                                                state.pending_media_check_path = Some(path.clone());
-                                                let s_dir = self.settings.storage_directory.clone();
-                                                let b_code = item.board_code.clone();
-                                                let t_no = item.thread_no;
-                                                let post_cloned = item.post.clone();
-                                                return Task::perform(
-                                                    download_thread_post_original(s_dir, b_code, t_no, post_cloned),
-                                                    move |(p_no, result)| Message::OriginalMediaDownloaded {
-                                                        tab_id: id,
-                                                        post_no: p_no,
-                                                        result,
-                                                    },
-                                                );
-                                            }
-                                        }
-                                    return Task::none();
-                                }
-                                if state.view_mode == ThreadViewMode::Gallery {
-                                    if let Some(item) = state.merged_posts.get(state.focused_idx)
-                                        && item.post.has_file() {
-                                            let p_no = item.post.no;
-                                            return self.update(Message::PostStream(PostStreamMessage::OpenMediaExternal(p_no)));
-                                        }
-                                } else {
-                                    let filters = &self.compiled_filters;
-                                    let target = state.merged_posts.get(state.focused_idx)
-                                        .filter(|item| is_post_visible(&item.post, &item.board_code, state.view_mode, &state.search_filter, filters))
-                                        .or_else(|| state.merged_posts.iter().find(|item| is_post_visible(&item.post, &item.board_code, state.view_mode, &state.search_filter, filters)))
-                                        .map(|item| (item.post.clone(), item.thread_no, item.board_code.clone()));
-                                    if let Some((p, t_no, b_code)) = target {
-                                        return self.toggle_media_for_post(id, p, t_no, b_code);
-                                    }
-                                }
-                            }
-                            TabKind::Thread { board_code, thread_no, .. } => {
-                                if let Some(ref path) = state.focused_nested_path.clone() {
-                                    let target_no = *path.last().unwrap();
-                                    if let Some(thread) = &state.thread_data
-                                        && let Some(post) = thread.find_post(target_no)
-                                        && post.has_file() {
-                                            if state.expanded_media.contains(path) {
-                                                state.expanded_media.retain(|p| p != path);
-                                                state.pending_media_check_path = Some(path.clone());
-                                                return Task::none();
-                                            } else {
-                                                state.expanded_media.push(path.clone());
-                                                state.pending_media_check_path = Some(path.clone());
-                                                let s_dir = self.settings.storage_directory.clone();
-                                                let b_code = board_code.clone();
-                                                let t_no = *thread_no;
-                                                let post_cloned = post.clone();
-                                                return Task::perform(
-                                                    download_thread_post_original(s_dir, b_code, t_no, post_cloned),
-                                                    move |(p_no, result)| Message::OriginalMediaDownloaded {
-                                                        tab_id: id,
-                                                        post_no: p_no,
-                                                        result,
-                                                    },
-                                                );
-                                            }
-                                        }
-                                    return Task::none();
-                                }
-                                if state.view_mode == ThreadViewMode::Gallery {
-                                    if let Some(thread) = &state.thread_data
-                                        && let Some(post) = thread.posts.get(state.focused_idx)
-                                        && post.has_file() {
-                                            let p_no = post.no;
-                                            return self.update(Message::PostStream(PostStreamMessage::OpenMediaExternal(p_no)));
-                                        }
-                                } else {
-                                    let filters = &self.compiled_filters;
-                                    let target = state.thread_data.as_ref()
-                                        .and_then(|t| t.posts.get(state.focused_idx))
-                                        .filter(|p| is_post_visible(p, board_code, state.view_mode, &state.search_filter, filters))
-                                        .map(|p| (p.clone(), *thread_no, board_code.clone()));
-                                    if let Some((p, t_no, b_code)) = target {
-                                        return self.toggle_media_for_post(id, p, t_no, b_code);
-                                    }
-                                }
-                            }
-                            TabKind::Catalog { board_code, .. } => {
-                                let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
-                                if let Some(thread) = visible.get(state.focused_idx) {
-                                    let thread_no = thread.no;
-                                    let b_code = board_code.clone();
-                                    let title = format!("/{}/ - {}", board_code, thread.display_title());
-                                    return self.open_child_thread_tab(b_code, thread_no, title);
-                                }
-                            }
-                            TabKind::Archive { .. } => {
-                                if let Some(threads) = &state.archive_threads
-                                    && let Some(record) = threads.get(state.focused_idx) {
-                                        let b_code = record.board.clone();
-                                        let t_no = record.thread_no;
-                                        let title = format!("/{}/ - {}", b_code, record.subject.as_deref().or(record.comment.as_deref()).unwrap_or("Thread"));
-                                        return self.open_child_thread_tab(b_code, t_no, title);
-                                    }
-                            }
-                            _ => {}
+                    match action {
+                        SelectionAction::None => {}
+                        SelectionAction::SelectArchiveBoard(choice) => {
+                            let label = choice.unwrap_or_else(|| "All Boards".to_string());
+                            return self.handle_archive_message(
+                                crate::gui::components::archive_view::ArchiveMessage::BoardSelected(
+                                    label,
+                                ),
+                            );
+                        }
+                        SelectionAction::OpenThread {
+                            board_code,
+                            thread_no,
+                            subject,
+                        } => {
+                            let clean_sub: String = subject.chars().take(36).collect();
+                            let title = format!("/{}/ - {}", board_code, clean_sub);
+                            return self.open_child_thread_tab(board_code, thread_no, title);
+                        }
+                        SelectionAction::MediaToggled(outcome) => {
+                            return self.dispatch_media_toggle_outcome(id, outcome);
                         }
                     }
                 }
             }
             AppCommand::OpenThreadBackground => {
-                if let Some(id) = active_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    if let Some(tab) = self.tab_tree.get_active_tab() {
-                        match &tab.kind {
-                            TabKind::Catalog { board_code, .. } => {
-                                let visible = state.visible_catalog_threads(board_code, &self.compiled_filters);
-                                if let Some(thread) = visible.get(state.focused_idx) {
-                                    let thread_no = thread.no;
-                                    let b_code = board_code.clone();
-                                    let title = format!("/{}/ - {}", board_code, thread.display_title());
-                                    return self.open_child_thread_tab_in_background(b_code, thread_no, title);
-                                }
-                            }
-                            TabKind::Board { board_code, .. } => {
-                                if let Some(index) = &state.board_data
-                                    && let Some(thread) = index.threads.get(state.focused_idx)
-                                        && let Some(op) = thread.op() {
-                                            let thread_no = op.no;
-                                            let b_code = board_code.clone();
-                                            let title = format!("/{}/ - {}", board_code, op.tab_title(36));
-                                            return self.open_child_thread_tab_in_background(b_code, thread_no, title);
-                                        }
-                            }
-                            TabKind::Archive { .. } => {
-                                if let Some(threads) = &state.archive_threads
-                                    && let Some(record) = threads.get(state.focused_idx) {
-                                        let b_code = record.board.clone();
-                                        let t_no = record.thread_no;
-                                        let title = format!("/{}/ - {}", b_code, record.subject.as_deref().or(record.comment.as_deref()).unwrap_or("Thread"));
-                                        return self.open_child_thread_tab_in_background(b_code, t_no, title);
-                                    }
-                            }
-                            _ => {}
-                        }
+                if let Some(id) = active_id
+                    && let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone())
+                {
+                    let target = self
+                        .tab_states
+                        .entry(id)
+                        .or_default()
+                        .resolve_open_thread_target(&tab_kind, &self.compiled_filters);
+                    if let Some((board_code, thread_no, subject)) = target {
+                        let clean_sub: String = subject.chars().take(36).collect();
+                        let title = format!("/{}/ - {}", board_code, clean_sub);
+                        return self.open_child_thread_tab_in_background(
+                            board_code, thread_no, title,
+                        );
                     }
                 }
             }
@@ -505,34 +388,58 @@ impl IcedApp {
                                 }));
                             }
                     let storage_dir = self.settings.storage_directory.clone();
-                    if let Some(tab) = self.tab_tree.get_active_tab()
-                        && let TabKind::Thread { board_code, thread_no, .. } = &tab.kind
-                            && let Some(thread) = &state.thread_data
-                                && let Some(post) = thread.posts.get(state.focused_idx)
-                                    && post.has_file()
-                                    && is_post_visible(post, board_code, state.view_mode, &state.search_filter, &self.compiled_filters) {
-                                        let store = crate::model::archive_store::ArchiveStore::new(&storage_dir);
-                                        if let Some(target) = store.get_existing_thread_media(board_code, *thread_no, post) {
-                                            let _ = crate::gui::video::open_native_player(&target.to_string_lossy());
-                                        } else {
-                                            let b_code = board_code.clone();
-                                            let t_no = *thread_no;
-                                            let post_cloned = post.clone();
-                                            return Task::perform(
-                                                download_thread_post_original(storage_dir, b_code, t_no, post_cloned),
-                                                move |(p_no, result)| {
-                                                    if let Ok(p) = &result {
-                                                        let _ = crate::gui::video::open_native_player(&p.to_string_lossy());
-                                                    }
-                                                    Message::OriginalMediaDownloaded {
-                                                        tab_id: id,
-                                                        post_no: p_no,
-                                                        result,
-                                                    }
-                                                },
-                                            );
-                                        }
-                                    }
+                    if let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone()) {
+                        match state.activate_external_or_origin(&tab_kind, &self.compiled_filters) {
+                            ExternalAction::None => {}
+                            ExternalAction::VisitOriginThread {
+                                board_code,
+                                thread_no,
+                                post_no,
+                            } => {
+                                return self.open_cross_thread_tab(
+                                    board_code,
+                                    thread_no,
+                                    Some(post_no),
+                                );
+                            }
+                            ExternalAction::OpenMedia {
+                                post,
+                                thread_no,
+                                board_code,
+                            } => {
+                                let store =
+                                    crate::model::archive_store::ArchiveStore::new(&storage_dir);
+                                if let Some(target) =
+                                    store.get_existing_thread_media(&board_code, thread_no, &post)
+                                {
+                                    let _ = crate::gui::video::open_native_player(
+                                        &target.to_string_lossy(),
+                                    );
+                                } else {
+                                    return Task::perform(
+                                        download_thread_post_original(
+                                            storage_dir,
+                                            board_code,
+                                            thread_no,
+                                            post,
+                                        ),
+                                        move |(p_no, result)| {
+                                            if let Ok(p) = &result {
+                                                let _ = crate::gui::video::open_native_player(
+                                                    &p.to_string_lossy(),
+                                                );
+                                            }
+                                            Message::OriginalMediaDownloaded {
+                                                tab_id: id,
+                                                post_no: p_no,
+                                                result,
+                                            }
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
             }
             AppCommand::OpenFileExplorer => {
@@ -565,26 +472,29 @@ impl IcedApp {
                 }
             }
             AppCommand::ToggleInlineExpand => {
-                if let Some(id) = active_id {
-                    let target = if let Some(tab) = self.tab_tree.get_active_tab() {
-                        if matches!(
-                            tab.kind,
-                            TabKind::Thread { .. }
-                                | TabKind::Container
-                                | TabKind::Board { .. }
-                                | TabKind::Archive { .. }
-                        ) {
-                            let state = self.tab_states.entry(id).or_default();
-                            state.focused_post_with_context(&tab.kind, &self.compiled_filters)
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
+                if let Some(id) = active_id
+                    && let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone())
+                    && matches!(
+                        tab_kind,
+                        TabKind::Thread { .. }
+                            | TabKind::Container
+                            | TabKind::Board { .. }
+                            | TabKind::Archive { .. }
+                    )
+                {
+                    let target_path = {
+                        let state = self.tab_states.entry(id).or_default();
+                        state
+                            .focused_nested_path
+                            .clone()
+                            .or_else(|| {
+                                state
+                                    .focused_post_with_context(&tab_kind, &self.compiled_filters)
+                                    .map(|(p, _, _)| vec![p.no])
+                            })
                     };
-
-                    if let Some((post, thread_no, board_code)) = target {
-                        return self.toggle_media_for_post(id, post, thread_no, board_code);
+                    if let Some(path) = target_path {
+                        return self.toggle_media_at_path(id, &tab_kind, path, true);
                     }
                 }
             }
@@ -662,66 +572,10 @@ impl IcedApp {
                 }
             }
             AppCommand::NextPage => {
-                if let Some(active_id) = active_id
-                    && let Some(tab) = self.tab_tree.get_active_tab()
-                        && let TabKind::Board { board_code, page, site } = &tab.kind {
-                            let next_page = *page + 1;
-                            let b = board_code.clone();
-                            let s = site.clone();
-                            self.tab_tree.rename_tab(active_id, format!("/{}/ - Page {}", b, next_page));
-                            if let Some(node) = self.tab_tree.get_node_mut(active_id) {
-                                node.kind = TabKind::Board {
-                                    board_code: b.clone(),
-                                    page: next_page,
-                                    site: s,
-                                };
-                            }
-                            {
-                                let state = self.tab_states.entry(active_id).or_default();
-                                state.scroll_y = 0.0;
-                                self.ensure_focused_item_visible(active_id);
-                            }
-                            self.is_refreshing = true;
-                            if let Some(t_id) = self.tab_tree.active_tab_id {
-                                let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                                let fetch_task = fetch_board(t_id, &b, next_page, self.settings.storage_directory.clone());
-                                return Task::batch(vec![scroll_task, fetch_task]);
-                            }
-                        }
+                return self.handle_board_message(BoardMessage::NextPage);
             }
             AppCommand::PrevPage => {
-                if let Some(active_id) = active_id
-                    && let Some(tab) = self.tab_tree.get_active_tab()
-                        && let TabKind::Board { board_code, page, site } = &tab.kind
-                            && *page > 1 {
-                                let prev_page = *page - 1;
-                                let b = board_code.clone();
-                                let s = site.clone();
-                                let title = if prev_page == 1 {
-                                    format!("/{}/ - Index", b)
-                                } else {
-                                    format!("/{}/ - Page {}", b, prev_page)
-                                };
-                                self.tab_tree.rename_tab(active_id, title);
-                                if let Some(node) = self.tab_tree.get_node_mut(active_id) {
-                                    node.kind = TabKind::Board {
-                                        board_code: b.clone(),
-                                        page: prev_page,
-                                        site: s,
-                                    };
-                                }
-                                {
-                                    let state = self.tab_states.entry(active_id).or_default();
-                                    state.scroll_y = 0.0;
-                                    self.ensure_focused_item_visible(active_id);
-                                }
-                                self.is_refreshing = true;
-                                if let Some(t_id) = self.tab_tree.active_tab_id {
-                                    let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                                    let fetch_task = fetch_board(t_id, &b, prev_page, self.settings.storage_directory.clone());
-                                    return Task::batch(vec![scroll_task, fetch_task]);
-                                }
-                            }
+                return self.handle_board_message(BoardMessage::PrevPage);
             }
             AppCommand::OpenSearch => {
                 self.is_search_open = true;
@@ -765,18 +619,12 @@ impl IcedApp {
             AppCommand::ArchiveCycleBoard => {
                 if let Some(id) = active_id
                     && let Some(tab) = self.tab_tree.get_active_tab()
-                    && let TabKind::Archive { board_code } = &tab.kind {
-                        let state = self.tab_states.entry(id).or_default();
-                        state.archive_board_picker_open = !state.archive_board_picker_open;
-                        if state.archive_board_picker_open {
-                            let mut options = vec!["All Boards".to_string()];
-                            for b in &state.archive_boards {
-                                options.push(b.trim_start_matches('/').to_string());
-                            }
-                            let current_display = board_code.as_ref().map(|b| b.trim_start_matches('/').to_string()).unwrap_or_else(|| "All Boards".to_string());
-                            state.archive_board_picker_idx = options.iter().position(|o| o == &current_display).unwrap_or(0);
-                        }
-                    }
+                    && let TabKind::Archive { board_code } = &tab.kind
+                {
+                    let current = board_code.as_ref().map(|b| b.trim_start_matches('/').to_string());
+                    let state = self.tab_states.entry(id).or_default();
+                    state.toggle_archive_board_picker(current.as_deref());
+                }
             }
             AppCommand::ArchiveRescan => {
                 if let Some(tab) = self.tab_tree.get_active_tab()

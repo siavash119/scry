@@ -15,7 +15,8 @@ pub use endpoint::ChanSite;
 pub use index::{IndexPage, PageThread, PageThreadStub, ThreadsIndexResponse, ThreadsPage};
 pub use post::{
     annotate_you_quotes, clean_html_comment, decode_html_entities, merge_thread_posts,
-    quote_target_at_col, Post, Thread,
+    quote_target_at_col, tokenize_comment_line, tokenize_comment_spans, CommentSpan, CommentToken,
+    Post, Thread,
 };
 pub use posting::{
     CaptchaChallenge, CaptchaTask, DeletePostRequest, PassAuthOutcome, PostSubmissionOutcome,
