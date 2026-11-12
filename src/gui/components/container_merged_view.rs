@@ -131,7 +131,7 @@ impl ContainerMergedView {
                 .on_scroll(|s| PostStreamMessage::Scrolled(s.viewport))
                 .boxed()
         } else {
-            let mut post_list = column![].spacing(8).padding(8);
+            let mut post_list = column![].spacing(8).padding(12);
 
             if merged_posts.is_empty() {
                 post_list = post_list.push(
