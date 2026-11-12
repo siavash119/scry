@@ -399,7 +399,11 @@ impl IcedApp {
 
         let has_pending_scroll = self.tab_states.values().any(|s| s.pending_scroll_target.is_some());
         let has_pending_media_check = self.tab_states.values().any(|s| s.pending_media_check_path.is_some());
-        if has_pending_scroll || has_pending_media_check {
+        let has_pending_collapse_check = self
+            .tab_states
+            .values()
+            .any(|s| s.pending_collapse_check_path.is_some());
+        if has_pending_scroll || has_pending_media_check || has_pending_collapse_check {
             subs.push(iced::window::frames().map(|_| Message::ProcessPendingFrameLifecycle));
         }
 

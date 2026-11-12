@@ -253,6 +253,23 @@ impl IcedApp {
                         return iced::advanced::widget::operate(find_bounds(target_id))
                             .map(Message::MediaExpandedBoundsResolved);
                     }
+                    if let Some(path) = state.pending_collapse_check_path.take() {
+                        let view_mode = state.view_mode;
+                        if let Some(tab) = self.tab_tree.get_active_tab()
+                            && let Some(&item_no) = path.first()
+                            && let (Some(target_id), Some(scroller_id)) = (
+                                Self::card_id_for_kind(&tab.kind, view_mode, item_no, Some(&path)),
+                                Self::scroller_id_for_kind(&tab.kind),
+                            )
+                        {
+                            return iced::advanced::widget::operate(find_bounds(target_id)).map(
+                                move |placement| Message::CollapseBoundsResolved {
+                                    placement,
+                                    scroller_id: scroller_id.clone(),
+                                },
+                            );
+                        }
+                    }
                 }
                 Task::none()
             }
@@ -335,6 +352,26 @@ impl IcedApp {
                         }
                         return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
                     }
+                }
+                Task::none()
+            }
+            Message::CollapseBoundsResolved {
+                placement,
+                scroller_id,
+            } => {
+                if let Some(placement) = placement
+                    && let Some(delta) =
+                        crate::gui::operation::compute_collapse_scroll_delta(&placement)
+                {
+                    if let Some(id) = self.tab_tree.active_tab_id {
+                        let state = self.tab_states.entry(id).or_default();
+                        state.scroll_y = (state.scroll_y + delta).max(0.0);
+                    }
+                    return scroll_by(
+                        scroller_id,
+                        AbsoluteOffset { x: 0.0, y: delta },
+                        iced::widget::operation::Animation::Instant,
+                    );
                 }
                 Task::none()
             }
@@ -1266,6 +1303,14 @@ impl IcedApp {
                         let board_code = record.board.clone();
                         return self.toggle_media_for_post(id, post, thread_no, board_code);
                     }
+                }
+                Task::none()
+            }
+            ArchiveMessage::ToggleExpandComment(thread_no) => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.toggle_comment_expansion(thread_no);
+                    state.ensure_comment_content_for_post_no(thread_no);
                 }
                 Task::none()
             }

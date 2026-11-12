@@ -38,7 +38,9 @@ impl IcedApp {
         item_no: u64,
         nested_path: Option<&[u64]>,
     ) -> Option<Id> {
-        if let Some(path) = nested_path {
+        if let Some(path) = nested_path
+            && path.len() > 1
+        {
             return Some(post_path_card_id(path));
         }
         match tab_kind {

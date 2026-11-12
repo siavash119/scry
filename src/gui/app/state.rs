@@ -348,6 +348,30 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
                     iced::widget::text_editor::Content::with_text(&clean),
                 );
             }
+            if let Some(index) = &self.board_data
+                && let Some(clean) = index.threads.iter().find_map(|t| {
+                    t.posts
+                        .iter()
+                        .find(|p| p.no == post_no)
+                        .and_then(|p| p.clean_com())
+                })
+            {
+                let annotated = annotate(clean);
+                self.comment_contents.insert(
+                    vec![post_no],
+                    iced::widget::text_editor::Content::with_text(&annotated),
+                );
+            }
+            if let Some(records) = &self.archive_threads
+                && let Some(record) = records.iter().find(|r| r.thread_no == post_no)
+                && let Some(ref com) = record.comment
+            {
+                let clean = crate::model::api::clean_html_comment(com);
+                self.comment_contents.insert(
+                    vec![post_no],
+                    iced::widget::text_editor::Content::with_text(&clean),
+                );
+            }
         }
     }
 

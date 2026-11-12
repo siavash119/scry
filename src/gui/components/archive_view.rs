@@ -4,7 +4,7 @@ use iced::widget::{button, column, container, image, mouse_area, row, scrollable
 use iced::{Alignment, ContentFit, Element, Length, Widget};
 
 use crate::gui::app::state::matches_filter;
-use crate::gui::components::rich_comment::render_selectable_comment_static;
+use crate::gui::components::rich_comment::render_collapsible_op_comment;
 use crate::gui::components::toolbar::{
     toolbar_button, toolbar_button_style, toolbar_toggle_button_style, Toolbar,
 };
@@ -33,6 +33,7 @@ pub enum ArchiveMessage {
     RebuildDatabase,
     ThreadFocused(usize),
     ToggleExpandMedia(u64),
+    ToggleExpandComment(u64),
     CommentAction {
         path: Vec<u64>,
         thread_no: u64,
@@ -499,13 +500,16 @@ impl ArchiveView {
 
                         if let Some(ref com) = record.comment {
                             let op_path = vec![thread_no];
+                            let is_comment_expanded = ctx.tab_state.is_comment_expanded(thread_no);
                             body_content = body_content.push(
-                                render_selectable_comment_static(
+                                render_collapsible_op_comment(
                                     ctx,
                                     com,
                                     &op_path,
                                     thread_no,
                                     13.0,
+                                    is_comment_expanded,
+                                    ArchiveMessage::ToggleExpandComment(thread_no),
                                     |path, t_no, action| ArchiveMessage::CommentAction {
                                         path,
                                         thread_no: t_no,

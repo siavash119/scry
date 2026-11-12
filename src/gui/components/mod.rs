@@ -44,6 +44,7 @@ pub struct ViewContext<'a, 'h> {
     pub max_thumbnail_size: f32,
     pub highlight_matches: Option<&'h [usize]>,
     pub font_scale: f32,
+    pub op_comment_max_height: f32,
     pub palette: &'a AppPalette,
     pub filters: &'a [FilterRule],
     pub is_refreshing: bool,

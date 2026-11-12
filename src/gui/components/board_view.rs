@@ -3,7 +3,9 @@ use iced::widget::{button, column, container, mouse_area, row, scrollable, text,
 use iced::{Alignment, Element, Length};
 
 use crate::gui::components::post_card::{build_thread_post_media, PostCard};
-use crate::gui::components::rich_comment::render_selectable_comment_static;
+use crate::gui::components::rich_comment::{
+    render_collapsible_op_comment, render_selectable_comment_static,
+};
 use crate::gui::components::toolbar::{
     toolbar_button, toolbar_disabled_button_style, toolbar_toggle_button, Toolbar,
 };
@@ -30,6 +32,7 @@ pub enum BoardMessage {
     Refresh,
     ThreadFocused(usize),
     ToggleExpandMedia(u64),
+    ToggleExpandComment(u64),
     CommentAction {
         path: Vec<u64>,
         post_no: u64,
@@ -194,14 +197,17 @@ impl BoardView {
                     }
 
                     let op_path = vec![op.no];
+                    let is_comment_expanded = ctx.tab_state.is_comment_expanded(op.no);
                     let comment_element: Option<Element<'a, BoardMessage>> =
                         op.com.as_ref().map(|com| {
-                            render_selectable_comment_static(
+                            render_collapsible_op_comment(
                                 ctx,
                                 com,
                                 &op_path,
                                 op.no,
                                 13.0,
+                                is_comment_expanded,
+                                BoardMessage::ToggleExpandComment(op.no),
                                 |path, post_no, action| BoardMessage::CommentAction {
                                     path,
                                     post_no,

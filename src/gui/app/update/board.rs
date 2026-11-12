@@ -62,6 +62,14 @@ impl IcedApp {
                 }
                 Task::none()
             }
+            BoardMessage::ToggleExpandComment(post_no) => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.toggle_comment_expansion(post_no);
+                    state.ensure_comment_content_for_post_no(post_no);
+                }
+                Task::none()
+            }
             BoardMessage::CommentAction { path, post_no, action } => {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let active_kind = self.tab_tree.get_active_tab().map(|t| t.kind.clone());

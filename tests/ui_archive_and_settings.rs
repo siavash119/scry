@@ -2295,3 +2295,398 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].thread_no, 4002);
 }
+
+#[test]
+fn test_board_and_archive_op_comment_max_height_and_expansion() {
+    use rschan::gui::components::archive_view::ArchiveMessage;
+    use rschan::gui::components::rich_comment::compute_collapsible_comment_metrics;
+    use rschan::gui::components::settings_modal::SettingsMessage;
+    use rschan::model::api::index::{IndexPage, PageThread};
+    use rschan::model::api::post::Post;
+    use rschan::model::command::AppCommand;
+    use rschan::model::db::ArchivedThreadRecord;
+
+    let mut app = create_test_app();
+    assert_eq!(app.settings.effective_op_comment_max_height(), 180.0);
+
+    // 1. Verify exact layout metrics for short vs overflowing OP comments
+    let (short_overflows, short_vis_h, short_total_h) =
+        compute_collapsible_comment_metrics(96.0, 24.0, 180.0, 6.0, false);
+    assert!(!short_overflows);
+    assert_eq!(short_vis_h, 96.0);
+    assert_eq!(short_total_h, 96.0);
+
+    let (long_overflows, collapsed_vis_h, collapsed_total_h) =
+        compute_collapsible_comment_metrics(420.0, 24.0, 180.0, 6.0, false);
+    assert!(long_overflows);
+    assert_eq!(collapsed_vis_h, 180.0);
+    assert_eq!(collapsed_total_h, 180.0 + 6.0 + 24.0);
+
+    let (expanded_overflows, expanded_vis_h, expanded_total_h) =
+        compute_collapsible_comment_metrics(420.0, 24.0, 180.0, 6.0, true);
+    assert!(expanded_overflows);
+    assert_eq!(expanded_vis_h, 420.0);
+    assert_eq!(expanded_total_h, 420.0 + 6.0 + 24.0);
+
+    // 2. Setup Board Index tab with a short OP comment (#5001) and a long overflowing OP comment (#5002)
+    let board_tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - Index".to_string(),
+        TabKind::board("g".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(board_tab_id);
+
+    let long_html = (1..=30)
+        .map(|i| format!("Line {} of a very long OP post comment in board index", i))
+        .collect::<Vec<_>>()
+        .join("<br>");
+
+    {
+        let state = app.tab_states.entry(board_tab_id).or_default();
+        state.board_data = Some(IndexPage {
+            threads: vec![
+                PageThread {
+                    posts: vec![Post {
+                        no: 5001,
+                        resto: 0,
+                        com: Some("Short OP comment".to_string()),
+                        ..Default::default()
+                    }],
+                },
+                PageThread {
+                    posts: vec![Post {
+                        no: 5002,
+                        resto: 0,
+                        com: Some(long_html.clone()),
+                        ..Default::default()
+                    }],
+                },
+            ],
+        });
+        state.focused_idx = 1; // Focus the long OP post (#5002)
+        state.ensure_comment_contents();
+    }
+
+    let _ = app.view();
+
+    // Clicking "▼ Show Full Post" (BoardMessage::ToggleExpandComment) expands OP #5002
+    let _ = app.update(Message::Board(BoardMessage::ToggleExpandComment(5002)));
+    assert!(
+        app.tab_states[&board_tab_id].is_comment_expanded(5002),
+        "ToggleExpandComment must mark OP #5002 as expanded"
+    );
+    let _ = app.view();
+
+    // Pressing 'c' (TogglePostNesting) in Board view toggles the focused OP comment back to collapsed
+    let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostNesting));
+    assert!(
+        !app.tab_states[&board_tab_id].is_comment_expanded(5002),
+        "Pressing 'c' must collapse the focused OP comment"
+    );
+
+    // Pressing 'C' (ToggleSubNesting) in Board view expands all visible OP comments
+    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleSubNesting));
+    assert!(app.tab_states[&board_tab_id].is_comment_expanded(5001));
+    assert!(app.tab_states[&board_tab_id].is_comment_expanded(5002));
+    let _ = app.view();
+
+    // Pressing Escape (CloseOverlay) collapses expanded OP comments
+    let _ = app.update(Message::CommandTriggered(AppCommand::CloseOverlay));
+    assert!(app.tab_states[&board_tab_id].expanded_comments.is_empty());
+
+    // 3. Verify ArchiveView OP comment max height and expansion
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenArchive));
+    let archive_id = app.tab_tree.active_tab_id.unwrap();
+    {
+        let arch_state = app.tab_states.entry(archive_id).or_default();
+        arch_state.archive_threads = Some(vec![ArchivedThreadRecord {
+            board: "g".to_string(),
+            thread_no: 6001,
+            op_time: 1700000000,
+            last_modified: 1700000100,
+            subject: Some("Archived Thread 6001".to_string()),
+            comment: Some(long_html),
+            author: Some("Anonymous".to_string()),
+            tripcode: None,
+            replies_count: 5,
+            images_count: 2,
+            is_closed: false,
+            is_sticky: false,
+            is_dead: false,
+            op_media_tim: None,
+            op_media_filename: None,
+            op_media_ext: None,
+            op_media_w: None,
+            op_media_h: None,
+            op_media_size: None,
+            op_media_md5: None,
+            folder_path: "g/2023-11/6001".to_string(),
+            has_thumbnail: false,
+            has_original_media: false,
+            is_fully_archived: false,
+            scanned_at: 1700000000,
+        }]);
+        arch_state.focused_idx = 0;
+        arch_state.ensure_comment_contents();
+    }
+
+    let _ = app.view();
+    let _ = app.update(Message::Archive(ArchiveMessage::ToggleExpandComment(6001)));
+    assert!(app.tab_states[&archive_id].is_comment_expanded(6001));
+    let _ = app.view();
+
+    // Pressing 'c' in ArchiveView collapses focused OP comment
+    let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostNesting));
+    assert!(!app.tab_states[&archive_id].is_comment_expanded(6001));
+
+    // Pressing 'C' in ArchiveView expands all visible OP comments
+    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleSubNesting));
+    assert!(app.tab_states[&archive_id].is_comment_expanded(6001));
+
+    // 4. Verify SettingsModal OP Post Max Height configuration
+    let _ = app.update(Message::Settings(SettingsMessage::IncreaseOpCommentMaxHeight));
+    assert_eq!(app.settings.effective_op_comment_max_height(), 200.0);
+    let _ = app.update(Message::Settings(SettingsMessage::DecreaseOpCommentMaxHeight));
+    assert_eq!(app.settings.effective_op_comment_max_height(), 180.0);
+    let _ = app.update(Message::Settings(SettingsMessage::OpCommentMaxHeightInputChanged(
+        "240".to_string(),
+    )));
+    assert_eq!(app.settings.effective_op_comment_max_height(), 240.0);
+    let _ = app.update(Message::Settings(SettingsMessage::ResetOpCommentMaxHeight));
+    assert_eq!(app.settings.effective_op_comment_max_height(), 180.0);
+}
+
+#[test]
+fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
+    use iced::widget::Id;
+    use iced::Rectangle;
+    use rschan::gui::app::Message;
+    use rschan::gui::components::archive_view::ArchiveMessage;
+    use rschan::gui::components::board_view::{BoardMessage, BOARD_SCROLLABLE_ID};
+    use rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID;
+    use rschan::gui::components::PostStreamMessage;
+    use rschan::gui::operation::{compute_collapse_scroll_delta, WidgetPlacement};
+    use rschan::model::api::index::{IndexPage, PageThread};
+    use rschan::model::api::post::{Post, QuoteTarget};
+    use rschan::model::api::Thread;
+    use rschan::model::command::AppCommand;
+    use rschan::model::tab::TabKind;
+
+    // 1. Verify compute_collapse_scroll_delta pure geometry rules
+    let viewport = Rectangle {
+        x: 0.0,
+        y: 48.0,
+        width: 900.0,
+        height: 700.0,
+    };
+    // win_top = 60.0, win_bottom = 736.0, win_height = 676.0
+
+    // Card scrolled above viewport after collapsing long overflow/nested replies
+    let clipped_above = WidgetPlacement {
+        card_screen_bounds: Rectangle {
+            x: 12.0,
+            y: -340.0,
+            width: 876.0,
+            height: 200.0,
+        },
+        viewport_screen_bounds: viewport,
+    };
+    assert_eq!(
+        compute_collapse_scroll_delta(&clipped_above),
+        Some(-400.0),
+        "Card above win_top (60.0) must scroll up by card_top - win_top (-400.0)"
+    );
+
+    // Card already completely within [win_top, win_bottom]
+    let already_visible = WidgetPlacement {
+        card_screen_bounds: Rectangle {
+            x: 12.0,
+            y: 120.0,
+            width: 876.0,
+            height: 220.0,
+        },
+        viewport_screen_bounds: viewport,
+    };
+    assert_eq!(
+        compute_collapse_scroll_delta(&already_visible),
+        None,
+        "Card already fully visible in viewport must not scroll"
+    );
+
+    // Tall card (e.g. Board card with preview replies) already aligned at win_top
+    let tall_at_top = WidgetPlacement {
+        card_screen_bounds: Rectangle {
+            x: 12.0,
+            y: 60.0,
+            width: 876.0,
+            height: 900.0,
+        },
+        viewport_screen_bounds: viewport,
+    };
+    assert_eq!(
+        compute_collapse_scroll_delta(&tall_at_top),
+        None,
+        "Tall card whose top is already at win_top must not scroll down when collapsing OP comment"
+    );
+
+    // 2. Verify Board OP comment collapse sets pending_collapse_check_path and realigns scroll_y
+    let mut app = create_test_app();
+    let board_tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - Technology".to_string(),
+        TabKind::board("g".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(board_tab_id);
+    {
+        let state = app.tab_states.entry(board_tab_id).or_default();
+        state.board_data = Some(IndexPage {
+            threads: vec![PageThread {
+                posts: vec![Post {
+                    no: 7001,
+                    resto: 0,
+                    com: Some("Long OP comment".to_string()),
+                    ..Default::default()
+                }],
+            }],
+        });
+        state.focused_idx = 0;
+    }
+
+    // Expanding does NOT set pending_collapse_check_path
+    let _ = app.update(Message::Board(BoardMessage::ToggleExpandComment(7001)));
+    assert_eq!(
+        app.tab_states[&board_tab_id].pending_collapse_check_path,
+        None
+    );
+
+    // Collapsing via button sets pending_collapse_check_path = Some(vec![7001])
+    let _ = app.update(Message::Board(BoardMessage::ToggleExpandComment(7001)));
+    assert_eq!(
+        app.tab_states[&board_tab_id].pending_collapse_check_path,
+        Some(vec![7001])
+    );
+
+    // Simulate user having scrolled down to y = 600.0 before collapsing
+    app.tab_states.get_mut(&board_tab_id).unwrap().scroll_y = 600.0;
+    let _ = app.update(Message::ProcessPendingFrameLifecycle);
+    assert_eq!(
+        app.tab_states[&board_tab_id].pending_collapse_check_path,
+        None,
+        "ProcessPendingFrameLifecycle must consume pending_collapse_check_path"
+    );
+
+    let _ = app.update(Message::CollapseBoundsResolved {
+        placement: Some(clipped_above),
+        scroller_id: Id::new(BOARD_SCROLLABLE_ID),
+    });
+    assert_eq!(
+        app.tab_states[&board_tab_id].scroll_y,
+        200.0,
+        "CollapseBoundsResolved must adjust scroll_y by -400.0 so the collapsed OP card is back in view"
+    );
+
+    // 3. Verify Thread nested reply collapse (root & sub-nested) sets pending_collapse_check_path
+    let thread_tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - Thread #8001".to_string(),
+        TabKind::thread("g".to_string(), 8001, "Thread".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(thread_tab_id);
+    {
+        let state = app.tab_states.entry(thread_tab_id).or_default();
+        state.thread_data = Some(Thread {
+            posts: vec![
+                Post {
+                    no: 8001,
+                    resto: 0,
+                    com: Some("OP post".to_string()),
+                    ..Default::default()
+                },
+                Post {
+                    no: 8002,
+                    resto: 8001,
+                    com: Some("<a href=\"#p8001\" class=\"quotelink\">&gt;&gt;8001</a> Reply 1".to_string()),
+                    ..Default::default()
+                },
+                Post {
+                    no: 8003,
+                    resto: 8001,
+                    com: Some("<a href=\"#p8002\" class=\"quotelink\">&gt;&gt;8002</a> Reply 2".to_string()),
+                    ..Default::default()
+                },
+            ],
+        });
+        state.focused_idx = 0;
+    }
+
+    // Press 'c' to nest replies under root #8001
+    let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostNesting));
+    assert_eq!(
+        app.tab_states[&thread_tab_id].nested_quotes,
+        vec![(vec![8001], 8002)]
+    );
+    assert_eq!(
+        app.tab_states[&thread_tab_id].pending_collapse_check_path,
+        None
+    );
+
+    // Focus nested reply [8001, 8002] and press 'C' to nest sub-reply #8003
+    let _ = app.update(Message::PostStream(PostStreamMessage::NestedPostFocused(
+        vec![8001, 8002],
+    )));
+    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleSubNesting));
+    assert!(
+        app.tab_states[&thread_tab_id]
+            .nested_quotes
+            .contains(&(vec![8001, 8002], 8003))
+    );
+
+    // Focus deeper nested reply [8001, 8002, 8003] and unnest it via QuoteLeftClicked on parent [8001, 8002]
+    let _ = app.update(Message::PostStream(PostStreamMessage::NestedPostFocused(
+        vec![8001, 8002, 8003],
+    )));
+    let _ = app.update(Message::PostStream(PostStreamMessage::QuoteLeftClicked {
+        path: vec![8001, 8002],
+        target: QuoteTarget::Local(8003),
+    }));
+    assert_eq!(
+        app.tab_states[&thread_tab_id].pending_collapse_check_path,
+        Some(vec![8001, 8002]),
+        "Collapsing a sub-nested reply must target the immediate parent nested card [8001, 8002]"
+    );
+    assert_eq!(
+        app.tab_states[&thread_tab_id].focused_nested_path,
+        Some(vec![8001, 8002]),
+        "Focus inside a collapsed subtree must fall back to the parent nested card"
+    );
+
+    // Press 'c' to collapse root post #8001's nested replies
+    let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostNesting));
+    assert!(app.tab_states[&thread_tab_id].nested_quotes.is_empty());
+    assert_eq!(
+        app.tab_states[&thread_tab_id].pending_collapse_check_path,
+        Some(vec![8001]),
+        "Collapsing root nested replies must target the root post card [8001]"
+    );
+
+    app.tab_states.get_mut(&thread_tab_id).unwrap().scroll_y = 750.0;
+    let _ = app.update(Message::CollapseBoundsResolved {
+        placement: Some(clipped_above),
+        scroller_id: Id::new(THREAD_SCROLLABLE_ID),
+    });
+    assert_eq!(
+        app.tab_states[&thread_tab_id].scroll_y,
+        350.0,
+        "Collapsing nested replies when root card is above viewport must scroll up to keep card in view"
+    );
+
+    // Verify Archive comment collapse also sets pending_collapse_check_path
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenArchive));
+    let arch_id = app.tab_tree.active_tab_id.unwrap();
+    app.tab_states.entry(arch_id).or_default().expanded_comments.push(9001);
+    let _ = app.update(Message::Archive(ArchiveMessage::ToggleExpandComment(9001)));
+    assert_eq!(
+        app.tab_states[&arch_id].pending_collapse_check_path,
+        Some(vec![9001])
+    );
+}

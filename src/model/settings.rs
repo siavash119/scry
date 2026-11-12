@@ -124,6 +124,8 @@ pub struct AppSettings {
     pub auto_update_interval_secs: u64,
     #[serde(default = "default_post_font_scale")]
     pub post_font_scale: f32,
+    #[serde(default = "default_op_comment_max_height")]
+    pub op_comment_max_height: f32,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f32,
     #[serde(default = "default_keybinds")]
@@ -152,12 +154,20 @@ pub const DEFAULT_AUTO_UPDATE_INTERVAL_SECS: u64 = 30;
 pub const MIN_AUTO_UPDATE_INTERVAL_SECS: u64 = 10;
 pub const MAX_AUTO_UPDATE_INTERVAL_SECS: u64 = 3600;
 
+pub const DEFAULT_OP_COMMENT_MAX_HEIGHT: f32 = 180.0;
+pub const MIN_OP_COMMENT_MAX_HEIGHT: f32 = 60.0;
+pub const MAX_OP_COMMENT_MAX_HEIGHT: f32 = 2000.0;
+
 fn default_auto_update_interval_secs() -> u64 {
     DEFAULT_AUTO_UPDATE_INTERVAL_SECS
 }
 
 fn default_post_font_scale() -> f32 {
     1.0
+}
+
+fn default_op_comment_max_height() -> f32 {
+    DEFAULT_OP_COMMENT_MAX_HEIGHT
 }
 
 fn default_sidebar_width() -> f32 {
@@ -207,6 +217,7 @@ impl Default for AppSettings {
             auto_update_threads: true,
             auto_update_interval_secs: DEFAULT_AUTO_UPDATE_INTERVAL_SECS,
             post_font_scale: 1.0,
+            op_comment_max_height: DEFAULT_OP_COMMENT_MAX_HEIGHT,
             sidebar_width: 250.0,
             keybinds: default_keybinds(),
             post_filters: HashMap::new(),
@@ -236,6 +247,21 @@ impl AppSettings {
     /// Returns the effective thread auto-update interval in seconds, clamped to `[10, 3600]`.
     pub fn effective_auto_update_interval_secs(&self) -> u64 {
         Self::clamp_auto_update_interval_secs(self.auto_update_interval_secs)
+    }
+
+    /// Clamps an OP post comment max height (in pixels) for Board Index & Archive views to `[60.0, 2000.0]`,
+    /// or `0.0` (unlimited) when `<= 0.0` or non-finite.
+    pub fn clamp_op_comment_max_height(px: f32) -> f32 {
+        if !px.is_finite() || px <= 0.0 {
+            0.0
+        } else {
+            px.clamp(MIN_OP_COMMENT_MAX_HEIGHT, MAX_OP_COMMENT_MAX_HEIGHT)
+        }
+    }
+
+    /// Returns the effective OP post comment max height in pixels (`0.0` if unlimited, or `[60.0, 2000.0]`).
+    pub fn effective_op_comment_max_height(&self) -> f32 {
+        Self::clamp_op_comment_max_height(self.op_comment_max_height)
     }
 
     /// Resolves the current theme name and custom colors into an active `AppPalette`.
