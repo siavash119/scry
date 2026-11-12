@@ -226,7 +226,7 @@ impl TabTree {
                 return PathBuf::from(custom);
             }
         if crate::model::settings::is_test_env() && std::env::var("RSCHAN_ALLOW_REAL_CONFIG_IN_TEST").is_err() {
-            return std::env::temp_dir().join("rschan").join("tab_tree_session.json");
+            return crate::model::settings::test_process_temp_dir().join("tab_tree_session.json");
         }
         if let Some(data_dir) = dirs::data_local_dir() {
             data_dir.join("rschan").join("tab_tree_session.json")
@@ -1441,7 +1441,7 @@ mod tests {
         tree.select_tab(t2);
 
         // Save to temporary session file
-        let temp_dir = std::env::temp_dir().join(format!("rschan_test_session_{}", std::process::id()));
+        let temp_dir = crate::model::settings::TestSandbox::new("session");
         let temp_file = temp_dir.join("session.json");
 
         assert!(tree.save_session_to(&temp_file).is_ok());
@@ -1454,9 +1454,6 @@ mod tests {
         assert_eq!(restored.nodes.len(), 4);
         assert_eq!(restored.get_node(c1).unwrap().children, vec![t1, t2]);
         assert_eq!(restored.get_node(t2).unwrap().title, "Tab 2");
-
-        // Clean up
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]

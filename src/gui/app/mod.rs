@@ -403,3 +403,38 @@ impl IcedApp {
         Subscription::batch(subs)
     }
 }
+
+impl Drop for IcedApp {
+    fn drop(&mut self) {
+        if crate::model::settings::is_test_env()
+            && std::env::var("RSCHAN_ALLOW_REAL_CONFIG_IN_TEST").is_err()
+        {
+            let root = crate::model::settings::test_temp_root();
+            let remove_under_root = |path: &std::path::Path| {
+                if path.starts_with(&root) && path != root {
+                    if let Some(parent) = path.parent()
+                        && parent != root
+                        && parent.starts_with(&root)
+                    {
+                        let _ = std::fs::remove_dir_all(parent);
+                    } else if path.is_dir() {
+                        let _ = std::fs::remove_dir_all(path);
+                    } else {
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
+            };
+            remove_under_root(&self.settings.storage_directory);
+            if let Some(cfg) = &self.settings.config_path {
+                remove_under_root(cfg);
+            }
+            if let Some(sess) = &self.settings.session_path {
+                remove_under_root(sess);
+            }
+            if let Some(cookie) = &self.cookie_store.cookie_path {
+                remove_under_root(cookie);
+            }
+            crate::model::settings::cleanup_test_temp_root();
+        }
+    }
+}

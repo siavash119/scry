@@ -6,8 +6,7 @@ use rschan::model::tab::{TabKind, TabTree};
 
 #[test]
 fn test_original_media_only_retrieved_when_expanding() {
-    let temp_dir = std::env::temp_dir().join(format!("rschan_expand_test_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&temp_dir);
+    let temp_dir = rschan::model::settings::TestSandbox::new("expand_media");
 
     let post = rschan::model::api::post::Post {
         no: 777,
@@ -33,8 +32,6 @@ fn test_original_media_only_retrieved_when_expanding() {
     let (media_path, remote_url) = rschan::gui::media::resolve_thread_media(&temp_dir, "wsg", 777, &post);
     assert!(remote_url.contains("1700000000.webm"));
     assert_eq!(media_path, None); // Triggers on-demand background download only now
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
@@ -182,9 +179,6 @@ fn test_unexpanding_image_bounds_and_scroll_adjustment() {
 #[test]
 fn test_expanding_video_triggers_local_download_and_save() {
     let mut app = create_test_app();
-    let temp_dir = std::env::temp_dir().join(format!("rschan_video_save_test_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&temp_dir);
-    app.settings.storage_directory = temp_dir.clone();
 
     let t1 = app.tab_tree.add_tab(
         None,
@@ -217,8 +211,6 @@ fn test_expanding_video_triggers_local_download_and_save() {
 
     // 3. Expanding the video via ToggleInlineExpand ('e') triggers local download
     let _task_e = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleInlineExpand));
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
@@ -300,9 +292,7 @@ fn test_thread_with_video_post_scrollable_does_not_panic_size_hint() {
 #[test]
 fn test_viewing_thread_does_not_download_original_media_until_expanded() {
     let mut app = create_test_app();
-    let temp_dir = std::env::temp_dir().join(format!("rschan_no_download_on_view_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&temp_dir);
-    app.settings.storage_directory = temp_dir.clone();
+    let temp_dir = app.settings.storage_directory.clone();
 
     let t1 = app.tab_tree.add_tab(
         None,
@@ -339,16 +329,12 @@ fn test_viewing_thread_does_not_download_original_media_until_expanded() {
 
     // 3. Rendering thread view with expanded image now resolves/downloads original media
     let _ = app.view();
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
 fn test_downloaded_original_displays_immediately_on_message() {
     let mut app = create_test_app();
-    let temp_dir = std::env::temp_dir().join(format!("rschan_immediate_display_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&temp_dir);
-    app.settings.storage_directory = temp_dir.clone();
+    let temp_dir = app.settings.storage_directory.clone();
 
     let t1 = app.tab_tree.add_tab(
         None,
@@ -390,8 +376,6 @@ fn test_downloaded_original_displays_immediately_on_message() {
 
     // 4. view() now renders with full-size downloaded media without waiting for whole thread to update
     let _ = app.view();
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
@@ -428,11 +412,8 @@ fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
     use rschan::model::api::Thread;
     use rschan::gui::media::resolve_thread_thumbnail;
 
-    let temp_dir = std::env::temp_dir().join(format!("rschan_test_auto_image_load_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&temp_dir);
-
     let mut app = create_test_app();
-    app.settings.storage_directory = temp_dir.clone();
+    let temp_dir = app.settings.storage_directory.clone();
     app.tab_tree = TabTree::new();
 
     let t1 = app.tab_tree.add_tab(
@@ -483,8 +464,6 @@ fn test_new_images_load_automatically_without_scrolling_or_manual_refresh() {
         Some(thumb_file)
     );
     let _ = app.view();
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
@@ -570,11 +549,8 @@ fn test_expanded_image_pushes_text_under_image() {
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
 
-    let temp_dir = std::env::temp_dir().join(format!("rschan_test_exp_text_under_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&temp_dir);
-
     let mut app = create_test_app();
-    app.settings.storage_directory = temp_dir.clone();
+    let temp_dir = app.settings.storage_directory.clone();
     app.tab_tree = TabTree::new();
 
     let t1 = app.tab_tree.add_tab(
@@ -641,8 +617,6 @@ fn test_expanded_image_pushes_text_under_image() {
     // 4. Collapse images back to thumbnails
     app.tab_states.get_mut(&t1).unwrap().expanded_media.clear();
     let _ = app.view();
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
@@ -850,8 +824,7 @@ fn test_gallery_mode_selection_external_open_and_keybinds() {
 
 #[tokio::test]
 async fn test_download_and_open_video_opens_local_file() {
-    let temp_dir = std::env::temp_dir().join(format!("rschan_video_local_open_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&temp_dir);
+    let temp_dir = rschan::model::settings::TestSandbox::new("video_local_open");
 
     let post = rschan::model::api::post::Post {
         no: 701,
@@ -866,10 +839,8 @@ async fn test_download_and_open_video_opens_local_file() {
     let _ = std::fs::create_dir_all(target.parent().unwrap());
     std::fs::write(&target, vec![0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x00, 0x00, 0x00]).unwrap();
 
-    let (post_no, res) = rschan::gui::app::download_and_open_video(temp_dir.clone(), "wsg".to_string(), 700, post).await;
+    let (post_no, res) = rschan::gui::app::download_and_open_video(temp_dir.path().to_path_buf(), "wsg".to_string(), 700, post).await;
     assert_eq!(post_no, 701);
     assert!(res.is_ok());
     assert_eq!(res.unwrap(), target);
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }

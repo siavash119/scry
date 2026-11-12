@@ -152,7 +152,7 @@ fn test_keyboard_commands_dispatch_in_iced_app() {
 
 #[test]
 fn test_settings_save_and_reload() {
-    let temp_dir = std::env::temp_dir().join(format!("rschan_settings_test_{}", std::process::id()));
+    let temp_dir = rschan::model::settings::TestSandbox::new("settings_reload");
     let config_file = temp_dir.join("settings.json");
 
     let settings = AppSettings {
@@ -163,8 +163,6 @@ fn test_settings_save_and_reload() {
 
     let loaded = AppSettings::load_from(&config_file).unwrap();
     assert_eq!(loaded.post_font_scale, 1.35);
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
@@ -1350,10 +1348,9 @@ fn test_text_input_fields_theme_styling() {
 fn test_auto_archiving_and_loading_local_files() {
     use rschan::model::archive_store::ArchiveStore;
 
-    let temp_dir = std::env::temp_dir().join(format!("rschan_archive_test_{}", std::process::id()));
-    let store = ArchiveStore::new(&temp_dir);
     let mut app = create_test_app();
-    app.settings.storage_directory = temp_dir.clone();
+    let temp_dir = app.settings.storage_directory.clone();
+    let store = ArchiveStore::new(&temp_dir);
 
     // 1. Manually write an archived thread file
     let sample_thread_json = r#"{"posts":[{"no":888999,"time":1600000000,"name":"Anonymous","sub":"Local Archived Subject","com":"This is a saved thread."}]}"#;
@@ -1375,8 +1372,6 @@ fn test_auto_archiving_and_loading_local_files() {
     assert_eq!(archived[0].thread_no, 888999);
     assert_eq!(archived[0].board, "g");
     assert_eq!(archived[0].title, "Local Archived Subject");
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
@@ -1635,15 +1630,13 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
 
 #[test]
 fn test_archive_view_delete_thread_and_files() {
-    let temp_dir = std::env::temp_dir().join(format!("rschan_ui_del_test_{}", std::process::id()));
+    let mut app = create_test_app();
+    let temp_dir = app.settings.storage_directory.clone();
     let _ = std::fs::create_dir_all(&temp_dir);
 
     let thread_dir = temp_dir.join("g").join("2024-05").join("8888");
     std::fs::create_dir_all(&thread_dir).unwrap();
     std::fs::write(thread_dir.join("thread.json"), r#"{"posts":[{"no":8888,"time":1715000000,"name":"Anon","com":"Test"}]}"#).unwrap();
-
-    let mut app = create_test_app();
-    app.settings.storage_directory = temp_dir.clone();
 
     // Upsert into db
     let db = rschan::model::db::ArchiveDatabase::open_or_create(&temp_dir).unwrap();
@@ -1704,8 +1697,6 @@ fn test_archive_view_delete_thread_and_files() {
     // Verify thread removed from active tab state
     let state = app.tab_states.get(&tab_id).unwrap();
     assert!(state.archive_threads.as_ref().unwrap().is_empty());
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
@@ -1767,7 +1758,8 @@ fn test_user_settings_storage_directory_workflow() {
     let _ = app.view();
 
     // 4. Change storage directory input
-    let custom_dir = std::env::temp_dir().join(format!("rschan_custom_storage_test_{}", std::process::id()));
+    let custom_sandbox = rschan::model::settings::TestSandbox::lazy("custom_storage");
+    let custom_dir = custom_sandbox.path().to_path_buf();
     let custom_str = custom_dir.to_string_lossy().to_string();
 
     let _ = app.update(Message::Settings(SettingsMessage::StorageInputChanged(custom_str.clone())));
@@ -1779,16 +1771,14 @@ fn test_user_settings_storage_directory_workflow() {
     assert!(app.settings_modal.status_message.as_ref().unwrap().contains("✓ Saved & Active"));
     assert!(std::fs::metadata(&custom_dir).is_ok(), "Directory must be created on disk");
 
-    // Clean up created custom directory
-    let _ = std::fs::remove_dir_all(&custom_dir);
-
     // 6. Switch to new Storage settings tab
     let _ = app.update(Message::Settings(SettingsMessage::TabSelected(rschan::gui::app::SettingsTab::Storage)));
     assert_eq!(app.settings_modal.active_tab, rschan::gui::app::SettingsTab::Storage);
     let _ = app.view();
 
     // 6b. Test custom config path workflow
-    let custom_config = std::env::temp_dir().join(format!("rschan_custom_cfg_{}.json", std::process::id()));
+    let custom_cfg_sandbox = rschan::model::settings::TestSandbox::new("custom_cfg");
+    let custom_config = custom_cfg_sandbox.join("settings.json");
     let custom_cfg_str = custom_config.to_string_lossy().to_string();
     let _ = app.update(Message::Settings(SettingsMessage::ConfigInputChanged(custom_cfg_str.clone())));
     let _ = app.update(Message::Settings(SettingsMessage::SaveConfigPath));
@@ -1797,10 +1787,10 @@ fn test_user_settings_storage_directory_workflow() {
     let _ = app.update(Message::Settings(SettingsMessage::ResetConfigPathToDefault));
     assert_eq!(app.settings.config_path, None);
     assert!(app.settings_modal.status_message.as_ref().unwrap().contains("✓ Config Path Reset"));
-    let _ = std::fs::remove_file(&custom_config);
 
     // 6c. Test custom session path workflow
-    let custom_session = std::env::temp_dir().join(format!("rschan_custom_sess_{}.json", std::process::id()));
+    let custom_sess_sandbox = rschan::model::settings::TestSandbox::new("custom_sess");
+    let custom_session = custom_sess_sandbox.join("session.json");
     let custom_sess_str = custom_session.to_string_lossy().to_string();
     let _ = app.update(Message::Settings(SettingsMessage::SessionInputChanged(custom_sess_str.clone())));
     let _ = app.update(Message::Settings(SettingsMessage::SaveSessionPath));
@@ -1809,7 +1799,6 @@ fn test_user_settings_storage_directory_workflow() {
     let _ = app.update(Message::Settings(SettingsMessage::ResetSessionPathToDefault));
     assert_eq!(app.settings.session_path, None);
     assert!(app.settings_modal.status_message.as_ref().unwrap().contains("✓ Session Path Reset"));
-    let _ = std::fs::remove_file(&custom_session);
 
     // 6d. Reset storage directory to default
     let default_dir = AppSettings::default_storage_dir();

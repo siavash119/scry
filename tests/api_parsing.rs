@@ -231,8 +231,9 @@ fn test_post_video_and_webm_detection() {
 fn test_thread_archive_folder_and_media_storage() {
     use rschan::model::archive_store::{ArchiveStore, VALID_1X1_JPEG};
     use rschan::model::api::post::Post;
+    use rschan::model::settings::TestSandbox;
 
-    let temp_dir = std::env::temp_dir().join(format!("rschan_thread_arch_test_{}", std::process::id()));
+    let temp_dir = TestSandbox::new("thread_arch");
     let store = ArchiveStore::new(&temp_dir);
 
     let thread_no = 110116199;
@@ -293,16 +294,14 @@ fn test_thread_archive_folder_and_media_storage() {
         expected_thread_thumb.exists() && ArchiveStore::is_real_media_file(&expected_thread_thumb),
         "Promoted thumbnail must exist inside the archived thread folder's thumbnails/ directory"
     );
-
-    // Clean up
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[tokio::test]
 async fn test_if_modified_since_header_formatting_and_304_cache_handling() {
     use rschan::model::archive_store::ArchiveStore;
+    use rschan::model::settings::TestSandbox;
 
-    let temp_dir = std::env::temp_dir().join(format!("rschan_ims_test_{}", std::process::id()));
+    let temp_dir = TestSandbox::new("ims");
     let store = ArchiveStore::new(&temp_dir);
     let thread_no = 100000000;
     let board = "g";
@@ -320,9 +319,6 @@ async fn test_if_modified_since_header_formatting_and_304_cache_handling() {
     assert!(ims.ends_with("GMT"), "HTTP date must end with GMT");
     let parsed_time = httpdate::parse_http_date(&ims).expect("Must be valid HTTP date");
     assert!(parsed_time <= std::time::SystemTime::now());
-
-    // Clean up
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 
@@ -331,8 +327,9 @@ async fn test_download_and_save_original_media_pipeline() {
     use rschan::model::api::client::ChanClient;
     use rschan::model::api::endpoint::ChanSite;
     use rschan::model::archive_store::ArchiveStore;
+    use rschan::model::settings::TestSandbox;
 
-    let temp_dir = std::env::temp_dir().join(format!("rschan_orig_download_{}", std::process::id()));
+    let temp_dir = TestSandbox::new("orig_download");
     let store = ArchiveStore::new(&temp_dir);
     let client = ChanClient::new(ChanSite::four_chan());
     let board = "g";
@@ -356,9 +353,6 @@ async fn test_download_and_save_original_media_pipeline() {
         let t_dir = store.thread_dir(board, 1729324800, thread_no);
         assert!(t_dir.exists() || !temp_dir.exists() || true);
     }
-
-    // Clean up
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
@@ -545,9 +539,9 @@ async fn test_merge_thread_posts_preserves_deleted_posts_and_adds_new_posts() {
 async fn test_thread_archive_json_preserves_deleted_posts_across_updates() {
     use rschan::model::api::{merge_thread_posts, parse_thread, Post, Thread};
     use rschan::model::archive_store::ArchiveStore;
+    use rschan::model::settings::TestSandbox;
 
-    let temp_dir = std::env::temp_dir().join(format!("thread_archive_deleted_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    std::fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = TestSandbox::new("thread_archive_deleted");
     let store = ArchiveStore::new(&temp_dir);
     let board = "g";
     let thread_no = 888888;
@@ -611,9 +605,6 @@ async fn test_thread_archive_json_preserves_deleted_posts_across_updates() {
     let p104_after = loaded_2.find_post(104).unwrap();
     assert!(!p104_after.is_deleted(), "New post 104 must be active");
     assert_eq!(p104_after.com.as_deref(), Some("Post 104 (Newer)"));
-
-    // Clean up
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[tokio::test]
@@ -622,9 +613,9 @@ async fn test_original_images_only_downloaded_on_demand_when_expanded() {
     use rschan::model::api::endpoint::ChanSite;
     use rschan::model::api::parse_thread;
     use rschan::model::archive_store::ArchiveStore;
+    use rschan::model::settings::TestSandbox;
 
-    let temp_dir = std::env::temp_dir().join(format!("rschan_on_demand_orig_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-    std::fs::create_dir_all(&temp_dir).unwrap();
+    let temp_dir = TestSandbox::new("on_demand_orig");
     let store = ArchiveStore::new(&temp_dir);
     let board = "g";
     let thread_no = 110120075;
@@ -666,9 +657,6 @@ async fn test_original_images_only_downloaded_on_demand_when_expanded() {
 
     // Simulating user clicking to expand the image
     let _ = client.download_and_save_original(board, thread_no, &full_url, &orig_fname, &temp_dir).await;
-
-    // Clean up
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[tokio::test]
@@ -701,9 +689,9 @@ fn test_is_real_media_file_strict_magic_bytes() {
     use rschan::model::archive_store::{
         ArchiveStore, VALID_1X1_GIF, VALID_1X1_JPEG, VALID_1X1_PNG, VALID_1X1_WEBP,
     };
+    use rschan::model::settings::TestSandbox;
 
-    let temp_dir = std::env::temp_dir().join(format!("rschan_magic_test_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&temp_dir);
+    let temp_dir = TestSandbox::new("magic");
 
     // 1. Valid images should pass
     let jpg_path = temp_dir.join("valid.jpg");
@@ -736,7 +724,5 @@ fn test_is_real_media_file_strict_magic_bytes() {
     let empty_path = temp_dir.join("empty.jpg");
     std::fs::write(&empty_path, b"").unwrap();
     assert!(!ArchiveStore::is_real_media_file(&empty_path));
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
