@@ -2735,8 +2735,90 @@ fn test_quick_reply_comment_minimum_height_and_resize_floor() {
     assert_eq!(app.quick_reply_window.height, 560.0);
 }
 
+#[test]
+fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
+    let mut app = create_test_app();
+    let t_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #3200".to_string(),
+        TabKind::thread(
+            "g".to_string(),
+            3200,
+            "Scroll Alignment Padding".to_string(),
+            "4chan".to_string(),
+        ),
+    );
+    app.tab_tree.select_tab(t_id);
 
+    // 1. At the very bottom of a thread (RelativeOffset::END / scrollbar bottom),
+    // the 12px column bottom padding places the last card's bottom at viewport_bottom - 12.0.
+    // Pressing 'b' (ScrollSelectedToBottomResolved) or 'j' (PostBoundsResolved) must not shift scroll_y.
+    app.tab_states.entry(t_id).or_default().scroll_y = 500.0;
+    let bottom_placement = rschan::gui::operation::WidgetPlacement {
+        card_screen_bounds: iced::Rectangle {
+            x: 12.0,
+            y: 538.0,
+            width: 800.0,
+            height: 200.0, // card_bottom = 738.0 == viewport_bottom (750.0) - 12.0
+        },
+        viewport_screen_bounds: iced::Rectangle {
+            x: 0.0,
+            y: 50.0,
+            width: 1000.0,
+            height: 700.0, // viewport_bottom = 750.0
+        },
+    };
 
+    let _ = app.update(Message::ScrollSelectedToBottomResolved {
+        placement: Some(bottom_placement),
+        scroller_id: iced::widget::Id::new(
+            rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID,
+        ),
+    });
+    assert_eq!(
+        app.tab_states[&t_id].scroll_y, 500.0,
+        "'b' at the bottom of a thread must match scrollbar bottom (12px padding) without scrolling up"
+    );
 
+    let _ = app.update(Message::PostBoundsResolved {
+        placement: Some(bottom_placement),
+        is_nav_down: true,
+        scroller_id: iced::widget::Id::new(
+            rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID,
+        ),
+    });
+    assert_eq!(
+        app.tab_states[&t_id].scroll_y, 500.0,
+        "'j' at the bottom of a thread must match scrollbar bottom (12px padding)"
+    );
 
+    // 2. At the very top of a thread (scroll_y = 0.0), the 12px column top padding places
+    // the first card's top at viewport_top + 12.0. Pressing 't' or 'k' must not shift scroll_y.
+    app.tab_states.entry(t_id).or_default().scroll_y = 0.0;
+    let top_placement = rschan::gui::operation::WidgetPlacement {
+        card_screen_bounds: iced::Rectangle {
+            x: 12.0,
+            y: 62.0, // card_top = 62.0 == viewport_top (50.0) + 12.0
+            width: 800.0,
+            height: 200.0,
+        },
+        viewport_screen_bounds: iced::Rectangle {
+            x: 0.0,
+            y: 50.0,
+            width: 1000.0,
+            height: 700.0,
+        },
+    };
+
+    let _ = app.update(Message::ScrollSelectedToTopResolved {
+        placement: Some(top_placement),
+        scroller_id: iced::widget::Id::new(
+            rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID,
+        ),
+    });
+    assert_eq!(
+        app.tab_states[&t_id].scroll_y, 0.0,
+        "'t' at the top of a thread must match scrollbar top (12px padding) without scrolling down"
+    );
+}
 

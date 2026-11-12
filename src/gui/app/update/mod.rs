@@ -157,8 +157,8 @@ impl IcedApp {
                     let card_top = placement.card_screen_bounds.y;
                     let card_bottom = placement.card_screen_bounds.y + placement.card_screen_bounds.height;
                     let card_height = placement.card_screen_bounds.height;
-                    let win_top = placement.viewport_screen_bounds.y + 8.0;
-                    let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 8.0;
+                    let win_top = placement.viewport_screen_bounds.y + 12.0;
+                    let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 12.0;
                     let win_height = win_bottom - win_top;
 
                     let delta = if is_nav_down {
@@ -298,8 +298,8 @@ impl IcedApp {
                     let media_top = placement.card_screen_bounds.y;
                     let media_bottom = placement.card_screen_bounds.y + placement.card_screen_bounds.height;
                     let media_height = placement.card_screen_bounds.height;
-                    let win_top = placement.viewport_screen_bounds.y + 8.0;
-                    let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 8.0;
+                    let win_top = placement.viewport_screen_bounds.y + 12.0;
+                    let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 12.0;
                     let win_height = win_bottom - win_top;
 
                     let delta = if media_height >= win_height {
@@ -330,7 +330,7 @@ impl IcedApp {
             Message::ScrollSelectedToTopResolved { placement, scroller_id } => {
                 if let Some(placement) = placement {
                     let card_top = placement.card_screen_bounds.y;
-                    let win_top = placement.viewport_screen_bounds.y + 8.0;
+                    let win_top = placement.viewport_screen_bounds.y + 12.0;
                     let delta = card_top - win_top;
                     if delta.abs() > 0.5 {
                         if let Some(id) = self.tab_tree.active_tab_id {
@@ -348,7 +348,7 @@ impl IcedApp {
             Message::ScrollSelectedToBottomResolved { placement, scroller_id } => {
                 if let Some(placement) = placement {
                     let card_bottom = placement.card_screen_bounds.y + placement.card_screen_bounds.height;
-                    let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 8.0;
+                    let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 12.0;
                     let delta = card_bottom - win_bottom;
                     if delta.abs() > 0.5 {
                         if let Some(id) = self.tab_tree.active_tab_id {
