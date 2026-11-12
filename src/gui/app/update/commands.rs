@@ -1100,6 +1100,60 @@ impl IcedApp {
                     }
                 }
             }
+            AppCommand::TogglePostPreview => {
+                if let Some(target_id) = self.quick_reply_target_tab_id()
+                    && self
+                        .tab_states
+                        .get(&target_id)
+                        .map(|s| s.draft.is_open)
+                        .unwrap_or(false)
+                {
+                    return self.handle_quick_reply_message(
+                        crate::gui::components::quick_reply::QuickReplyMessage::TogglePreviewMode,
+                    );
+                }
+            }
+            AppCommand::ToggleCaptchaFocus => {
+                if let Some(target_id) = self.quick_reply_target_tab_id()
+                    && self
+                        .tab_states
+                        .get(&target_id)
+                        .map(|s| s.draft.is_open)
+                        .unwrap_or(false)
+                {
+                    return self.handle_quick_reply_message(
+                        crate::gui::components::quick_reply::QuickReplyMessage::ToggleCaptchaFocus,
+                    );
+                }
+            }
+            AppCommand::NavigateNextYouReply => {
+                if let Some(id) = active_id {
+                    let tab_kind = match self.tab_tree.get_active_tab() {
+                        Some(tab) => tab.kind.clone(),
+                        None => return Task::none(),
+                    };
+                    let (nav, view_mode) = {
+                        let state = self.tab_states.entry(id).or_default();
+                        let nav = state.jump_to_you_reply(&tab_kind, &self.compiled_filters, true);
+                        (nav, state.view_mode)
+                    };
+                    return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
+                }
+            }
+            AppCommand::NavigatePrevYouReply => {
+                if let Some(id) = active_id {
+                    let tab_kind = match self.tab_tree.get_active_tab() {
+                        Some(tab) => tab.kind.clone(),
+                        None => return Task::none(),
+                    };
+                    let (nav, view_mode) = {
+                        let state = self.tab_states.entry(id).or_default();
+                        let nav = state.jump_to_you_reply(&tab_kind, &self.compiled_filters, false);
+                        (nav, state.view_mode)
+                    };
+                    return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
+                }
+            }
         }
         Task::none()
     }

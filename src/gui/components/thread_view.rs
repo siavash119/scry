@@ -179,6 +179,27 @@ impl ThreadView {
             toolbar = toolbar.push_left(unread_badge);
         }
 
+        let you_reply_count = ctx
+            .tab_state
+            .visible_you_reply_indices(
+                &crate::model::tab::TabKind::Thread {
+                    board_code: board_code.to_string(),
+                    thread_no,
+                    title: String::new(),
+                    site: "4chan".to_string(),
+                },
+                ctx.filters,
+            )
+            .len();
+        if you_reply_count > 0 {
+            let you_replies_btn = toolbar_button(
+                format!("↩ {} (You)", you_reply_count),
+                palette,
+                PostStreamMessage::JumpToNextYouReply,
+            );
+            toolbar = toolbar.push_left(you_replies_btn);
+        }
+
         let reply_btn = toolbar_toggle_button(
             "✏ Reply",
             ctx.tab_state.draft.is_open,

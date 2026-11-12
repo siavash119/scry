@@ -172,8 +172,8 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
         };
         if let Some(thread) = &self.thread_data {
             let total = thread.posts.len();
-            let s = idx.saturating_sub(10);
-            let e = (idx + 25).min(total);
+            let s = idx.saturating_sub(25);
+            let e = (idx + 35).min(total);
             for post in &thread.posts[s..e] {
                 if !self.comment_contents.contains_key(&vec![post.no])
                     && let Some(clean) = post.clean_com()
@@ -188,8 +188,8 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
         }
         if !self.merged_posts.is_empty() {
             let total = self.merged_posts.len();
-            let s = idx.saturating_sub(10);
-            let e = (idx + 25).min(total);
+            let s = idx.saturating_sub(25);
+            let e = (idx + 35).min(total);
             for item in &self.merged_posts[s..e] {
                 if !self.comment_contents.contains_key(&vec![item.post.no])
                     && let Some(clean) = item.post.clean_com()
@@ -215,8 +215,8 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
         }
         if let Some(records) = &self.archive_threads {
             let total = records.len();
-            let s = idx.saturating_sub(10);
-            let e = (idx + 25).min(total);
+            let s = idx.saturating_sub(25);
+            let e = (idx + 35).min(total);
             for record in &records[s..e] {
                 if !self.comment_contents.contains_key(&vec![record.thread_no])
                     && let Some(ref com) = record.comment
@@ -232,10 +232,12 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
     }
 
     /// Populates text_editor content on-demand around the active scroll viewport offset.
-    pub fn ensure_comment_contents_for_scroll(&mut self) {
+    /// Returns `true` if any new `text_editor::Content` entries were inserted.
+    pub fn ensure_comment_contents_for_scroll(&mut self) -> bool {
         if self.content_height <= 0.0 {
-            return;
+            return false;
         }
+        let mut inserted = false;
         let you_posts = self.you_posts.clone();
         let annotate = |c: String| {
             if you_posts.is_empty() {
@@ -249,7 +251,7 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
             let total = thread.posts.len();
             if total > 150 {
                 let center = ((total as f32) * ratio) as usize;
-                let s = center.saturating_sub(15);
+                let s = center.saturating_sub(20);
                 let e = (center + 35).min(total);
                 for post in &thread.posts[s..e] {
                     if !self.comment_contents.contains_key(&vec![post.no])
@@ -260,6 +262,7 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
                             vec![post.no],
                             iced::widget::text_editor::Content::with_text(&annotated),
                         );
+                        inserted = true;
                     }
                 }
             }
@@ -267,7 +270,7 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
         if self.merged_posts.len() > 150 {
             let total = self.merged_posts.len();
             let center = ((total as f32) * ratio) as usize;
-            let s = center.saturating_sub(15);
+            let s = center.saturating_sub(20);
             let e = (center + 35).min(total);
             for item in &self.merged_posts[s..e] {
                 if !self.comment_contents.contains_key(&vec![item.post.no])
@@ -278,6 +281,7 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
                         vec![item.post.no],
                         iced::widget::text_editor::Content::with_text(&annotated),
                     );
+                    inserted = true;
                 }
             }
         }
@@ -285,7 +289,7 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
             let total = records.len();
             if total > 150 {
                 let center = ((total as f32) * ratio) as usize;
-                let s = center.saturating_sub(15);
+                let s = center.saturating_sub(20);
                 let e = (center + 35).min(total);
                 for record in &records[s..e] {
                     if !self.comment_contents.contains_key(&vec![record.thread_no])
@@ -296,10 +300,12 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
                             vec![record.thread_no],
                             iced::widget::text_editor::Content::with_text(&clean),
                         );
+                        inserted = true;
                     }
                 }
             }
         }
+        inserted
     }
 
     /// Populates text_editor content on-demand for a specific post number.

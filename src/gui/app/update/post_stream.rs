@@ -5,12 +5,9 @@ use iced::Task;
 use crate::gui::app::message::Message;
 use crate::gui::app::tasks::{download_thread_post_original, fetch_board};
 use crate::gui::app::IcedApp;
-use crate::gui::components::container_merged_view::{
-    container_post_card_id, CONTAINER_SCROLLABLE_ID,
-};
-use crate::gui::components::thread_view::{post_card_id, THREAD_SCROLLABLE_ID};
+use crate::gui::components::container_merged_view::CONTAINER_SCROLLABLE_ID;
+use crate::gui::components::thread_view::THREAD_SCROLLABLE_ID;
 use crate::gui::components::PostStreamMessage;
-use crate::gui::operation::find_bounds;
 use crate::model::api::post::QuoteTarget;
 use crate::model::tab::{TabId, TabKind};
 
@@ -142,9 +139,10 @@ impl IcedApp {
                             && let Some((post, _, _)) = state.post_with_context_by_no(kind, post_no)
                             && let Some(clean) = post.clean_com()
                         {
+                            let annotated = state.annotate_clean_com(clean);
                             state.comment_contents.insert(
                                 path.clone(),
-                                iced::widget::text_editor::Content::with_text(&clean),
+                                iced::widget::text_editor::Content::with_text(&annotated),
                             );
                         }
                         state.ensure_comment_content_for_post_no(post_no);
@@ -155,17 +153,24 @@ impl IcedApp {
             }
             PostStreamMessage::Scrolled(viewport) => {
                 if let Some(id) = active_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    state.scroll_y = viewport.absolute_offset().y;
-                    state.viewport_y = viewport.bounds.y;
-                    state.viewport_height = viewport.bounds.height;
-                    state.viewport_width = viewport.bounds.width;
-                    state.content_height = viewport.content.height;
-                    state.ensure_comment_contents_for_scroll();
+                    let (realign_nav, view_mode) = {
+                        let state = self.tab_states.entry(id).or_default();
+                        state.scroll_y = viewport.absolute_offset().y;
+                        state.viewport_y = viewport.bounds.y;
+                        state.viewport_height = viewport.bounds.height;
+                        state.viewport_width = viewport.bounds.width;
+                        state.content_height = viewport.content.height;
+                        let inserted = state.ensure_comment_contents_for_scroll();
+                        let nav = state.pending_scroll_realign.take().filter(|_| inserted);
+                        (nav, state.view_mode)
+                    };
                     if is_container {
                         self.update_container_unread_counts(id);
                     } else {
                         self.update_thread_unread_count(id);
+                    }
+                    if let (Some(kind), Some(nav)) = (active_kind, realign_nav) {
+                        return self.scroll_to_nav_target(&kind, view_mode, nav);
                     }
                 }
                 Task::none()
@@ -191,6 +196,11 @@ impl IcedApp {
                     );
                 }
                 Task::none()
+            }
+            PostStreamMessage::JumpToNextYouReply => {
+                self.update(Message::CommandTriggered(
+                    crate::model::command::AppCommand::NavigateNextYouReply,
+                ))
             }
             PostStreamMessage::Refresh => self.manual_refresh_active_tab(),
             PostStreamMessage::ToggleAutoUpdate => {
@@ -336,24 +346,22 @@ impl IcedApp {
             PostStreamMessage::QuoteRightClicked { target } => match target {
                 QuoteTarget::Local(quoted_no) => {
                     if let Some(id) = active_id {
-                        let state = self.tab_states.entry(id).or_default();
-                        if let Some(idx) = state.jump_to_local_post(quoted_no) {
-                            state.ensure_comment_content_at(idx);
-                            let (target_id, scroller_id) = if is_container {
+                        let nav_opt = {
+                            let state = self.tab_states.entry(id).or_default();
+                            state.jump_to_local_post(quoted_no).map(|idx| {
+                                state.ensure_comment_content_at(idx);
                                 (
-                                    container_post_card_id(quoted_no),
-                                    Id::new(CONTAINER_SCROLLABLE_ID),
+                                    crate::model::session::NavTarget::FocusCard {
+                                        item_no: quoted_no,
+                                        nested_path: None,
+                                        is_down: false,
+                                    },
+                                    state.view_mode,
                                 )
-                            } else {
-                                (post_card_id(quoted_no), Id::new(THREAD_SCROLLABLE_ID))
-                            };
-                            return iced::advanced::widget::operate(find_bounds(target_id)).map(
-                                move |placement| Message::PostBoundsResolved {
-                                    placement,
-                                    is_nav_down: false,
-                                    scroller_id: scroller_id.clone(),
-                                },
-                            );
+                            })
+                        };
+                        if let (Some(kind), Some((nav, view_mode))) = (active_kind, nav_opt) {
+                            return self.scroll_to_nav_target(&kind, view_mode, nav);
                         }
                     }
                     Task::none()

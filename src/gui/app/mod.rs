@@ -132,6 +132,11 @@ impl IcedApp {
             }
         }
 
+            let quick_reply_window = crate::gui::components::quick_reply::QuickReplyWindowState {
+                width: settings.quick_reply_width.max(320.0),
+                height: settings.quick_reply_height.max(240.0),
+                ..Default::default()
+            };
         let mut app = Self {
             tab_tree,
             settings,
@@ -164,7 +169,7 @@ impl IcedApp {
             current_modifiers: iced::keyboard::Modifiers::empty(),
             last_clipboard_content: None,
             cookie_store,
-            quick_reply_window: Default::default(),
+            quick_reply_window,
             main_window_id: None,
         };
         if let Some(active_id) = app.tab_tree.active_tab_id {
@@ -381,6 +386,18 @@ impl IcedApp {
 
         if self.tab_blink.is_some() {
             subs.push(iced::time::every(std::time::Duration::from_millis(50)).map(|_| Message::TabBlinkTick));
+        }
+
+        let has_active_captcha_timer = self
+            .quick_reply_target_tab_id()
+            .and_then(|id| self.tab_states.get(&id))
+            .map(|s| s.draft.is_open && s.draft.captcha_challenge.is_some())
+            .unwrap_or(false);
+        if has_active_captcha_timer {
+            subs.push(
+                iced::time::every(std::time::Duration::from_secs(1))
+                    .map(|_| Message::AnimationTick),
+            );
         }
 
         Subscription::batch(subs)

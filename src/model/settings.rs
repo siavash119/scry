@@ -135,6 +135,12 @@ pub struct AppSettings {
     #[serde(default = "generate_default_password")]
     pub deletion_password: String,
     #[serde(default)]
+    pub quick_reply_detached: bool,
+    #[serde(default = "default_quick_reply_width")]
+    pub quick_reply_width: f32,
+    #[serde(default = "default_quick_reply_height")]
+    pub quick_reply_height: f32,
+    #[serde(default)]
     pub config_path: Option<PathBuf>,
     #[serde(default)]
     pub session_path: Option<PathBuf>,
@@ -146,6 +152,14 @@ fn default_post_font_scale() -> f32 {
 
 fn default_sidebar_width() -> f32 {
     250.0
+}
+
+fn default_quick_reply_width() -> f32 {
+    410.0
+}
+
+fn default_quick_reply_height() -> f32 {
+    460.0
 }
 
 pub fn default_user_agent() -> String {
@@ -188,6 +202,9 @@ impl Default for AppSettings {
             user_agent: default_user_agent(),
             default_post_name: String::new(),
             deletion_password: generate_default_password(),
+            quick_reply_detached: false,
+            quick_reply_width: default_quick_reply_width(),
+            quick_reply_height: default_quick_reply_height(),
             config_path: None,
             session_path: None,
         }

@@ -5,7 +5,10 @@ use iced::Task;
 
 use crate::gui::app::message::Message;
 use crate::gui::app::IcedApp;
-use crate::gui::components::quick_reply::{QuickReplyMessage, QUICK_REPLY_COMMENT_INPUT_ID};
+use crate::gui::components::quick_reply::{
+    QuickReplyMessage, QUICK_REPLY_CAPTCHA_INPUT_ID, QUICK_REPLY_CAPTCHA_SOLVER_FOCUS_ID,
+    QUICK_REPLY_COMMENT_INPUT_ID,
+};
 use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::ChanSite;
 use crate::model::api::posting::{DeletePostRequest, PostSubmissionRequest};
@@ -112,6 +115,87 @@ impl IcedApp {
         Task::none()
     }
 
+    /// Opens the detached Quick Reply window if `self.settings.quick_reply_detached` is set
+    /// (or raises & focuses the existing detached window if already open), and focuses the comment editor.
+    pub(crate) fn ensure_quick_reply_window_and_focus(&mut self) -> Task<Message> {
+        let focus_editor = focus(Id::new(QUICK_REPLY_COMMENT_INPUT_ID));
+        if let Some(win_id) = self.quick_reply_window.detached_window_id {
+            return Task::batch(vec![iced::window::gain_focus(win_id), focus_editor]);
+        }
+        if self.settings.quick_reply_detached {
+            let open_win = self.open_detached_quick_reply_window();
+            return Task::batch(vec![open_win, focus_editor]);
+        }
+        focus_editor
+    }
+
+    pub(crate) fn open_detached_quick_reply_window(&mut self) -> Task<Message> {
+        if let Some(win_id) = self.quick_reply_window.detached_window_id {
+            return iced::window::gain_focus(win_id);
+        }
+        self.quick_reply_window.width = self.settings.quick_reply_width.max(320.0);
+        self.quick_reply_window.height = self.settings.quick_reply_height.max(240.0);
+        let level = if self.quick_reply_window.always_on_top {
+            iced::window::Level::AlwaysOnTop
+        } else {
+            iced::window::Level::Normal
+        };
+        let (win_id, open_task) = iced::window::open(iced::window::Settings {
+            size: iced::Size::new(
+                self.quick_reply_window.width,
+                self.quick_reply_window.height,
+            ),
+            min_size: Some(iced::Size::new(320.0, 240.0)),
+            level,
+            #[cfg(target_os = "linux")]
+            platform_specific: iced::window::settings::PlatformSpecific {
+                application_id: "rschan,post".to_string(),
+                override_redirect: false,
+            },
+            ..Default::default()
+        });
+        self.quick_reply_window.detached_window_id = Some(win_id);
+        open_task.map(Message::QuickReplyWindowOpened)
+    }
+
+    pub(crate) fn set_captcha_focus_for_tab(&mut self, tab_id: TabId, focused: bool) -> Task<Message> {
+        if !focused {
+            let state = self.tab_states.entry(tab_id).or_default();
+            state.draft.captcha_focused = false;
+            state.draft.preview_mode = false;
+            state.sync_draft_comment_editor();
+            return focus(Id::new(QUICK_REPLY_COMMENT_INPUT_ID));
+        }
+
+        let (needs_load, is_legacy_text) = {
+            let state = self.tab_states.entry(tab_id).or_default();
+            let needs_load =
+                state.draft.captcha_challenge.is_none() && !state.draft.is_loading_captcha;
+            let is_legacy_text = state
+                .draft
+                .captcha_challenge
+                .as_ref()
+                .map(|c| c.tasks.is_empty() && !c.is_noop())
+                .unwrap_or(false);
+            if !needs_load {
+                state.draft.captcha_focused = true;
+            }
+            (needs_load, is_legacy_text)
+        };
+
+        if needs_load {
+            return self.handle_quick_reply_message(QuickReplyMessage::LoadCaptcha);
+        }
+
+        if is_legacy_text {
+            focus(Id::new(QUICK_REPLY_CAPTCHA_INPUT_ID))
+        } else {
+            // Focus a non-text sentinel ID so all TextInput/TextEditor widgets unfocus,
+            // allowing 1-9, h/j/k/l/arrows, Backspace, Space, Enter, and 'i' to operate the CAPTCHA solver.
+            focus(Id::new(QUICK_REPLY_CAPTCHA_SOLVER_FOCUS_ID))
+        }
+    }
+
     pub(crate) fn toggle_post_you_on_tab(&mut self, tab_id: TabId, post_no: u64) {
         let Some((board_code, thread_no_opt)) = self.resolve_posting_target(tab_id) else {
             return;
@@ -160,9 +244,10 @@ impl IcedApp {
                     let state = self.tab_states.entry(target_id).or_default();
                     state.draft.is_open = true;
                     state.draft.is_collapsed = false;
+                    state.draft.captcha_focused = false;
                 }
                 let prep_task = self.prepare_quick_reply_for_tab(target_id);
-                let focus_task = focus(Id::new(QUICK_REPLY_COMMENT_INPUT_ID));
+                let focus_task = self.ensure_quick_reply_window_and_focus();
                 Task::batch(vec![prep_task, focus_task])
             }
             QuickReplyMessage::ToggleOpen => {
@@ -176,8 +261,13 @@ impl IcedApp {
                     .or_default()
                     .toggle_quick_reply(&default_name);
                 if is_now_open {
+                    self.tab_states
+                        .entry(target_id)
+                        .or_default()
+                        .draft
+                        .captcha_focused = false;
                     let prep_task = self.prepare_quick_reply_for_tab(target_id);
-                    let focus_task = focus(Id::new(QUICK_REPLY_COMMENT_INPUT_ID));
+                    let focus_task = self.ensure_quick_reply_window_and_focus();
                     Task::batch(vec![prep_task, focus_task])
                 } else {
                     if let Some(win_id) = self.quick_reply_window.detached_window_id.take() {
@@ -190,6 +280,7 @@ impl IcedApp {
             QuickReplyMessage::Close => {
                 let state = self.tab_states.entry(target_id).or_default();
                 state.draft.is_open = false;
+                state.draft.captcha_focused = false;
                 if let Some(win_id) = self.quick_reply_window.detached_window_id.take() {
                     self.quick_reply_window.pinned_tab_id = None;
                     return iced::window::close(win_id);
@@ -282,10 +373,11 @@ impl IcedApp {
                 {
                     let state = self.tab_states.entry(target_id).or_default();
                     state.quote_post_into_draft(post_no, None, &default_name);
+                    state.draft.captcha_focused = false;
                     state.sync_draft_comment_editor();
                 }
                 let prep_task = self.prepare_quick_reply_for_tab(target_id);
-                let focus_task = focus(Id::new(QUICK_REPLY_COMMENT_INPUT_ID));
+                let focus_task = self.ensure_quick_reply_window_and_focus();
                 Task::batch(vec![prep_task, focus_task])
             }
             QuickReplyMessage::FilePathChanged(path_str) => {
@@ -354,11 +446,126 @@ impl IcedApp {
                     Message::AnimationTick
                 })
             }
+            QuickReplyMessage::PasteOrAttachClipboard => {
+                if let Some(ref content) = self.last_clipboard_content {
+                    return match content {
+                        iced::clipboard::Content::Image(_) => {
+                            self.handle_quick_reply_message(QuickReplyMessage::PasteClipboardImage)
+                        }
+                        _ => Task::none(),
+                    };
+                }
+                iced::clipboard::read(iced::clipboard::Kind::Text).map(|res| {
+                    let txt = res.ok().and_then(|c| match &*c {
+                        iced::clipboard::Content::Text(s) if !s.is_empty() => Some(s.clone()),
+                        _ => None,
+                    });
+                    Message::QuickReply(QuickReplyMessage::ClipboardTextCheckedForPaste(txt))
+                })
+            }
+            QuickReplyMessage::ClipboardTextCheckedForPaste(txt_opt) => {
+                if txt_opt.is_none() {
+                    return self.handle_quick_reply_message(QuickReplyMessage::PasteClipboardImage);
+                }
+                Task::none()
+            }
+            QuickReplyMessage::SetCaptchaFocus(focused) => {
+                self.set_captcha_focus_for_tab(target_id, focused)
+            }
+            QuickReplyMessage::ToggleCaptchaFocus => {
+                let is_currently_focused = self
+                    .tab_states
+                    .get(&target_id)
+                    .map(|s| s.draft.captcha_focused)
+                    .unwrap_or(false);
+                self.set_captcha_focus_for_tab(target_id, !is_currently_focused)
+            }
+            QuickReplyMessage::CaptchaPrevTask => {
+                let draft = &mut self.tab_states.entry(target_id).or_default().draft;
+                draft.active_captcha_task_idx = draft.active_captcha_task_idx.saturating_sub(1);
+                draft.focused_captcha_item_idx = draft
+                    .captcha_task_selections
+                    .get(draft.active_captcha_task_idx)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(0);
+                Task::none()
+            }
+            QuickReplyMessage::CaptchaNextTask => {
+                let draft = &mut self.tab_states.entry(target_id).or_default().draft;
+                if let Some(ch) = &draft.captcha_challenge
+                    && !ch.tasks.is_empty()
+                {
+                    draft.active_captcha_task_idx =
+                        (draft.active_captcha_task_idx + 1).min(ch.tasks.len() - 1);
+                    draft.focused_captcha_item_idx = draft
+                        .captcha_task_selections
+                        .get(draft.active_captcha_task_idx)
+                        .copied()
+                        .flatten()
+                        .unwrap_or(0);
+                }
+                Task::none()
+            }
+            QuickReplyMessage::CaptchaMoveFocus { dx, dy } => {
+                let draft = &mut self.tab_states.entry(target_id).or_default().draft;
+                if let Some(ch) = &draft.captcha_challenge {
+                    if !ch.tasks.is_empty() {
+                        let task_idx = draft
+                            .active_captcha_task_idx
+                            .min(ch.tasks.len().saturating_sub(1));
+                        let num_items = ch.tasks[task_idx].items_png.len();
+                        if num_items > 0 {
+                            let cols = if num_items <= 4 { 2i32 } else { 3i32 };
+                            let cur = draft.focused_captcha_item_idx.min(num_items - 1) as i32;
+                            let next =
+                                (cur + dx + dy * cols).clamp(0, num_items as i32 - 1) as usize;
+                            draft.focused_captcha_item_idx = next;
+                        }
+                    } else {
+                        let max_slide =
+                            (ch.bg_width.saturating_sub(ch.img_width) as f32).max(50.0);
+                        draft.captcha_slider_offset =
+                            (draft.captcha_slider_offset + (dx as f32) * 5.0).clamp(0.0, max_slide);
+                    }
+                }
+                Task::none()
+            }
+            QuickReplyMessage::CaptchaActivateFocused => {
+                let draft = &mut self.tab_states.entry(target_id).or_default().draft;
+                let task_idx = draft.active_captcha_task_idx;
+                let item_idx = draft.focused_captcha_item_idx;
+                draft.select_captcha_task_item(task_idx, item_idx);
+                Task::none()
+            }
             QuickReplyMessage::LoadCaptcha => {
                 let Some((board_code, thread_no_opt)) = self.resolve_posting_target(target_id)
                 else {
                     return Task::none();
                 };
+                // Enforce 30-second reload cooldown when a valid (non-expired) CAPTCHA is already loaded
+                let now = std::time::Instant::now();
+                let cooldown_rem = {
+                    let state = self.tab_states.entry(target_id).or_default();
+                    if state.draft.captcha_challenge.is_some()
+                        && !state.draft.is_captcha_expired(now)
+                    {
+                        state.draft.captcha_reload_cooldown_remaining(now)
+                    } else {
+                        0
+                    }
+                };
+                if cooldown_rem > 0 {
+                    {
+                        let state = self.tab_states.entry(target_id).or_default();
+                        state.draft.status_info = Some(format!(
+                            "⏳ Wait {}s before reloading CAPTCHA (continuing current challenge).",
+                            cooldown_rem
+                        ));
+                    }
+                    return self.set_captcha_focus_for_tab(target_id, true);
+                }
+
                 let thread_no = thread_no_opt.unwrap_or(0);
                 {
                     let state = self.tab_states.entry(target_id).or_default();
@@ -412,6 +619,7 @@ impl IcedApp {
                             let state = self.tab_states.entry(tab_id).or_default();
                             state.draft.is_loading_captcha = false;
                             state.draft.captcha_challenge = None;
+                            state.draft.captcha_loaded_at = None;
                             if wait_secs > 0 {
                                 state.draft.status_error = Some(format!(
                                     "⏳ {} (waiting {}s — {}, auto-retrying...)",
@@ -438,13 +646,21 @@ impl IcedApp {
                         let _ = self
                             .quick_reply_window
                             .get_or_build_captcha_handles(&challenge);
-                        let state = self.tab_states.entry(tab_id).or_default();
-                        state.draft.is_loading_captcha = false;
-                        state.draft.status_error = None;
-                        state.draft.captcha_task_selections = vec![None; challenge.tasks.len()];
-                        state.draft.captcha_challenge = Some(challenge);
-                        state.draft.captcha_response.clear();
-                        state.draft.captcha_slider_offset = 0.0;
+                        {
+                            let state = self.tab_states.entry(tab_id).or_default();
+                            state.draft.is_loading_captcha = false;
+                            state.draft.status_error = None;
+                            state.draft.status_info = None;
+                            state.draft.captcha_task_selections =
+                                vec![None; challenge.tasks.len()];
+                            state.draft.captcha_challenge = Some(challenge);
+                            state.draft.captcha_loaded_at = Some(std::time::Instant::now());
+                            state.draft.active_captcha_task_idx = 0;
+                            state.draft.focused_captcha_item_idx = 0;
+                            state.draft.captcha_response.clear();
+                            state.draft.captcha_slider_offset = 0.0;
+                        }
+                        return self.set_captcha_focus_for_tab(tab_id, true);
                     }
                     Err(err) => {
                         let state = self.tab_states.entry(tab_id).or_default();
@@ -595,6 +811,7 @@ impl IcedApp {
                             );
                         }
 
+                        let is_pinned = self.quick_reply_window.pinned_tab_id.is_some();
                         {
                             let state = self.tab_states.entry(tab_id).or_default();
                             if outcome.post_no > 0 {
@@ -602,12 +819,20 @@ impl IcedApp {
                                 state.rebuild_comment_contents();
                             }
                             state.draft.clear_after_submit();
+                            state.draft.is_open = is_pinned;
                             state.sync_draft_comment_editor();
                             state.draft.status_info = if outcome.post_no > 0 {
                                 Some(format!("✓ Posted #{}!", outcome.post_no))
                             } else {
                                 Some("✓ Post submitted!".to_string())
                             };
+                        }
+
+                        let mut post_tasks = Vec::new();
+                        if !is_pinned
+                            && let Some(win_id) = self.quick_reply_window.detached_window_id.take()
+                        {
+                            post_tasks.push(iced::window::close(win_id));
                         }
 
                         if is_new_thread && outcome.thread_no > 0 {
@@ -620,14 +845,15 @@ impl IcedApp {
                             } else {
                                 format!("/{}/ - #{}", outcome.board, outcome.thread_no)
                             };
-                            return self.open_child_thread_tab(
+                            post_tasks.push(self.open_child_thread_tab(
                                 outcome.board,
                                 outcome.thread_no,
                                 title,
-                            );
+                            ));
                         } else {
-                            return self.manual_refresh_active_tab();
+                            post_tasks.push(self.manual_refresh_active_tab());
                         }
+                        return Task::batch(post_tasks);
                     }
                     Err(err) => {
                         let state = self.tab_states.entry(tab_id).or_default();
@@ -643,10 +869,17 @@ impl IcedApp {
                     .get(&target_id)
                     .map(|s| s.draft.is_collapsed)
                     .unwrap_or(false);
-                let (rx, ry) = self.quick_reply_window.resolved_position(
+                let effective_h = if is_collapsed {
+                    42.0
+                } else {
+                    self.quick_reply_window
+                        .rendered_height()
+                        .max(self.quick_reply_window.height)
+                };
+                let (rx, ry) = self.quick_reply_window.resolved_position_with_height(
                     self.window_width,
                     self.window_height,
-                    is_collapsed,
+                    effective_h,
                 );
                 self.quick_reply_window.is_dragging = true;
                 self.quick_reply_window.is_resizing = false;
@@ -656,15 +889,19 @@ impl IcedApp {
                     rx,
                     ry,
                     self.quick_reply_window.width,
-                    self.quick_reply_window.height,
+                    effective_h,
                 ));
                 Task::none()
             }
             QuickReplyMessage::StartResizePanel => {
-                let (rx, ry) = self.quick_reply_window.resolved_position(
+                let effective_h = self
+                    .quick_reply_window
+                    .rendered_height()
+                    .max(self.quick_reply_window.height);
+                let (rx, ry) = self.quick_reply_window.resolved_position_with_height(
                     self.window_width,
                     self.window_height,
-                    false,
+                    effective_h,
                 );
                 self.quick_reply_window.is_resizing = true;
                 self.quick_reply_window.is_dragging = false;
@@ -674,7 +911,7 @@ impl IcedApp {
                     rx,
                     ry,
                     self.quick_reply_window.width,
-                    self.quick_reply_window.height,
+                    effective_h,
                 ));
                 Task::none()
             }
@@ -715,51 +952,44 @@ impl IcedApp {
                 {
                     let dx = cursor.x - cx0;
                     let dy = cursor.y - cy0;
+                    let min_h = self
+                        .quick_reply_window
+                        .min_panel_height()
+                        .clamp(240.0, 800.0);
                     self.quick_reply_window.width = (w0 + dx).clamp(320.0, 900.0);
-                    self.quick_reply_window.height = (h0 + dy).clamp(240.0, 800.0);
+                    self.quick_reply_window.height = (h0 + dy).clamp(min_h, 800.0);
+                    self.settings.quick_reply_width = self.quick_reply_window.width;
+                    self.settings.quick_reply_height = self.quick_reply_window.height;
                 }
                 Task::none()
             }
             QuickReplyMessage::PointerReleased => {
+                let was_resizing = self.quick_reply_window.is_resizing;
                 self.quick_reply_window.is_dragging = false;
                 self.quick_reply_window.is_resizing = false;
                 self.quick_reply_window.drag_anchor_cursor = None;
                 self.quick_reply_window.drag_anchor_rect = None;
                 self.quick_reply_window.last_cursor_pos = None;
+                if was_resizing {
+                    self.settings.quick_reply_width = self.quick_reply_window.width;
+                    self.settings.quick_reply_height = self.quick_reply_window.height;
+                    let _ = self.settings.save();
+                }
                 Task::none()
             }
             QuickReplyMessage::DetachToWindow => {
-                if self.quick_reply_window.detached_window_id.is_some() {
-                    return Task::none();
-                }
+                self.settings.quick_reply_detached = true;
+                let _ = self.settings.save();
                 {
                     let state = self.tab_states.entry(target_id).or_default();
                     state.draft.is_open = true;
                     state.draft.is_collapsed = false;
                 }
-                let level = if self.quick_reply_window.always_on_top {
-                    iced::window::Level::AlwaysOnTop
-                } else {
-                    iced::window::Level::Normal
-                };
-                let (win_id, open_task) = iced::window::open(iced::window::Settings {
-                    size: iced::Size::new(
-                        self.quick_reply_window.width,
-                        self.quick_reply_window.height,
-                    ),
-                    min_size: Some(iced::Size::new(320.0, 240.0)),
-                    level,
-                    #[cfg(target_os = "linux")]
-                    platform_specific: iced::window::settings::PlatformSpecific {
-                        application_id: "rschan,post".to_string(),
-                        override_redirect: false,
-                    },
-                    ..Default::default()
-                });
-                self.quick_reply_window.detached_window_id = Some(win_id);
-                open_task.map(Message::QuickReplyWindowOpened)
+                self.open_detached_quick_reply_window()
             }
             QuickReplyMessage::DockToMainWindow => {
+                self.settings.quick_reply_detached = false;
+                let _ = self.settings.save();
                 self.quick_reply_window.float_x =
                     Some((self.window_width - self.quick_reply_window.width - 24.0).max(16.0));
                 self.quick_reply_window.float_y =
