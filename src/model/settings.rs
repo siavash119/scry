@@ -120,6 +120,8 @@ pub struct AppSettings {
     pub custom_colors: Option<CustomColors>,
     pub auto_archive: bool,
     pub auto_update_threads: bool,
+    #[serde(default = "default_auto_update_interval_secs")]
+    pub auto_update_interval_secs: u64,
     #[serde(default = "default_post_font_scale")]
     pub post_font_scale: f32,
     #[serde(default = "default_sidebar_width")]
@@ -144,6 +146,14 @@ pub struct AppSettings {
     pub config_path: Option<PathBuf>,
     #[serde(default)]
     pub session_path: Option<PathBuf>,
+}
+
+pub const DEFAULT_AUTO_UPDATE_INTERVAL_SECS: u64 = 30;
+pub const MIN_AUTO_UPDATE_INTERVAL_SECS: u64 = 10;
+pub const MAX_AUTO_UPDATE_INTERVAL_SECS: u64 = 3600;
+
+fn default_auto_update_interval_secs() -> u64 {
+    DEFAULT_AUTO_UPDATE_INTERVAL_SECS
 }
 
 fn default_post_font_scale() -> f32 {
@@ -195,6 +205,7 @@ impl Default for AppSettings {
             custom_colors: None,
             auto_archive: true,
             auto_update_threads: true,
+            auto_update_interval_secs: DEFAULT_AUTO_UPDATE_INTERVAL_SECS,
             post_font_scale: 1.0,
             sidebar_width: 250.0,
             keybinds: default_keybinds(),
@@ -217,6 +228,16 @@ pub fn get_user_home_dir() -> Option<PathBuf> {
 }
 
 impl AppSettings {
+    /// Clamps a thread auto-update interval (in seconds) to `[10, 3600]`.
+    pub fn clamp_auto_update_interval_secs(secs: u64) -> u64 {
+        secs.clamp(MIN_AUTO_UPDATE_INTERVAL_SECS, MAX_AUTO_UPDATE_INTERVAL_SECS)
+    }
+
+    /// Returns the effective thread auto-update interval in seconds, clamped to `[10, 3600]`.
+    pub fn effective_auto_update_interval_secs(&self) -> u64 {
+        Self::clamp_auto_update_interval_secs(self.auto_update_interval_secs)
+    }
+
     /// Resolves the current theme name and custom colors into an active `AppPalette`.
     pub fn resolve_palette(&self) -> AppPalette {
         match self.theme.to_lowercase().as_str() {

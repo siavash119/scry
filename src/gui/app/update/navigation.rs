@@ -476,6 +476,9 @@ impl IcedApp {
                 }
                 TabKind::Thread { board_code, thread_no, .. } => {
                     self.is_refreshing = true;
+                    let state = self.tab_states.entry(tab_id).or_default();
+                    state.reset_refresh_timer();
+                    state.is_auto_updating = false;
                     return fetch_thread(tab_id, board_code, *thread_no, storage_dir);
                 }
                 TabKind::Catalog { board_code, .. } => {
@@ -491,6 +494,11 @@ impl IcedApp {
                 }
                 TabKind::Container => {
                     self.is_refreshing = true;
+                    for child in self.tab_tree.collect_child_threads(tab_id) {
+                        let child_state = self.tab_states.entry(child.tab_id).or_default();
+                        child_state.reset_refresh_timer();
+                        child_state.is_auto_updating = false;
+                    }
                     return fetch_container(tab_id, &self.tab_tree, tab_id, storage_dir);
                 }
                 TabKind::Archive { board_code } => {
@@ -501,6 +509,55 @@ impl IcedApp {
             }
         }
         Task::none()
+    }
+
+    /// Triggers an immediate network refresh for all non-dead open `TabKind::Thread` tabs (`R` / `RefreshAllThreads`),
+    /// resetting each refreshed thread's per-thread auto-update timer.
+    pub(crate) fn refresh_all_threads(&mut self) -> Task<Message> {
+        let storage_dir = self.settings.storage_directory.clone();
+        let mut tasks = Vec::new();
+
+        for (&tab_id, node) in &self.tab_tree.nodes {
+            if node.is_dead {
+                continue;
+            }
+            if let TabKind::Thread {
+                board_code,
+                thread_no,
+                ..
+            } = &node.kind
+            {
+                let state = self.tab_states.entry(tab_id).or_default();
+                if state.is_dead() {
+                    continue;
+                }
+                state.reset_refresh_timer();
+                state.is_auto_updating = true;
+                let b = board_code.clone();
+                let t_no = *thread_no;
+                let s_dir = storage_dir.clone();
+                tasks.push(Task::perform(
+                    async move {
+                        let client = crate::model::api::ChanClient::new(
+                            crate::model::api::ChanSite::four_chan(),
+                        );
+                        let res = client
+                            .fetch_thread(&b, t_no, Some(&s_dir))
+                            .await
+                            .map_err(|e| e.to_string());
+                        (tab_id, b, t_no, res)
+                    },
+                    |(tab_id, board_code, thread_no, result)| Message::ThreadAutoUpdated {
+                        tab_id,
+                        board_code,
+                        thread_no,
+                        result,
+                    },
+                ));
+            }
+        }
+
+        Task::batch(tasks)
     }
 
     /// Ensures that state.focused_idx is pointing to a visible post/thread rather than one filtered by user settings.

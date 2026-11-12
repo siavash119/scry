@@ -36,6 +36,7 @@ pub enum AppCommand {
     ToggleImagesOnly,
     ToggleGallery,
     RefreshView,
+    RefreshAllThreads,
     ToggleInlineExpand,
     ToggleAllInlineExpand,
     ExpandImage,
@@ -116,6 +117,7 @@ impl AppCommand {
             AppCommand::ToggleImagesOnly,
             AppCommand::ToggleGallery,
             AppCommand::RefreshView,
+            AppCommand::RefreshAllThreads,
             AppCommand::ToggleInlineExpand,
             AppCommand::ToggleAllInlineExpand,
             AppCommand::ExpandImage,
@@ -196,6 +198,7 @@ impl AppCommand {
             AppCommand::ToggleImagesOnly => "toggle_images_only",
             AppCommand::ToggleGallery => "toggle_gallery",
             AppCommand::RefreshView => "refresh_view",
+            AppCommand::RefreshAllThreads => "refresh_all_threads",
             AppCommand::ToggleInlineExpand => "toggle_inline_expand",
             AppCommand::ToggleAllInlineExpand => "toggle_all_inline_expand",
             AppCommand::ExpandImage => "expand_image",
@@ -276,6 +279,7 @@ impl AppCommand {
             "toggle_images_only" => Some(AppCommand::ToggleImagesOnly),
             "toggle_gallery" => Some(AppCommand::ToggleGallery),
             "refresh_view" => Some(AppCommand::RefreshView),
+            "refresh_all_threads" => Some(AppCommand::RefreshAllThreads),
             "toggle_inline_expand" => Some(AppCommand::ToggleInlineExpand),
             "toggle_all_inline_expand" => Some(AppCommand::ToggleAllInlineExpand),
             "expand_image" => Some(AppCommand::ExpandImage),
@@ -478,12 +482,16 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("scroll_selected_to_top".to_string(), vec!["t".to_string()]);
     m.insert("scroll_selected_to_bottom".to_string(), vec!["b".to_string()]);
     m.insert("open_selected".to_string(), vec!["o".to_string(), "Enter".to_string()]);
-    m.insert("open_thread_background".to_string(), vec!["Ctrl+g".to_string()]);
+    m.insert("open_thread_background".to_string(), vec!["Alt+o".to_string()]);
     m.insert("open_image_external".to_string(), vec!["O".to_string(), "Shift+o".to_string()]);
     m.insert("open_file_explorer".to_string(), vec!["Ctrl+e".to_string()]);
     m.insert("toggle_images_only".to_string(), vec!["i".to_string()]);
     m.insert("toggle_gallery".to_string(), vec!["v".to_string()]);
     m.insert("refresh_view".to_string(), vec!["r".to_string()]);
+    m.insert(
+        "refresh_all_threads".to_string(),
+        vec!["R".to_string(), "Shift+r".to_string()],
+    );
     m.insert("toggle_inline_expand".to_string(), vec!["e".to_string()]);
     m.insert("toggle_all_inline_expand".to_string(), vec!["E".to_string(), "Shift+e".to_string()]);
     m.insert("expand_image".to_string(), vec!["x".to_string()]);
@@ -516,7 +524,7 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("open_settings".to_string(), vec!["Ctrl+,".to_string()]);
     m.insert("open_archive".to_string(), vec!["Ctrl+Shift+a".to_string()]);
     m.insert("archive_cycle_board".to_string(), vec!["B".to_string(), "Shift+b".to_string()]);
-    m.insert("archive_rescan".to_string(), vec!["R".to_string(), "Shift+r".to_string()]);
+    m.insert("archive_rescan".to_string(), vec!["Alt+r".to_string()]);
     m.insert("archive_toggle_full_media".to_string(), vec!["F".to_string(), "Shift+f".to_string()]);
     m.insert("cycle_catalog_sort".to_string(), vec!["s".to_string()]);
     m.insert("switch_parent_tab".to_string(), vec!["Alt+p".to_string(), "Alt+h".to_string(), "Ctrl+1".to_string()]);
@@ -901,6 +909,10 @@ fn is_blocked_while_input_focused(candidate: &KeybindChord, cmd: AppCommand) -> 
             | AppCommand::ToggleImagesOnly
             | AppCommand::ToggleGallery
             | AppCommand::CycleCatalogSort
+            | AppCommand::RefreshView
+            | AppCommand::RefreshAllThreads
+            | AppCommand::ToggleAutoUpdate
+            | AppCommand::ArchiveRescan
     )
 }
 
@@ -1521,6 +1533,14 @@ mod tests {
         );
         assert_eq!(
             parse_key_command(&Key::Character("u".into()), &Code::KeyU, &ctrl, true),
+            None
+        );
+        assert_eq!(
+            parse_key_command(&Key::Character("o".into()), &Code::KeyO, &alt, false),
+            Some(AppCommand::OpenThreadBackground)
+        );
+        assert_eq!(
+            parse_key_command(&Key::Character("o".into()), &Code::KeyO, &alt, true),
             None
         );
     }

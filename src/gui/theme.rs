@@ -173,3 +173,65 @@ pub fn text_editor_style(
         selection: text_selection_color(&p),
     }
 }
+
+/// Standard theme-aware styling for checkbox widgets across Dark, Light, and Custom palettes.
+pub fn checkbox_style(
+    palette: &AppPalette,
+    status: iced::widget::checkbox::Status,
+) -> iced::widget::checkbox::Style {
+    use iced::widget::checkbox::Status;
+    let p = *palette;
+    match status {
+        Status::Active { is_checked } => iced::widget::checkbox::Style {
+            background: (if is_checked { p.accent } else { p.bg_input }).into(),
+            icon_color: p.text_primary,
+            border: iced::Border {
+                color: if is_checked { p.accent } else { p.border_color },
+                width: 1.0,
+                radius: 3.0.into(),
+            },
+            text_color: Some(p.text_primary),
+        },
+        Status::Hovered { is_checked } => iced::widget::checkbox::Style {
+            background: (if is_checked { p.accent_hover } else { p.bg_card_hover }).into(),
+            icon_color: p.text_primary,
+            border: iced::Border {
+                color: if is_checked { p.accent_hover } else { p.accent },
+                width: 1.0,
+                radius: 3.0.into(),
+            },
+            text_color: Some(p.text_primary),
+        },
+        Status::Disabled { is_checked } => iced::widget::checkbox::Style {
+            background: (if is_checked { p.border_color } else { p.bg_input }).into(),
+            icon_color: p.text_muted,
+            border: iced::Border {
+                color: p.border_subtle,
+                width: 1.0,
+                radius: 3.0.into(),
+            },
+            text_color: Some(p.text_muted),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::widget::checkbox::Status;
+
+    #[test]
+    fn test_checkbox_style_uses_palette_text_primary_on_dark_and_light() {
+        let dark_unchecked = checkbox_style(&DARK_PALETTE, Status::Active { is_checked: false });
+        assert_eq!(dark_unchecked.text_color, Some(DARK_PALETTE.text_primary));
+        assert_eq!(dark_unchecked.background, DARK_PALETTE.bg_input.into());
+
+        let dark_checked = checkbox_style(&DARK_PALETTE, Status::Active { is_checked: true });
+        assert_eq!(dark_checked.text_color, Some(DARK_PALETTE.text_primary));
+        assert_eq!(dark_checked.background, DARK_PALETTE.accent.into());
+
+        let light_unchecked = checkbox_style(&LIGHT_PALETTE, Status::Active { is_checked: false });
+        assert_eq!(light_unchecked.text_color, Some(LIGHT_PALETTE.text_primary));
+        assert_eq!(light_unchecked.background, LIGHT_PALETTE.bg_input.into());
+    }
+}

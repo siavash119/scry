@@ -106,6 +106,7 @@ fn main() -> iced::Result {
         IcedApp::view_window,
     )
     .title(IcedApp::window_title)
+    .theme(IcedApp::theme)
     .subscription(IcedApp::subscription)
     .run()
 }

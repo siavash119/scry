@@ -67,6 +67,7 @@ impl ThreadView {
         board_code: &'a str,
         thread_no: u64,
         auto_update: bool,
+        auto_update_secs: u64,
         unread_count: usize,
         is_dead: bool,
         ctx: ViewContext<'a, '_>,
@@ -116,9 +117,9 @@ impl ThreadView {
                 .boxed()
         } else {
             let label = if auto_update {
-                "⏱ Auto (30s): ON"
+                format!("⏱ Auto ({}s): ON", auto_update_secs)
             } else {
-                "⏱ Auto (30s): OFF"
+                format!("⏱ Auto ({}s): OFF", auto_update_secs)
             };
             toolbar_toggle_button(
                 label,

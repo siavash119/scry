@@ -53,7 +53,7 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
 | :--- | :--- | :--- | :--- |
 | `open_selected` | `OpenSelected` | `["o", "Enter"]` | Opens selected thread (Board/Catalog/Archive); in Thread/Container, downloads & expands image inline (or launches video externally) |
-| `open_thread_background` | `OpenThreadBackground` | `["Ctrl+g"]` | Opens selected thread in a background child/sibling tab (or blinks existing tab if already open) |
+| `open_thread_background` | `OpenThreadBackground` | `["Alt+o"]` | Opens selected thread in a background child/sibling tab (or blinks existing tab if already open) |
 | `toggle_inline_expand` | `ToggleInlineExpand` | `["e"]` | Toggles inline image/GIF expansion on focused post (or focused nested reply); skips videos |
 | `toggle_all_inline_expand` | `ToggleAllInlineExpand` | `["E", "Shift+e"]` | Expands all images in thread/container if any are unexpanded; otherwise collapses all |
 | `expand_image` | `ExpandImage` | `["x"]` | Alias for inline image expansion |
@@ -77,8 +77,9 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | `toggle_images_only` | `ToggleImagesOnly` | `["i"]` | Toggles between `All Posts` and `Images Only` view modes |
 | `toggle_gallery` | `ToggleGallery` | `["v"]` | Toggles `Gallery` grid mode in Thread and Container views |
 | `cycle_catalog_sort` | `CycleCatalogSort` | `["s"]` | Cycles Catalog sort order: `BumpOrder -> Date -> Replies -> Images -> BumpOrder` |
-| `refresh_view` | `RefreshView` | `["r"]` | Refreshes active Board, Catalog, Thread, Container, or Archive view |
-| `toggle_auto_update` | `ToggleAutoUpdate` | `["u"]` | Toggles 30-second periodic background thread auto-updating |
+| `refresh_view` | `RefreshView` | `["r"]` | Refreshes active Board, Catalog, Thread, Container, or Archive view and resets the thread's auto-update timer |
+| `refresh_all_threads` | `RefreshAllThreads` | `["R", "Shift+r"]` | Refreshes all non-dead open Thread tabs in the background and resets each thread's auto-update timer |
+| `toggle_auto_update` | `ToggleAutoUpdate` | `["u"]` | Toggles periodic background auto-updating (`auto_update_interval_secs`, default `30s`) for the active Thread tab |
 | `next_page` | `NextPage` | `[]` | Advances to next board index page |
 | `prev_page` | `PrevPage` | `[]` | Returns to previous board index page |
 
@@ -114,7 +115,7 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | `open_settings` | `OpenSettings` | `["Ctrl+,"]` | Opens Settings Modal |
 | `open_archive` | `OpenArchive` | `["Ctrl+Shift+a"]` | Opens Local Archive Explorer tab |
 | `archive_cycle_board` | `ArchiveCycleBoard` | `["B", "Shift+b"]` | Toggles/cycles board filter dropdown in Archive View |
-| `archive_rescan` | `ArchiveRescan` | `["R", "Shift+r"]` | Triggers incremental archive directory rescan in Archive View |
+| `archive_rescan` | `ArchiveRescan` | `["Alt+r"]` | Triggers incremental archive directory rescan in Archive View |
 | `archive_toggle_full_media` | `ArchiveToggleFullMedia` | `["F", "Shift+f"]` | Toggles `Full Media Only` filter in Archive View |
 | `increase_font_size` | `IncreaseFontSize` | `["Ctrl+=", "Ctrl++"]` | Increases `post_font_scale` by `0.1` (up to `3.0`) |
 | `decrease_font_size` | `DecreaseFontSize` | `["Ctrl+-", "Ctrl+_"]` | Decreases `post_font_scale` by `0.1` (down to `0.5`) |

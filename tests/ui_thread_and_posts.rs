@@ -2822,3 +2822,130 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
     );
 }
 
+#[test]
+fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_setting() {
+    use iced::keyboard::{key::Code, Key, Modifiers};
+    use rschan::gui::components::settings_modal::SettingsMessage;
+    use rschan::gui::components::PostStreamMessage;
+    use rschan::model::command::{parse_key_command, AppCommand};
+    use std::time::{Duration, Instant};
+
+    let mut app = create_test_app();
+    app.settings.auto_update_threads = true;
+    app.settings.auto_update_interval_secs = 30;
+
+    // 1. Verify 'R' / 'Shift+r' maps to AppCommand::RefreshAllThreads and 'Alt+r' maps to ArchiveRescan
+    assert_eq!(
+        parse_key_command(
+            &Key::Character("R".into()),
+            &Code::KeyR,
+            &Modifiers::SHIFT,
+            false
+        ),
+        Some(AppCommand::RefreshAllThreads)
+    );
+    assert_eq!(
+        parse_key_command(
+            &Key::Character("r".into()),
+            &Code::KeyR,
+            &Modifiers::ALT,
+            false
+        ),
+        Some(AppCommand::ArchiveRescan)
+    );
+
+    // 2. Open two independent thread tabs t1 and t2
+    let t1 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #4001".to_string(),
+        TabKind::thread("g".to_string(), 4001, "T1".to_string(), "4chan".to_string()),
+    );
+    let t2 = app.tab_tree.add_tab(
+        None,
+        "/g/ - #4002".to_string(),
+        TabKind::thread("g".to_string(), 4002, "T2".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t1);
+
+    // 3. Per-thread ToggleAutoUpdate ('u') toggles only t1 without changing t2 or global setting
+    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleAutoUpdate));
+    assert!(
+        !app.tab_states[&t1].is_auto_update_enabled(app.settings.auto_update_threads),
+        "t1 auto-update should be disabled after ToggleAutoUpdate on t1"
+    );
+    assert!(
+        app.tab_states
+            .entry(t2)
+            .or_default()
+            .is_auto_update_enabled(app.settings.auto_update_threads),
+        "t2 auto-update should remain enabled"
+    );
+    assert!(app.settings.auto_update_threads);
+
+    // Re-enable t1 auto-update -> resets t1's refresh timer
+    let _ = app.update(Message::PostStream(PostStreamMessage::ToggleAutoUpdate));
+    assert!(app.tab_states[&t1].is_auto_update_enabled(app.settings.auto_update_threads));
+
+    // 4. Individual per-thread timer check: set t1 due (35s ago) and t2 not due (5s ago)
+    let now = Instant::now();
+    app.tab_states.get_mut(&t1).unwrap().last_refresh_at = now - Duration::from_secs(35);
+    app.tab_states.get_mut(&t2).unwrap().last_refresh_at = now - Duration::from_secs(5);
+
+    let _ = app.update(Message::AutoUpdateTick);
+    assert!(
+        app.tab_states[&t1].is_auto_updating,
+        "Due thread t1 must start auto-updating on AutoUpdateTick"
+    );
+    assert!(
+        !app.tab_states[&t2].is_auto_updating,
+        "Non-due thread t2 must NOT auto-update yet"
+    );
+
+    // 5. Manual refresh on t2 resets t2's timer to now
+    app.tab_tree.select_tab(t2);
+    let old_t2_refresh = Instant::now() - Duration::from_secs(25);
+    app.tab_states.get_mut(&t2).unwrap().last_refresh_at = old_t2_refresh;
+    let _ = app.update(Message::CommandTriggered(AppCommand::RefreshView));
+    assert!(
+        app.tab_states[&t2].last_refresh_at > old_t2_refresh + Duration::from_secs(20),
+        "Manual refresh must reset the thread's auto-refresh timer"
+    );
+
+    // 6. RefreshAllThreads ('R') refreshes both t1 and t2 and resets their timers
+    let past = Instant::now() - Duration::from_secs(20);
+    app.tab_states.get_mut(&t1).unwrap().is_auto_updating = false;
+    app.tab_states.get_mut(&t1).unwrap().last_refresh_at = past;
+    app.tab_states.get_mut(&t2).unwrap().is_auto_updating = false;
+    app.tab_states.get_mut(&t2).unwrap().last_refresh_at = past;
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::RefreshAllThreads));
+    assert!(app.tab_states[&t1].is_auto_updating);
+    assert!(app.tab_states[&t2].is_auto_updating);
+    assert!(app.tab_states[&t1].last_refresh_at > past + Duration::from_secs(15));
+    assert!(app.tab_states[&t2].last_refresh_at > past + Duration::from_secs(15));
+
+    // 7. User-configurable auto_update_interval_secs in Settings (clamped 10..=3600)
+    let _ = app.update(Message::Settings(
+        SettingsMessage::AutoUpdateIntervalInputChanged("45".to_string()),
+    ));
+    assert_eq!(app.settings.effective_auto_update_interval_secs(), 45);
+
+    let _ = app.update(Message::Settings(
+        SettingsMessage::IncreaseAutoUpdateInterval,
+    ));
+    assert_eq!(app.settings.effective_auto_update_interval_secs(), 50);
+
+    let _ = app.update(Message::Settings(
+        SettingsMessage::AutoUpdateIntervalInputChanged("3".to_string()),
+    ));
+    assert_eq!(
+        app.settings.effective_auto_update_interval_secs(),
+        10,
+        "Interval must clamp to minimum 10s"
+    );
+
+    let _ = app.update(Message::Settings(SettingsMessage::ResetAutoUpdateInterval));
+    assert_eq!(app.settings.effective_auto_update_interval_secs(), 30);
+}
+
+
