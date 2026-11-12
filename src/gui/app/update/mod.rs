@@ -13,14 +13,14 @@ use iced::widget::Id;
 use iced::Task;
 
 use crate::gui::app::message::Message;
+use crate::gui::app::state::PendingFrameRequest;
 use crate::gui::app::IcedApp;
 use crate::gui::components::board_view::BOARD_SCROLLABLE_ID;
-use crate::gui::components::container_merged_view::CONTAINER_SCROLLABLE_ID;
-use crate::gui::components::thread_view::{post_card_id, ThreadViewMode, THREAD_SCROLLABLE_ID};
-use crate::gui::operation::find_bounds;
+use crate::gui::components::thread_view::THREAD_SCROLLABLE_ID;
+use crate::gui::operation::{compute_placement_scroll_delta, find_bounds, ScrollAlignmentMode, WidgetPlacement};
 use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::ChanSite;
-use crate::model::command::parse_key_command_with_config;
+use crate::model::command::{resolve_key_press, KeyPressAction, KeyPressContext};
 use crate::model::tab::TabKind;
 
 impl IcedApp {
@@ -88,54 +88,7 @@ impl IcedApp {
                 Task::none()
             }
             Message::ThreadAutoUpdated { tab_id, result, .. } => {
-                match result {
-                    Ok(remote_thread) => {
-                        self.load_you_posts_for_tab(tab_id);
-                        let is_active = self.tab_tree.active_tab_id == Some(tab_id);
-                        let node_unread = self
-                            .tab_tree
-                            .nodes
-                            .get(&tab_id)
-                            .map(|n| n.unread_count)
-                            .unwrap_or(0);
-                        let (is_dead, unread, unread_you) = {
-                            let state = self.tab_states.entry(tab_id).or_default();
-                            let (is_dead, unread, _, _) = state.apply_loaded_thread(remote_thread, is_active, node_unread);
-                            state.ensure_comment_contents();
-                            (is_dead, unread, state.unread_you_count)
-                        };
-                        if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-                            if is_dead {
-                                node.is_dead = true;
-                            }
-                            node.unread_count = unread;
-                            node.unread_you_count = unread_you;
-                        }
-                        self.ensure_focused_item_visible(tab_id);
-                    }
-                    Err(err_msg) => {
-                        let state = self.tab_states.entry(tab_id).or_default();
-                        state.is_auto_updating = false;
-                        state.reset_refresh_timer();
-                        if err_msg.contains("404") || err_msg.contains("Not Found") {
-                            state.is_dead = true;
-                            if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-                                node.is_dead = true;
-                            }
-                            if state.thread_data.is_none() {
-                                let store = crate::model::archive_store::ArchiveStore::new(&self.settings.storage_directory);
-                                if let Some(node) = self.tab_tree.nodes.get(&tab_id)
-                                    && let TabKind::Thread { board_code, thread_no, .. } = &node.kind
-                                    && let Some(cached_thread) = store.load_thread(board_code, *thread_no)
-                                {
-                                    state.thread_data = Some(cached_thread);
-                                    state.ensure_comment_contents();
-                                }
-                            }
-                        }
-                    }
-                }
-                Task::none()
+                self.apply_thread_fetch_result(tab_id, result, true)
             }
             Message::OriginalMediaDownloaded { result, .. } => {
                 if let Ok(path) = &result
@@ -163,149 +116,20 @@ impl IcedApp {
                 }
                 Task::none()
             }
-            Message::PostBoundsResolved { placement, is_nav_down, scroller_id } => {
-                if let Some(placement) = placement {
-                    let card_top = placement.card_screen_bounds.y;
-                    let card_bottom = placement.card_screen_bounds.y + placement.card_screen_bounds.height;
-                    let card_height = placement.card_screen_bounds.height;
-                    let win_top = placement.viewport_screen_bounds.y + 12.0;
-                    let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 12.0;
-                    let win_height = win_bottom - win_top;
-
-                    let delta = if is_nav_down {
-                        // Scrolling forward/down using 'j':
-                        if card_height > win_height {
-                            // If post is larger than view, position post at the top of the view
-                            let d = card_top - win_top;
-                            if d.abs() > 1.0 { Some(d) } else { None }
-                        } else if card_bottom > win_bottom {
-                            Some(card_bottom - win_bottom)
-                        } else if card_top < win_top {
-                            Some(card_top - win_top)
-                        } else {
-                            None
-                        }
-                    } else {
-                        // Scrolling backward/up using 'k':
-                        if card_height > win_height {
-                            // If post is larger than view, position bottom of post at the bottom of the view
-                            let d = card_bottom - win_bottom;
-                            if d.abs() > 1.0 { Some(d) } else { None }
-                        } else if card_top < win_top {
-                            Some(card_top - win_top)
-                        } else if card_bottom > win_bottom {
-                            Some(card_bottom - win_bottom)
-                        } else {
-                            None
-                        }
-                    };
-
-                    if let Some(delta) = delta {
-                        if let Some(id) = self.tab_tree.active_tab_id {
-                            let state = self.tab_states.entry(id).or_default();
-                            state.scroll_y = (state.scroll_y + delta).max(0.0);
-                        }
-                        return scroll_by(
-                            scroller_id,
-                            AbsoluteOffset { x: 0.0, y: delta },
-                            iced::widget::operation::Animation::Instant,
-                        );
-                    }
-                }
-                if let Some(id) = self.tab_tree.active_tab_id {
-                    self.tab_states.entry(id).or_default().pending_scroll_realign = None;
-                }
-                Task::none()
-            }
-            Message::ProcessPendingFrameLifecycle => {
-                if let Some(id) = self.tab_tree.active_tab_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    if let Some(post_no) = state.pending_scroll_target.take() {
-                        let is_container = self.tab_tree.get_active_tab().map(|t| matches!(t.kind, TabKind::Container)).unwrap_or(false);
-                        let scroller_id = if is_container {
-                            Id::new(crate::gui::components::container_merged_view::CONTAINER_SCROLLABLE_ID)
-                        } else {
-                            Id::new(crate::gui::components::thread_view::THREAD_SCROLLABLE_ID)
-                        };
-                        let target_id = if is_container {
-                            if state.view_mode == ThreadViewMode::Gallery {
-                                crate::gui::components::container_merged_view::container_gallery_post_card_id(post_no)
-                            } else {
-                                crate::gui::components::container_merged_view::container_post_card_id(post_no)
-                            }
-                        } else {
-                            if state.view_mode == ThreadViewMode::Gallery {
-                                crate::gui::components::thread_view::gallery_post_card_id(post_no)
-                            } else {
-                                crate::gui::components::thread_view::post_card_id(post_no)
-                            }
-                        };
-                        let sid = scroller_id.clone();
-                        return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
-                            Message::ScrollSelectedToTopResolved {
-                                placement,
-                                scroller_id: sid.clone(),
-                            }
-                        });
-                    }
-                    if let Some(path) = state.pending_media_check_path.take() {
-                        let target_id = crate::gui::components::post_card::post_media_id(&path);
-                        return iced::advanced::widget::operate(find_bounds(target_id))
-                            .map(Message::MediaExpandedBoundsResolved);
-                    }
-                    if let Some(path) = state.pending_collapse_check_path.take() {
-                        let view_mode = state.view_mode;
-                        if let Some(tab) = self.tab_tree.get_active_tab()
-                            && let Some(&item_no) = path.first()
-                            && let (Some(target_id), Some(scroller_id)) = (
-                                Self::card_id_for_kind(&tab.kind, view_mode, item_no, Some(&path)),
-                                Self::scroller_id_for_kind(&tab.kind),
-                            )
-                        {
-                            return iced::advanced::widget::operate(find_bounds(target_id)).map(
-                                move |placement| Message::CollapseBoundsResolved {
-                                    placement,
-                                    scroller_id: scroller_id.clone(),
-                                },
-                            );
-                        }
-                    }
-                }
-                Task::none()
-            }
-            Message::ProcessPendingScroll => {
-                if let Some(id) = self.tab_tree.active_tab_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    if let Some(post_no) = state.pending_scroll_target.take() {
-                        let is_container = self.tab_tree.get_active_tab().map(|t| matches!(t.kind, TabKind::Container)).unwrap_or(false);
-                        let scroller_id = if is_container {
-                            Id::new(crate::gui::components::container_merged_view::CONTAINER_SCROLLABLE_ID)
-                        } else {
-                            Id::new(crate::gui::components::thread_view::THREAD_SCROLLABLE_ID)
-                        };
-                        let target_id = if is_container {
-                            if state.view_mode == ThreadViewMode::Gallery {
-                                crate::gui::components::container_merged_view::container_gallery_post_card_id(post_no)
-                            } else {
-                                crate::gui::components::container_merged_view::container_post_card_id(post_no)
-                            }
-                        } else {
-                            if state.view_mode == ThreadViewMode::Gallery {
-                                crate::gui::components::thread_view::gallery_post_card_id(post_no)
-                            } else {
-                                crate::gui::components::thread_view::post_card_id(post_no)
-                            }
-                        };
-                        let sid = scroller_id.clone();
-                        return iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
-                            Message::ScrollSelectedToTopResolved {
-                                placement,
-                                scroller_id: sid.clone(),
-                            }
-                        });
-                    }
-                }
-                Task::none()
+            Message::PostBoundsResolved {
+                placement,
+                is_nav_down,
+                scroller_id,
+            } => self.apply_resolved_scroll_bounds(
+                placement,
+                scroller_id,
+                ScrollAlignmentMode::FocusStep {
+                    is_down: is_nav_down,
+                },
+                true,
+            ),
+            Message::ProcessPendingFrameLifecycle | Message::ProcessPendingScroll => {
+                self.process_pending_frame_request()
             }
             Message::CheckMediaExpandedBounds(path) => {
                 let target_id = crate::gui::components::post_card::post_media_id(&path);
@@ -313,104 +137,45 @@ impl IcedApp {
                     .map(Message::MediaExpandedBoundsResolved)
             }
             Message::MediaExpandedBoundsResolved(placement) => {
-                if let Some(placement) = placement {
-                    let scroller_id = if let Some(tab) = self.tab_tree.get_active_tab() {
-                        match &tab.kind {
-                            TabKind::Container => Id::new(CONTAINER_SCROLLABLE_ID),
-                            TabKind::Board { .. } => Id::new(BOARD_SCROLLABLE_ID),
-                            _ => Id::new(THREAD_SCROLLABLE_ID),
-                        }
-                    } else {
-                        Id::new(THREAD_SCROLLABLE_ID)
-                    };
-                    let media_top = placement.card_screen_bounds.y;
-                    let media_bottom = placement.card_screen_bounds.y + placement.card_screen_bounds.height;
-                    let media_height = placement.card_screen_bounds.height;
-                    let win_top = placement.viewport_screen_bounds.y + 12.0;
-                    let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 12.0;
-                    let win_height = win_bottom - win_top;
-
-                    let delta = if media_height >= win_height {
-                        // Media is as tall or taller than viewport: position top of media at win_top
-                        media_top - win_top
-                    } else if media_top < win_top {
-                        // Media extends above viewport: scroll so top of media is at win_top
-                        media_top - win_top
-                    } else if media_bottom > win_bottom {
-                        // Media extends below viewport: scroll so bottom of media is at win_bottom
-                        // This prioritizes keeping the full image in frame even if scrolling below post card header
-                        media_bottom - win_bottom
-                    } else {
-                        // Media is already fully in view!
-                        0.0
-                    };
-
-                    if delta.abs() > 1.0 {
-                        if let Some(id) = self.tab_tree.active_tab_id {
-                            let state = self.tab_states.entry(id).or_default();
-                            state.scroll_y = (state.scroll_y + delta).max(0.0);
-                        }
-                        return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
-                    }
-                }
-                Task::none()
+                let scroller_id = self
+                    .tab_tree
+                    .get_active_tab()
+                    .and_then(|tab| Self::scroller_id_for_kind(&tab.kind))
+                    .unwrap_or_else(|| Id::new(THREAD_SCROLLABLE_ID));
+                self.apply_resolved_scroll_bounds(
+                    placement,
+                    scroller_id,
+                    ScrollAlignmentMode::ExpandedMedia,
+                    false,
+                )
             }
             Message::CollapseBoundsResolved {
                 placement,
                 scroller_id,
-            } => {
-                if let Some(placement) = placement
-                    && let Some(delta) =
-                        crate::gui::operation::compute_collapse_scroll_delta(&placement)
-                {
-                    if let Some(id) = self.tab_tree.active_tab_id {
-                        let state = self.tab_states.entry(id).or_default();
-                        state.scroll_y = (state.scroll_y + delta).max(0.0);
-                    }
-                    return scroll_by(
-                        scroller_id,
-                        AbsoluteOffset { x: 0.0, y: delta },
-                        iced::widget::operation::Animation::Instant,
-                    );
-                }
-                Task::none()
-            }
-            Message::ScrollSelectedToTopResolved { placement, scroller_id } => {
-                if let Some(placement) = placement {
-                    let card_top = placement.card_screen_bounds.y;
-                    let win_top = placement.viewport_screen_bounds.y + 12.0;
-                    let delta = card_top - win_top;
-                    if delta.abs() > 0.5 {
-                        if let Some(id) = self.tab_tree.active_tab_id {
-                            let state = self.tab_states.entry(id).or_default();
-                            state.scroll_y = (state.scroll_y + delta).max(0.0);
-                        }
-                        return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
-                    }
-                }
-                if let Some(id) = self.tab_tree.active_tab_id {
-                    self.tab_states.entry(id).or_default().pending_scroll_realign = None;
-                }
-                Task::none()
-            }
-            Message::ScrollSelectedToBottomResolved { placement, scroller_id } => {
-                if let Some(placement) = placement {
-                    let card_bottom = placement.card_screen_bounds.y + placement.card_screen_bounds.height;
-                    let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 12.0;
-                    let delta = card_bottom - win_bottom;
-                    if delta.abs() > 0.5 {
-                        if let Some(id) = self.tab_tree.active_tab_id {
-                            let state = self.tab_states.entry(id).or_default();
-                            state.scroll_y = (state.scroll_y + delta).max(0.0);
-                        }
-                        return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
-                    }
-                }
-                if let Some(id) = self.tab_tree.active_tab_id {
-                    self.tab_states.entry(id).or_default().pending_scroll_realign = None;
-                }
-                Task::none()
-            }
+            } => self.apply_resolved_scroll_bounds(
+                placement,
+                scroller_id,
+                ScrollAlignmentMode::CollapsedCard,
+                false,
+            ),
+            Message::ScrollSelectedToTopResolved {
+                placement,
+                scroller_id,
+            } => self.apply_resolved_scroll_bounds(
+                placement,
+                scroller_id,
+                ScrollAlignmentMode::AlignEdge { align_top: true },
+                true,
+            ),
+            Message::ScrollSelectedToBottomResolved {
+                placement,
+                scroller_id,
+            } => self.apply_resolved_scroll_bounds(
+                placement,
+                scroller_id,
+                ScrollAlignmentMode::AlignEdge { align_top: false },
+                true,
+            ),
             Message::KeyPressed {
                 key,
                 code,
@@ -418,147 +183,6 @@ impl IcedApp {
                 is_input_focused,
             } => {
                 self.current_modifiers = modifiers;
-                let ctrl = modifiers.control() || modifiers.command();
-
-                // 1. Settings Modal keyboard navigation & background isolation
-                if self.settings_modal.is_open {
-                    if matches!(
-                        key.as_ref(),
-                        iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
-                    ) || code == iced::keyboard::key::Code::Escape
-                    {
-                        return self.update(Message::CommandTriggered(
-                            crate::model::command::AppCommand::CloseOverlay,
-                        ));
-                    }
-                    let is_tab_key = code == iced::keyboard::key::Code::Tab
-                        || matches!(
-                            key.as_ref(),
-                            iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab)
-                        )
-                        || matches!(
-                            key.as_ref(),
-                            iced::keyboard::Key::Character(s)
-                                if s.eq_ignore_ascii_case("tab")
-                                    || s.eq_ignore_ascii_case("backtab")
-                                    || s == "ISO_Left_Tab"
-                        );
-                    let is_backtab = modifiers.shift()
-                        || matches!(
-                            key.as_ref(),
-                            iced::keyboard::Key::Character(s)
-                                if s.eq_ignore_ascii_case("backtab") || s == "ISO_Left_Tab"
-                        );
-
-                    if ctrl && !modifiers.alt() {
-                        if is_tab_key {
-                            let next_tab = if is_backtab {
-                                self.settings_modal.active_tab.prev()
-                            } else {
-                                self.settings_modal.active_tab.next()
-                            };
-                            return self.update(Message::Settings(
-                                crate::gui::components::settings_modal::SettingsMessage::TabSelected(
-                                    next_tab,
-                                ),
-                            ));
-                        }
-                        if matches!(
-                            key.as_ref(),
-                            iced::keyboard::Key::Named(iced::keyboard::key::Named::PageDown)
-                        ) || code == iced::keyboard::key::Code::PageDown
-                        {
-                            let next_tab = self.settings_modal.active_tab.next();
-                            return self.update(Message::Settings(
-                                crate::gui::components::settings_modal::SettingsMessage::TabSelected(
-                                    next_tab,
-                                ),
-                            ));
-                        }
-                        if matches!(
-                            key.as_ref(),
-                            iced::keyboard::Key::Named(iced::keyboard::key::Named::PageUp)
-                        ) || code == iced::keyboard::key::Code::PageUp
-                        {
-                            let prev_tab = self.settings_modal.active_tab.prev();
-                            return self.update(Message::Settings(
-                                crate::gui::components::settings_modal::SettingsMessage::TabSelected(
-                                    prev_tab,
-                                ),
-                            ));
-                        }
-                    }
-
-                    if modifiers.alt() && !ctrl && !modifiers.shift() {
-                        let digit_idx = match code {
-                            iced::keyboard::key::Code::Digit1 | iced::keyboard::key::Code::Numpad1 => Some(0),
-                            iced::keyboard::key::Code::Digit2 | iced::keyboard::key::Code::Numpad2 => Some(1),
-                            iced::keyboard::key::Code::Digit3 | iced::keyboard::key::Code::Numpad3 => Some(2),
-                            iced::keyboard::key::Code::Digit4 | iced::keyboard::key::Code::Numpad4 => Some(3),
-                            iced::keyboard::key::Code::Digit5 | iced::keyboard::key::Code::Numpad5 => Some(4),
-                            iced::keyboard::key::Code::Digit6 | iced::keyboard::key::Code::Numpad6 => Some(5),
-                            _ => match key.as_ref() {
-                                iced::keyboard::Key::Character(c) if c.len() == 1 => {
-                                    let ch = c.chars().next().unwrap_or('\0');
-                                    ('1'..='6').contains(&ch).then(|| (ch as u8 - b'1') as usize)
-                                }
-                                _ => None,
-                            },
-                        };
-                        if let Some(idx) = digit_idx
-                            && let Some(tab) =
-                                crate::gui::components::settings_modal::SettingsTab::from_index(idx)
-                        {
-                            return self.update(Message::Settings(
-                                crate::gui::components::settings_modal::SettingsMessage::TabSelected(
-                                    tab,
-                                ),
-                            ));
-                        }
-                    }
-
-                    if !ctrl && !modifiers.alt() && is_tab_key {
-                        return if is_backtab {
-                            iced::widget::operation::focus_previous()
-                        } else {
-                            iced::widget::operation::focus_next()
-                        };
-                    }
-
-                    return Task::none();
-                }
-
-                // 2. Inline Post Delete Confirmation Bar keyboard handling
-                if let Some(active_id) = self.tab_tree.active_tab_id
-                    && let Some(confirm) = self
-                        .tab_states
-                        .get(&active_id)
-                        .and_then(|s| s.delete_confirm.as_ref())
-                {
-                    let has_file = confirm.has_file;
-                    if matches!(
-                        key.as_ref(),
-                        iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
-                    ) || code == iced::keyboard::key::Code::Escape
-                    {
-                        return self.update(Message::CommandTriggered(
-                            crate::model::command::AppCommand::CloseOverlay,
-                        ));
-                    }
-                    if matches!(
-                        key.as_ref(),
-                        iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)
-                    ) || code == iced::keyboard::key::Code::Enter
-                    {
-                        let image_only = modifiers.alt() && has_file;
-                        return self.handle_quick_reply_message(
-                            crate::gui::components::quick_reply::QuickReplyMessage::ConfirmDelete {
-                                image_only,
-                            },
-                        );
-                    }
-                }
-
                 let qr_target = self.quick_reply_target_tab_id();
                 let (qr_open, qr_captcha_focused, qr_captcha_complete) = qr_target
                     .and_then(|id| self.tab_states.get(&id))
@@ -570,208 +194,114 @@ impl IcedApp {
                         )
                     })
                     .unwrap_or((false, false, false));
+                let delete_confirm_has_file = self
+                    .tab_tree
+                    .active_tab_id
+                    .and_then(|id| self.tab_states.get(&id))
+                    .and_then(|s| s.delete_confirm.as_ref())
+                    .map(|c| c.has_file);
 
-                if qr_open {
-                    if !ctrl
-                        && !modifiers.alt()
-                        && matches!(
-                            key.as_ref(),
-                            iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab)
-                        )
-                    {
-                        return if modifiers.shift() {
+                let ctx = KeyPressContext {
+                    settings_open: self.settings_modal.is_open,
+                    delete_confirm_has_file,
+                    qr_open,
+                    qr_captcha_focused,
+                    qr_captcha_complete,
+                    is_input_focused,
+                };
+
+                use crate::gui::components::quick_reply::QuickReplyMessage;
+                use crate::gui::components::settings_modal::{SettingsMessage, SettingsTab};
+                match resolve_key_press(&key, &code, &modifiers, ctx, &self.settings.keybinds) {
+                    KeyPressAction::None => Task::none(),
+                    KeyPressAction::Command(cmd) => self.update(Message::CommandTriggered(cmd)),
+                    KeyPressAction::FocusWidget { reverse } => {
+                        if reverse {
                             iced::widget::operation::focus_previous()
                         } else {
                             iced::widget::operation::focus_next()
+                        }
+                    }
+                    KeyPressAction::SettingsCycleTab { next } => {
+                        let tab = if next {
+                            self.settings_modal.active_tab.next()
+                        } else {
+                            self.settings_modal.active_tab.prev()
                         };
+                        self.update(Message::Settings(SettingsMessage::TabSelected(tab)))
                     }
-                    if ctrl
-                        && !modifiers.alt()
-                        && !modifiers.shift()
-                        && !is_input_focused
-                        && matches!(code, iced::keyboard::key::Code::KeyV)
-                    {
-                        return self.handle_quick_reply_message(
-                            crate::gui::components::quick_reply::QuickReplyMessage::PasteOrAttachClipboard,
-                        );
-                    }
-                    if modifiers.alt() && !ctrl && !modifiers.shift() {
-                        use crate::gui::components::quick_reply::QuickReplyMessage;
-                        let alt_ch = match code {
-                            iced::keyboard::key::Code::KeyS => Some('s'),
-                            iced::keyboard::key::Code::KeyP => Some('p'),
-                            iced::keyboard::key::Code::KeyF => Some('f'),
-                            iced::keyboard::key::Code::KeyI => Some('i'),
-                            iced::keyboard::key::Code::KeyD => Some('d'),
-                            _ => match key.as_ref() {
-                                iced::keyboard::Key::Character(s) if s.len() == 1 => {
-                                    s.chars().next().map(|c| c.to_ascii_lowercase())
-                                }
-                                _ => None,
-                            },
-                        };
-                        match alt_ch {
-                            Some('s') => {
-                                return self.handle_quick_reply_message(QuickReplyMessage::ToggleSage);
-                            }
-                            Some('p') => {
-                                let cur = qr_target
-                                    .and_then(|id| self.tab_states.get(&id))
-                                    .map(|s| s.draft.spoiler)
-                                    .unwrap_or(false);
-                                return self.handle_quick_reply_message(
-                                    QuickReplyMessage::ToggleSpoiler(!cur),
-                                );
-                            }
-                            Some('f') => {
-                                let cur = qr_target
-                                    .and_then(|id| self.tab_states.get(&id))
-                                    .map(|s| s.draft.randomize_filename)
-                                    .unwrap_or(false);
-                                return self.handle_quick_reply_message(
-                                    QuickReplyMessage::ToggleRandomizeFilename(!cur),
-                                );
-                            }
-                            Some('i') => {
-                                return self.handle_quick_reply_message(QuickReplyMessage::TogglePin);
-                            }
-                            Some('d') => {
-                                return if self.quick_reply_window.detached_window_id.is_some() {
-                                    self.handle_quick_reply_message(
-                                        QuickReplyMessage::DockToMainWindow,
-                                    )
-                                } else {
-                                    self.handle_quick_reply_message(
-                                        QuickReplyMessage::DetachToWindow,
-                                    )
-                                };
-                            }
-                            _ => {}
+                    KeyPressAction::SettingsSelectTabIndex(idx) => {
+                        if let Some(tab) = SettingsTab::from_index(idx) {
+                            self.update(Message::Settings(SettingsMessage::TabSelected(tab)))
+                        } else {
+                            Task::none()
                         }
                     }
-                }
-
-                // Mouseless CAPTCHA solver controls when CAPTCHA challenge is focused
-                if qr_captcha_focused
-                    && !is_input_focused
-                    && !modifiers.control()
-                    && !modifiers.command()
-                    && !modifiers.alt()
-                {
-                    use crate::gui::components::quick_reply::QuickReplyMessage;
-                    use iced::keyboard::key::Named;
-                    use iced::keyboard::Key;
-
-                    match key.as_ref() {
-                        Key::Character(c) if c == "i" && !modifiers.shift() => {
-                            return self
-                                .handle_quick_reply_message(QuickReplyMessage::SetCaptchaFocus(false));
+                    KeyPressAction::ConfirmDelete { image_only } => self
+                        .handle_quick_reply_message(QuickReplyMessage::ConfirmDelete {
+                            image_only,
+                        }),
+                    KeyPressAction::QrPasteOrAttachClipboard => self
+                        .handle_quick_reply_message(QuickReplyMessage::PasteOrAttachClipboard),
+                    KeyPressAction::QrToggleSage => {
+                        self.handle_quick_reply_message(QuickReplyMessage::ToggleSage)
+                    }
+                    KeyPressAction::QrToggleSpoiler => {
+                        let cur = qr_target
+                            .and_then(|id| self.tab_states.get(&id))
+                            .map(|s| s.draft.spoiler)
+                            .unwrap_or(false);
+                        self.handle_quick_reply_message(QuickReplyMessage::ToggleSpoiler(!cur))
+                    }
+                    KeyPressAction::QrToggleRandomizeFilename => {
+                        let cur = qr_target
+                            .and_then(|id| self.tab_states.get(&id))
+                            .map(|s| s.draft.randomize_filename)
+                            .unwrap_or(false);
+                        self.handle_quick_reply_message(
+                            QuickReplyMessage::ToggleRandomizeFilename(!cur),
+                        )
+                    }
+                    KeyPressAction::QrTogglePin => {
+                        self.handle_quick_reply_message(QuickReplyMessage::TogglePin)
+                    }
+                    KeyPressAction::QrToggleDetach => {
+                        if self.quick_reply_window.detached_window_id.is_some() {
+                            self.handle_quick_reply_message(QuickReplyMessage::DockToMainWindow)
+                        } else {
+                            self.handle_quick_reply_message(QuickReplyMessage::DetachToWindow)
                         }
-                        Key::Character(c) if c.len() == 1 => {
-                            let ch = c.chars().next().unwrap_or('\0');
-                            if ('1'..='9').contains(&ch) {
-                                let item_idx = (ch as u8 - b'1') as usize;
-                                if let Some(tid) = qr_target {
-                                    let valid_task = self
-                                        .tab_states
-                                        .get(&tid)
-                                        .and_then(|s| {
-                                            let task_idx = s.draft.active_captcha_task_idx;
-                                            let task = s
-                                                .draft
-                                                .captcha_challenge
-                                                .as_ref()?
-                                                .tasks
-                                                .get(task_idx)?;
-                                            (item_idx < task.items_png.len()).then_some(task_idx)
-                                        });
-                                    if let Some(task_idx) = valid_task {
-                                        return self.handle_quick_reply_message(
-                                            QuickReplyMessage::CaptchaTaskItemClicked {
-                                                task_idx,
-                                                item_idx,
-                                            },
-                                        );
-                                    }
-                                }
-                                return Task::none();
-                            }
-                            match ch {
-                                'h' => {
-                                    return self.handle_quick_reply_message(
-                                        QuickReplyMessage::CaptchaMoveFocus { dx: -1, dy: 0 },
-                                    );
-                                }
-                                'l' => {
-                                    return self.handle_quick_reply_message(
-                                        QuickReplyMessage::CaptchaMoveFocus { dx: 1, dy: 0 },
-                                    );
-                                }
-                                'k' => {
-                                    return self.handle_quick_reply_message(
-                                        QuickReplyMessage::CaptchaMoveFocus { dx: 0, dy: -1 },
-                                    );
-                                }
-                                'j' => {
-                                    return self.handle_quick_reply_message(
-                                        QuickReplyMessage::CaptchaMoveFocus { dx: 0, dy: 1 },
-                                    );
-                                }
-                                _ => {}
-                            }
+                    }
+                    KeyPressAction::CaptchaUnfocus => {
+                        self.handle_quick_reply_message(QuickReplyMessage::SetCaptchaFocus(false))
+                    }
+                    KeyPressAction::CaptchaSelectDigit(digit_1_to_9) => {
+                        if let Some(tid) = qr_target {
+                            let _ = self
+                                .tab_states
+                                .entry(tid)
+                                .or_default()
+                                .draft
+                                .select_captcha_digit(digit_1_to_9);
                         }
-                        Key::Named(Named::ArrowLeft) => {
-                            return self.handle_quick_reply_message(
-                                QuickReplyMessage::CaptchaMoveFocus { dx: -1, dy: 0 },
-                            );
-                        }
-                        Key::Named(Named::ArrowRight) => {
-                            return self.handle_quick_reply_message(
-                                QuickReplyMessage::CaptchaMoveFocus { dx: 1, dy: 0 },
-                            );
-                        }
-                        Key::Named(Named::ArrowUp) => {
-                            return self.handle_quick_reply_message(
-                                QuickReplyMessage::CaptchaMoveFocus { dx: 0, dy: -1 },
-                            );
-                        }
-                        Key::Named(Named::ArrowDown) => {
-                            return self.handle_quick_reply_message(
-                                QuickReplyMessage::CaptchaMoveFocus { dx: 0, dy: 1 },
-                            );
-                        }
-                        Key::Named(Named::Backspace) => {
-                            return self
-                                .handle_quick_reply_message(QuickReplyMessage::CaptchaPrevTask);
-                        }
-                        Key::Named(Named::Space) => {
-                            return self.handle_quick_reply_message(
-                                QuickReplyMessage::CaptchaActivateFocused,
-                            );
-                        }
-                        Key::Named(Named::Enter) => {
-                            return if qr_captcha_complete {
-                                self.handle_quick_reply_message(QuickReplyMessage::Submit)
-                            } else {
-                                self.handle_quick_reply_message(
-                                    QuickReplyMessage::CaptchaActivateFocused,
-                                )
-                            };
-                        }
-                        _ => {}
+                        Task::none()
+                    }
+                    KeyPressAction::CaptchaMoveFocus { dx, dy } => {
+                        self.handle_quick_reply_message(QuickReplyMessage::CaptchaMoveFocus {
+                            dx,
+                            dy,
+                        })
+                    }
+                    KeyPressAction::CaptchaPrevTask => {
+                        self.handle_quick_reply_message(QuickReplyMessage::CaptchaPrevTask)
+                    }
+                    KeyPressAction::CaptchaActivateFocused => {
+                        self.handle_quick_reply_message(QuickReplyMessage::CaptchaActivateFocused)
+                    }
+                    KeyPressAction::CaptchaSubmit => {
+                        self.handle_quick_reply_message(QuickReplyMessage::Submit)
                     }
                 }
-
-                if let Some(cmd) = parse_key_command_with_config(
-                    &key,
-                    &code,
-                    &modifiers,
-                    is_input_focused,
-                    &self.settings.keybinds,
-                ) {
-                    return self.update(Message::CommandTriggered(cmd));
-                }
-                Task::none()
             }
             Message::ModifiersChanged(modifiers) => {
                 self.current_modifiers = modifiers;
@@ -829,90 +359,7 @@ impl IcedApp {
                 Task::none()
             }
             Message::ThreadLoaded { tab_id, result } => {
-                self.is_refreshing = false;
-                match result {
-                    Ok(remote_thread) => {
-                        self.load_you_posts_for_tab(tab_id);
-                        let is_active = self.tab_tree.active_tab_id == Some(tab_id);
-                        let node_unread = self
-                            .tab_tree
-                            .nodes
-                            .get(&tab_id)
-                            .map(|n| n.unread_count)
-                            .unwrap_or(0);
-
-                        let (is_dead, unread, unread_you, target_post, is_initial_load) = {
-                            let state = self.tab_states.entry(tab_id).or_default();
-                            let (is_dead, unread, target_post, is_initial_load) = state.apply_loaded_thread(
-                                remote_thread,
-                                is_active,
-                                node_unread,
-                            );
-                            state.ensure_comment_contents();
-                            (is_dead, unread, state.unread_you_count, target_post, is_initial_load)
-                        };
-
-                        if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-                            if is_dead {
-                                node.is_dead = true;
-                            }
-                            node.unread_count = unread;
-                            node.unread_you_count = unread_you;
-                        }
-
-                        if let Some(item_no) = target_post {
-                            if let Some(state) = self.tab_states.get_mut(&tab_id) {
-                                state.pending_scroll_realign = Some(
-                                    crate::model::session::NavTarget::FocusCard {
-                                        item_no,
-                                        nested_path: None,
-                                        is_down: false,
-                                    },
-                                );
-                            }
-                            let target_id = post_card_id(item_no);
-                            return iced::advanced::widget::operate(find_bounds(target_id)).map(
-                                |placement| Message::PostBoundsResolved {
-                                    placement,
-                                    is_nav_down: false,
-                                    scroller_id: Id::new(THREAD_SCROLLABLE_ID),
-                                },
-                            );
-                        }
-
-                        self.ensure_focused_item_visible(tab_id);
-
-                        if is_initial_load {
-                            return scroll_to(
-                                Id::new(THREAD_SCROLLABLE_ID),
-                                AbsoluteOffset { x: 0.0, y: 0.0 },
-                                iced::widget::operation::Animation::Instant,
-                            );
-                        }
-                    }
-                    Err(err_msg) => {
-                        let state = self.tab_states.entry(tab_id).or_default();
-                        state.is_auto_updating = false;
-                        state.reset_refresh_timer();
-                        if err_msg.contains("404") || err_msg.contains("Not Found") {
-                            state.is_dead = true;
-                            if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-                                node.is_dead = true;
-                            }
-                            if state.thread_data.is_none() {
-                                let store = crate::model::archive_store::ArchiveStore::new(&self.settings.storage_directory);
-                                if let Some(node) = self.tab_tree.nodes.get(&tab_id)
-                                    && let TabKind::Thread { board_code, thread_no, .. } = &node.kind
-                                    && let Some(cached_thread) = store.load_thread(board_code, *thread_no)
-                                {
-                                    state.thread_data = Some(cached_thread);
-                                    state.ensure_comment_contents();
-                                }
-                            }
-                        }
-                    }
-                }
-                Task::none()
+                self.apply_thread_fetch_result(tab_id, result, false)
             }
             Message::MergedLoaded { tab_id, result } => {
                 self.is_refreshing = false;
@@ -1205,24 +652,15 @@ impl IcedApp {
             }
             ArchiveMessage::ToggleBoardPicker => {
                 if let Some(id) = self.tab_tree.active_tab_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    state.archive_board_picker_open = !state.archive_board_picker_open;
-                    if state.archive_board_picker_open {
-                        let mut options = vec!["All Boards".to_string()];
-                        for b in &state.archive_boards {
-                            options.push(b.trim_start_matches('/').to_string());
-                        }
-                        let current_display = if let Some(tab) = self.tab_tree.get_active_tab() {
-                            if let TabKind::Archive { board_code } = &tab.kind {
-                                board_code.as_ref().map(|b| b.trim_start_matches('/').to_string()).unwrap_or_else(|| "All Boards".to_string())
-                            } else {
-                                "All Boards".to_string()
-                            }
+                    let current_board = self.tab_tree.get_active_tab().and_then(|tab| {
+                        if let TabKind::Archive { board_code } = &tab.kind {
+                            board_code.as_ref().map(|b| b.trim_start_matches('/').to_string())
                         } else {
-                            "All Boards".to_string()
-                        };
-                        state.archive_board_picker_idx = options.iter().position(|o| o == &current_display).unwrap_or(0);
-                    }
+                            None
+                        }
+                    });
+                    let state = self.tab_states.entry(id).or_default();
+                    state.toggle_archive_board_picker(current_board.as_deref());
                 }
                 Task::none()
             }
@@ -1234,7 +672,7 @@ impl IcedApp {
                 Task::none()
             }
             ArchiveMessage::BoardSelected(selected) => {
-                let board_code = if selected == "All Boards" {
+                let board_code = if selected == "All Boards" || selected == "All" {
                     None
                 } else {
                     Some(selected.trim_start_matches('/').to_lowercase())
@@ -1296,13 +734,10 @@ impl IcedApp {
                 Task::none()
             }
             ArchiveMessage::ToggleExpandMedia(thread_no) => {
-                if let Some(id) = self.tab_tree.active_tab_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    if let Some(record) = state.archive_threads.as_ref().and_then(|t| t.iter().find(|r| r.thread_no == thread_no)) {
-                        let post = record.to_op_post();
-                        let board_code = record.board.clone();
-                        return self.toggle_media_for_post(id, post, thread_no, board_code);
-                    }
+                if let Some(id) = self.tab_tree.active_tab_id
+                    && let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone())
+                {
+                    return self.toggle_media_at_path(id, &tab_kind, vec![thread_no], false);
                 }
                 Task::none()
             }
@@ -1352,6 +787,84 @@ impl IcedApp {
                 Task::none()
             }
         }
+    }
+
+    pub(crate) fn apply_resolved_scroll_bounds(
+        &mut self,
+        placement: Option<WidgetPlacement>,
+        scroller_id: Id,
+        mode: ScrollAlignmentMode,
+        clear_realign: bool,
+    ) -> Task<Message> {
+        if let Some(placement) = placement
+            && let Some(delta) = compute_placement_scroll_delta(&placement, mode)
+        {
+            if let Some(id) = self.tab_tree.active_tab_id {
+                let state = self.tab_states.entry(id).or_default();
+                state.scroll_y = (state.scroll_y + delta).max(0.0);
+            }
+            return scroll_by(
+                scroller_id,
+                AbsoluteOffset { x: 0.0, y: delta },
+                iced::widget::operation::Animation::Instant,
+            );
+        }
+        if clear_realign && let Some(id) = self.tab_tree.active_tab_id {
+            self.tab_states.entry(id).or_default().pending_scroll_realign = None;
+        }
+        Task::none()
+    }
+
+    pub(crate) fn process_pending_frame_request(&mut self) -> Task<Message> {
+        let Some(id) = self.tab_tree.active_tab_id else {
+            return Task::none();
+        };
+        let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone()) else {
+            return Task::none();
+        };
+        let (request, view_mode) = {
+            let state = self.tab_states.entry(id).or_default();
+            (state.take_pending_frame_request(), state.view_mode)
+        };
+        let Some(request) = request else {
+            return Task::none();
+        };
+        match request {
+            PendingFrameRequest::ScrollToPost(post_no) => {
+                if let (Some(target_id), Some(scroller_id)) = (
+                    Self::card_id_for_kind(&tab_kind, view_mode, post_no, None),
+                    Self::scroller_id_for_kind(&tab_kind),
+                ) {
+                    return iced::advanced::widget::operate(find_bounds(target_id)).map(
+                        move |placement| Message::ScrollSelectedToTopResolved {
+                            placement,
+                            scroller_id: scroller_id.clone(),
+                        },
+                    );
+                }
+            }
+            PendingFrameRequest::CheckExpandedMedia(path) => {
+                let target_id = crate::gui::components::post_card::post_media_id(&path);
+                return iced::advanced::widget::operate(find_bounds(target_id))
+                    .map(Message::MediaExpandedBoundsResolved);
+            }
+            PendingFrameRequest::CheckCollapsedCard(path) => {
+                if let Some(&item_no) = path.first()
+                    && let (Some(target_id), Some(scroller_id)) = (
+                        Self::card_id_for_kind(&tab_kind, view_mode, item_no, Some(&path)),
+                        Self::scroller_id_for_kind(&tab_kind),
+                    )
+                {
+                    return iced::advanced::widget::operate(find_bounds(target_id)).map(
+                        move |placement| Message::CollapseBoundsResolved {
+                            placement,
+                            scroller_id: scroller_id.clone(),
+                        },
+                    );
+                }
+            }
+        }
+        Task::none()
     }
 
     pub(crate) fn trigger_tab_blink(&mut self, tab_id: crate::model::tab::TabId) {

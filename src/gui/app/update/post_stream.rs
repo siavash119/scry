@@ -1,4 +1,6 @@
-use iced::widget::operation::scrollable::{scroll_by, snap_to, AbsoluteOffset, RelativeOffset};
+use iced::widget::operation::scrollable::{
+    scroll_by, scroll_to, snap_to, AbsoluteOffset, RelativeOffset,
+};
 use iced::widget::Id;
 use iced::Task;
 
@@ -6,12 +8,125 @@ use crate::gui::app::message::Message;
 use crate::gui::app::tasks::{download_thread_post_original, fetch_board};
 use crate::gui::app::IcedApp;
 use crate::gui::components::container_merged_view::CONTAINER_SCROLLABLE_ID;
-use crate::gui::components::thread_view::THREAD_SCROLLABLE_ID;
+use crate::gui::components::thread_view::{post_card_id, THREAD_SCROLLABLE_ID};
 use crate::gui::components::PostStreamMessage;
+use crate::gui::operation::find_bounds;
 use crate::model::api::post::QuoteTarget;
+use crate::model::api::Thread;
 use crate::model::tab::{TabId, TabKind};
 
 impl IcedApp {
+    /// Projects `unread_count`, `unread_you_count`, and `is_dead` from `TabSession` onto the corresponding `TabNode`.
+    pub(crate) fn sync_tab_unread_badges(&mut self, tab_id: TabId) {
+        let Some(state) = self.tab_states.get(&tab_id) else {
+            return;
+        };
+        let unread = state.unread_count;
+        let unread_you = if unread == 0 {
+            0
+        } else {
+            state.unread_you_count
+        };
+        let is_dead = state.is_dead();
+        if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+            if is_dead {
+                node.is_dead = true;
+            }
+            node.unread_count = unread;
+            node.unread_you_count = unread_you;
+        }
+    }
+
+    /// Unified handler for manual (`ThreadLoaded`) and background (`ThreadAutoUpdated`) thread fetch results,
+    /// including 404 local `ArchiveStore` fallback recovery, comment hydration, and `TabNode` badge projection.
+    pub(crate) fn apply_thread_fetch_result(
+        &mut self,
+        tab_id: TabId,
+        result: Result<Thread, String>,
+        is_auto_update: bool,
+    ) -> Task<Message> {
+        if !is_auto_update {
+            self.is_refreshing = false;
+        }
+        match result {
+            Ok(remote_thread) => {
+                self.load_you_posts_for_tab(tab_id);
+                let is_active = self.tab_tree.active_tab_id == Some(tab_id);
+                let node_unread = self
+                    .tab_tree
+                    .nodes
+                    .get(&tab_id)
+                    .map(|n| n.unread_count)
+                    .unwrap_or(0);
+
+                let (target_post, is_initial_load) = {
+                    let state = self.tab_states.entry(tab_id).or_default();
+                    let (_is_dead, _unread, target_post, is_initial_load) =
+                        state.apply_loaded_thread(remote_thread, is_active, node_unread);
+                    state.ensure_comment_contents();
+                    (target_post, is_initial_load)
+                };
+
+                self.sync_tab_unread_badges(tab_id);
+
+                if !is_auto_update && let Some(item_no) = target_post {
+                    if let Some(state) = self.tab_states.get_mut(&tab_id) {
+                        state.pending_scroll_realign =
+                            Some(crate::model::session::NavTarget::FocusCard {
+                                item_no,
+                                nested_path: None,
+                                is_down: false,
+                            });
+                    }
+                    let target_id = post_card_id(item_no);
+                    return iced::advanced::widget::operate(find_bounds(target_id)).map(
+                        |placement| Message::PostBoundsResolved {
+                            placement,
+                            is_nav_down: false,
+                            scroller_id: Id::new(THREAD_SCROLLABLE_ID),
+                        },
+                    );
+                }
+
+                self.ensure_focused_item_visible(tab_id);
+
+                if !is_auto_update && is_initial_load {
+                    return scroll_to(
+                        Id::new(THREAD_SCROLLABLE_ID),
+                        AbsoluteOffset { x: 0.0, y: 0.0 },
+                        iced::widget::operation::Animation::Instant,
+                    );
+                }
+            }
+            Err(err_msg) => {
+                let state = self.tab_states.entry(tab_id).or_default();
+                state.is_auto_updating = false;
+                state.reset_refresh_timer();
+                if err_msg.contains("404") || err_msg.contains("Not Found") {
+                    state.is_dead = true;
+                    if state.thread_data.is_none() {
+                        let store = crate::model::archive_store::ArchiveStore::new(
+                            &self.settings.storage_directory,
+                        );
+                        if let Some(node) = self.tab_tree.nodes.get(&tab_id)
+                            && let TabKind::Thread {
+                                board_code,
+                                thread_no,
+                                ..
+                            } = &node.kind
+                            && let Some(cached_thread) = store.load_thread(board_code, *thread_no)
+                        {
+                            state.thread_data = Some(cached_thread);
+                            state.ensure_comment_contents();
+                        }
+                    }
+                    self.sync_tab_unread_badges(tab_id);
+                }
+            }
+        }
+        Task::none()
+    }
+
     pub fn update_thread_unread_count(&mut self, tab_id: TabId) {
         let node_unread = self
             .tab_tree
@@ -19,19 +134,15 @@ impl IcedApp {
             .get(&tab_id)
             .map(|n| n.unread_count)
             .unwrap_or(0);
-        let (unread, unread_you) = if let Some(state) = self.tab_states.get_mut(&tab_id) {
+        if let Some(state) = self.tab_states.get_mut(&tab_id) {
             if state.unread_count == 0 && node_unread > 0 {
                 state.unread_count = node_unread;
             }
-            let u = state.update_unread_count();
-            (u, state.unread_you_count)
+            let _ = state.update_unread_count();
         } else {
             return;
-        };
-        if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-            node.unread_count = unread;
-            node.unread_you_count = unread_you;
         }
+        self.sync_tab_unread_badges(tab_id);
     }
 
     pub fn update_container_unread_counts(&mut self, container_id: TabId) {
@@ -177,18 +288,17 @@ impl IcedApp {
             }
             PostStreamMessage::JumpToNewPosts => {
                 if let Some(id) = active_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    state.unread_count = 0;
-                    state.unread_you_count = 0;
-                    if let Some(node) = self.tab_tree.nodes.get_mut(&id) {
-                        node.unread_count = 0;
-                        node.unread_you_count = 0;
+                    {
+                        let state = self.tab_states.entry(id).or_default();
+                        state.unread_count = 0;
+                        state.unread_you_count = 0;
+                        if let Some(thread) = &state.thread_data {
+                            state.focused_idx = thread.posts.len().saturating_sub(1);
+                        }
+                        let idx = state.focused_idx;
+                        state.ensure_comment_content_at(idx);
                     }
-                    if let Some(thread) = &state.thread_data {
-                        state.focused_idx = thread.posts.len().saturating_sub(1);
-                    }
-                    let idx = state.focused_idx;
-                    state.ensure_comment_content_at(idx);
+                    self.sync_tab_unread_badges(id);
                     return snap_to(
                         Id::new(THREAD_SCROLLABLE_ID),
                         RelativeOffset::END,

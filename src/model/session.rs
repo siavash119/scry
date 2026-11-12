@@ -159,6 +159,112 @@ impl PostDraft {
         }
     }
 
+    /// Steps backward to the previous task in a multi-task CAPTCHA wizard.
+    pub fn prev_captcha_task(&mut self) {
+        self.active_captcha_task_idx = self.active_captcha_task_idx.saturating_sub(1);
+        self.focused_captcha_item_idx = self
+            .captcha_task_selections
+            .get(self.active_captcha_task_idx)
+            .copied()
+            .flatten()
+            .unwrap_or(0);
+    }
+
+    /// Steps forward to the next task in a multi-task CAPTCHA wizard.
+    pub fn next_captcha_task(&mut self) {
+        let max_idx = self
+            .captcha_challenge
+            .as_ref()
+            .map(|ch| ch.tasks.len().saturating_sub(1))
+            .unwrap_or(0);
+        self.active_captcha_task_idx = (self.active_captcha_task_idx + 1).min(max_idx);
+        self.focused_captcha_item_idx = self
+            .captcha_task_selections
+            .get(self.active_captcha_task_idx)
+            .copied()
+            .flatten()
+            .unwrap_or(0);
+    }
+
+    /// Moves the candidate grid focus or legacy slider offset in the active CAPTCHA challenge.
+    /// Returns `true` if the challenge handled the movement.
+    pub fn move_captcha_focus(&mut self, dx: isize, dy: isize) -> bool {
+        let Some(ref ch) = self.captcha_challenge else {
+            return false;
+        };
+        if !ch.tasks.is_empty() {
+            let task_idx = self
+                .active_captcha_task_idx
+                .min(ch.tasks.len().saturating_sub(1));
+            let count = ch
+                .tasks
+                .get(task_idx)
+                .map(|t| t.items_png.len())
+                .unwrap_or(0);
+            if count > 0 {
+                let cols = if count <= 4 { 2isize } else { 3isize };
+                let cur = self.focused_captcha_item_idx.min(count - 1) as isize;
+                let next = (cur + dx + dy * cols).clamp(0, count as isize - 1) as usize;
+                self.focused_captcha_item_idx = next;
+            }
+            true
+        } else {
+            let max_slide = (ch.bg_width.saturating_sub(ch.img_width) as f32).max(50.0);
+            self.captcha_slider_offset =
+                (self.captcha_slider_offset + (dx as f32) * 5.0).clamp(0.0, max_slide);
+            true
+        }
+    }
+
+    /// Selects the currently focused candidate image in the active multi-task CAPTCHA wizard step.
+    /// Returns `Some((task_idx, item_idx))` if a candidate was selected.
+    pub fn activate_focused_captcha_item(&mut self) -> Option<(usize, usize)> {
+        let ch = self.captcha_challenge.as_ref()?;
+        if ch.tasks.is_empty() {
+            return None;
+        }
+        let task_idx = self
+            .active_captcha_task_idx
+            .min(ch.tasks.len().saturating_sub(1));
+        let count = ch
+            .tasks
+            .get(task_idx)
+            .map(|t| t.items_png.len())
+            .unwrap_or(0);
+        if count == 0 {
+            return None;
+        }
+        let item_idx = self.focused_captcha_item_idx.min(count - 1);
+        self.select_captcha_task_item(task_idx, item_idx);
+        Some((task_idx, item_idx))
+    }
+
+    /// Selects candidate `digit_1_to_9 - 1` in the active multi-task CAPTCHA wizard step.
+    /// Returns `Some((task_idx, item_idx))` if `digit_1_to_9` is within the task's candidate count.
+    pub fn select_captcha_digit(&mut self, digit_1_to_9: usize) -> Option<(usize, usize)> {
+        if !(1..=9).contains(&digit_1_to_9) {
+            return None;
+        }
+        let ch = self.captcha_challenge.as_ref()?;
+        if ch.tasks.is_empty() {
+            return None;
+        }
+        let task_idx = self
+            .active_captcha_task_idx
+            .min(ch.tasks.len().saturating_sub(1));
+        let count = ch
+            .tasks
+            .get(task_idx)
+            .map(|t| t.items_png.len())
+            .unwrap_or(0);
+        let item_idx = digit_1_to_9 - 1;
+        if item_idx >= count {
+            return None;
+        }
+        self.select_captcha_task_item(task_idx, item_idx);
+        Some((task_idx, item_idx))
+    }
+
     /// Toggles the `"sage"` option token inside `self.options`.
     pub fn toggle_sage(&mut self) {
         let tokens: Vec<&str> = self.options.split_whitespace().collect();
@@ -319,6 +425,43 @@ pub enum NavTarget {
     },
     SnapStart,
     SnapEnd,
+}
+
+/// Deferred post-render layout/bounds check request queued by `TabSession` state mutations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingFrameRequest {
+    ScrollToPost(u64),
+    CheckExpandedMedia(NestedReplyPath),
+    CheckCollapsedCard(NestedReplyPath),
+}
+
+/// Domain outcome of activating (`Enter`/`o`) the currently focused item in a tab.
+#[derive(Debug, Clone)]
+pub enum SelectionAction {
+    None,
+    OpenThread {
+        board_code: String,
+        thread_no: u64,
+        subject: String,
+    },
+    SelectArchiveBoard(Option<String>),
+    MediaToggled(MediaToggleOutcome),
+}
+
+/// Domain outcome of activating (`O`) the external media viewer or origin thread jump on the focused item.
+#[derive(Debug, Clone)]
+pub enum ExternalAction {
+    None,
+    OpenMedia {
+        post: Post,
+        thread_no: u64,
+        board_code: String,
+    },
+    VisitOriginThread {
+        board_code: String,
+        thread_no: u64,
+        post_no: u64,
+    },
 }
 
 /// Per-thread read progress computed from a `Container` tab's merged post stream and scroll metrics.
@@ -863,6 +1006,542 @@ impl<C> TabSession<C> {
             .filter(|s| !s.is_empty())
             .or_else(|| post.clean_sub())
             .filter(|s| !s.is_empty())
+    }
+
+    /// Returns `true` if this tab session has any pending post-render layout/scroll check queued.
+    pub fn has_pending_frame_request(&self) -> bool {
+        self.pending_scroll_target.is_some()
+            || self.pending_media_check_path.is_some()
+            || self.pending_collapse_check_path.is_some()
+    }
+
+    /// Takes the highest-priority pending post-render frame request (`ScrollToPost`, `CheckExpandedMedia`, or `CheckCollapsedCard`).
+    pub fn take_pending_frame_request(&mut self) -> Option<PendingFrameRequest> {
+        if let Some(target_no) = self.pending_scroll_target.take() {
+            Some(PendingFrameRequest::ScrollToPost(target_no))
+        } else if let Some(path) = self.pending_media_check_path.take() {
+            Some(PendingFrameRequest::CheckExpandedMedia(path))
+        } else {
+            self.pending_collapse_check_path
+                .take()
+                .map(PendingFrameRequest::CheckCollapsedCard)
+        }
+    }
+
+    /// Returns the list of board options in the Archive board picker (`"All"` followed by `archive_boards`).
+    pub fn archive_board_picker_options(&self) -> Vec<String> {
+        let mut options = vec!["All".to_string()];
+        for b in &self.archive_boards {
+            options.push(b.clone());
+        }
+        options
+    }
+
+    /// Toggles the Archive board picker dropdown and aligns `archive_board_picker_idx` with `current_board`.
+    pub fn toggle_archive_board_picker(&mut self, current_board: Option<&str>) {
+        self.archive_board_picker_open = !self.archive_board_picker_open;
+        if self.archive_board_picker_open {
+            let options = self.archive_board_picker_options();
+            self.archive_board_picker_idx = current_board
+                .and_then(|b| options.iter().position(|opt| opt == b))
+                .unwrap_or(0);
+        }
+    }
+
+    /// Returns the currently highlighted board in the Archive board picker (`None` for `"All"`).
+    pub fn selected_archive_board_choice(&self) -> Option<String> {
+        let options = self.archive_board_picker_options();
+        let choice = options
+            .get(self.archive_board_picker_idx)
+            .cloned()
+            .unwrap_or_else(|| "All".to_string());
+        if choice == "All" {
+            None
+        } else {
+            Some(choice)
+        }
+    }
+
+    /// Resolves the `(board_code, thread_no, subject)` of the focused thread item in `Board`, `Catalog`, or `Archive` views.
+    pub fn resolve_open_thread_target(
+        &self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+    ) -> Option<(String, u64, String)> {
+        match tab_kind {
+            TabKind::Board { board_code, .. } => {
+                let index = self.board_data.as_ref()?;
+                let thread = index
+                    .threads
+                    .get(self.focused_idx)
+                    .filter(|t| is_thread_visible(t, board_code, &self.search_filter, filters))
+                    .or_else(|| {
+                        index
+                            .threads
+                            .iter()
+                            .find(|t| is_thread_visible(t, board_code, &self.search_filter, filters))
+                    })?;
+                let op = thread.op()?;
+                let subject = op
+                    .clean_sub()
+                    .or_else(|| op.clean_com())
+                    .unwrap_or_else(|| format!("Thread #{}", op.no));
+                Some((board_code.clone(), op.no, subject))
+            }
+            TabKind::Catalog { board_code, .. } => {
+                let visible = self.visible_catalog_threads(board_code, filters);
+                let ct = visible.get(self.focused_idx).or_else(|| visible.first())?;
+                let subject = {
+                    let s = ct.clean_sub();
+                    if !s.is_empty() {
+                        s.to_string()
+                    } else {
+                        let c = ct.clean_com();
+                        if !c.is_empty() {
+                            c.to_string()
+                        } else {
+                            format!("Thread #{}", ct.no)
+                        }
+                    }
+                };
+                Some((board_code.clone(), ct.no, subject))
+            }
+            TabKind::Archive { .. } => {
+                let records = self.archive_threads.as_ref()?;
+                let is_vis = |r: &ArchivedThreadRecord| {
+                    (!self.archive_full_media_only || r.is_fully_archived)
+                        && is_archive_record_visible(r, &self.search_filter)
+                };
+                let record = records
+                    .get(self.focused_idx)
+                    .filter(|r| is_vis(r))
+                    .or_else(|| records.iter().find(|r| is_vis(r)))?;
+                let subject = record
+                    .subject
+                    .clone()
+                    .or_else(|| {
+                        record
+                            .comment
+                            .as_deref()
+                            .map(crate::model::api::clean_html_comment)
+                    })
+                    .unwrap_or_else(|| format!("Thread #{}", record.thread_no));
+                Some((record.board.clone(), record.thread_no, subject))
+            }
+            _ => None,
+        }
+    }
+
+    /// Activates the currently focused item (`Enter`/`o`) across all 5 `TabKind` views,
+    /// including the Archive board picker, thread opening, and root/nested media toggling.
+    pub fn activate_selected(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+    ) -> SelectionAction {
+        if matches!(tab_kind, TabKind::Archive { .. }) && self.archive_board_picker_open {
+            let choice = self.selected_archive_board_choice();
+            self.archive_board_picker_open = false;
+            return SelectionAction::SelectArchiveBoard(choice);
+        }
+
+        match tab_kind {
+            TabKind::Board { .. } | TabKind::Catalog { .. } | TabKind::Archive { .. } => {
+                if let Some((board_code, thread_no, subject)) =
+                    self.resolve_open_thread_target(tab_kind, filters)
+                {
+                    SelectionAction::OpenThread {
+                        board_code,
+                        thread_no,
+                        subject,
+                    }
+                } else {
+                    SelectionAction::None
+                }
+            }
+            TabKind::Thread { .. } | TabKind::Container => {
+                let target_path = if let Some(ref path) = self.focused_nested_path {
+                    Some(path.clone())
+                } else {
+                    self.focused_post_with_context(tab_kind, filters)
+                        .map(|(p, _, _)| vec![p.no])
+                };
+                if let Some(path) = target_path {
+                    SelectionAction::MediaToggled(
+                        self.toggle_media_at_path(tab_kind, path, filters, true),
+                    )
+                } else {
+                    SelectionAction::None
+                }
+            }
+            _ => SelectionAction::None,
+        }
+    }
+
+    /// Resolves the external media viewer or container origin-thread jump action (`O`) for the focused item.
+    pub fn activate_external_or_origin(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+    ) -> ExternalAction {
+        let Some((post, thread_no, board_code)) = self.focused_post_with_context(tab_kind, filters)
+        else {
+            return ExternalAction::None;
+        };
+        if post.has_file() {
+            ExternalAction::OpenMedia {
+                post,
+                thread_no,
+                board_code,
+            }
+        } else if matches!(tab_kind, TabKind::Container) {
+            ExternalAction::VisitOriginThread {
+                board_code,
+                thread_no,
+                post_no: post.no,
+            }
+        } else {
+            ExternalAction::None
+        }
+    }
+
+    /// Clears active per-tab overlays (`archive_board_picker_open`, `in_page_search_highlight`,
+    /// `search_filter`, or `expanded_media` in that priority order) on `Escape`.
+    pub fn clear_active_overlays(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        was_search_open: bool,
+    ) {
+        self.archive_board_picker_open = false;
+        if was_search_open {
+            self.in_page_search_highlight = false;
+        } else if self.in_page_search_highlight {
+            self.in_page_search_highlight = false;
+        } else if !self.search_filter.is_empty() {
+            self.search_filter.clear();
+        } else if !self.expanded_media.is_empty() {
+            if let Some((post, _, _)) = self.focused_post_with_context(tab_kind, filters) {
+                self.pending_media_check_path = Some(vec![post.no]);
+            }
+            self.expanded_media.clear();
+        }
+    }
+
+    /// Annotates local quotes referencing `(You)` posts in `clean` comment text.
+    pub fn annotate_clean_com(&self, clean: String) -> String {
+        if self.you_posts.is_empty() {
+            clean
+        } else {
+            crate::model::api::annotate_you_quotes(&clean, &self.you_posts)
+        }
+    }
+
+    /// Returns the cleaned and `(You)`-annotated comment string for `post_no` across any loaded data in this tab.
+    pub fn clean_comment_for_post(&self, tab_kind: Option<&TabKind>, post_no: u64) -> String {
+        if let Some(kind) = tab_kind
+            && let Some((p, _, _)) = self.post_with_context_by_no(kind, post_no)
+            && let Some(clean) = p.clean_com()
+        {
+            return self.annotate_clean_com(clean);
+        }
+        if let Some(clean) = self
+            .thread_data
+            .as_ref()
+            .and_then(|t| t.find_post(post_no))
+            .and_then(|p| p.clean_com())
+        {
+            return self.annotate_clean_com(clean);
+        }
+        if let Some(clean) = self
+            .merged_posts
+            .iter()
+            .find(|i| i.post.no == post_no)
+            .and_then(|i| i.post.clean_com())
+        {
+            return self.annotate_clean_com(clean);
+        }
+        if let Some(clean) = self.board_data.as_ref().and_then(|index| {
+            index.threads.iter().find_map(|t| {
+                t.posts
+                    .iter()
+                    .find(|p| p.no == post_no)
+                    .and_then(|p| p.clean_com())
+            })
+        }) {
+            return self.annotate_clean_com(clean);
+        }
+        if let Some(clean) = self.catalog_data.as_ref().and_then(|catalog| {
+            catalog
+                .iter()
+                .find(|t| t.no == post_no)
+                .and_then(|t| t.com.as_deref())
+                .map(crate::model::api::clean_html_comment)
+        }) {
+            return clean;
+        }
+        if let Some(clean) = self.archive_threads.as_ref().and_then(|threads| {
+            threads
+                .iter()
+                .find(|t| t.thread_no == post_no)
+                .and_then(|t| t.to_op_post().clean_com())
+        }) {
+            return self.annotate_clean_com(clean);
+        }
+        String::new()
+    }
+
+    /// Collects the initial window of `(path, annotated_comment)` pairs to hydrate when a tab loads or switches.
+    pub fn collect_initial_comment_texts(&self) -> Vec<(NestedReplyPath, String)> {
+        let mut out = Vec::new();
+        if let Some(thread) = &self.thread_data {
+            let total = thread.posts.len();
+            let (start, end) = if total <= 150 {
+                (0, total)
+            } else {
+                let s = self.focused_idx.saturating_sub(10);
+                let e = (self.focused_idx + 35).min(total);
+                (s, e)
+            };
+            for post in &thread.posts[start..end] {
+                if let Some(clean) = post.clean_com() {
+                    out.push((vec![post.no], self.annotate_clean_com(clean)));
+                }
+            }
+            for (parent_path, quoted_no) in &self.nested_quotes {
+                let mut child_path = parent_path.clone();
+                child_path.push(*quoted_no);
+                if let Some(post) = thread.find_post(*quoted_no)
+                    && let Some(clean) = post.clean_com()
+                {
+                    out.push((child_path, self.annotate_clean_com(clean)));
+                }
+            }
+        }
+        if let Some(index) = &self.board_data {
+            for thread in &index.threads {
+                if let Some(op) = thread.op()
+                    && let Some(clean) = op.clean_com()
+                {
+                    out.push((vec![op.no], self.annotate_clean_com(clean)));
+                }
+                for reply in thread.replies() {
+                    if let Some(clean) = reply.clean_com() {
+                        out.push((vec![reply.no], self.annotate_clean_com(clean)));
+                    }
+                }
+            }
+        }
+        if !self.merged_posts.is_empty() {
+            let total = self.merged_posts.len();
+            let (start, end) = if total <= 150 {
+                (0, total)
+            } else {
+                let s = self.focused_idx.saturating_sub(10);
+                let e = (self.focused_idx + 35).min(total);
+                (s, e)
+            };
+            for item in &self.merged_posts[start..end] {
+                if let Some(clean) = item.post.clean_com() {
+                    out.push((vec![item.post.no], self.annotate_clean_com(clean)));
+                }
+            }
+        }
+        for (parent_path, quoted_no) in &self.nested_quotes {
+            let mut child_path = parent_path.clone();
+            child_path.push(*quoted_no);
+            if let Some(item) = self.merged_posts.iter().find(|i| i.post.no == *quoted_no)
+                && let Some(clean) = item.post.clean_com()
+            {
+                out.push((child_path, self.annotate_clean_com(clean)));
+            }
+        }
+        if let Some(catalog) = &self.catalog_data {
+            let total = catalog.len();
+            let (start, end) = if total <= 80 {
+                (0, total)
+            } else {
+                let s = self.focused_idx.saturating_sub(10);
+                let e = (self.focused_idx + 35).min(total);
+                (s, e)
+            };
+            for thread in &catalog[start..end] {
+                if let Some(ref com) = thread.com {
+                    out.push((vec![thread.no], crate::model::api::clean_html_comment(com)));
+                }
+            }
+        }
+        if let Some(records) = &self.archive_threads {
+            let total = records.len();
+            let (start, end) = if total <= 150 {
+                (0, total)
+            } else {
+                let s = self.focused_idx.saturating_sub(10);
+                let e = (self.focused_idx + 35).min(total);
+                (s, e)
+            };
+            for record in &records[start..end] {
+                if let Some(ref com) = record.comment {
+                    out.push((
+                        vec![record.thread_no],
+                        crate::model::api::clean_html_comment(com),
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    /// Collects `(path, annotated_comment)` pairs in a window around `idx` that are not yet in `comment_contents`.
+    pub fn collect_comment_texts_around_index(&self, idx: usize) -> Vec<(NestedReplyPath, String)> {
+        let mut out = Vec::new();
+        if let Some(thread) = &self.thread_data {
+            let total = thread.posts.len();
+            let s = idx.saturating_sub(25);
+            let e = (idx + 35).min(total);
+            for post in &thread.posts[s..e] {
+                let key = vec![post.no];
+                if !self.comment_contents.contains_key(&key)
+                    && let Some(clean) = post.clean_com()
+                {
+                    out.push((key, self.annotate_clean_com(clean)));
+                }
+            }
+        }
+        if !self.merged_posts.is_empty() {
+            let total = self.merged_posts.len();
+            let s = idx.saturating_sub(25);
+            let e = (idx + 35).min(total);
+            for item in &self.merged_posts[s..e] {
+                let key = vec![item.post.no];
+                if !self.comment_contents.contains_key(&key)
+                    && let Some(clean) = item.post.clean_com()
+                {
+                    out.push((key, self.annotate_clean_com(clean)));
+                }
+            }
+        }
+        if let Some(catalog) = &self.catalog_data
+            && let Some(thread) = catalog.get(idx)
+        {
+            let key = vec![thread.no];
+            if !self.comment_contents.contains_key(&key)
+                && let Some(ref com) = thread.com
+            {
+                out.push((key, crate::model::api::clean_html_comment(com)));
+            }
+        }
+        if let Some(records) = &self.archive_threads {
+            let total = records.len();
+            let s = idx.saturating_sub(25);
+            let e = (idx + 35).min(total);
+            for record in &records[s..e] {
+                let key = vec![record.thread_no];
+                if !self.comment_contents.contains_key(&key)
+                    && let Some(ref com) = record.comment
+                {
+                    out.push((key, crate::model::api::clean_html_comment(com)));
+                }
+            }
+        }
+        out
+    }
+
+    /// Collects `(path, annotated_comment)` pairs around the active scroll viewport ratio that are not yet in `comment_contents`.
+    pub fn collect_comment_texts_for_scroll(&self) -> Vec<(NestedReplyPath, String)> {
+        if self.content_height <= 0.0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let ratio = (self.scroll_y / self.content_height).clamp(0.0, 1.0);
+        if let Some(thread) = &self.thread_data {
+            let total = thread.posts.len();
+            if total > 150 {
+                let center = ((total as f32) * ratio) as usize;
+                let s = center.saturating_sub(20);
+                let e = (center + 35).min(total);
+                for post in &thread.posts[s..e] {
+                    let key = vec![post.no];
+                    if !self.comment_contents.contains_key(&key)
+                        && let Some(clean) = post.clean_com()
+                    {
+                        out.push((key, self.annotate_clean_com(clean)));
+                    }
+                }
+            }
+        }
+        if self.merged_posts.len() > 150 {
+            let total = self.merged_posts.len();
+            let center = ((total as f32) * ratio) as usize;
+            let s = center.saturating_sub(20);
+            let e = (center + 35).min(total);
+            for item in &self.merged_posts[s..e] {
+                let key = vec![item.post.no];
+                if !self.comment_contents.contains_key(&key)
+                    && let Some(clean) = item.post.clean_com()
+                {
+                    out.push((key, self.annotate_clean_com(clean)));
+                }
+            }
+        }
+        if let Some(records) = &self.archive_threads {
+            let total = records.len();
+            if total > 150 {
+                let center = ((total as f32) * ratio) as usize;
+                let s = center.saturating_sub(20);
+                let e = (center + 35).min(total);
+                for record in &records[s..e] {
+                    let key = vec![record.thread_no];
+                    if !self.comment_contents.contains_key(&key)
+                        && let Some(ref com) = record.comment
+                    {
+                        out.push((key, crate::model::api::clean_html_comment(com)));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Updates `focused_idx` and `focused_nested_path` when a post comment buffer at `path` is clicked.
+    pub fn focus_comment_path(
+        &mut self,
+        tab_kind: Option<&TabKind>,
+        path: &NestedReplyPath,
+        post_no: u64,
+    ) {
+        if let Some(&top_no) = path.first() {
+            if let Some(thread) = &self.thread_data
+                && let Some(idx) = thread.posts.iter().position(|p| p.no == top_no)
+            {
+                self.focused_idx = idx;
+            } else if let Some(idx) = self.merged_posts.iter().position(|i| i.post.no == top_no) {
+                self.focused_idx = idx;
+            } else if let Some(index) = &self.board_data
+                && let Some(idx) = index
+                    .threads
+                    .iter()
+                    .position(|t| t.op().map(|op| op.no == top_no).unwrap_or(false))
+            {
+                self.focused_idx = idx;
+            } else if let Some(threads) = &self.archive_threads
+                && let Some(idx) = threads
+                    .iter()
+                    .position(|t| t.thread_no == post_no || t.thread_no == top_no)
+            {
+                self.focused_idx = idx;
+            }
+        }
+        if self.thread_data.is_some()
+            || !self.merged_posts.is_empty()
+            || matches!(tab_kind, Some(TabKind::Thread { .. } | TabKind::Container))
+        {
+            if path.len() > 1 {
+                self.focused_nested_path = Some(path.clone());
+            } else {
+                self.focused_nested_path = None;
+            }
+        }
     }
 
     /// Returns `true` if the OP post comment for `post_no` has been expanded beyond the default max height.
@@ -3264,5 +3943,56 @@ mod tests {
         let new_unread = child_session.reconcile_child_unread(3, Some(101), 2, false);
         assert_eq!(new_unread, 2);
         assert_eq!(child_session.unread_count, 2);
+    }
+
+    #[test]
+    fn test_activate_selected_and_nested_video_toggle() {
+        let mut thread = sample_thread();
+        // Make post 102 a .webm video
+        thread.posts[2].ext = Some(".webm".to_string());
+        let mut session: TabSession<()> = TabSession {
+            thread_data: Some(thread),
+            focused_idx: 1,
+            focused_nested_path: Some(vec![101, 102]),
+            ..Default::default()
+        };
+        let kind = TabKind::thread("g".to_string(), 100, "OP".to_string(), "4chan".to_string());
+
+        // Activating Enter/o on a nested video post returns OpenVideo without polluting expanded_media
+        match session.activate_selected(&kind, &[]) {
+            SelectionAction::MediaToggled(MediaToggleOutcome::OpenVideo { post, .. }) => {
+                assert_eq!(post.no, 102);
+            }
+            other => panic!("Expected OpenVideo on nested video post, got {:?}", other),
+        }
+        assert!(session.expanded_media.is_empty());
+    }
+
+    #[test]
+    fn test_pending_frame_request_and_comment_hydration_windows() {
+        let mut session: TabSession<()> = TabSession {
+            thread_data: Some(sample_thread()),
+            pending_scroll_target: Some(100),
+            pending_media_check_path: Some(vec![102]),
+            pending_collapse_check_path: Some(vec![101]),
+            ..Default::default()
+        };
+        assert!(session.has_pending_frame_request());
+        assert_eq!(
+            session.take_pending_frame_request(),
+            Some(PendingFrameRequest::ScrollToPost(100))
+        );
+        assert_eq!(
+            session.take_pending_frame_request(),
+            Some(PendingFrameRequest::CheckExpandedMedia(vec![102]))
+        );
+        assert_eq!(
+            session.take_pending_frame_request(),
+            Some(PendingFrameRequest::CheckCollapsedCard(vec![101]))
+        );
+        assert!(!session.has_pending_frame_request());
+
+        let initial = session.collect_initial_comment_texts();
+        assert_eq!(initial.len(), 4);
     }
 }

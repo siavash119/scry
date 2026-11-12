@@ -4,7 +4,10 @@ use iced::widget::{button, column, container, mouse_area, row, text, text_editor
 use iced::{Element, Length};
 use crate::gui::components::{PostStreamMessage, ViewContext};
 use crate::gui::theme::{AppPalette, ACCENT, ACCENT_GREEN};
-use crate::model::api::post::{parse_quote_target, QuoteTarget};
+pub use crate::model::api::post::{
+    parse_quote_target, tokenize_comment_line, tokenize_comment_spans, CommentSpan, CommentToken,
+    QuoteTarget,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChanHighlight {
@@ -66,49 +69,11 @@ impl iced::advanced::text::parser::Parser for ChanHighlighter {
         if trimmed.starts_with('>') && !trimmed.starts_with(">>") {
             ranges.push((0..line.len(), ChanHighlight::Greentext));
         } else {
-            let mut start_idx = 0;
-            while start_idx < line.len() {
-                let quote_idx = line[start_idx..].find(">>");
-                let http_idx = line[start_idx..].find("http://");
-                let https_idx = line[start_idx..].find("https://");
-
-                let mut next_match = None;
-                if let Some(idx) = quote_idx {
-                    next_match = Some((idx, ChanHighlight::Quote));
-                }
-                if let Some(idx) = http_idx
-                    && next_match.is_none_or(|(n_idx, _)| idx < n_idx) {
-                        next_match = Some((idx, ChanHighlight::Url));
-                    }
-                if let Some(idx) = https_idx
-                    && next_match.is_none_or(|(n_idx, _)| idx < n_idx) {
-                        next_match = Some((idx, ChanHighlight::Url));
-                    }
-
-                if let Some((rel_idx, hl)) = next_match {
-                    let start = start_idx + rel_idx;
-                    let rest = &line[start..];
-                    let len: usize = if hl == ChanHighlight::Quote {
-                        let base_len: usize = rest
-                            .chars()
-                            .take_while(|c| *c == '>' || *c == '/' || c.is_ascii_alphanumeric() || *c == '#')
-                            .map(|c| c.len_utf8())
-                            .sum();
-                        if rest[base_len..].starts_with(" (You)") {
-                            base_len + " (You)".len()
-                        } else {
-                            base_len
-                        }
-                    } else {
-                        rest.chars()
-                            .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '\'')
-                            .map(|c| c.len_utf8())
-                            .sum()
-                    };
-                    ranges.push((start..start + len, hl));
-                    start_idx = start + len.max(2);
-                } else {
-                    break;
+            for span in tokenize_comment_spans(line) {
+                match span.token {
+                    CommentToken::Quote { .. } => ranges.push((span.range, ChanHighlight::Quote)),
+                    CommentToken::Url { .. } => ranges.push((span.range, ChanHighlight::Url)),
+                    CommentToken::Text(_) => {}
                 }
             }
         }
@@ -146,120 +111,6 @@ pub enum QuoteAction {
     RightClicked {
         target: QuoteTarget,
     },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CommentToken<'a> {
-    Text(&'a str),
-    Quote {
-        text: &'a str,
-        target: QuoteTarget,
-    },
-    Url {
-        text: &'a str,
-        url: String,
-    },
-}
-
-/// Tokenizes a single comment line into text segments, quote targets (>>123456, >>>/board/thread), and URLs.
-pub fn tokenize_comment_line<'a>(line: &'a str) -> Vec<CommentToken<'a>> {
-    let mut tokens = Vec::new();
-    let mut remainder = line;
-
-    while !remainder.is_empty() {
-        let quote3_idx = remainder.find(">>>/");
-        let quote2_idx = remainder.find(">>");
-        let http_idx = remainder.find("http://");
-        let https_idx = remainder.find("https://");
-
-        let mut next_match: Option<(usize, &str)> = None;
-
-        if let Some(idx) = quote3_idx {
-            next_match = Some((idx, ">>>/"));
-        }
-        if let Some(idx) = quote2_idx
-            && (next_match.is_none() || idx < next_match.unwrap().0) {
-                next_match = Some((idx, ">>"));
-            }
-        if let Some(idx) = http_idx
-            && (next_match.is_none() || idx < next_match.unwrap().0) {
-                next_match = Some((idx, "http://"));
-            }
-        if let Some(idx) = https_idx
-            && (next_match.is_none() || idx < next_match.unwrap().0) {
-                next_match = Some((idx, "https://"));
-            }
-
-        let Some((start_idx, kind)) = next_match else {
-            tokens.push(CommentToken::Text(remainder));
-            break;
-        };
-
-        if start_idx > 0 {
-            tokens.push(CommentToken::Text(&remainder[..start_idx]));
-        }
-
-        let match_str = &remainder[start_idx..];
-
-        if kind == ">>" && !match_str.starts_with(">>>") {
-            let after_prefix = &match_str[2..];
-            let digit_len: usize = after_prefix
-                .chars()
-                .take_while(|c| c.is_ascii_digit())
-                .map(|c| c.len_utf8())
-                .sum();
-            if digit_len > 0 {
-                let mut token_len = 2 + digit_len;
-                if match_str[token_len..].starts_with(" (You)") {
-                    token_len += " (You)".len();
-                }
-                let token_text = &match_str[..token_len];
-                let post_no = after_prefix[..digit_len].parse::<u64>().unwrap();
-                tokens.push(CommentToken::Quote {
-                    text: token_text,
-                    target: QuoteTarget::Local(post_no),
-                });
-                remainder = &match_str[token_len..];
-                continue;
-            }
-        } else if kind == ">>>/" || match_str.starts_with(">>>/") {
-            let end_len: usize = match_str
-                .chars()
-                .take_while(|c| !c.is_whitespace() && *c != ')' && *c != ']' && *c != '"' && *c != '\'')
-                .map(|c| c.len_utf8())
-                .sum();
-            let token_text = &match_str[..end_len];
-            if let Some(target) = parse_quote_target(token_text) {
-                tokens.push(CommentToken::Quote {
-                    text: token_text,
-                    target,
-                });
-                remainder = &match_str[end_len..];
-                continue;
-            }
-        } else if kind == "http://" || kind == "https://" {
-            let end_len: usize = match_str
-                .chars()
-                .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '\'')
-                .map(|c| c.len_utf8())
-                .sum();
-            let raw_url = &match_str[..end_len];
-            let clean_url = raw_url.trim_end_matches(['.', ',', ')', ']', ';', '"', '\'']);
-            let clean_len = clean_url.len();
-            tokens.push(CommentToken::Url {
-                text: &match_str[..clean_len],
-                url: clean_url.to_string(),
-            });
-            remainder = &match_str[clean_len..];
-            continue;
-        }
-
-        let advance = kind.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
-        tokens.push(CommentToken::Text(&match_str[..advance]));
-        remainder = &match_str[advance..];
-    }
-
-    tokens
 }
 
 /// Key-binding filter for read-only selectable comment `TextEditor` widgets.

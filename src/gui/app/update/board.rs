@@ -42,23 +42,10 @@ impl IcedApp {
                 Task::none()
             }
             BoardMessage::ToggleExpandMedia(post_no) => {
-                if let Some(id) = self.tab_tree.active_tab_id {
-                    let target = if let Some(tab) = self.tab_tree.get_active_tab()
-                        && let TabKind::Board { board_code, .. } = &tab.kind
-                        && let Some(state) = self.tab_states.get(&id)
-                        && let Some(index) = &state.board_data {
-                            index.threads.iter().find_map(|t| {
-                                if let Some(op) = t.op() && op.no == post_no {
-                                    Some((op.clone(), op.no, board_code.clone()))
-                                } else { t.replies().iter().find(|r| r.no == post_no).map(|reply| (reply.clone(), t.op().map(|o| o.no).unwrap_or(post_no), board_code.clone())) }
-                            })
-                    } else {
-                        None
-                    };
-
-                    if let Some((p, t_no, b_code)) = target {
-                        return self.toggle_media_for_post(id, p, t_no, b_code);
-                    }
+                if let Some(id) = self.tab_tree.active_tab_id
+                    && let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone())
+                {
+                    return self.toggle_media_at_path(id, &tab_kind, vec![post_no], false);
                 }
                 Task::none()
             }
