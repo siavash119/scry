@@ -60,7 +60,7 @@ impl IcedApp {
     }
 
     pub(crate) fn scroll_to_nav_target(
-        &self,
+        &mut self,
         tab_kind: &TabKind,
         view_mode: ThreadViewMode,
         nav: NavTarget,
@@ -68,6 +68,66 @@ impl IcedApp {
         let Some(scroller_id) = Self::scroller_id_for_kind(tab_kind) else {
             return Task::none();
         };
+        if let Some(active_id) = self.tab_tree.active_tab_id {
+            match &nav {
+                NavTarget::None => {}
+                NavTarget::SnapStart => {
+                    let state = self.tab_states.entry(active_id).or_default();
+                    state.ensure_comment_content_at(0);
+                    state.pending_scroll_realign = None;
+                }
+                NavTarget::SnapEnd => {
+                    let state = self.tab_states.entry(active_id).or_default();
+                    let idx = state.focused_idx;
+                    state.ensure_comment_content_at(idx);
+                    state.pending_scroll_realign = None;
+                    if matches!(tab_kind, TabKind::Container) {
+                        self.update_container_unread_counts(active_id);
+                    } else if matches!(tab_kind, TabKind::Thread { .. }) {
+                        self.update_thread_unread_count(active_id);
+                    }
+                }
+                NavTarget::FocusCard {
+                    item_no,
+                    nested_path,
+                    ..
+                }
+                | NavTarget::AlignCard {
+                    item_no,
+                    nested_path,
+                    ..
+                } => {
+                    {
+                        let state = self.tab_states.entry(active_id).or_default();
+                        if matches!(tab_kind, TabKind::Catalog { .. }) {
+                            state.ensure_comment_content_for_post_no(*item_no);
+                        } else {
+                            let idx = state.focused_idx;
+                            state.ensure_comment_content_at(idx);
+                            state.ensure_comment_content_for_post_no(*item_no);
+                        }
+                        if let Some(path) = nested_path
+                            && !state.comment_contents.contains_key(path)
+                            && let Some((post, _, _)) =
+                                state.post_with_context_by_no(tab_kind, *item_no)
+                            && let Some(clean) = post.clean_com()
+                        {
+                            let annotated = state.annotate_clean_com(clean);
+                            state.comment_contents.insert(
+                                path.clone(),
+                                iced::widget::text_editor::Content::with_text(&annotated),
+                            );
+                        }
+                        state.pending_scroll_realign = Some(nav.clone());
+                    }
+                    if matches!(tab_kind, TabKind::Container) {
+                        self.update_container_unread_counts(active_id);
+                    } else if matches!(tab_kind, TabKind::Thread { .. }) {
+                        self.update_thread_unread_count(active_id);
+                    }
+                }
+            }
+        }
         match nav {
             NavTarget::None => Task::none(),
             NavTarget::SnapStart => scroll_to(
@@ -213,6 +273,11 @@ impl IcedApp {
                             && let Some(idx) = thread.posts.iter().position(|p| p.no == target_post) {
                                 state.focused_idx = idx;
                                 state.ensure_comment_content_at(idx);
+                                state.pending_scroll_realign = Some(NavTarget::FocusCard {
+                                    item_no: target_post,
+                                    nested_path: None,
+                                    is_down: false,
+                                });
                                 let target_id = post_card_id(target_post);
                                 return iced::advanced::widget::operate(find_bounds(target_id))
                                     .map(|placement| Message::PostBoundsResolved {
@@ -241,6 +306,11 @@ impl IcedApp {
                                 && let Some(idx) = thread.posts.iter().position(|p| p.no == target_post) {
                                     state.focused_idx = idx;
                                     state.ensure_comment_content_at(idx);
+                                    state.pending_scroll_realign = Some(NavTarget::FocusCard {
+                                        item_no: target_post,
+                                        nested_path: None,
+                                        is_down: false,
+                                    });
                                     let target_id = post_card_id(target_post);
                                     return iced::advanced::widget::operate(find_bounds(target_id))
                                         .map(|placement| Message::PostBoundsResolved {

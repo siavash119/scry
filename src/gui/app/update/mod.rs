@@ -161,57 +161,48 @@ impl IcedApp {
                     let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 8.0;
                     let win_height = win_bottom - win_top;
 
-                    if is_nav_down {
+                    let delta = if is_nav_down {
                         // Scrolling forward/down using 'j':
                         if card_height > win_height {
                             // If post is larger than view, position post at the top of the view
-                            let delta = card_top - win_top;
-                            if delta.abs() > 1.0 {
-                                return scroll_by(
-                                    scroller_id,
-                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
-                            }
+                            let d = card_top - win_top;
+                            if d.abs() > 1.0 { Some(d) } else { None }
+                        } else if card_bottom > win_bottom {
+                            Some(card_bottom - win_bottom)
+                        } else if card_top < win_top {
+                            Some(card_top - win_top)
                         } else {
-                            // Post fits inside view: ensure entire post is visible
-                            if card_bottom > win_bottom {
-                                let delta = card_bottom - win_bottom;
-                                return scroll_by(
-                                    scroller_id,
-                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
-                            }
-                            if card_top < win_top {
-                                let delta = card_top - win_top;
-                                return scroll_by(
-                                    scroller_id,
-                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
-                            }
+                            None
                         }
                     } else {
                         // Scrolling backward/up using 'k':
                         if card_height > win_height {
                             // If post is larger than view, position bottom of post at the bottom of the view
-                            let delta = card_bottom - win_bottom;
-                            if delta.abs() > 1.0 {
-                                return scroll_by(
-                                    scroller_id,
-                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
-                            }
+                            let d = card_bottom - win_bottom;
+                            if d.abs() > 1.0 { Some(d) } else { None }
+                        } else if card_top < win_top {
+                            Some(card_top - win_top)
+                        } else if card_bottom > win_bottom {
+                            Some(card_bottom - win_bottom)
                         } else {
-                            // Post fits inside view: ensure entire post is visible
-                            if card_top < win_top {
-                                let delta = card_top - win_top;
-                                return scroll_by(
-                                    scroller_id,
-                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
-                            }
-                            if card_bottom > win_bottom {
-                                let delta = card_bottom - win_bottom;
-                                return scroll_by(
-                                    scroller_id,
-                                    AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
-                            }
+                            None
                         }
+                    };
+
+                    if let Some(delta) = delta {
+                        if let Some(id) = self.tab_tree.active_tab_id {
+                            let state = self.tab_states.entry(id).or_default();
+                            state.scroll_y = (state.scroll_y + delta).max(0.0);
+                        }
+                        return scroll_by(
+                            scroller_id,
+                            AbsoluteOffset { x: 0.0, y: delta },
+                            iced::widget::operation::Animation::Instant,
+                        );
                     }
+                }
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    self.tab_states.entry(id).or_default().pending_scroll_realign = None;
                 }
                 Task::none()
             }
@@ -342,8 +333,15 @@ impl IcedApp {
                     let win_top = placement.viewport_screen_bounds.y + 8.0;
                     let delta = card_top - win_top;
                     if delta.abs() > 0.5 {
+                        if let Some(id) = self.tab_tree.active_tab_id {
+                            let state = self.tab_states.entry(id).or_default();
+                            state.scroll_y = (state.scroll_y + delta).max(0.0);
+                        }
                         return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
                     }
+                }
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    self.tab_states.entry(id).or_default().pending_scroll_realign = None;
                 }
                 Task::none()
             }
@@ -353,8 +351,15 @@ impl IcedApp {
                     let win_bottom = placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 8.0;
                     let delta = card_bottom - win_bottom;
                     if delta.abs() > 0.5 {
+                        if let Some(id) = self.tab_tree.active_tab_id {
+                            let state = self.tab_states.entry(id).or_default();
+                            state.scroll_y = (state.scroll_y + delta).max(0.0);
+                        }
                         return scroll_by(scroller_id, AbsoluteOffset { x: 0.0, y: delta }, iced::widget::operation::Animation::Instant);
                     }
+                }
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    self.tab_states.entry(id).or_default().pending_scroll_realign = None;
                 }
                 Task::none()
             }
@@ -365,6 +370,156 @@ impl IcedApp {
                 is_input_focused,
             } => {
                 self.current_modifiers = modifiers;
+                let qr_target = self.quick_reply_target_tab_id();
+                let (qr_open, qr_captcha_focused, qr_captcha_complete) = qr_target
+                    .and_then(|id| self.tab_states.get(&id))
+                    .map(|s| {
+                        (
+                            s.draft.is_open,
+                            s.draft.is_open && s.draft.captcha_focused,
+                            s.draft.is_captcha_complete(),
+                        )
+                    })
+                    .unwrap_or((false, false, false));
+
+                if qr_open {
+                    let ctrl = modifiers.control() || modifiers.command();
+                    if !ctrl
+                        && !modifiers.alt()
+                        && matches!(
+                            key.as_ref(),
+                            iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab)
+                        )
+                    {
+                        return if modifiers.shift() {
+                            iced::widget::operation::focus_previous()
+                        } else {
+                            iced::widget::operation::focus_next()
+                        };
+                    }
+                    if ctrl
+                        && !modifiers.alt()
+                        && !modifiers.shift()
+                        && !is_input_focused
+                        && matches!(code, iced::keyboard::key::Code::KeyV)
+                    {
+                        return self.handle_quick_reply_message(
+                            crate::gui::components::quick_reply::QuickReplyMessage::PasteOrAttachClipboard,
+                        );
+                    }
+                }
+
+                // Mouseless CAPTCHA solver controls when CAPTCHA challenge is focused
+                if qr_captcha_focused
+                    && !is_input_focused
+                    && !modifiers.control()
+                    && !modifiers.command()
+                    && !modifiers.alt()
+                {
+                    use crate::gui::components::quick_reply::QuickReplyMessage;
+                    use iced::keyboard::key::Named;
+                    use iced::keyboard::Key;
+
+                    match key.as_ref() {
+                        Key::Character(c) if c == "i" && !modifiers.shift() => {
+                            return self
+                                .handle_quick_reply_message(QuickReplyMessage::SetCaptchaFocus(false));
+                        }
+                        Key::Character(c) if c.len() == 1 => {
+                            let ch = c.chars().next().unwrap_or('\0');
+                            if ('1'..='9').contains(&ch) {
+                                let item_idx = (ch as u8 - b'1') as usize;
+                                if let Some(tid) = qr_target {
+                                    let valid_task = self
+                                        .tab_states
+                                        .get(&tid)
+                                        .and_then(|s| {
+                                            let task_idx = s.draft.active_captcha_task_idx;
+                                            let task = s
+                                                .draft
+                                                .captcha_challenge
+                                                .as_ref()?
+                                                .tasks
+                                                .get(task_idx)?;
+                                            (item_idx < task.items_png.len()).then_some(task_idx)
+                                        });
+                                    if let Some(task_idx) = valid_task {
+                                        return self.handle_quick_reply_message(
+                                            QuickReplyMessage::CaptchaTaskItemClicked {
+                                                task_idx,
+                                                item_idx,
+                                            },
+                                        );
+                                    }
+                                }
+                                return Task::none();
+                            }
+                            match ch {
+                                'h' => {
+                                    return self.handle_quick_reply_message(
+                                        QuickReplyMessage::CaptchaMoveFocus { dx: -1, dy: 0 },
+                                    );
+                                }
+                                'l' => {
+                                    return self.handle_quick_reply_message(
+                                        QuickReplyMessage::CaptchaMoveFocus { dx: 1, dy: 0 },
+                                    );
+                                }
+                                'k' => {
+                                    return self.handle_quick_reply_message(
+                                        QuickReplyMessage::CaptchaMoveFocus { dx: 0, dy: -1 },
+                                    );
+                                }
+                                'j' => {
+                                    return self.handle_quick_reply_message(
+                                        QuickReplyMessage::CaptchaMoveFocus { dx: 0, dy: 1 },
+                                    );
+                                }
+                                _ => {}
+                            }
+                        }
+                        Key::Named(Named::ArrowLeft) => {
+                            return self.handle_quick_reply_message(
+                                QuickReplyMessage::CaptchaMoveFocus { dx: -1, dy: 0 },
+                            );
+                        }
+                        Key::Named(Named::ArrowRight) => {
+                            return self.handle_quick_reply_message(
+                                QuickReplyMessage::CaptchaMoveFocus { dx: 1, dy: 0 },
+                            );
+                        }
+                        Key::Named(Named::ArrowUp) => {
+                            return self.handle_quick_reply_message(
+                                QuickReplyMessage::CaptchaMoveFocus { dx: 0, dy: -1 },
+                            );
+                        }
+                        Key::Named(Named::ArrowDown) => {
+                            return self.handle_quick_reply_message(
+                                QuickReplyMessage::CaptchaMoveFocus { dx: 0, dy: 1 },
+                            );
+                        }
+                        Key::Named(Named::Backspace) => {
+                            return self
+                                .handle_quick_reply_message(QuickReplyMessage::CaptchaPrevTask);
+                        }
+                        Key::Named(Named::Space) => {
+                            return self.handle_quick_reply_message(
+                                QuickReplyMessage::CaptchaActivateFocused,
+                            );
+                        }
+                        Key::Named(Named::Enter) => {
+                            return if qr_captcha_complete {
+                                self.handle_quick_reply_message(QuickReplyMessage::Submit)
+                            } else {
+                                self.handle_quick_reply_message(
+                                    QuickReplyMessage::CaptchaActivateFocused,
+                                )
+                            };
+                        }
+                        _ => {}
+                    }
+                }
+
                 if let Some(cmd) = parse_key_command_with_config(
                     &key,
                     &code,
@@ -464,6 +619,15 @@ impl IcedApp {
                         }
 
                         if let Some(item_no) = target_post {
+                            if let Some(state) = self.tab_states.get_mut(&tab_id) {
+                                state.pending_scroll_realign = Some(
+                                    crate::model::session::NavTarget::FocusCard {
+                                        item_no,
+                                        nested_path: None,
+                                        is_down: false,
+                                    },
+                                );
+                            }
                             let target_id = post_card_id(item_no);
                             return iced::advanced::widget::operate(find_bounds(target_id)).map(
                                 |placement| Message::PostBoundsResolved {
@@ -626,7 +790,9 @@ impl IcedApp {
             }
             Message::QuickReplyWindowOpened(id) => {
                 self.quick_reply_window.detached_window_id = Some(id);
-                Task::none()
+                iced::widget::operation::focus(Id::new(
+                    crate::gui::components::quick_reply::QUICK_REPLY_COMMENT_INPUT_ID,
+                ))
             }
             Message::WindowClosed(id) => {
                 if Some(id) == self.main_window_id {
@@ -663,8 +829,17 @@ impl IcedApp {
                 height,
             } => {
                 if window_id.is_some() && window_id == self.quick_reply_window.detached_window_id {
-                    self.quick_reply_window.width = width;
-                    self.quick_reply_window.height = height;
+                    let w = width.max(320.0);
+                    let h = height.max(240.0);
+                    self.quick_reply_window.width = w;
+                    self.quick_reply_window.height = h;
+                    if (self.settings.quick_reply_width - w).abs() > 0.5
+                        || (self.settings.quick_reply_height - h).abs() > 0.5
+                    {
+                        self.settings.quick_reply_width = w;
+                        self.settings.quick_reply_height = h;
+                        let _ = self.settings.save();
+                    }
                     return Task::none();
                 }
                 self.window_width = width;

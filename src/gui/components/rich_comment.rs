@@ -487,7 +487,8 @@ pub fn render_selectable_comment<'a>(
         })
         .boxed()
     } else {
-        let annotated = crate::model::api::annotate_you_quotes(raw_com, &ctx.tab_state.you_posts);
+        let clean = crate::model::api::clean_html_comment(raw_com);
+        let annotated = crate::model::api::annotate_you_quotes(&clean, &ctx.tab_state.you_posts);
         render_comment_with_clickable_quotes(
             &annotated,
             current_path,
@@ -536,13 +537,14 @@ pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
 ) -> Element<'a, Message> {
     let scale = font_scale.clamp(0.5, 3.0);
     let s_body = (13.0 * scale).round();
+    let line_height_px = (s_body * 1.3).round();
     let clean = crate::model::api::clean_html_comment(raw_com);
-    let mut com_column = column![].spacing(2);
+    let mut com_column = column![].spacing(0);
 
     for line in clean.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            com_column = com_column.push(Space::new().height(Length::Fixed(6.0)).boxed());
+            com_column = com_column.push(Space::new().height(Length::Fixed(line_height_px)).boxed());
             continue;
         }
 

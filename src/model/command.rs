@@ -77,10 +77,14 @@ pub enum AppCommand {
     CopyPostMedia,
     QuoteSelectedPost,
     ToggleQuickReply,
+    TogglePostPreview,
     LoadCaptcha,
+    ToggleCaptchaFocus,
     SubmitPost,
     DeleteSelectedPost,
     TogglePostYou,
+    NavigateNextYouReply,
+    NavigatePrevYouReply,
 }
 
 impl AppCommand {
@@ -153,10 +157,14 @@ impl AppCommand {
             AppCommand::CopyPostMedia,
             AppCommand::QuoteSelectedPost,
             AppCommand::ToggleQuickReply,
+            AppCommand::TogglePostPreview,
             AppCommand::LoadCaptcha,
+            AppCommand::ToggleCaptchaFocus,
             AppCommand::SubmitPost,
             AppCommand::DeleteSelectedPost,
             AppCommand::TogglePostYou,
+            AppCommand::NavigateNextYouReply,
+            AppCommand::NavigatePrevYouReply,
         ]
     }
 
@@ -229,10 +237,14 @@ impl AppCommand {
             AppCommand::CopyPostMedia => "copy_post_media",
             AppCommand::QuoteSelectedPost => "quote_selected_post",
             AppCommand::ToggleQuickReply => "toggle_quick_reply",
+            AppCommand::TogglePostPreview => "toggle_post_preview",
             AppCommand::LoadCaptcha => "load_captcha",
+            AppCommand::ToggleCaptchaFocus => "toggle_captcha_focus",
             AppCommand::SubmitPost => "submit_post",
             AppCommand::DeleteSelectedPost => "delete_selected_post",
             AppCommand::TogglePostYou => "toggle_post_you",
+            AppCommand::NavigateNextYouReply => "navigate_next_you_reply",
+            AppCommand::NavigatePrevYouReply => "navigate_prev_you_reply",
         }
     }
 
@@ -305,10 +317,14 @@ impl AppCommand {
             "copy_post_media" => Some(AppCommand::CopyPostMedia),
             "quote_selected_post" => Some(AppCommand::QuoteSelectedPost),
             "toggle_quick_reply" => Some(AppCommand::ToggleQuickReply),
+            "toggle_post_preview" => Some(AppCommand::TogglePostPreview),
             "load_captcha" => Some(AppCommand::LoadCaptcha),
+            "toggle_captcha_focus" => Some(AppCommand::ToggleCaptchaFocus),
             "submit_post" => Some(AppCommand::SubmitPost),
             "delete_selected_post" => Some(AppCommand::DeleteSelectedPost),
             "toggle_post_you" => Some(AppCommand::TogglePostYou),
+            "navigate_next_you_reply" => Some(AppCommand::NavigateNextYouReply),
+            "navigate_prev_you_reply" => Some(AppCommand::NavigatePrevYouReply),
             _ => None,
         }
     }
@@ -512,7 +528,9 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
         "toggle_quick_reply".to_string(),
         vec!["Q".to_string(), "Shift+q".to_string(), "a".to_string()],
     );
+    m.insert("toggle_post_preview".to_string(), vec!["Ctrl+p".to_string()]);
     m.insert("load_captcha".to_string(), vec!["Ctrl+r".to_string()]);
+    m.insert("toggle_captcha_focus".to_string(), vec!["Ctrl+k".to_string()]);
     m.insert(
         "submit_post".to_string(),
         vec!["Ctrl+Enter".to_string(), "Ctrl+s".to_string()],
@@ -524,6 +542,14 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "toggle_post_you".to_string(),
         vec!["Y".to_string(), "Shift+y".to_string()],
+    );
+    m.insert(
+        "navigate_next_you_reply".to_string(),
+        vec!["]".to_string()],
+    );
+    m.insert(
+        "navigate_prev_you_reply".to_string(),
+        vec!["[".to_string()],
     );
     m
 }
@@ -862,6 +888,8 @@ fn is_blocked_while_input_focused(candidate: &KeybindChord, cmd: AppCommand) -> 
             | AppCommand::JumpForward
             | AppCommand::DeleteSelectedPost
             | AppCommand::TogglePostYou
+            | AppCommand::NavigateNextYouReply
+            | AppCommand::NavigatePrevYouReply
             | AppCommand::QuoteSelectedPost
             | AppCommand::CopyPostText
             | AppCommand::CopyPostMedia

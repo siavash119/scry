@@ -23,6 +23,7 @@ impl IcedApp {
             return QuickReplyPanel::view(
                 &target_state.draft,
                 target_state.draft_comment_content.as_ref(),
+                &target_state.you_posts,
                 tab_kind,
                 &self.quick_reply_window,
                 self.cookie_store.has_active_pass(),
@@ -108,6 +109,7 @@ impl IcedApp {
                 QuickReplyPanel::view(
                     &state.draft,
                     state.draft_comment_content.as_ref(),
+                    &state.you_posts,
                     &node.kind,
                     &self.quick_reply_window,
                     self.cookie_store.has_active_pass(),

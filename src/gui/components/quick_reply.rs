@@ -15,6 +15,9 @@ use crate::model::session::{DeleteConfirmationState, PostDraft};
 use crate::model::tab::{TabId, TabKind};
 
 pub const QUICK_REPLY_COMMENT_INPUT_ID: &str = "quick_reply_comment_input";
+pub const QUICK_REPLY_CAPTCHA_INPUT_ID: &str = "quick_reply_captcha_input";
+pub const QUICK_REPLY_CAPTCHA_SOLVER_FOCUS_ID: &str = "quick_reply_captcha_solver_focus";
+pub const QUICK_REPLY_COMMENT_MIN_HEIGHT: f32 = 110.0;
 
 struct HasFocusedInput {
     is_focused: bool,
@@ -124,15 +127,31 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
             .update(tree, event, layout, cursor, renderer, shell, viewport);
 
         if is_keyboard && !shell.is_event_captured() {
-            let mut is_now_focused = was_focused;
-            if !is_now_focused {
-                let mut op = HasFocusedInput { is_focused: false };
-                self.content
-                    .operate(tree, layout, viewport, renderer, &mut op);
-                is_now_focused = op.is_focused;
-            }
-            if is_now_focused {
-                shell.capture_event();
+            let is_escape_or_ctrl_or_tab = matches!(
+                event,
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key,
+                    modifiers,
+                    ..
+                }) if matches!(
+                    key.as_ref(),
+                    iced::keyboard::Key::Named(
+                        iced::keyboard::key::Named::Escape | iced::keyboard::key::Named::Tab
+                    )
+                ) || modifiers.control()
+                    || modifiers.command()
+            );
+            if !is_escape_or_ctrl_or_tab {
+                let mut is_now_focused = was_focused;
+                if !is_now_focused {
+                    let mut op = HasFocusedInput { is_focused: false };
+                    self.content
+                        .operate(tree, layout, viewport, renderer, &mut op);
+                    is_now_focused = op.is_focused;
+                }
+                if is_now_focused {
+                    shell.capture_event();
+                }
             }
         }
     }
@@ -177,6 +196,616 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
     }
 }
 
+/// Pure calculation for the comment editor / preview height inside `QuickReplyFormLayout`.
+/// Guarantees the returned `comment_h` is never smaller than `min_comment_height`, while
+/// expanding to fill `available_h - non_comment_h` when extra vertical space is available.
+pub fn compute_comment_height(
+    available_h: f32,
+    top_h: f32,
+    bottom_h: f32,
+    spacing: f32,
+    min_comment_height: f32,
+) -> (f32, f32) {
+    let non_comment_h = top_h + bottom_h + spacing * 2.0;
+    let comment_h = (available_h - non_comment_h).max(min_comment_height);
+    (comment_h, non_comment_h)
+}
+
+/// Pure calculation for the Quick Reply panel and form viewport heights inside `QuickReplyBodyLayout`.
+pub fn compute_panel_and_form_height(
+    desired_height: f32,
+    max_h: f32,
+    header_h: f32,
+    footer_h: f32,
+    min_form_h: f32,
+    is_detached_window: bool,
+) -> (f32, f32, f32) {
+    let min_panel_h = header_h + min_form_h + footer_h;
+    let final_panel_h = if is_detached_window {
+        max_h
+    } else {
+        desired_height.max(min_panel_h).min(max_h)
+    };
+    let final_form_h = (final_panel_h - header_h - footer_h).max(0.0);
+    (final_panel_h, final_form_h, min_panel_h)
+}
+
+/// Three-part vertical layout (`top`, `comment`, `bottom`) that guarantees `comment` always
+/// receives at least `min_comment_height` while expanding `comment` to fill any remaining
+/// vertical space in the viewport when `available_height > non_comment_height + min_comment_height`.
+struct QuickReplyFormLayout<'a, Message> {
+    children: [Element<'a, Message>; 3],
+    min_comment_height: f32,
+    spacing: f32,
+    padding: Padding,
+    can_comment_scroll: bool,
+    min_total_height_out: std::rc::Rc<std::cell::Cell<f32>>,
+    last_comment_height: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl<'a, Message> QuickReplyFormLayout<'a, Message> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        top: Element<'a, Message>,
+        comment: Element<'a, Message>,
+        bottom: Element<'a, Message>,
+        min_comment_height: f32,
+        spacing: f32,
+        padding: Padding,
+        can_comment_scroll: bool,
+        min_total_height_out: std::rc::Rc<std::cell::Cell<f32>>,
+        last_comment_height: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    ) -> Self {
+        Self {
+            children: [top, comment, bottom],
+            min_comment_height,
+            spacing,
+            padding,
+            can_comment_scroll,
+            min_total_height_out,
+            last_comment_height,
+        }
+    }
+}
+
+impl<Message> iced::advanced::widget::Meta for QuickReplyFormLayout<'_, Message> {}
+
+impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for QuickReplyFormLayout<'_, Message>
+{
+    fn size(&self) -> iced::Size<Length> {
+        iced::Size::new(Length::Fill, Length::Shrink)
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(&mut self.children);
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        let total_w = limits.max.width;
+        let content_w = (total_w - self.padding.x()).max(0.0);
+        let available_h = (limits.max.height - self.padding.y()).max(0.0);
+
+        let section_limits = iced::advanced::layout::Limits::with_flags(
+            iced::Size::ZERO,
+            iced::Size::new(content_w, f32::INFINITY),
+            iced::Size::new(false, true),
+            iced::Size::new(false, true),
+        );
+
+        self.children[0].layout(&mut tree.children[0], renderer, &section_limits);
+        let top_h = tree.children[0].size.height;
+
+        self.children[2].layout(&mut tree.children[2], renderer, &section_limits);
+        let bottom_h = tree.children[2].size.height;
+
+        let (comment_h, non_comment_h) = compute_comment_height(
+            available_h,
+            top_h,
+            bottom_h,
+            self.spacing,
+            self.min_comment_height,
+        );
+        let min_total_h = self.padding.y() + non_comment_h + self.min_comment_height;
+        self.min_total_height_out.set(min_total_h);
+
+        let comment_limits = iced::advanced::layout::Limits::new(
+            iced::Size::new(content_w, comment_h),
+            iced::Size::new(content_w, comment_h),
+        );
+        self.children[1].layout(&mut tree.children[1], renderer, &comment_limits);
+        let actual_comment_h = tree.children[1].size.height.max(self.min_comment_height);
+        self.last_comment_height.store(
+            actual_comment_h.to_bits(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+
+        tree.children[0].translation = iced::Vector::new(self.padding.left, self.padding.top);
+        tree.children[1].translation = iced::Vector::new(
+            self.padding.left,
+            self.padding.top + top_h + self.spacing,
+        );
+        tree.children[2].translation = iced::Vector::new(
+            self.padding.left,
+            self.padding.top + top_h + self.spacing + actual_comment_h + self.spacing,
+        );
+
+        let total_h = self.padding.y() + non_comment_h + actual_comment_h;
+        tree.size = iced::Size::new(total_w, total_h);
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        operation.container(None, layout.bounds(), viewport);
+        operation.traverse(&mut |operation| {
+            self.children
+                .iter_mut()
+                .zip(layout.iter_mut(&mut tree.children))
+                .for_each(|(child, (layout, state))| {
+                    child.operate(state, layout, viewport, renderer, operation);
+                });
+        });
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        let is_wheel = matches!(
+            event,
+            iced::Event::Mouse(iced::mouse::Event::WheelScrolled { .. })
+        );
+        for (idx, (child, (layout, tree))) in self
+            .children
+            .iter_mut()
+            .zip(layout.iter_mut(&mut tree.children))
+            .enumerate()
+        {
+            if is_wheel && idx == 1 && !self.can_comment_scroll {
+                continue;
+            }
+            child.update(tree, event, layout, cursor, renderer, shell, viewport);
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.children
+            .iter()
+            .zip(layout.iter(&tree.children))
+            .map(|(child, (layout, tree))| {
+                child.mouse_interaction(tree, layout, cursor, viewport, renderer)
+            })
+            .max()
+            .unwrap_or_default()
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        if layout.bounds().intersects(viewport) {
+            for (child, (layout, tree)) in self
+                .children
+                .iter()
+                .zip(layout.iter(&tree.children))
+                .filter(|(_, (layout, _))| layout.bounds().intersects(viewport))
+            {
+                child.draw(tree, renderer, theme, style, layout, cursor, viewport);
+            }
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: iced::Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        iced::advanced::overlay::from_children(
+            &mut self.children,
+            tree,
+            layout,
+            renderer,
+            viewport,
+            translation,
+            window,
+        )
+    }
+}
+
+/// Lays out `[header_bar, form_scrollable, footer_bar]` and automatically expands the floating
+/// panel height when the form's minimum required height (including `QUICK_REPLY_COMMENT_MIN_HEIGHT`)
+/// exceeds `desired_height`, while clamping to the window height and falling back to scrolling.
+struct QuickReplyBodyLayout<'a, Message> {
+    children: [Element<'a, Message>; 3],
+    desired_height: f32,
+    is_detached_window: bool,
+    min_form_height: std::rc::Rc<std::cell::Cell<f32>>,
+    last_rendered_height: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    last_min_height: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl<'a, Message> QuickReplyBodyLayout<'a, Message> {
+    fn new(
+        header: Element<'a, Message>,
+        form_scrollable: Element<'a, Message>,
+        footer: Element<'a, Message>,
+        desired_height: f32,
+        is_detached_window: bool,
+        min_form_height: std::rc::Rc<std::cell::Cell<f32>>,
+        last_rendered_height: std::sync::Arc<std::sync::atomic::AtomicU32>,
+        last_min_height: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    ) -> Self {
+        Self {
+            children: [header, form_scrollable, footer],
+            desired_height,
+            is_detached_window,
+            min_form_height,
+            last_rendered_height,
+            last_min_height,
+        }
+    }
+}
+
+impl<Message> iced::advanced::widget::Meta for QuickReplyBodyLayout<'_, Message> {}
+
+impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for QuickReplyBodyLayout<'_, Message>
+{
+    fn size(&self) -> iced::Size<Length> {
+        iced::Size::new(
+            Length::Fill,
+            if self.is_detached_window {
+                Length::Fill
+            } else {
+                Length::Shrink
+            },
+        )
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(&mut self.children);
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        let width = limits.max.width;
+        let max_h = limits.max.height;
+
+        let bar_limits = iced::advanced::layout::Limits::with_flags(
+            iced::Size::ZERO,
+            iced::Size::new(width, max_h),
+            iced::Size::new(false, true),
+            iced::Size::new(false, true),
+        );
+        self.children[0].layout(&mut tree.children[0], renderer, &bar_limits);
+        let header_h = tree.children[0].size.height;
+
+        self.children[2].layout(&mut tree.children[2], renderer, &bar_limits);
+        let footer_h = tree.children[2].size.height;
+
+        let initial_panel_h = if self.is_detached_window {
+            max_h
+        } else {
+            self.desired_height.min(max_h)
+        };
+        let initial_form_h = (initial_panel_h - header_h - footer_h).max(0.0);
+        let form_limits = iced::advanced::layout::Limits::new(
+            iced::Size::new(width, initial_form_h),
+            iced::Size::new(width, initial_form_h),
+        );
+        self.children[1].layout(&mut tree.children[1], renderer, &form_limits);
+
+        let min_form_h = self.min_form_height.get();
+        let (final_panel_h, final_form_h, min_panel_h) = compute_panel_and_form_height(
+            self.desired_height,
+            max_h,
+            header_h,
+            footer_h,
+            min_form_h,
+            self.is_detached_window,
+        );
+        self.last_min_height.store(
+            min_panel_h.to_bits(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+
+        if (final_panel_h - initial_panel_h).abs() > 0.5 {
+            let final_form_limits = iced::advanced::layout::Limits::new(
+                iced::Size::new(width, final_form_h),
+                iced::Size::new(width, final_form_h),
+            );
+            self.children[1].layout(&mut tree.children[1], renderer, &final_form_limits);
+        }
+
+        let form_h = tree.children[1].size.height;
+        tree.children[0].translation = iced::Vector::new(0.0, 0.0);
+        tree.children[1].translation = iced::Vector::new(0.0, header_h);
+        tree.children[2].translation = iced::Vector::new(0.0, header_h + form_h);
+
+        let total_h = header_h + form_h + footer_h;
+        self.last_rendered_height.store(
+            total_h.to_bits(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        tree.size = iced::Size::new(width, total_h);
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        operation.container(None, layout.bounds(), viewport);
+        operation.traverse(&mut |operation| {
+            self.children
+                .iter_mut()
+                .zip(layout.iter_mut(&mut tree.children))
+                .for_each(|(child, (layout, state))| {
+                    child.operate(state, layout, viewport, renderer, operation);
+                });
+        });
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        for (child, (layout, tree)) in self
+            .children
+            .iter_mut()
+            .zip(layout.iter_mut(&mut tree.children))
+        {
+            child.update(tree, event, layout, cursor, renderer, shell, viewport);
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.children
+            .iter()
+            .zip(layout.iter(&tree.children))
+            .map(|(child, (layout, tree))| {
+                child.mouse_interaction(tree, layout, cursor, viewport, renderer)
+            })
+            .max()
+            .unwrap_or_default()
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        if layout.bounds().intersects(viewport) {
+            for (child, (layout, tree)) in self
+                .children
+                .iter()
+                .zip(layout.iter(&tree.children))
+                .filter(|(_, (layout, _))| layout.bounds().intersects(viewport))
+            {
+                child.draw(tree, renderer, theme, style, layout, cursor, viewport);
+            }
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: iced::Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        iced::advanced::overlay::from_children(
+            &mut self.children,
+            tree,
+            layout,
+            renderer,
+            viewport,
+            translation,
+            window,
+        )
+    }
+}
+
+/// Positions the floating Quick Reply card inside the main window using its exact laid-out height
+/// so that dynamic expansion (e.g. when a CAPTCHA challenge is loaded) never overflows off the bottom.
+struct FloatingQuickReplyPositioner<'a, Message> {
+    content: Element<'a, Message>,
+    win_state: QuickReplyWindowState,
+    window_width: f32,
+    window_height: f32,
+}
+
+impl<'a, Message> FloatingQuickReplyPositioner<'a, Message> {
+    fn new(
+        content: Element<'a, Message>,
+        win_state: QuickReplyWindowState,
+        window_width: f32,
+        window_height: f32,
+    ) -> Self {
+        Self {
+            content,
+            win_state,
+            window_width,
+            window_height,
+        }
+    }
+}
+
+impl<Message> iced::advanced::widget::Meta for FloatingQuickReplyPositioner<'_, Message> {}
+
+impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for FloatingQuickReplyPositioner<'_, Message>
+{
+    fn size(&self) -> iced::Size<Length> {
+        iced::Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.content));
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        let max_panel_h = (self.window_height - 24.0).max(240.0);
+        let child_limits = iced::advanced::layout::Limits::with_flags(
+            iced::Size::ZERO,
+            iced::Size::new(self.win_state.width, max_panel_h),
+            iced::Size::new(false, true),
+            iced::Size::new(false, false),
+        );
+        self.content
+            .layout(&mut tree.children[0], renderer, &child_limits);
+        let panel_h = tree.children[0].size.height;
+        let (x, y) = self.win_state.resolved_position_with_height(
+            self.window_width,
+            self.window_height,
+            panel_h,
+        );
+        tree.children[0].translation = iced::Vector::new(x, y);
+        tree.size = limits.max;
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        operation.container(None, layout.bounds(), viewport);
+        operation.traverse(&mut |operation| {
+            let (layout, tree) = layout.iter_mut(&mut tree.children).next().unwrap();
+            self.content
+                .operate(tree, layout, viewport, renderer, operation);
+        });
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        let (layout, tree) = layout.iter_mut(&mut tree.children).next().unwrap();
+        self.content
+            .update(tree, event, layout, cursor, renderer, shell, viewport);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        let (layout, tree) = layout.iter(&tree.children).next().unwrap();
+        self.content
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        let (layout, tree) = layout.iter(&tree.children).next().unwrap();
+        if layout.bounds().intersects(viewport) {
+            self.content
+                .draw(tree, renderer, theme, style, layout, cursor, viewport);
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: iced::Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        let (layout, tree) = layout.iter_mut(&mut tree.children).next().unwrap();
+        self.content
+            .overlay(tree, layout, renderer, viewport, translation, window)
+    }
+}
+
 fn quick_reply_comment_key_binding(
     key_press: text_editor::KeyPress,
 ) -> Option<text_editor::Binding<QuickReplyMessage>> {
@@ -194,22 +823,27 @@ fn quick_reply_comment_key_binding(
     let alt = modifiers.alt();
 
     if matches!(key_press.key.as_ref(), Key::Named(Named::Escape)) {
+        // Unfocus the editor; Message::KeyPressed handles AppCommand::CloseOverlay once.
         return Some(Binding::Unfocus);
     }
 
     if ctrl && !alt {
         if matches!(key_press.key.as_ref(), Key::Named(Named::Enter)) {
-            return Some(Binding::Custom(QuickReplyMessage::Submit));
+            return None;
         }
-        if let Some('s') = key_press.key.to_latin(key_press.physical_key)
+        if let Some('s' | 'r' | 'p' | 'k') = key_press.key.to_latin(key_press.physical_key)
             && !shift
         {
-            return Some(Binding::Custom(QuickReplyMessage::Submit));
+            // Handled once by Message::KeyPressed -> parse_key_command_with_config
+            return None;
         }
-        if let Some('r') = key_press.key.to_latin(key_press.physical_key)
+        if let Some('v') = key_press.key.to_latin(key_press.physical_key)
             && !shift
         {
-            return Some(Binding::Custom(QuickReplyMessage::LoadCaptcha));
+            return Some(Binding::Sequence(vec![
+                Binding::Paste,
+                Binding::Custom(QuickReplyMessage::PasteOrAttachClipboard),
+            ]));
         }
     }
 
@@ -264,10 +898,21 @@ pub enum QuickReplyMessage {
     BrowseFile,
     FilePicked(Option<std::path::PathBuf>),
     PasteClipboardImage,
+    PasteOrAttachClipboard,
+    ClipboardTextCheckedForPaste(Option<String>),
     ClearAttachment,
     ToggleSpoiler(bool),
     ToggleRandomizeFilename(bool),
     LoadCaptcha,
+    SetCaptchaFocus(bool),
+    ToggleCaptchaFocus,
+    CaptchaPrevTask,
+    CaptchaNextTask,
+    CaptchaMoveFocus {
+        dx: i32,
+        dy: i32,
+    },
+    CaptchaActivateFocused,
     CaptchaLoaded {
         tab_id: TabId,
         result: Result<CaptchaChallenge, String>,
@@ -391,6 +1036,9 @@ pub struct QuickReplyWindowState {
     pub drag_anchor_cursor: Option<(f32, f32)>,
     pub drag_anchor_rect: Option<(f32, f32, f32, f32)>,
     pub last_cursor_pos: Option<(f32, f32)>,
+    pub last_rendered_height: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    pub last_min_height: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    pub last_comment_height: std::sync::Arc<std::sync::atomic::AtomicU32>,
     pub captcha_handle_cache: std::sync::Arc<std::sync::Mutex<Option<CachedCaptchaHandles>>>,
     pub empty_comment_editor: text_editor::Content,
 }
@@ -410,6 +1058,15 @@ impl Default for QuickReplyWindowState {
             drag_anchor_cursor: None,
             drag_anchor_rect: None,
             last_cursor_pos: None,
+            last_rendered_height: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(
+                460.0_f32.to_bits(),
+            )),
+            last_min_height: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(
+                240.0_f32.to_bits(),
+            )),
+            last_comment_height: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(
+                QUICK_REPLY_COMMENT_MIN_HEIGHT.to_bits(),
+            )),
             captcha_handle_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
             empty_comment_editor: text_editor::Content::new(),
         }
@@ -437,20 +1094,69 @@ impl QuickReplyWindowState {
         CachedCaptchaHandles::from_challenge(challenge)
     }
 
-    /// Resolves the `(x, y)` top-left position of the in-window floating Quick Reply panel.
-    pub fn resolved_position(&self, win_w: f32, win_h: f32, is_collapsed: bool) -> (f32, f32) {
-        let effective_h = if is_collapsed { 42.0 } else { self.height };
+    pub fn rendered_height(&self) -> f32 {
+        let h = f32::from_bits(
+            self.last_rendered_height
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
+        if h.is_finite() && h > 0.0 {
+            h
+        } else {
+            self.height
+        }
+    }
+
+    pub fn min_panel_height(&self) -> f32 {
+        let h = f32::from_bits(
+            self.last_min_height
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
+        if h.is_finite() && h >= 240.0 {
+            h
+        } else {
+            240.0
+        }
+    }
+
+    pub fn comment_height(&self) -> f32 {
+        let h = f32::from_bits(
+            self.last_comment_height
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
+        if h.is_finite() && h >= QUICK_REPLY_COMMENT_MIN_HEIGHT {
+            h
+        } else {
+            QUICK_REPLY_COMMENT_MIN_HEIGHT
+        }
+    }
+
+    pub fn resolved_position_with_height(
+        &self,
+        win_w: f32,
+        win_h: f32,
+        effective_h: f32,
+    ) -> (f32, f32) {
         let default_x = (win_w - self.width - 20.0).max(12.0);
         let default_y = (win_h - effective_h - 20.0).max(12.0);
         let x = self
             .float_x
             .unwrap_or(default_x)
             .clamp(0.0, (win_w - 80.0).max(0.0));
-        let y = self
-            .float_y
-            .unwrap_or(default_y)
-            .clamp(0.0, (win_h - 36.0).max(0.0));
+        let max_y = (win_h - effective_h.min((win_h - 12.0).max(36.0)) - 12.0)
+            .max(12.0)
+            .min((win_h - 36.0).max(0.0));
+        let y = self.float_y.unwrap_or(default_y).clamp(0.0, max_y);
         (x, y)
+    }
+
+    /// Resolves the `(x, y)` top-left position of the in-window floating Quick Reply panel.
+    pub fn resolved_position(&self, win_w: f32, win_h: f32, is_collapsed: bool) -> (f32, f32) {
+        let effective_h = if is_collapsed {
+            42.0
+        } else {
+            self.rendered_height().max(self.height)
+        };
+        self.resolved_position_with_height(win_w, win_h, effective_h)
     }
 }
 
@@ -477,6 +1183,7 @@ impl QuickReplyPanel {
     pub fn view<'a>(
         draft: &'a PostDraft,
         comment_editor: Option<&'a text_editor::Content>,
+        you_posts: &'a std::collections::HashMap<u64, String>,
         tab_kind: &'a TabKind,
         win_state: &'a QuickReplyWindowState,
         has_active_pass: bool,
@@ -638,7 +1345,7 @@ impl QuickReplyPanel {
             meta_row = meta_row.push(subj_toggle);
         }
 
-        let mut form_col = column![meta_row].spacing(8);
+        let mut top_col = column![meta_row].spacing(8);
 
         if is_new_thread || draft.show_subject || !draft.subject.is_empty() {
             let subj_input = text_input("Subject", &draft.subject)
@@ -647,7 +1354,7 @@ impl QuickReplyPanel {
                 .size(12)
                 .width(Length::Fill)
                 .style(move |_t, status| text_input_style(&p, status));
-            form_col = form_col.push(subj_input.boxed());
+            top_col = top_col.push(subj_input.boxed());
         }
 
         // Comment Section: Edit Post and Preview Post replace each other (never shown simultaneously)
@@ -684,31 +1391,138 @@ impl QuickReplyPanel {
             } else {
                 draft.name.trim()
             };
-            let mut preview_header = row![
-                text(display_name).size(11).color(p.accent_green),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center);
-
+            let mut preview_header = row![].spacing(6).align_y(Alignment::Center);
+            if is_new_thread {
+                preview_header = preview_header.push(
+                    container(text("OP").size(10).color(p.accent))
+                        .padding([1, 5])
+                        .style(move |_t| container::Style {
+                            background: Some(p.bg_base.into()),
+                            border: Border {
+                                color: p.accent,
+                                width: 1.0,
+                                radius: 3.0.into(),
+                            },
+                            ..Default::default()
+                        })
+                        .boxed(),
+                );
+            }
             if !draft.subject.trim().is_empty() {
                 preview_header = preview_header.push(
                     text(draft.subject.trim())
-                        .size(11)
+                        .size(12)
                         .color(p.accent)
                         .boxed(),
                 );
             }
+            preview_header = preview_header.push(
+                text(display_name)
+                    .size(12)
+                    .color(p.accent_green)
+                    .boxed(),
+            );
+            preview_header = preview_header.push(
+                container(text("(You)").size(10).color(p.accent_green))
+                    .padding([1, 5])
+                    .style(move |_t| container::Style {
+                        background: Some(p.bg_base.into()),
+                        border: Border {
+                            color: p.accent_green,
+                            width: 1.0,
+                            radius: 3.0.into(),
+                        },
+                        ..Default::default()
+                    })
+                    .boxed(),
+            );
             if is_sage {
                 preview_header = preview_header.push(
                     text("[sage]")
-                        .size(10)
+                        .size(11)
                         .color(p.danger)
                         .boxed(),
                 );
             }
+            preview_header = preview_header.push(
+                text("No. preview")
+                    .size(11)
+                    .color(p.text_muted)
+                    .boxed(),
+            );
 
-            let mut lines_col = column![preview_header].spacing(3);
-            if draft.comment.is_empty() {
+            let mut card_col = column![preview_header.wrap()].spacing(6);
+
+            let mut media_thumb: Option<Element<'a, QuickReplyMessage>> = None;
+            if let Some(png_bytes) = &draft.clipboard_image_png {
+                let spoiler_tag = if draft.spoiler { " (Spoiler)" } else { "" };
+                card_col = card_col.push(
+                    text(format!("📁 clipboard.png{}", spoiler_tag))
+                        .size(11)
+                        .color(p.text_muted)
+                        .boxed(),
+                );
+                media_thumb = Some(
+                    container(
+                        iced_image(png_bytes_to_handle(png_bytes))
+                            .width(Length::Fixed(72.0))
+                            .height(Length::Fixed(72.0)),
+                    )
+                    .padding(2)
+                    .style(move |_t| container::Style {
+                        background: Some(p.bg_base.into()),
+                        border: Border {
+                            color: p.border_subtle,
+                            width: 1.0,
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    })
+                    .boxed(),
+                );
+            } else if let Some(path) = &draft.file_path {
+                let fname = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("attachment");
+                let spoiler_tag = if draft.spoiler { " (Spoiler)" } else { "" };
+                card_col = card_col.push(
+                    text(format!("📁 {}{}", fname, spoiler_tag))
+                        .size(11)
+                        .color(p.text_muted)
+                        .boxed(),
+                );
+                let ext_lower = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if matches!(ext_lower.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") {
+                    media_thumb = Some(
+                        container(
+                            iced_image(path.clone())
+                                .width(Length::Fixed(72.0))
+                                .height(Length::Fixed(72.0)),
+                        )
+                        .padding(2)
+                        .style(move |_t| container::Style {
+                            background: Some(p.bg_base.into()),
+                            border: Border {
+                                color: p.border_subtle,
+                                width: 1.0,
+                                radius: 4.0.into(),
+                            },
+                            ..Default::default()
+                        })
+                        .boxed(),
+                    );
+                }
+            }
+
+            let annotated =
+                crate::model::api::post::annotate_you_quotes(&draft.comment, you_posts);
+            let mut lines_col = column![].spacing(3);
+            if annotated.is_empty() {
                 lines_col = lines_col.push(
                     text("(Empty comment)")
                         .size(12)
@@ -716,36 +1530,79 @@ impl QuickReplyPanel {
                         .boxed(),
                 );
             } else {
-                for l in draft.comment.split('\n') {
-                    let col_color = if l.starts_with(">>") {
-                        p.accent
-                    } else if l.starts_with('>') {
-                        p.accent_green
+                for l in annotated.split('\n') {
+                    if l.trim().is_empty() {
+                        lines_col = lines_col.push(Space::new().height(Length::Fixed(4.0)).boxed());
+                        continue;
+                    }
+                    if l.trim_start().starts_with('>') && !l.trim_start().starts_with(">>") {
+                        lines_col = lines_col.push(
+                            text(l.to_string())
+                                .size(12)
+                                .color(p.accent_green)
+                                .boxed(),
+                        );
                     } else {
-                        p.text_primary
-                    };
-                    lines_col = lines_col.push(
-                        text(if l.is_empty() { " " } else { l })
-                            .size(12)
-                            .color(col_color)
-                            .boxed(),
-                    );
+                        let tokens =
+                            crate::gui::components::rich_comment::tokenize_comment_line(l);
+                        let mut line_row = row![].spacing(0).align_y(Alignment::Center);
+                        for tok in tokens {
+                            match tok {
+                                crate::gui::components::rich_comment::CommentToken::Text(t) => {
+                                    line_row = line_row.push(
+                                        text(t.to_string())
+                                            .size(12)
+                                            .color(p.text_primary)
+                                            .boxed(),
+                                    );
+                                }
+                                crate::gui::components::rich_comment::CommentToken::Quote {
+                                    text: qt,
+                                    ..
+                                }
+                                | crate::gui::components::rich_comment::CommentToken::Url {
+                                    text: qt,
+                                    ..
+                                } => {
+                                    line_row = line_row.push(
+                                        text(qt.to_string())
+                                            .size(12)
+                                            .color(p.accent)
+                                            .boxed(),
+                                    );
+                                }
+                            }
+                        }
+                        lines_col = lines_col.push(line_row.wrap().boxed());
+                    }
                 }
             }
 
+            if let Some(thumb) = media_thumb {
+                card_col = card_col.push(
+                    row![thumb, lines_col.width(Length::Fill)]
+                        .spacing(8)
+                        .align_y(Alignment::Start)
+                        .boxed(),
+                );
+            } else {
+                card_col = card_col.push(lines_col.boxed());
+            }
+
             container(
-                scrollable(lines_col)
-                    .height(Length::Fixed(100.0))
+                scrollable(card_col)
+                    .height(Length::Fill)
                     .width(Length::Fill),
             )
-            .padding([6, 8])
+            .padding([8, 10])
             .width(Length::Fill)
+            .height(Length::Fill)
             .style(move |_t| container::Style {
-                background: Some(p.bg_input.into()),
+                background: Some(p.bg_card.into()),
                 border: Border {
-                    color: p.border_color,
-                    width: 1.0,
-                    radius: 4.0.into(),
+                    color: p.accent_green,
+                    width: 2.0,
+                    radius: 6.0.into(),
                 },
                 ..Default::default()
             })
@@ -758,7 +1615,7 @@ impl QuickReplyPanel {
                 .on_action(QuickReplyMessage::CommentEditorAction)
                 .key_binding(quick_reply_comment_key_binding)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-                .height(Length::Fixed(100.0))
+                .height(Length::Fill)
                 .padding([6, 8])
                 .size(12)
                 .style(move |_t, status| text_editor_style(&p, status))
@@ -780,9 +1637,7 @@ impl QuickReplyPanel {
                 .boxed()
         };
 
-        form_col = form_col
-            .push(comment_header.boxed())
-            .push(comment_body);
+        top_col = top_col.push(comment_header.boxed());
 
         // File Attachment Row
         let file_display: &str = if draft.clipboard_image_png.is_some() {
@@ -837,9 +1692,7 @@ impl QuickReplyPanel {
         .spacing(14)
         .align_y(Alignment::Center);
 
-        form_col = form_col
-            .push(file_row.boxed())
-            .push(attachment_toggles.boxed());
+        let mut bottom_col = column![file_row.boxed(), attachment_toggles.boxed()].spacing(8);
 
         // Captcha / 4chan Pass Section
         let auth_section: Element<'a, QuickReplyMessage> = if has_active_pass {
@@ -864,12 +1717,19 @@ impl QuickReplyPanel {
             })
             .boxed()
         } else {
+            let now = std::time::Instant::now();
+            let cooldown_rem = draft.captcha_reload_cooldown_remaining(now);
+            let ttl_rem = draft.captcha_ttl_remaining(now);
             let load_label = if draft.is_loading_captcha {
-                "🔄 Loading CAPTCHA..."
+                "🔄 Loading CAPTCHA...".to_string()
             } else if draft.captcha_challenge.is_some() {
-                "🔄 Reload CAPTCHA"
+                if cooldown_rem > 0 {
+                    format!("🔄 Reload ({}s)", cooldown_rem)
+                } else {
+                    "🔄 Reload (Ctrl+r)".to_string()
+                }
             } else {
-                "🔐 Load CAPTCHA"
+                "🔐 Load CAPTCHA (Ctrl+r)".to_string()
             };
             let load_btn = toolbar_button(
                 load_label,
@@ -887,16 +1747,35 @@ impl QuickReplyPanel {
                 QuickReplyMessage::PasteEmailVerificationFromClipboard,
             );
 
-            let mut cap_col = column![
-                row![
-                    load_btn,
-                    verify_email_btn,
-                    paste_verified_btn,
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center)
-            ]
-            .spacing(6);
+            let mut top_cap_row = row![load_btn].spacing(6).align_y(Alignment::Center);
+            if let Some(ttl) = ttl_rem {
+                let (ttl_text, ttl_col) = if ttl == 0 {
+                    ("⚠ Expired".to_string(), p.danger)
+                } else if ttl <= 20 {
+                    (format!("⏱ {}s", ttl), p.accent_orange)
+                } else {
+                    (format!("⏱ {}s", ttl), p.text_secondary)
+                };
+                top_cap_row = top_cap_row.push(text(ttl_text).size(11).color(ttl_col).boxed());
+            }
+            if draft.captcha_challenge.is_some() {
+                let focus_toggle = toolbar_toggle_button(
+                    if draft.captcha_focused {
+                        "⌨ Solving (i: Edit)"
+                    } else {
+                        "⌨ Focus (Ctrl+k)"
+                    },
+                    draft.captcha_focused,
+                    palette,
+                    QuickReplyMessage::ToggleCaptchaFocus,
+                );
+                top_cap_row = top_cap_row.push(focus_toggle);
+            }
+            top_cap_row = top_cap_row
+                .push(verify_email_btn)
+                .push(paste_verified_btn);
+
+            let mut cap_col = column![top_cap_row.wrap().vertical_spacing(4)].spacing(6);
 
             if let Some(challenge) = &draft.captcha_challenge {
                 if challenge.is_noop() {
@@ -908,8 +1787,62 @@ impl QuickReplyPanel {
                     );
                 } else if !challenge.tasks.is_empty() {
                     let cached = win_state.get_or_build_captcha_handles(challenge);
-                    // 2026 4chan multi-task image grid (`Chan4CaptchaLayout.kt`)
-                    for (task_idx, task) in challenge.tasks.iter().enumerate() {
+                    let total_tasks = challenge.tasks.len();
+                    let task_idx = draft
+                        .active_captcha_task_idx
+                        .min(total_tasks.saturating_sub(1));
+
+                    // Step-by-step wizard bar
+                    let mut wizard_row = row![
+                        text(format!("Step {}/{}", task_idx + 1, total_tasks))
+                            .size(11)
+                            .color(p.accent),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center);
+
+                    let mut dots = String::with_capacity(total_tasks * 2);
+                    for i in 0..total_tasks {
+                        let answered = draft
+                            .captcha_task_selections
+                            .get(i)
+                            .copied()
+                            .flatten()
+                            .is_some();
+                        if !dots.is_empty() {
+                            dots.push(' ');
+                        }
+                        dots.push(if answered { '●' } else { '○' });
+                    }
+                    wizard_row = wizard_row.push(
+                        text(dots)
+                            .size(11)
+                            .color(if draft.is_captcha_complete() {
+                                p.accent_green
+                            } else {
+                                p.text_secondary
+                            })
+                            .boxed(),
+                    );
+                    wizard_row = wizard_row.push(Space::new().width(Length::Fill).boxed());
+
+                    if task_idx > 0 {
+                        wizard_row = wizard_row.push(toolbar_button(
+                            "← Prev (Bksp)",
+                            palette,
+                            QuickReplyMessage::CaptchaPrevTask,
+                        ));
+                    }
+                    if task_idx + 1 < total_tasks {
+                        wizard_row = wizard_row.push(toolbar_button(
+                            "Next →",
+                            palette,
+                            QuickReplyMessage::CaptchaNextTask,
+                        ));
+                    }
+                    cap_col = cap_col.push(wizard_row.boxed());
+
+                    if let Some(task) = challenge.tasks.get(task_idx) {
                         let task_handles = cached.tasks.get(task_idx);
                         let selected_item = draft
                             .captcha_task_selections
@@ -956,7 +1889,7 @@ impl QuickReplyPanel {
                             }
                         }
 
-                        let mut task_box_col = column![task_header].spacing(6);
+                        let mut task_box_col = column![task_header.wrap()].spacing(6);
 
                         if let Some(th) = task_handles.and_then(|th_ref| th_ref.title_image.clone())
                         {
@@ -978,24 +1911,67 @@ impl QuickReplyPanel {
                         if let Some(th_ref) = task_handles {
                             for (item_idx, ih) in th_ref.item_images.iter().enumerate() {
                                 let is_sel = selected_item == Some(item_idx);
-                                let item_btn = button(
+                                let is_kbd_focused = draft.captcha_focused
+                                    && item_idx == draft.focused_captcha_item_idx;
+                                let key_badge = container(
+                                    text(format!("{}", item_idx + 1))
+                                        .size(10)
+                                        .color(p.text_primary),
+                                )
+                                .padding([1, 4])
+                                .style(move |_t| container::Style {
+                                    background: Some(
+                                        (if is_sel {
+                                            p.accent
+                                        } else if is_kbd_focused {
+                                            p.match_highlight
+                                        } else {
+                                            p.bg_card
+                                        })
+                                        .into(),
+                                    ),
+                                    border: Border {
+                                        color: p.border_color,
+                                        width: 1.0,
+                                        radius: 3.0.into(),
+                                    },
+                                    ..Default::default()
+                                });
+
+                                let tile_stack = stack![
                                     container(
                                         iced_image(ih.clone())
                                             .width(Length::Fill)
                                             .height(Length::Fixed(58.0)),
                                     )
                                     .width(Length::Fill)
-                                    .center_x(Length::Fill)
-                                    .padding(2)
-                                    .style(move |_t| container::Style {
-                                        background: Some(Color::WHITE.into()),
-                                        border: Border {
-                                            color: if is_sel { p.accent } else { p.border_subtle },
-                                            width: if is_sel { 3.0 } else { 1.0 },
-                                            radius: 4.0.into(),
-                                        },
-                                        ..Default::default()
-                                    }),
+                                    .center_x(Length::Fill),
+                                    container(key_badge).padding(2),
+                                ];
+
+                                let item_btn = button(
+                                    container(tile_stack)
+                                        .width(Length::Fill)
+                                        .padding(2)
+                                        .style(move |_t| container::Style {
+                                            background: Some(Color::WHITE.into()),
+                                            border: Border {
+                                                color: if is_kbd_focused {
+                                                    p.match_highlight
+                                                } else if is_sel {
+                                                    p.accent
+                                                } else {
+                                                    p.border_subtle
+                                                },
+                                                width: if is_kbd_focused || is_sel {
+                                                    3.0
+                                                } else {
+                                                    1.0
+                                                },
+                                                radius: 4.0.into(),
+                                            },
+                                            ..Default::default()
+                                        }),
                                 )
                                 .padding(0)
                                 .width(Length::FillPortion(1))
@@ -1015,6 +1991,7 @@ impl QuickReplyPanel {
                         }
 
                         task_box_col = task_box_col.push(items_grid.boxed());
+                        let is_solver_focused = draft.captcha_focused;
                         cap_col = cap_col.push(
                             container(task_box_col)
                                 .padding(6)
@@ -1022,8 +1999,12 @@ impl QuickReplyPanel {
                                 .style(move |_t| container::Style {
                                     background: Some(p.bg_card.into()),
                                     border: Border {
-                                        color: p.border_subtle,
-                                        width: 1.0,
+                                        color: if is_solver_focused {
+                                            p.accent
+                                        } else {
+                                            p.border_subtle
+                                        },
+                                        width: if is_solver_focused { 1.5 } else { 1.0 },
                                         radius: 4.0.into(),
                                     },
                                     ..Default::default()
@@ -1078,6 +2059,7 @@ impl QuickReplyPanel {
 
                     let resp_input =
                         text_input("Type CAPTCHA characters...", &draft.captcha_response)
+                            .id(iced::widget::Id::new(QUICK_REPLY_CAPTCHA_INPUT_ID))
                             .on_input(QuickReplyMessage::CaptchaResponseChanged)
                             .on_submit(QuickReplyMessage::Submit)
                             .padding([5, 8])
@@ -1122,7 +2104,7 @@ impl QuickReplyPanel {
                 .boxed()
         };
 
-        form_col = form_col.push(auth_section);
+        bottom_col = bottom_col.push(auth_section);
 
         if let Some(err) = &draft.status_error {
             let err_lower = err.to_ascii_lowercase();
@@ -1183,7 +2165,7 @@ impl QuickReplyPanel {
                     );
             }
 
-            form_col = form_col.push(
+            bottom_col = bottom_col.push(
                 container(err_col)
                     .padding([6, 8])
                     .width(Length::Fill)
@@ -1201,7 +2183,7 @@ impl QuickReplyPanel {
         }
 
         if let Some(info) = &draft.status_info {
-            form_col = form_col.push(
+            bottom_col = bottom_col.push(
                 text(info.clone())
                     .size(11)
                     .color(p.accent_green)
@@ -1249,20 +2231,40 @@ impl QuickReplyPanel {
             footer_row = footer_row.push(resize_handle);
         }
 
-        let scrollable_form = scrollable(form_col.padding([8, 10]))
-            .height(Length::Fill)
-            .width(Length::Fill);
+        let min_form_height = std::rc::Rc::new(std::cell::Cell::new(QUICK_REPLY_COMMENT_MIN_HEIGHT));
+        let can_comment_scroll = draft.preview_mode || line_count > 5;
+        let form_layout = QuickReplyFormLayout::new(
+            top_col.width(Length::Fill).boxed(),
+            comment_body,
+            bottom_col.width(Length::Fill).boxed(),
+            QUICK_REPLY_COMMENT_MIN_HEIGHT,
+            8.0,
+            Padding::from([8, 10]),
+            can_comment_scroll,
+            min_form_height.clone(),
+            win_state.last_comment_height.clone(),
+        )
+        .boxed();
 
-        let body_col = column![
-            header_bar,
-            scrollable_form,
-            container(footer_row).padding([6, 10]).width(Length::Fill),
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill);
+        let form_scrollable = scrollable(form_layout)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed();
+
+        let body_layout = QuickReplyBodyLayout::new(
+            header_bar.boxed(),
+            form_scrollable,
+            container(footer_row).padding([6, 10]).width(Length::Fill).boxed(),
+            win_state.height,
+            is_detached_window,
+            min_form_height,
+            win_state.last_rendered_height.clone(),
+            win_state.last_min_height.clone(),
+        )
+        .boxed();
 
         let panel_root: Element<'a, QuickReplyMessage> = if is_detached_window {
-            container(body_col)
+            container(body_layout)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .style(move |_t| container::Style {
@@ -1271,10 +2273,8 @@ impl QuickReplyPanel {
                 })
                 .boxed()
         } else {
-            let (x, y) = win_state.resolved_position(window_width, window_height, false);
-            let panel_card = container(body_col)
+            let panel_card = container(body_layout)
                 .width(Length::Fixed(win_state.width))
-                .height(Length::Fixed(win_state.height))
                 .style(move |_t| container::Style {
                     background: Some(p.bg_surface.into()),
                     border: Border {
@@ -1283,16 +2283,15 @@ impl QuickReplyPanel {
                         radius: 6.0.into(),
                     },
                     ..Default::default()
-                });
+                })
+                .boxed();
 
-            container(
-                column![
-                    Space::new().height(Length::Fixed(y)),
-                    row![Space::new().width(Length::Fixed(x)), panel_card],
-                ],
+            FloatingQuickReplyPositioner::new(
+                panel_card,
+                win_state.clone(),
+                window_width,
+                window_height,
             )
-            .width(Length::Fill)
-            .height(Length::Fill)
             .boxed()
         };
         capture_focused_keyboard(panel_root)
@@ -1368,5 +2367,44 @@ impl QuickReplyPanel {
             })
             .boxed();
         capture_focused_keyboard(bar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_compute_comment_height_enforces_minimum_and_expands() {
+        // When available_h has plenty of room, comment expands to fill remaining space
+        let (comment_h, non_comment_h) =
+            compute_comment_height(380.0, 56.0, 110.0, 8.0, QUICK_REPLY_COMMENT_MIN_HEIGHT);
+        assert_eq!(non_comment_h, 56.0 + 110.0 + 16.0);
+        assert_eq!(comment_h, 380.0 - 182.0);
+        assert!(comment_h > QUICK_REPLY_COMMENT_MIN_HEIGHT);
+
+        // When CAPTCHA and error sections consume more than available_h, comment_h never drops below QUICK_REPLY_COMMENT_MIN_HEIGHT
+        let (cramped_comment_h, cramped_non_comment_h) =
+            compute_comment_height(360.0, 84.0, 340.0, 8.0, QUICK_REPLY_COMMENT_MIN_HEIGHT);
+        assert_eq!(cramped_non_comment_h, 84.0 + 340.0 + 16.0);
+        assert_eq!(cramped_comment_h, QUICK_REPLY_COMMENT_MIN_HEIGHT);
+    }
+
+    #[test]
+    fn test_compute_panel_and_form_height_auto_expands_floating_modal() {
+        let header_h = 38.0;
+        let footer_h = 38.0;
+        // Suppose CAPTCHA is open so min_form_h is 520.0 -> min_panel_h = 596.0 > desired 460.0
+        let (final_panel_h, final_form_h, min_panel_h) =
+            compute_panel_and_form_height(460.0, 800.0, header_h, footer_h, 520.0, false);
+        assert_eq!(min_panel_h, 596.0);
+        assert_eq!(final_panel_h, 596.0);
+        assert_eq!(final_form_h, 520.0);
+
+        // When window max_h is smaller than min_panel_h (e.g. 500.0), panel clamps to max_h and form scrolls
+        let (clamped_panel_h, clamped_form_h, _) =
+            compute_panel_and_form_height(460.0, 500.0, header_h, footer_h, 520.0, false);
+        assert_eq!(clamped_panel_h, 500.0);
+        assert_eq!(clamped_form_h, 500.0 - 76.0);
     }
 }

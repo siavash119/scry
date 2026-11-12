@@ -837,9 +837,13 @@ impl SettingsModal {
             ("quote_selected_post", "Quote Selected Post into Reply"),
             ("toggle_quick_reply", "Toggle Quick Reply / New Thread"),
             ("load_captcha", "Load / Reload CAPTCHA"),
+            ("toggle_post_preview", "Toggle Post Edit / Preview"),
+            ("toggle_captcha_focus", "Toggle Editor / CAPTCHA Focus"),
             ("submit_post", "Submit Post / Reply"),
             ("delete_selected_post", "Delete Selected Post"),
             ("toggle_post_you", "Toggle (You) on Selected Post"),
+            ("navigate_next_you_reply", "Jump to Next (You) Post / Reply"),
+            ("navigate_prev_you_reply", "Jump to Prev (You) Post / Reply"),
         ];
 
         for (action, label) in action_items {

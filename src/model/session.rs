@@ -26,6 +26,10 @@ pub struct PostDraft {
     pub spoiler: bool,
     pub randomize_filename: bool,
     pub captcha_challenge: Option<CaptchaChallenge>,
+    pub captcha_loaded_at: Option<std::time::Instant>,
+    pub captcha_focused: bool,
+    pub active_captcha_task_idx: usize,
+    pub focused_captcha_item_idx: usize,
     pub captcha_slider_offset: f32,
     pub captcha_response: String,
     pub captcha_task_selections: Vec<Option<usize>>,
@@ -36,6 +40,8 @@ pub struct PostDraft {
 }
 
 impl PostDraft {
+    pub const CAPTCHA_RELOAD_COOLDOWN_SECS: u64 = 30;
+
     /// Clears the draft fields after a successful post or thread submission while preserving user name.
     pub fn clear_after_submit(&mut self) {
         self.is_open = false;
@@ -48,6 +54,10 @@ impl PostDraft {
         self.clipboard_image_png = None;
         self.spoiler = false;
         self.captcha_challenge = None;
+        self.captcha_loaded_at = None;
+        self.captcha_focused = false;
+        self.active_captcha_task_idx = 0;
+        self.focused_captcha_item_idx = 0;
         self.captcha_slider_offset = 0.0;
         self.captcha_response.clear();
         self.captcha_task_selections.clear();
@@ -57,20 +67,68 @@ impl PostDraft {
         self.status_info = None;
     }
 
-    /// Selects or toggles a candidate image (`item_idx`) in task `task_idx` of a 2026 multi-task 4chan captcha,
-    /// and updates `self.captcha_response` to the concatenated 0-based selected indices (`Chan4CaptchaLayoutViewModel.CaptchaInfo.solution()`).
+    /// Returns the remaining seconds on the 30-second CAPTCHA reload cooldown, or `0` if ready to reload.
+    pub fn captcha_reload_cooldown_remaining(&self, now: std::time::Instant) -> u64 {
+        let Some(loaded_at) = self.captcha_loaded_at else {
+            return 0;
+        };
+        if self.captcha_challenge.is_none() || self.is_captcha_expired(now) {
+            return 0;
+        }
+        let elapsed = now.saturating_duration_since(loaded_at).as_secs();
+        Self::CAPTCHA_RELOAD_COOLDOWN_SECS.saturating_sub(elapsed)
+    }
+
+    /// Returns the remaining TTL in seconds for the currently loaded CAPTCHA challenge, if any.
+    pub fn captcha_ttl_remaining(&self, now: std::time::Instant) -> Option<u64> {
+        let ch = self.captcha_challenge.as_ref()?;
+        if ch.is_noop() || ch.ttl == 0 {
+            return None;
+        }
+        let loaded_at = self.captcha_loaded_at?;
+        let elapsed = now.saturating_duration_since(loaded_at).as_secs();
+        Some(ch.ttl.saturating_sub(elapsed))
+    }
+
+    /// Returns `true` if a CAPTCHA challenge was loaded and its `ttl` has elapsed.
+    pub fn is_captcha_expired(&self, now: std::time::Instant) -> bool {
+        self.captcha_ttl_remaining(now) == Some(0)
+    }
+
+    /// Returns `true` if a valid CAPTCHA challenge is present and all required tasks/inputs are filled.
+    pub fn is_captcha_complete(&self) -> bool {
+        let Some(ch) = &self.captcha_challenge else {
+            return false;
+        };
+        if ch.is_noop() {
+            return true;
+        }
+        if !ch.tasks.is_empty() {
+            self.captcha_task_selections.len() >= ch.tasks.len()
+                && self
+                    .captcha_task_selections
+                    .iter()
+                    .take(ch.tasks.len())
+                    .all(|s| s.is_some())
+        } else {
+            !self.captcha_response.trim().is_empty()
+        }
+    }
+
+    /// Selects a candidate image (`item_idx`) in task `task_idx` of a 2026 multi-task 4chan captcha,
+    /// updates `self.captcha_response` to the concatenated 0-based selected indices,
+    /// and advances `active_captcha_task_idx` to the next task in the step-by-step wizard.
     pub fn select_captcha_task_item(&mut self, task_idx: usize, item_idx: usize) {
-        if let Some(ref ch) = self.captcha_challenge
-            && self.captcha_task_selections.len() < ch.tasks.len()
-        {
-            self.captcha_task_selections.resize(ch.tasks.len(), None);
+        let task_count = self
+            .captcha_challenge
+            .as_ref()
+            .map(|ch| ch.tasks.len())
+            .unwrap_or(0);
+        if task_count > 0 && self.captcha_task_selections.len() < task_count {
+            self.captcha_task_selections.resize(task_count, None);
         }
         if let Some(slot) = self.captcha_task_selections.get_mut(task_idx) {
-            if *slot == Some(item_idx) {
-                *slot = None;
-            } else {
-                *slot = Some(item_idx);
-            }
+            *slot = Some(item_idx);
         }
         let mut solution = String::new();
         for sel in &self.captcha_task_selections {
@@ -79,6 +137,26 @@ impl PostDraft {
             }
         }
         self.captcha_response = solution;
+
+        // Advance wizard to the next unanswered task (or next task if not at end)
+        if task_count > 0 {
+            if let Some(next_unanswered) = ((task_idx + 1)..task_count)
+                .chain(0..task_idx)
+                .find(|&i| self.captcha_task_selections.get(i).copied().flatten().is_none())
+            {
+                self.active_captcha_task_idx = next_unanswered;
+            } else if task_idx + 1 < task_count {
+                self.active_captcha_task_idx = task_idx + 1;
+            } else {
+                self.active_captcha_task_idx = task_idx;
+            }
+            self.focused_captcha_item_idx = self
+                .captcha_task_selections
+                .get(self.active_captcha_task_idx)
+                .copied()
+                .flatten()
+                .unwrap_or(0);
+        }
     }
 
     /// Toggles the `"sage"` option token inside `self.options`.
@@ -326,6 +404,7 @@ pub struct TabSession<C = ()> {
     pub is_scanning: bool,
     pub scan_status_message: Option<String>,
     pub pending_scroll_target: Option<u64>,
+    pub pending_scroll_realign: Option<NavTarget>,
     pub pending_media_check_path: Option<NestedReplyPath>,
     pub focused_nested_path: Option<NestedReplyPath>,
     pub jump_list: JumpList,
@@ -351,6 +430,7 @@ impl<C> Default for TabSession<C> {
             comment_contents: HashMap::new(),
             pending_target_post: None,
             pending_scroll_target: None,
+            pending_scroll_realign: None,
             pending_media_check_path: None,
             focused_nested_path: None,
             jump_list: JumpList::default(),
@@ -481,6 +561,7 @@ impl<C> TabSession<C> {
         self.draft.is_open = true;
         self.draft.is_collapsed = false;
         self.draft.preview_mode = false;
+        self.draft.captcha_focused = false;
         if self.draft.name.is_empty() && !default_name.trim().is_empty() {
             self.draft.name = default_name.to_string();
         }
@@ -2249,6 +2330,114 @@ impl<C> TabSession<C> {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Returns all visible post indices in the active Thread or Container stream that are `(You)` posts or quote a `(You)` post.
+    pub fn visible_you_reply_indices(&self, tab_kind: &TabKind, filters: &[FilterRule]) -> Vec<usize> {
+        if self.you_posts.is_empty() {
+            return Vec::new();
+        }
+        match tab_kind {
+            TabKind::Thread { board_code, .. } => {
+                let Some(thread) = &self.thread_data else {
+                    return Vec::new();
+                };
+                thread
+                    .posts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| {
+                        (self.is_you_post(p.no) || self.quotes_you_post(p))
+                            && is_post_visible(p, board_code, self.view_mode, &self.search_filter, filters)
+                    })
+                    .map(|(idx, _)| idx)
+                    .collect()
+            }
+            TabKind::Container => self
+                .merged_posts
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| {
+                    (self.is_you_post(i.post.no) || self.quotes_you_post(&i.post))
+                        && is_post_visible(
+                            &i.post,
+                            &i.board_code,
+                            self.view_mode,
+                            &self.search_filter,
+                            filters,
+                        )
+                })
+                .map(|(idx, _)| idx)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Jumps to the next (`forward == true`) or previous (`forward == false`) visible `(You)` post or reply quoting `(You)`,
+    /// recording the origin position in `self.jump_list` (`Ctrl+o` / `Ctrl+i`) and returning the `NavTarget`.
+    pub fn jump_to_you_reply(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        forward: bool,
+    ) -> NavTarget {
+        let indices = self.visible_you_reply_indices(tab_kind, filters);
+        if indices.is_empty() {
+            return NavTarget::None;
+        }
+        let target_idx = if forward {
+            indices
+                .iter()
+                .copied()
+                .find(|&idx| idx > self.focused_idx)
+                .unwrap_or(indices[0])
+        } else {
+            indices
+                .iter()
+                .rev()
+                .copied()
+                .find(|&idx| idx < self.focused_idx)
+                .unwrap_or(*indices.last().unwrap())
+        };
+
+        let origin_no = match tab_kind {
+            TabKind::Thread { .. } => self
+                .thread_data
+                .as_ref()
+                .and_then(|t| t.posts.get(self.focused_idx))
+                .map(|p| p.no),
+            TabKind::Container => self.merged_posts.get(self.focused_idx).map(|i| i.post.no),
+            _ => None,
+        };
+        let target_no = match tab_kind {
+            TabKind::Thread { .. } => self
+                .thread_data
+                .as_ref()
+                .and_then(|t| t.posts.get(target_idx))
+                .map(|p| p.no),
+            TabKind::Container => self.merged_posts.get(target_idx).map(|i| i.post.no),
+            _ => None,
+        };
+
+        let Some(item_no) = target_no else {
+            return NavTarget::None;
+        };
+
+        if let Some(orig) = origin_no
+            && orig != item_no
+        {
+            self.jump_list.record_jump(JumpPosition {
+                post_no: orig,
+                nested_path: self.focused_nested_path.clone(),
+            });
+        }
+        self.focused_idx = target_idx;
+        self.focused_nested_path = None;
+        NavTarget::AlignCard {
+            item_no,
+            nested_path: None,
+            align_top: true,
         }
     }
 

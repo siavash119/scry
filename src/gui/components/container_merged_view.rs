@@ -10,7 +10,7 @@ pub use crate::model::session::MergedPostItem;
 use crate::gui::components::post_card::{build_thread_post_media, PostCard};
 use crate::gui::components::rich_comment::{render_selectable_comment, QuoteAction};
 use crate::gui::components::thread_view::ThreadViewMode;
-use crate::gui::components::toolbar::{toolbar_toggle_button, Toolbar};
+use crate::gui::components::toolbar::{toolbar_button, toolbar_toggle_button, Toolbar};
 use crate::gui::components::ViewContext;
 
 pub const CONTAINER_SCROLLABLE_ID: &str = "container_scrollable";
@@ -69,11 +69,26 @@ impl ContainerMergedView {
             PostStreamMessage::ToggleQuickReply,
         );
 
-        let toolbar = Toolbar::new(palette)
+        let mut toolbar = Toolbar::new(palette)
             .title(format!("📁 {}", container_title))
             .push_pill(format!("{} threads", child_thread_count))
             .push_pill(format!("{} posts", total_posts))
-            .push_pill(format!("{} images", total_images))
+            .push_pill(format!("{} images", total_images));
+
+        let you_reply_count = ctx
+            .tab_state
+            .visible_you_reply_indices(&crate::model::tab::TabKind::Container, ctx.filters)
+            .len();
+        if you_reply_count > 0 {
+            let you_replies_btn = toolbar_button(
+                format!("↩ {} (You)", you_reply_count),
+                palette,
+                PostStreamMessage::JumpToNextYouReply,
+            );
+            toolbar = toolbar.push_left(you_replies_btn);
+        }
+
+        let toolbar = toolbar
             .push_left(reply_btn)
             .push_right(all_btn)
             .push_right(images_btn)

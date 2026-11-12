@@ -2300,5 +2300,460 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
     let _ = app.view();
 }
 
+#[test]
+fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
+    use iced::keyboard::{key::Code, key::Named, Key, Modifiers};
+    use rschan::gui::components::quick_reply::QuickReplyMessage;
+    use rschan::gui::components::PostStreamMessage;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::posting::parse_captcha_json;
+    use rschan::model::api::{PostSubmissionOutcome, Thread};
+    use rschan::model::command::AppCommand;
+
+    let mut app = create_test_app();
+    let t_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #1200".to_string(),
+        TabKind::thread("g", 1200, "Mouseless Test", "4chan"),
+    );
+    app.tab_tree.select_tab(t_id);
+
+    // Populate thread with posts: 1200 (OP), 1201 (You), 1202 (normal), 1203 (replies to 1201), 1204 (replies to 1201)
+    let posts = vec![
+        Post {
+            no: 1200,
+            resto: 0,
+            time: 1700000000,
+            com: Some("OP post".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 1201,
+            resto: 1200,
+            time: 1700000010,
+            com: Some("My first post".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 1202,
+            resto: 1200,
+            time: 1700000020,
+            com: Some("Unrelated post".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 1203,
+            resto: 1200,
+            time: 1700000030,
+            com: Some(">>1201 First reply to you".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 1204,
+            resto: 1200,
+            time: 1700000040,
+            com: Some(">>1201 Second reply to you".to_string()),
+            ..Default::default()
+        },
+    ];
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t_id,
+        result: Ok(Thread { posts }),
+    });
+    // Mark post 1201 as (You)
+    app.tab_states
+        .get_mut(&t_id)
+        .unwrap()
+        .you_posts
+        .insert(1201, "pwd".to_string());
+
+    // 1. Navigate to (You) posts and replies quoting (You) via ']' (NavigateNextYouReply) and '[' (NavigatePrevYouReply)
+    assert_eq!(app.tab_states[&t_id].focused_idx, 0);
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("]".into()),
+        code: Code::BracketRight,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    assert_eq!(app.tab_states[&t_id].focused_idx, 1); // post 1201 ((You) post itself)
+
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("]".into()),
+        code: Code::BracketRight,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    assert_eq!(app.tab_states[&t_id].focused_idx, 3); // post 1203 (first reply to (You))
+
+    let _ = app.update(Message::PostStream(PostStreamMessage::JumpToNextYouReply));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 4); // post 1204 (second reply to (You))
+
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("[".into()),
+        code: Code::BracketLeft,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    assert_eq!(app.tab_states[&t_id].focused_idx, 3); // back to post 1203
+
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("[".into()),
+        code: Code::BracketLeft,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    assert_eq!(app.tab_states[&t_id].focused_idx, 1); // back to post 1201 ((You))
+
+    // JumpBackward (Ctrl+o) returns to origin before the last (You) jump
+    let _ = app.update(Message::CommandTriggered(AppCommand::JumpBackward));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 3);
+
+    // 2. Detach Quick Reply -> persists quick_reply_detached = true across close/reopen
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::Open));
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::DetachToWindow));
+    assert!(app.settings.quick_reply_detached);
+    assert!(app.quick_reply_window.detached_window_id.is_some());
+
+    // Close Quick Reply, then quote a post -> automatically reopens detached window!
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::Close));
+    assert!(app.quick_reply_window.detached_window_id.is_none());
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::QuotePost(1201)));
+    assert!(app.tab_states[&t_id].draft.is_open);
+    assert!(app.quick_reply_window.detached_window_id.is_some());
+
+    // Dock back to main window -> sets quick_reply_detached = false
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::DockToMainWindow));
+    assert!(!app.settings.quick_reply_detached);
+    assert!(app.quick_reply_window.detached_window_id.is_none());
+
+    // 3. TogglePostPreview (Ctrl+p) works even when input is focused
+    assert!(!app.tab_states[&t_id].draft.preview_mode);
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("p".into()),
+        code: Code::KeyP,
+        modifiers: Modifiers::CTRL,
+        is_input_focused: true,
+    });
+    assert!(app.tab_states[&t_id].draft.preview_mode);
+    let _ = app.view();
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("p".into()),
+        code: Code::KeyP,
+        modifiers: Modifiers::CTRL,
+        is_input_focused: true,
+    });
+    assert!(!app.tab_states[&t_id].draft.preview_mode);
+
+    // 4. Load multi-task CAPTCHA -> auto-focuses CAPTCHA solver & enforces 30s reload cooldown
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let html = format!(
+        r#"<html><body><script>window.parent.postMessage({{"twister":{{"challenge":"tw_wiz_1","ttl":120,"ticket":"tkt_wiz","tasks":[{{"str":"Task 1","items":["{0}","{0}","{0}","{0}"]}},{{"str":"Task 2","items":["{0}","{0}","{0}"]}}]}}}}, '*');</script></body></html>"#,
+        png_b64
+    );
+    let challenge = parse_captcha_json(&html).unwrap();
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::CaptchaLoaded {
+        tab_id: t_id,
+        result: Ok(challenge),
+    }));
+    assert!(app.tab_states[&t_id].draft.captcha_focused);
+    assert_eq!(app.tab_states[&t_id].draft.active_captcha_task_idx, 0);
+
+    // Pressing LoadCaptcha within 30s does NOT start loading a new captcha; it keeps the current challenge
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::LoadCaptcha));
+    assert!(!app.tab_states[&t_id].draft.is_loading_captcha);
+    assert!(
+        app.tab_states[&t_id]
+            .draft
+            .status_info
+            .as_deref()
+            .unwrap_or("")
+            .contains("Wait")
+    );
+
+    // Press '2' in CAPTCHA solver -> selects tile index 1 in Task 0 and auto-advances wizard to Task 1!
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("2".into()),
+        code: Code::Digit2,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        app.tab_states[&t_id].draft.captcha_task_selections[0],
+        Some(1)
+    );
+    assert_eq!(app.tab_states[&t_id].draft.active_captcha_task_idx, 1);
+
+    // Move focus right with 'l' twice in Task 1 (to tile index 2) and press Space to select it
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("l".into()),
+        code: Code::KeyL,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("l".into()),
+        code: Code::KeyL,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    assert_eq!(app.tab_states[&t_id].draft.focused_captcha_item_idx, 2);
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Named(Named::Space),
+        code: Code::Space,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    assert_eq!(app.tab_states[&t_id].draft.captcha_response, "12");
+    assert!(app.tab_states[&t_id].draft.is_captcha_complete());
+
+    // Press 'i' in CAPTCHA solver -> returns keyboard focus to Comment Editor (captcha_focused = false)
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("i".into()),
+        code: Code::KeyI,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    assert!(!app.tab_states[&t_id].draft.captcha_focused);
+
+    // ToggleCaptchaFocus (Ctrl+k) switches back to CAPTCHA solver without reloading the challenge
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("k".into()),
+        code: Code::KeyK,
+        modifiers: Modifiers::CTRL,
+        is_input_focused: true,
+    });
+    assert!(app.tab_states[&t_id].draft.captcha_focused);
+    assert_eq!(app.tab_states[&t_id].draft.captcha_response, "12");
+
+    // 5. Post submission lifecycle:
+    // (a) When Pinned -> stays open after submit
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::TogglePin));
+    assert_eq!(app.quick_reply_window.pinned_tab_id, Some(t_id));
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::PostSubmitted {
+        tab_id: t_id,
+        is_new_thread: false,
+        password: "pwd".to_string(),
+        subject: String::new(),
+        comment: "Pinned reply".to_string(),
+        result: Ok(PostSubmissionOutcome {
+            board: "g".to_string(),
+            thread_no: 1200,
+            post_no: 1205,
+            set_cookies: Vec::new(),
+        }),
+    }));
+    assert!(
+        app.tab_states[&t_id].draft.is_open,
+        "Pinned Quick Reply must remain open after post submission"
+    );
+
+    // (b) When Unpinned -> auto-closes after submit
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::TogglePin));
+    assert!(app.quick_reply_window.pinned_tab_id.is_none());
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::PostSubmitted {
+        tab_id: t_id,
+        is_new_thread: false,
+        password: "pwd".to_string(),
+        subject: String::new(),
+        comment: "Unpinned reply".to_string(),
+        result: Ok(PostSubmissionOutcome {
+            board: "g".to_string(),
+            thread_no: 1200,
+            post_no: 1206,
+            set_cookies: Vec::new(),
+        }),
+    }));
+    assert!(
+        !app.tab_states[&t_id].draft.is_open,
+        "Unpinned Quick Reply must auto-close after post submission"
+    );
+}
+
+#[test]
+fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realigns() {
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::command::AppCommand;
+    use rschan::model::session::NavTarget;
+
+    let mut app = create_test_app();
+    let t_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #2000".to_string(),
+        TabKind::thread(
+            "g".to_string(),
+            2000,
+            "Large Thread Jump".to_string(),
+            "4chan".to_string(),
+        ),
+    );
+    app.tab_tree.select_tab(t_id);
+
+    // Build a 220-post thread (> 150 posts so initial comment_contents only populates [0..35])
+    let mut posts = Vec::with_capacity(220);
+    for i in 0..220u64 {
+        let post_no = 2000 + i;
+        let com = if i == 200 {
+            "&gt;&gt;2005<br>Reply to (You) far down the thread".to_string()
+        } else {
+            format!("Post number {} comment body", post_no)
+        };
+        posts.push(Post {
+            no: post_no,
+            com: Some(com),
+            ..Default::default()
+        });
+    }
+
+    {
+        let state = app.tab_states.entry(t_id).or_default();
+        state.you_posts.insert(2005, "pwd".to_string());
+        state.thread_data = Some(Thread { posts });
+        state.focused_idx = 0;
+        state.ensure_comment_contents();
+        // Before pressing `]`, post #2200 (idx 200) is NOT yet populated in comment_contents
+        assert!(!state.comment_contents.contains_key(&vec![2200]));
+    }
+
+    // First time pressing `]` (`NavigateNextYouReply`) jumps to idx 5 (post #2005 `(You)`)
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNextYouReply));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 5);
+
+    // Second press of `]` jumps far down the thread to idx 200 (post #2200 quoting `>>2005`)
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNextYouReply));
+    assert_eq!(app.tab_states[&t_id].focused_idx, 200);
+    // `scroll_to_nav_target` must pre-populate `comment_contents` around idx 200 before `find_bounds`
+    assert!(
+        app.tab_states[&t_id]
+            .comment_contents
+            .contains_key(&vec![2200]),
+        "Target post and surrounding window must be populated in comment_contents before find_bounds"
+    );
+    assert!(
+        app.tab_states[&t_id]
+            .comment_contents
+            .get(&vec![2200])
+            .unwrap()
+            .text()
+            .contains(">>2005 (You)"),
+        "Populated comment buffer must include (You) annotation"
+    );
+    assert_eq!(
+        app.tab_states[&t_id].pending_scroll_realign,
+        Some(NavTarget::AlignCard {
+            item_no: 2200,
+            nested_path: None,
+            align_top: true,
+        })
+    );
+}
+
+#[test]
+fn test_detached_quick_reply_saves_and_restores_window_size() {
+    use rschan::gui::components::quick_reply::QuickReplyMessage;
+
+    let mut app = create_test_app();
+    let cfg_path = std::env::temp_dir()
+        .join(format!("rschan_test_qr_size_{}.json", std::process::id()));
+    app.settings.config_path = Some(cfg_path.clone());
+
+    let t_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #3000".to_string(),
+        TabKind::thread(
+            "g".to_string(),
+            3000,
+            "Detached Resize".to_string(),
+            "4chan".to_string(),
+        ),
+    );
+    app.tab_tree.select_tab(t_id);
+
+    // Detach Quick Reply into native OS window
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::DetachToWindow));
+    let detached_id = app
+        .quick_reply_window
+        .detached_window_id
+        .expect("Detached window should be open");
+
+    // Simulate resizing the detached Quick Reply window
+    let _ = app.update(Message::WindowResized {
+        window_id: Some(detached_id),
+        width: 560.0,
+        height: 620.0,
+    });
+
+    assert_eq!(app.quick_reply_window.width, 560.0);
+    assert_eq!(app.quick_reply_window.height, 620.0);
+    assert_eq!(app.settings.quick_reply_width, 560.0);
+    assert_eq!(app.settings.quick_reply_height, 620.0);
+    // Main window size must remain untouched
+    assert_eq!(app.window_width, 1280.0);
+    assert_eq!(app.window_height, 840.0);
+
+    // Persisted settings.json on disk must contain the new dimensions
+    let reloaded = rschan::model::settings::AppSettings::load_from(&cfg_path)
+        .expect("Saved settings should load");
+    assert_eq!(reloaded.quick_reply_width, 560.0);
+    assert_eq!(reloaded.quick_reply_height, 620.0);
+
+    // Close and re-open Quick Reply: should preserve the saved dimensions
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::Close));
+    assert!(app.quick_reply_window.detached_window_id.is_none());
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::Open));
+    assert!(app.quick_reply_window.detached_window_id.is_some());
+    assert_eq!(app.quick_reply_window.width, 560.0);
+    assert_eq!(app.quick_reply_window.height, 620.0);
+
+    let _ = std::fs::remove_file(&cfg_path);
+}
+
+#[test]
+fn test_quick_reply_comment_minimum_height_and_resize_floor() {
+    use rschan::gui::components::quick_reply::{
+        QuickReplyMessage, QUICK_REPLY_COMMENT_MIN_HEIGHT,
+    };
+
+    let mut app = create_test_app();
+    let t_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #3100".to_string(),
+        TabKind::thread(
+            "g".to_string(),
+            3100,
+            "Comment Min Height".to_string(),
+            "4chan".to_string(),
+        ),
+    );
+    app.tab_tree.select_tab(t_id);
+
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::Open));
+    assert!(
+        app.quick_reply_window.comment_height() >= QUICK_REPLY_COMMENT_MIN_HEIGHT,
+        "Comment editor height must always be at least QUICK_REPLY_COMMENT_MIN_HEIGHT"
+    );
+
+    // Simulate a large minimum panel height (e.g. when CAPTCHA + subject + error are open)
+    app.quick_reply_window
+        .last_min_height
+        .store(560.0_f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    app.quick_reply_window
+        .last_rendered_height
+        .store(560.0_f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
+
+    // Attempt to resize panel smaller than min_panel_height() -> must clamp to 560.0 so comment area never shrinks below min height
+    app.quick_reply_window.last_cursor_pos = Some((1000.0, 700.0));
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::StartResizePanel));
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::PointerMoved(
+        iced::Point::new(1000.0, 400.0),
+    )));
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::PointerReleased));
+
+    assert_eq!(app.quick_reply_window.height, 560.0);
+}
+
+
+
+
 
 

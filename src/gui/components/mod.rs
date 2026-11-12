@@ -84,6 +84,7 @@ pub enum PostStreamMessage {
     NestedPostFocused(Vec<u64>),
     Scrolled(iced::widget::scrollable::Viewport),
     JumpToNewPosts,
+    JumpToNextYouReply,
     RequestLoadGif(PathBuf),
     QuoteLeftClicked {
         path: Vec<u64>,
