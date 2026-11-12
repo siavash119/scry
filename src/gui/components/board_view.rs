@@ -4,7 +4,9 @@ use iced::{Alignment, Element, Length};
 
 use crate::gui::components::post_card::{build_thread_post_media, PostCard};
 use crate::gui::components::rich_comment::render_selectable_comment_static;
-use crate::gui::components::toolbar::{toolbar_button, toolbar_disabled_button_style, Toolbar};
+use crate::gui::components::toolbar::{
+    toolbar_button, toolbar_disabled_button_style, toolbar_toggle_button, Toolbar,
+};
 use crate::gui::components::ViewContext;
 use crate::model::api::post::Post;
 
@@ -34,6 +36,17 @@ pub enum BoardMessage {
         action: iced::widget::text_editor::Action,
     },
     Scrolled(iced::widget::scrollable::Viewport),
+    ToggleQuickReply,
+    QuotePost {
+        thread_no: u64,
+        post_no: u64,
+    },
+    TogglePostYou(u64),
+    OpenDeletePost {
+        thread_no: u64,
+        post_no: u64,
+    },
+    QuickReply(crate::gui::components::quick_reply::QuickReplyMessage),
 }
 
 pub const BOARD_SCROLLABLE_ID: &str = "board_scrollable";
@@ -76,11 +89,19 @@ impl BoardView {
             BoardMessage::OpenArchive(board_code.to_string()),
         );
 
+        let new_thread_btn = toolbar_toggle_button(
+            "✏ New Thread",
+            ctx.tab_state.draft.is_open,
+            palette,
+            BoardMessage::ToggleQuickReply,
+        );
+
         let toolbar_container = Toolbar::new(palette)
             .title(format!("/{}/ - Board Index", board_code))
             .push_pill(format!("Page {}", page))
             .push_left(catalog_btn)
             .push_left(archive_btn)
+            .push_left(new_thread_btn)
             .search("Filter", search_filter, BoardMessage::FilterChanged)
             .push_right(prev_btn)
             .push_right(next_btn)
@@ -189,10 +210,27 @@ impl BoardView {
                             )
                         });
 
+                    let is_you = ctx.tab_state.is_you_post(op.no);
+                    let quotes_you = ctx.tab_state.quotes_you_post(op);
+                    let delete_bar = ctx
+                        .tab_state
+                        .delete_confirm
+                        .as_ref()
+                        .filter(|d| d.post_no == op.no)
+                        .map(|d| {
+                            crate::gui::components::quick_reply::QuickReplyPanel::view_delete_confirmation(
+                                d, palette,
+                            )
+                            .map(BoardMessage::QuickReply)
+                            .boxed()
+                        });
+
                     let mut op_card = PostCard::new(op, ctx.storage_dir, idx, palette)
                         .id(thread_card_id(op.no))
                         .focused(is_focused)
                         .matched(is_matched)
+                        .is_you(is_you)
+                        .quotes_you(quotes_you)
                         .font_scale(ctx.font_scale)
                         .number_color(if is_focused { p.accent } else { p.text_muted })
                         .padding(12.0)
@@ -203,6 +241,16 @@ impl BoardView {
                         .file_info(file_info)
                         .media(media, should_push_down)
                         .comment(comment_element)
+                        .delete_bar(delete_bar)
+                        .on_number_click(BoardMessage::QuotePost {
+                            thread_no: op.no,
+                            post_no: op.no,
+                        })
+                        .on_toggle_you(BoardMessage::TogglePostYou(op.no))
+                        .on_delete_request(BoardMessage::OpenDeletePost {
+                            thread_no: op.no,
+                            post_no: op.no,
+                        })
                         .on_press(BoardMessage::ThreadFocused(idx))
                         .on_middle_press(BoardMessage::OpenThreadBackground {
                             board_code: b_code,

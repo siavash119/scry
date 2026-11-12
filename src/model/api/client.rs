@@ -835,6 +835,296 @@ impl ChanClient {
         let url = self.site.country_flag_url(code);
         self.download_bytes_to_dest(&url, &flag_path, 1).await
     }
+
+    /// Fetches a 4chan T-Captcha challenge for `(board, thread_no)` through the active `TransportBackend`.
+    pub async fn fetch_captcha(
+        &self,
+        board: &str,
+        thread_no: u64,
+        user_agent: &str,
+        cookie_header: Option<&str>,
+    ) -> Result<super::posting::CaptchaChallenge, String> {
+        self.fetch_captcha_with_ticket(board, thread_no, None, user_agent, cookie_header)
+            .await
+    }
+
+    /// Fetches a 4chan T-Captcha challenge with an optional persisted `ticket` token (`LoadChan4CaptchaUseCase`).
+    pub async fn fetch_captcha_with_ticket(
+        &self,
+        board: &str,
+        thread_no: u64,
+        ticket: Option<&str>,
+        user_agent: &str,
+        cookie_header: Option<&str>,
+    ) -> Result<super::posting::CaptchaChallenge, String> {
+        let url = self.site.captcha_url_with_ticket(board, thread_no, ticket);
+        match &self.transport {
+            TransportBackend::Fixture => {
+                let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+                let json = format!(
+                    r#"{{"c":"fixture_challenge_token","ttl":180,"cd":3,"img":"{}","img_width":220,"img_height":80,"bg":"{}","bg_width":270}}"#,
+                    png_b64, png_b64
+                );
+                super::posting::parse_captcha_json(&json)
+            }
+            TransportBackend::Reqwest(client) => {
+                log_web_request("GET", &url);
+                let mut req = client
+                    .get(&url)
+                    .header("User-Agent", user_agent)
+                    .header("Accept-Language", "en-US,en;q=0.5")
+                    .header("Accept", "application/json, text/html, */*")
+                    .header(
+                        "Referer",
+                        format!("https://boards.4chan.org/{}/", board.trim_matches('/')),
+                    );
+                if let Some(cookies) = cookie_header
+                    && !cookies.trim().is_empty()
+                {
+                    req = req.header("Cookie", cookies);
+                }
+                let resp = req.send().await.map_err(|e| {
+                    log_web_error("GET", &url, &e);
+                    format!("Failed to load captcha: {}", e)
+                })?;
+                let status = resp.status();
+                log_web_response("GET", &url, status);
+                let set_cookies: Vec<String> = resp
+                    .headers()
+                    .get_all("set-cookie")
+                    .iter()
+                    .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
+                    .collect();
+                let body = resp
+                    .text()
+                    .await
+                    .map_err(|e| format!("Failed to read captcha response: {}", e))?;
+                if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+                    return Err(format!(
+                        "HTTP {} (Cloudflare challenge) — copy your browser's requestHeaders / cf_clearance and matching User-Agent into Settings → Auth & Posting.",
+                        status
+                    ));
+                }
+                let mut challenge = super::posting::parse_captcha_json(&body)?;
+                challenge.set_cookies = set_cookies;
+                Ok(challenge)
+            }
+        }
+    }
+
+    /// Submits a new thread (`resto == 0`) or reply (`resto > 0`) to `sys.4chan.org/{board}/post`.
+    pub async fn submit_post(
+        &self,
+        post_req: &super::posting::PostSubmissionRequest,
+        user_agent: &str,
+        cookie_header: Option<&str>,
+    ) -> Result<super::posting::PostSubmissionOutcome, String> {
+        let url = self.site.post_url(&post_req.board);
+        let (content_type, body_bytes) = super::posting::build_multipart_post_body(post_req)?;
+
+        match &self.transport {
+            TransportBackend::Fixture => {
+                if post_req.comment.trim().is_empty()
+                    && post_req.file_path.is_none()
+                    && post_req.clipboard_image_png.is_none()
+                {
+                    let err_html = r#"<html><body><span id="errmsg">Error: No text or file entered.</span></body></html>"#;
+                    return super::posting::parse_post_response_html(
+                        &post_req.board,
+                        post_req.resto,
+                        err_html,
+                        Vec::new(),
+                    );
+                }
+                if post_req.captcha_response.trim().eq_ignore_ascii_case("wrong") {
+                    let err_html = r#"<html><body><span id="errmsg">Error: You seem to have mistyped the CAPTCHA. Please try again.</span></body></html>"#;
+                    return super::posting::parse_post_response_html(
+                        &post_req.board,
+                        post_req.resto,
+                        err_html,
+                        Vec::new(),
+                    );
+                }
+                let post_no = if post_req.resto == 0 {
+                    999001
+                } else {
+                    post_req.resto.saturating_add(77)
+                };
+                let thread_no = if post_req.resto == 0 {
+                    post_no
+                } else {
+                    post_req.resto
+                };
+                let html = format!(
+                    r#"<html><body>Post successful!<!-- thread:{},no:{} --></body></html>"#,
+                    thread_no, post_no
+                );
+                super::posting::parse_post_response_html(
+                    &post_req.board,
+                    post_req.resto,
+                    &html,
+                    Vec::new(),
+                )
+            }
+            TransportBackend::Reqwest(client) => {
+                log_web_request("POST", &url);
+                let mut req = client
+                    .post(&url)
+                    .header("User-Agent", user_agent)
+                    .header(
+                        "Accept",
+                        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+                    )
+                    .header("Accept-Language", "en-US,en;q=0.5")
+                    .header("Content-Type", content_type)
+                    .header("Origin", "https://boards.4chan.org")
+                    .header("Referer", &url)
+                    .header("Sec-Fetch-Dest", "document")
+                    .header("Sec-Fetch-Mode", "navigate")
+                    .header("Sec-Fetch-Site", "none")
+                    .header("Sec-Fetch-User", "?1")
+                    .body(body_bytes);
+                if let Some(cookies) = cookie_header
+                    && !cookies.trim().is_empty()
+                {
+                    req = req.header("Cookie", cookies);
+                }
+                let resp = req.send().await.map_err(|e| {
+                    log_web_error("POST", &url, &e);
+                    format!("Post submission failed: {}", e)
+                })?;
+                log_web_response("POST", &url, resp.status());
+                let set_cookies: Vec<String> = resp
+                    .headers()
+                    .get_all("set-cookie")
+                    .iter()
+                    .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
+                    .collect();
+                let html = resp
+                    .text()
+                    .await
+                    .map_err(|e| format!("Failed to read post response: {}", e))?;
+                super::posting::parse_post_response_html(
+                    &post_req.board,
+                    post_req.resto,
+                    &html,
+                    set_cookies,
+                )
+            }
+        }
+    }
+
+    /// Authenticates a 4chan Pass Token and PIN against `https://sys.4chan.org/auth`.
+    pub async fn authenticate_pass(
+        &self,
+        token: &str,
+        pin: &str,
+        user_agent: &str,
+        cookie_header: Option<&str>,
+    ) -> Result<super::posting::PassAuthOutcome, String> {
+        let url = self.site.auth_url();
+        let form_body = format!(
+            "act=do_login&id={}&pin={}&long_login=1",
+            super::posting::url_encode_form_value(token.trim()),
+            super::posting::url_encode_form_value(pin.trim())
+        );
+
+        match &self.transport {
+            TransportBackend::Fixture => {
+                if token.trim().is_empty() || pin.trim().is_empty() {
+                    return Err("Error: You have left one or more fields blank.".to_string());
+                }
+                let set_cookies = vec![
+                    format!("pass_id={}_session; Path=/; Domain=.4chan.org", token.trim()),
+                    "pass_enabled=1; Path=/; Domain=.4chan.org".to_string(),
+                ];
+                super::posting::parse_pass_auth_response(
+                    r#"{"status":"SUCCESS","message":"Your device is now authorized."}"#,
+                    set_cookies,
+                )
+            }
+            TransportBackend::Reqwest(client) => {
+                log_web_request("POST", &url);
+                let mut req = client
+                    .post(&url)
+                    .header("User-Agent", user_agent)
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .header("Origin", "https://sys.4chan.org")
+                    .header("Referer", "https://sys.4chan.org/auth")
+                    .body(form_body);
+                if let Some(cookies) = cookie_header
+                    && !cookies.trim().is_empty()
+                {
+                    req = req.header("Cookie", cookies);
+                }
+                let resp = req.send().await.map_err(|e| {
+                    log_web_error("POST", &url, &e);
+                    format!("4chan Pass request failed: {}", e)
+                })?;
+                log_web_response("POST", &url, resp.status());
+                let set_cookies: Vec<String> = resp
+                    .headers()
+                    .get_all("set-cookie")
+                    .iter()
+                    .filter_map(|v| v.to_str().ok().map(|s| s.to_string()))
+                    .collect();
+                let body = resp
+                    .text()
+                    .await
+                    .map_err(|e| format!("Failed to read auth response: {}", e))?;
+                super::posting::parse_pass_auth_response(&body, set_cookies)
+            }
+        }
+    }
+
+    /// Deletes a post or its file attachment via `https://sys.4chan.org/{board}/imgboard.php` (`mode=usrdel`).
+    pub async fn delete_post(
+        &self,
+        del_req: &super::posting::DeletePostRequest,
+        user_agent: &str,
+        cookie_header: Option<&str>,
+    ) -> Result<(), String> {
+        let url = self.site.delete_url(&del_req.board);
+        let form_body = super::posting::build_delete_form_body(del_req);
+
+        match &self.transport {
+            TransportBackend::Fixture => {
+                if del_req.password.trim().is_empty() || del_req.password.trim() == "wrong" {
+                    let err_html = r#"<html><body><span id="errmsg">Error: Password incorrect.</span></body></html>"#;
+                    return super::posting::parse_delete_response_html(err_html);
+                }
+                super::posting::parse_delete_response_html("<html><body></body></html>")
+            }
+            TransportBackend::Reqwest(client) => {
+                log_web_request("POST", &url);
+                let mut req = client
+                    .post(&url)
+                    .header("User-Agent", user_agent)
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .header("Origin", "https://boards.4chan.org")
+                    .header(
+                        "Referer",
+                        format!("https://boards.4chan.org/{}/", del_req.board.trim_matches('/')),
+                    )
+                    .body(form_body);
+                if let Some(cookies) = cookie_header
+                    && !cookies.trim().is_empty()
+                {
+                    req = req.header("Cookie", cookies);
+                }
+                let resp = req.send().await.map_err(|e| {
+                    log_web_error("POST", &url, &e);
+                    format!("Delete request failed: {}", e)
+                })?;
+                log_web_response("POST", &url, resp.status());
+                let html = resp
+                    .text()
+                    .await
+                    .map_err(|e| format!("Failed to read delete response: {}", e))?;
+                super::posting::parse_delete_response_html(&html)
+            }
+        }
+    }
 }
 
 /// Spawns a background thread to download an unarchived media file into local storage.

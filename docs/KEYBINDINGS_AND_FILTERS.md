@@ -25,7 +25,7 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 
 ---
 
-## 2. Complete Registry of `AppCommand` Actions (54 Commands)
+## 2. Complete Registry of `AppCommand` Actions (59 Commands)
 
 ### Post & Grid Navigation
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
@@ -65,6 +65,11 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | `toggle_video_mute` | `ToggleVideoMute` | `["m"]` | Toggles video audio mute state |
 | `copy_post_text` | `CopyPostText` | `["y"]` | Copies the focused post's (or focused nested reply's) cleaned comment text to the system clipboard |
 | `copy_post_media` | `CopyPostMedia` | `["p"]` | Copies the focused post's (or focused nested reply's) original media to the system clipboard (downloading original media first if not yet cached locally) |
+| `quote_selected_post` | `QuoteSelectedPost` | `["q"]` | Opens the Quick Reply composer and appends `>>post_no` for the currently focused post |
+| `toggle_quick_reply` | `ToggleQuickReply` | `["Q", "Shift+q", "a"]` | Opens or closes the Quick Reply / New Thread composer |
+| `submit_post` | `SubmitPost` | `["Ctrl+Enter", "Ctrl+s"]` | Submits the active Quick Reply or New Thread draft (fires even when a text input is focused) |
+| `delete_selected_post` | `DeleteSelectedPost` | `["D", "Shift+d", "Delete"]` | Opens the inline post/file deletion confirmation bar (`mode=usrdel`) on the focused post |
+| `toggle_post_you` | `TogglePostYou` | `["Y", "Shift+y"]` | Toggles `(You)` ownership tracking on the focused post and persists it in `archive.db` (`user_posts` table) |
 
 ### View Modes, Refresh & Pagination
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |

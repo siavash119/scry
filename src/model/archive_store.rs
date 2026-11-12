@@ -502,4 +502,60 @@ impl ArchiveStore {
         summaries.sort_by_key(|a| std::cmp::Reverse(a.thread_no));
         summaries
     }
+
+    /// Records a `(You)` post and its deletion password in `archive.db`.
+    pub fn record_user_post(&self, board: &str, thread_no: u64, post_no: u64, password: &str) {
+        if let Ok(db) = ArchiveDatabase::open_or_create(&self.storage_dir) {
+            let _ = db.upsert_user_post(board, thread_no, post_no, password);
+        }
+    }
+
+    /// Removes a `(You)` post from `archive.db`.
+    pub fn remove_user_post(&self, board: &str, post_no: u64) {
+        if let Ok(db) = ArchiveDatabase::open_or_create(&self.storage_dir) {
+            let _ = db.remove_user_post(board, post_no);
+        }
+    }
+
+    /// Toggles a post's `(You)` status in `archive.db`, returning `true` if the post is now marked as `(You)`.
+    pub fn toggle_user_post(
+        &self,
+        board: &str,
+        thread_no: u64,
+        post_no: u64,
+        default_password: &str,
+    ) -> bool {
+        let Ok(db) = ArchiveDatabase::open_or_create(&self.storage_dir) else {
+            return false;
+        };
+        let existing = db.get_user_posts_for_thread(board, thread_no).unwrap_or_default();
+        if existing.contains_key(&post_no) {
+            let _ = db.remove_user_post(board, post_no);
+            false
+        } else {
+            let _ = db.upsert_user_post(board, thread_no, post_no, default_password);
+            true
+        }
+    }
+
+    /// Loads the `post_no -> password` map of `(You)` posts for `(board, thread_no)`.
+    pub fn get_user_posts_for_thread(
+        &self,
+        board: &str,
+        thread_no: u64,
+    ) -> std::collections::HashMap<u64, String> {
+        ArchiveDatabase::open_or_create(&self.storage_dir)
+            .and_then(|db| db.get_user_posts_for_thread(board, thread_no))
+            .unwrap_or_default()
+    }
+
+    /// Loads the `post_no -> password` map of all `(You)` posts on `board`.
+    pub fn get_user_posts_for_board(
+        &self,
+        board: &str,
+    ) -> std::collections::HashMap<u64, String> {
+        ArchiveDatabase::open_or_create(&self.storage_dir)
+            .and_then(|db| db.get_user_posts_for_board(board))
+            .unwrap_or_default()
+    }
 }

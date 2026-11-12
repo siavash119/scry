@@ -73,10 +73,16 @@ impl iced::advanced::text::parser::Parser for ChanHighlighter {
                     let start = start_idx + rel_idx;
                     let rest = &line[start..];
                     let len: usize = if hl == ChanHighlight::Quote {
-                        rest.chars()
+                        let base_len: usize = rest
+                            .chars()
                             .take_while(|c| *c == '>' || *c == '/' || c.is_ascii_alphanumeric() || *c == '#')
                             .map(|c| c.len_utf8())
-                            .sum()
+                            .sum();
+                        if rest[base_len..].starts_with(" (You)") {
+                            base_len + " (You)".len()
+                        } else {
+                            base_len
+                        }
                     } else {
                         rest.chars()
                             .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '\'')
@@ -187,7 +193,10 @@ pub fn tokenize_comment_line<'a>(line: &'a str) -> Vec<CommentToken<'a>> {
                 .map(|c| c.len_utf8())
                 .sum();
             if digit_len > 0 {
-                let token_len = 2 + digit_len;
+                let mut token_len = 2 + digit_len;
+                if match_str[token_len..].starts_with(" (You)") {
+                    token_len += " (You)".len();
+                }
                 let token_text = &match_str[..token_len];
                 let post_no = after_prefix[..digit_len].parse::<u64>().unwrap();
                 tokens.push(CommentToken::Quote {
@@ -452,8 +461,9 @@ pub fn render_selectable_comment<'a>(
         })
         .boxed()
     } else {
+        let annotated = crate::model::api::annotate_you_quotes(raw_com, &ctx.tab_state.you_posts);
         render_comment_with_clickable_quotes(
-            raw_com,
+            &annotated,
             current_path,
             ctx.font_scale * (base_font_size / 13.0),
             ctx.palette,
@@ -625,6 +635,27 @@ pub fn render_reply_backlinks<'a, Message: 'a + Clone>(
     palette: &AppPalette,
     map_action: impl Fn(QuoteAction) -> Message + 'a + Copy,
 ) -> Option<Element<'a, Message>> {
+    render_reply_backlinks_with_you(
+        replies,
+        current_path,
+        bg_color,
+        text_size,
+        palette,
+        &std::collections::HashMap::new(),
+        map_action,
+    )
+}
+
+/// Renders reply backlinks row with clickable mouse areas, annotating replies from `(You)` posts.
+pub fn render_reply_backlinks_with_you<'a, Message: 'a + Clone>(
+    replies: Vec<u64>,
+    current_path: &[u64],
+    bg_color: iced::Color,
+    text_size: f32,
+    palette: &AppPalette,
+    you_posts: &std::collections::HashMap<u64, String>,
+    map_action: impl Fn(QuoteAction) -> Message + 'a + Copy,
+) -> Option<Element<'a, Message>> {
     if replies.is_empty() {
         return None;
     }
@@ -635,7 +666,13 @@ pub fn render_reply_backlinks<'a, Message: 'a + Clone>(
     ].spacing(6).align_y(iced::Alignment::Center);
 
     for reply_no in replies {
-        let label = format!(">>{}", reply_no);
+        let is_you = you_posts.contains_key(&reply_no);
+        let label = if is_you {
+            format!(">>{} (You)", reply_no)
+        } else {
+            format!(">>{}", reply_no)
+        };
+        let border_col = if is_you { p.accent_green } else { p.border_color };
         let path = current_path.to_vec();
         let reply_btn = mouse_area(
             container(text(label).size(text_size).color(p.accent))
@@ -643,7 +680,7 @@ pub fn render_reply_backlinks<'a, Message: 'a + Clone>(
                 .style(move |_theme| iced::widget::container::Style {
                     background: Some(bg_color.into()),
                     border: iced::Border {
-                        color: p.border_color,
+                        color: border_col,
                         width: 1.0,
                         radius: 3.0.into(),
                     },

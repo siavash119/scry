@@ -144,6 +144,17 @@ impl ArchiveDatabase {
             CREATE INDEX IF NOT EXISTS idx_threads_op_time ON threads(op_time);
             CREATE INDEX IF NOT EXISTS idx_threads_last_modified ON threads(last_modified);
             CREATE INDEX IF NOT EXISTS idx_threads_board_op_time ON threads(board, op_time DESC);
+
+            CREATE TABLE IF NOT EXISTS user_posts (
+                board TEXT NOT NULL,
+                thread_no INTEGER NOT NULL,
+                post_no INTEGER NOT NULL,
+                password TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY (board, post_no)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_user_posts_thread ON user_posts(board, thread_no);
             "#,
         )?;
 
@@ -155,6 +166,85 @@ impl ArchiveDatabase {
     /// Returns the filesystem path to the active SQLite database file.
     pub fn db_path(&self) -> &Path {
         &self.db_path
+    }
+
+    /// Inserts or updates a `(You)` post record in the `user_posts` table.
+    pub fn upsert_user_post(
+        &self,
+        board: &str,
+        thread_no: u64,
+        post_no: u64,
+        password: &str,
+    ) -> SqlResult<()> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let clean_board = board.trim_matches('/');
+        self.conn.execute(
+            r#"
+            INSERT INTO user_posts (board, thread_no, post_no, password, created_at)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(board, post_no) DO UPDATE SET
+                thread_no = excluded.thread_no,
+                password = CASE WHEN excluded.password != '' THEN excluded.password ELSE user_posts.password END;
+            "#,
+            params![clean_board, thread_no as i64, post_no as i64, password, now],
+        )?;
+        Ok(())
+    }
+
+    /// Removes a `(You)` post record from the `user_posts` table.
+    pub fn remove_user_post(&self, board: &str, post_no: u64) -> SqlResult<()> {
+        let clean_board = board.trim_matches('/');
+        self.conn.execute(
+            "DELETE FROM user_posts WHERE board = ?1 AND post_no = ?2;",
+            params![clean_board, post_no as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Returns a map of `post_no -> password` for all `(You)` posts in `(board, thread_no)`.
+    pub fn get_user_posts_for_thread(
+        &self,
+        board: &str,
+        thread_no: u64,
+    ) -> SqlResult<std::collections::HashMap<u64, String>> {
+        let clean_board = board.trim_matches('/');
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT post_no, password FROM user_posts WHERE board = ?1 AND (thread_no = ?2 OR post_no = ?2);",
+        )?;
+        let rows = stmt.query_map(params![clean_board, thread_no as i64], |row| {
+            let no: i64 = row.get(0)?;
+            let pwd: String = row.get(1)?;
+            Ok((no as u64, pwd))
+        })?;
+        let mut map = std::collections::HashMap::new();
+        for r in rows.flatten() {
+            map.insert(r.0, r.1);
+        }
+        Ok(map)
+    }
+
+    /// Returns a map of `post_no -> password` for all `(You)` posts on `board`.
+    pub fn get_user_posts_for_board(
+        &self,
+        board: &str,
+    ) -> SqlResult<std::collections::HashMap<u64, String>> {
+        let clean_board = board.trim_matches('/');
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT post_no, password FROM user_posts WHERE board = ?1;")?;
+        let rows = stmt.query_map(params![clean_board], |row| {
+            let no: i64 = row.get(0)?;
+            let pwd: String = row.get(1)?;
+            Ok((no as u64, pwd))
+        })?;
+        let mut map = std::collections::HashMap::new();
+        for r in rows.flatten() {
+            map.insert(r.0, r.1);
+        }
+        Ok(map)
     }
 
     /// Inserts or updates an archived thread record.

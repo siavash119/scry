@@ -497,14 +497,21 @@ impl Sidebar {
                     });
                     tab_entry = tab_entry.push(dead_badge.boxed());
                 } else if tab.total_unread_count > 0 {
+                    let has_you = tab.total_unread_you_count > 0;
+                    let badge_label = if has_you {
+                        format!("+{} ({} You)", tab.total_unread_count, tab.total_unread_you_count)
+                    } else {
+                        format!("+{}", tab.total_unread_count)
+                    };
+                    let badge_bg = if has_you { p.accent_orange } else { p.accent };
                     let badge = container(
-                        text(format!("+{}", tab.total_unread_count))
+                        text(badge_label)
                             .size(10)
                             .color(p.text_primary),
                     )
                     .padding([2, 5])
                     .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.accent.into()),
+                        background: Some(badge_bg.into()),
                         border: iced::Border {
                             radius: 10.0.into(),
                             ..Default::default()

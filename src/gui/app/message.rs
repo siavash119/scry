@@ -112,7 +112,13 @@ pub enum Message {
         clipboard_content: Option<iced::clipboard::Content>,
     },
     WindowResized {
+        window_id: Option<iced::window::Id>,
         width: f32,
         height: f32,
     },
+    QuickReply(crate::gui::components::quick_reply::QuickReplyMessage),
+    MainWindowOpened(iced::window::Id),
+    QuickReplyWindowOpened(iced::window::Id),
+    WindowClosed(iced::window::Id),
+    FileDropped(PathBuf),
 }

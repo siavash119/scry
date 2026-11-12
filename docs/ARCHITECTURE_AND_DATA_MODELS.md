@@ -13,8 +13,9 @@ To allow the GUI layer to be swapped or rebuilt in any framework (e.g., Iced, eg
    - **Canonical Local Archive Coordinator (`model::archive_store`):** Single owner (`ArchiveStore`) of the `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/` directory layout, atomic `.part` file writes, magic-byte media validation (`is_real_media_file`), ghost-post merging, and SQLite indexing.
    - **Local Archive Database (`model::db`):** SQLite index (`archive.db`) for instant local search, filtering, and directory rescanning.
    - **Per-Tab Session Domain State (`model::session`):** Framework-independent `TabSession<C>` owning per-tab data, view mode (`ThreadViewMode`), catalog sort (`CatalogSort`), inline quote nesting (`nested_quotes`), media expansion (`expanded_media`), Jump List (`JumpList`), and domain transitions (`navigate_next`, `navigate_prev`, `navigate_top`, `navigate_bottom`, `navigate_nested`, `toggle_root_post_nesting`, `toggle_sub_post_nesting`, `step_search_match`, `apply_loaded_thread`, `build_merged_posts`, `compute_container_unread_progress`, `reconcile_child_unread`, `toggle_quote_at_path`, `toggle_media_at_path`, `toggle_all_inline_media`, `apply_view_mode`, `apply_search_filter`, `jump_to_local_post`, `focused_post_with_context`, `focused_text_for_copy`, `update_unread_count`).
-   - **Tab Tree State (`model::tab`):** Hierarchical n-ary tab tree with drag-and-drop reordering, indentation, branch collapsing, unread counters, centralized tab deduplication (`find_thread_tab`, `find_board_tab`, `find_catalog_tab`, `find_archive_tab`), and JSON session persistence.
-   - **Command & Keybinding Engine (`model::command`):** 54 semantic application commands (`AppCommand`), chord parser (`KeybindChord`), and user-configurable multi-chord mapping.
+   - **Tab Tree State (`model::tab`):** Hierarchical n-ary tab tree with drag-and-drop reordering, indentation, branch collapsing, unread & `(You)` unread counters (`unread_you_count`), centralized tab deduplication (`find_thread_tab`, `find_board_tab`, `find_catalog_tab`, `find_archive_tab`), and JSON session persistence.
+   - **Cookie & Auth Store (`model::cookie_store`):** Dedicated `cookies.json` (`0600` Unix permissions, auto-isolated in `std::env::temp_dir()` under `cargo test`) storing `pass_id`, `pass_enabled`, `4chan_pass`, `cf_clearance`, and `Set-Cookie` headers.
+   - **Command & Keybinding Engine (`model::command`):** 59 semantic application commands (`AppCommand`), chord parser (`KeybindChord`), and user-configurable multi-chord mapping.
    - **4chan X Filter Engine (`model::filter`):** Regex and exact-string rule compiler and post matcher across 14 filter categories.
    - **Settings & Theme Data (`model::settings`):** JSON-serialized user preferences, path overrides, 19 hex color tokens (`CustomColors::set_field`), and keybind chord conflict resolution (`AppSettings::update_action_keybinds`).
 
@@ -170,6 +171,16 @@ CREATE INDEX IF NOT EXISTS idx_threads_board ON threads(board);
 CREATE INDEX IF NOT EXISTS idx_threads_op_time ON threads(op_time);
 CREATE INDEX IF NOT EXISTS idx_threads_last_modified ON threads(last_modified);
 CREATE INDEX IF NOT EXISTS idx_threads_board_op_time ON threads(board, op_time DESC);
+
+CREATE TABLE IF NOT EXISTS user_posts (
+    board TEXT NOT NULL,
+    thread_no INTEGER NOT NULL,
+    post_no INTEGER NOT NULL,
+    password TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (board, post_no)
+);
+CREATE INDEX IF NOT EXISTS idx_user_posts_thread ON user_posts(board, thread_no);
 ```
 
 ### `is_fully_archived` Detection

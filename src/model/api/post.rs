@@ -637,6 +637,62 @@ pub enum QuoteTarget {
     Url(String),
 }
 
+/// Annotates local `>>123456` quote references in a cleaned comment string as `>>123456 (You)`
+/// whenever the referenced post number is present in `you_posts`.
+pub fn annotate_you_quotes(
+    clean: &str,
+    you_posts: &std::collections::HashMap<u64, String>,
+) -> String {
+    if you_posts.is_empty() || !clean.contains(">>") {
+        return clean.to_string();
+    }
+
+    let mut out = String::with_capacity(clean.len() + 16);
+    let mut remainder = clean;
+
+    while let Some(pos) = remainder.find(">>") {
+        out.push_str(&remainder[..pos]);
+        let after_match_str = &remainder[pos..];
+        if after_match_str.starts_with(">>>") {
+            let prefix_len: usize = after_match_str
+                .chars()
+                .take_while(|c| *c == '>')
+                .map(|c| c.len_utf8())
+                .sum();
+            out.push_str(&after_match_str[..prefix_len]);
+            remainder = &after_match_str[prefix_len..];
+            continue;
+        }
+
+        let after_prefix = &after_match_str[2..];
+        let digit_len: usize = after_prefix
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .map(|c| c.len_utf8())
+            .sum();
+
+        if digit_len > 0 {
+            let token_len = 2 + digit_len;
+            let token_str = &after_match_str[..token_len];
+            out.push_str(token_str);
+            let rest = &after_match_str[token_len..];
+            if let Ok(post_no) = after_prefix[..digit_len].parse::<u64>()
+                && you_posts.contains_key(&post_no)
+                && !rest.starts_with(" (You)")
+            {
+                out.push_str(" (You)");
+            }
+            remainder = rest;
+        } else {
+            out.push_str(">>");
+            remainder = after_prefix;
+        }
+    }
+
+    out.push_str(remainder);
+    out
+}
+
 /// Extracts the link or quote target at a given character column in a line of text.
 pub fn quote_target_at_col(line: &str, col: usize) -> Option<QuoteTarget> {
     if line.is_empty() {
@@ -668,6 +724,18 @@ pub fn quote_target_at_col(line: &str, col: usize) -> Option<QuoteTarget> {
         .unwrap_or(line.len());
 
     let word = &line[start_byte..end_byte];
+    if word.starts_with("(You)")
+        && start_byte > 1
+    {
+        let prev_trimmed = line[..start_byte].trim_end();
+        let prev_start = prev_trimmed
+            .rfind(char::is_whitespace)
+            .map(|idx| idx + prev_trimmed[idx..].chars().next().unwrap().len_utf8())
+            .unwrap_or(0);
+        if let Some(target) = parse_quote_target(&prev_trimmed[prev_start..]) {
+            return Some(target);
+        }
+    }
     parse_quote_target(word)
 }
 

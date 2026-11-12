@@ -75,6 +75,12 @@ pub enum AppCommand {
     SwitchNextSiblingTab,
     CopyPostText,
     CopyPostMedia,
+    QuoteSelectedPost,
+    ToggleQuickReply,
+    LoadCaptcha,
+    SubmitPost,
+    DeleteSelectedPost,
+    TogglePostYou,
 }
 
 impl AppCommand {
@@ -145,6 +151,12 @@ impl AppCommand {
             AppCommand::SwitchNextSiblingTab,
             AppCommand::CopyPostText,
             AppCommand::CopyPostMedia,
+            AppCommand::QuoteSelectedPost,
+            AppCommand::ToggleQuickReply,
+            AppCommand::LoadCaptcha,
+            AppCommand::SubmitPost,
+            AppCommand::DeleteSelectedPost,
+            AppCommand::TogglePostYou,
         ]
     }
 
@@ -215,6 +227,12 @@ impl AppCommand {
             AppCommand::SwitchNextSiblingTab => "switch_next_sibling_tab",
             AppCommand::CopyPostText => "copy_post_text",
             AppCommand::CopyPostMedia => "copy_post_media",
+            AppCommand::QuoteSelectedPost => "quote_selected_post",
+            AppCommand::ToggleQuickReply => "toggle_quick_reply",
+            AppCommand::LoadCaptcha => "load_captcha",
+            AppCommand::SubmitPost => "submit_post",
+            AppCommand::DeleteSelectedPost => "delete_selected_post",
+            AppCommand::TogglePostYou => "toggle_post_you",
         }
     }
 
@@ -285,6 +303,12 @@ impl AppCommand {
             "switch_next_sibling_tab" => Some(AppCommand::SwitchNextSiblingTab),
             "copy_post_text" => Some(AppCommand::CopyPostText),
             "copy_post_media" => Some(AppCommand::CopyPostMedia),
+            "quote_selected_post" => Some(AppCommand::QuoteSelectedPost),
+            "toggle_quick_reply" => Some(AppCommand::ToggleQuickReply),
+            "load_captcha" => Some(AppCommand::LoadCaptcha),
+            "submit_post" => Some(AppCommand::SubmitPost),
+            "delete_selected_post" => Some(AppCommand::DeleteSelectedPost),
+            "toggle_post_you" => Some(AppCommand::TogglePostYou),
             _ => None,
         }
     }
@@ -364,6 +388,7 @@ impl KeybindChord {
             "pagedown" | "pgdn" => "pagedown",
             "space" => "space",
             "enter" | "return" => "enter",
+            "del" | "delete" => "delete",
             "tab" => "tab",
             "slash" => "/",
             "]" | "bracketright" => "]",
@@ -482,6 +507,24 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("switch_child_tab".to_string(), vec!["Alt+c".to_string(), "Alt+l".to_string(), "Ctrl+4".to_string()]);
     m.insert("switch_prev_sibling_tab".to_string(), vec!["Alt+k".to_string(), "Ctrl+2".to_string()]);
     m.insert("switch_next_sibling_tab".to_string(), vec!["Alt+j".to_string(), "Ctrl+3".to_string()]);
+    m.insert("quote_selected_post".to_string(), vec!["q".to_string()]);
+    m.insert(
+        "toggle_quick_reply".to_string(),
+        vec!["Q".to_string(), "Shift+q".to_string(), "a".to_string()],
+    );
+    m.insert("load_captcha".to_string(), vec!["Ctrl+r".to_string()]);
+    m.insert(
+        "submit_post".to_string(),
+        vec!["Ctrl+Enter".to_string(), "Ctrl+s".to_string()],
+    );
+    m.insert(
+        "delete_selected_post".to_string(),
+        vec!["D".to_string(), "Shift+d".to_string(), "Delete".to_string()],
+    );
+    m.insert(
+        "toggle_post_you".to_string(),
+        vec!["Y".to_string(), "Shift+y".to_string()],
+    );
     m
 }
 
@@ -596,6 +639,9 @@ pub fn extract_candidate_chords(key: &Key, code: &Code, modifiers: &Modifiers) -
         Key::Named(Named::F2) => {
             candidates.push(KeybindChord { key: "f2".to_string(), ctrl, shift, alt });
         }
+        Key::Named(Named::Delete) => {
+            candidates.push(KeybindChord { key: "delete".to_string(), ctrl, shift, alt });
+        }
         _ => {}
     }
 
@@ -642,6 +688,7 @@ pub fn extract_candidate_chords(key: &Key, code: &Code, modifiers: &Modifiers) -
         Code::PageUp => Some("pageup"),
         Code::PageDown => Some("pagedown"),
         Code::F2 => Some("f2"),
+        Code::Delete => Some("delete"),
         _ => None,
     };
 

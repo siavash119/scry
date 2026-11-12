@@ -160,6 +160,32 @@ impl IcedApp {
             BoardMessage::Refresh => {
                 self.manual_refresh_active_tab()
             }
+            BoardMessage::ToggleQuickReply => {
+                self.update(Message::CommandTriggered(
+                    crate::model::command::AppCommand::ToggleQuickReply,
+                ))
+            }
+            BoardMessage::QuotePost { post_no, .. } => {
+                self.handle_quick_reply_message(
+                    crate::gui::components::quick_reply::QuickReplyMessage::QuotePost(post_no),
+                )
+            }
+            BoardMessage::TogglePostYou(post_no) => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    self.toggle_post_you_on_tab(id, post_no);
+                }
+                Task::none()
+            }
+            BoardMessage::OpenDeletePost { post_no, .. } => {
+                self.handle_quick_reply_message(
+                    crate::gui::components::quick_reply::QuickReplyMessage::OpenDeleteConfirm {
+                        post_no,
+                        board_code: String::new(),
+                        has_file: false,
+                    },
+                )
+            }
+            BoardMessage::QuickReply(qr_msg) => self.handle_quick_reply_message(qr_msg),
         }
     }
 }

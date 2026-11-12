@@ -17,7 +17,28 @@ pub enum CommentInteractionOutcome {
 pub type TabSession = crate::model::session::TabSession<iced::widget::text_editor::Content>;
 
 impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
+    pub fn annotate_clean_com(&self, clean: String) -> String {
+        if self.you_posts.is_empty() {
+            clean
+        } else {
+            crate::model::api::annotate_you_quotes(&clean, &self.you_posts)
+        }
+    }
+
+    pub fn rebuild_comment_contents(&mut self) {
+        self.comment_contents.clear();
+        self.ensure_comment_contents();
+    }
+
     pub fn ensure_comment_contents(&mut self) {
+        let you_posts = self.you_posts.clone();
+        let annotate = |c: String| {
+            if you_posts.is_empty() {
+                c
+            } else {
+                crate::model::api::annotate_you_quotes(&c, &you_posts)
+            }
+        };
         if let Some(thread) = &self.thread_data {
             let total = thread.posts.len();
             // For large threads (> 150 posts), populate the active 45-post window around focused_idx
@@ -32,9 +53,10 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
 
             for post in &thread.posts[start..end] {
                 if let Some(clean) = post.clean_com() {
+                    let annotated = annotate(clean);
                     self.comment_contents
                         .entry(vec![post.no])
-                        .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                        .or_insert_with(|| iced::widget::text_editor::Content::with_text(&annotated));
                 }
             }
             for (parent_path, quoted_no) in &self.nested_quotes {
@@ -43,9 +65,10 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
                 if let Some(post) = thread.find_post(*quoted_no)
                     && let Some(clean) = post.clean_com()
                 {
+                    let annotated = annotate(clean);
                     self.comment_contents
                         .entry(child_path)
-                        .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                        .or_insert_with(|| iced::widget::text_editor::Content::with_text(&annotated));
                 }
             }
         }
@@ -54,15 +77,17 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
                 if let Some(op) = thread.op()
                     && let Some(clean) = op.clean_com()
                 {
+                    let annotated = annotate(clean);
                     self.comment_contents
                         .entry(vec![op.no])
-                        .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                        .or_insert_with(|| iced::widget::text_editor::Content::with_text(&annotated));
                 }
                 for reply in thread.replies() {
                     if let Some(clean) = reply.clean_com() {
+                        let annotated = annotate(clean);
                         self.comment_contents
                             .entry(vec![reply.no])
-                            .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                            .or_insert_with(|| iced::widget::text_editor::Content::with_text(&annotated));
                     }
                 }
             }
@@ -78,9 +103,10 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
             };
             for item in &self.merged_posts[start..end] {
                 if let Some(clean) = item.post.clean_com() {
+                    let annotated = annotate(clean);
                     self.comment_contents
                         .entry(vec![item.post.no])
-                        .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                        .or_insert_with(|| iced::widget::text_editor::Content::with_text(&annotated));
                 }
             }
         }
@@ -90,9 +116,10 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
             if let Some(item) = self.merged_posts.iter().find(|i| i.post.no == *quoted_no)
                 && let Some(clean) = item.post.clean_com()
             {
+                let annotated = annotate(clean);
                 self.comment_contents
                     .entry(child_path)
-                    .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                    .or_insert_with(|| iced::widget::text_editor::Content::with_text(&annotated));
             }
         }
         if let Some(catalog) = &self.catalog_data {
@@ -135,6 +162,14 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
 
     /// Populates text_editor content on-demand around a post index when focused or navigated to.
     pub fn ensure_comment_content_at(&mut self, idx: usize) {
+        let you_posts = self.you_posts.clone();
+        let annotate = |c: String| {
+            if you_posts.is_empty() {
+                c
+            } else {
+                crate::model::api::annotate_you_quotes(&c, &you_posts)
+            }
+        };
         if let Some(thread) = &self.thread_data {
             let total = thread.posts.len();
             let s = idx.saturating_sub(10);
@@ -143,9 +178,10 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
                 if !self.comment_contents.contains_key(&vec![post.no])
                     && let Some(clean) = post.clean_com()
                 {
+                    let annotated = annotate(clean);
                     self.comment_contents.insert(
                         vec![post.no],
-                        iced::widget::text_editor::Content::with_text(&clean),
+                        iced::widget::text_editor::Content::with_text(&annotated),
                     );
                 }
             }
@@ -158,9 +194,10 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
                 if !self.comment_contents.contains_key(&vec![item.post.no])
                     && let Some(clean) = item.post.clean_com()
                 {
+                    let annotated = annotate(clean);
                     self.comment_contents.insert(
                         vec![item.post.no],
-                        iced::widget::text_editor::Content::with_text(&clean),
+                        iced::widget::text_editor::Content::with_text(&annotated),
                     );
                 }
             }
@@ -199,6 +236,14 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
         if self.content_height <= 0.0 {
             return;
         }
+        let you_posts = self.you_posts.clone();
+        let annotate = |c: String| {
+            if you_posts.is_empty() {
+                c
+            } else {
+                crate::model::api::annotate_you_quotes(&c, &you_posts)
+            }
+        };
         let ratio = (self.scroll_y / self.content_height).clamp(0.0, 1.0);
         if let Some(thread) = &self.thread_data {
             let total = thread.posts.len();
@@ -210,9 +255,10 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
                     if !self.comment_contents.contains_key(&vec![post.no])
                         && let Some(clean) = post.clean_com()
                     {
+                        let annotated = annotate(clean);
                         self.comment_contents.insert(
                             vec![post.no],
-                            iced::widget::text_editor::Content::with_text(&clean),
+                            iced::widget::text_editor::Content::with_text(&annotated),
                         );
                     }
                 }
@@ -227,9 +273,10 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
                 if !self.comment_contents.contains_key(&vec![item.post.no])
                     && let Some(clean) = item.post.clean_com()
                 {
+                    let annotated = annotate(clean);
                     self.comment_contents.insert(
                         vec![item.post.no],
-                        iced::widget::text_editor::Content::with_text(&clean),
+                        iced::widget::text_editor::Content::with_text(&annotated),
                     );
                 }
             }
@@ -257,22 +304,32 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
 
     /// Populates text_editor content on-demand for a specific post number.
     pub fn ensure_comment_content_for_post_no(&mut self, post_no: u64) {
+        let you_posts = self.you_posts.clone();
+        let annotate = |c: String| {
+            if you_posts.is_empty() {
+                c
+            } else {
+                crate::model::api::annotate_you_quotes(&c, &you_posts)
+            }
+        };
         if !self.comment_contents.contains_key(&vec![post_no]) {
             if let Some(thread) = &self.thread_data
                 && let Some(post) = thread.find_post(post_no)
                 && let Some(clean) = post.clean_com()
             {
+                let annotated = annotate(clean);
                 self.comment_contents.insert(
                     vec![post_no],
-                    iced::widget::text_editor::Content::with_text(&clean),
+                    iced::widget::text_editor::Content::with_text(&annotated),
                 );
             }
             if let Some(item) = self.merged_posts.iter().find(|i| i.post.no == post_no)
                 && let Some(clean) = item.post.clean_com()
             {
+                let annotated = annotate(clean);
                 self.comment_contents.insert(
                     vec![post_no],
-                    iced::widget::text_editor::Content::with_text(&clean),
+                    iced::widget::text_editor::Content::with_text(&annotated),
                 );
             }
             if let Some(catalog) = &self.catalog_data
@@ -293,7 +350,7 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
             && let Some((p, _, _)) = self.post_with_context_by_no(kind, post_no)
             && let Some(clean) = p.clean_com()
         {
-            return clean;
+            return self.annotate_clean_com(clean);
         }
         if let Some(clean) = self
             .thread_data
@@ -301,7 +358,7 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
             .and_then(|t| t.find_post(post_no))
             .and_then(|p| p.clean_com())
         {
-            return clean;
+            return self.annotate_clean_com(clean);
         }
         if let Some(clean) = self
             .merged_posts
@@ -309,7 +366,7 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
             .find(|i| i.post.no == post_no)
             .and_then(|i| i.post.clean_com())
         {
-            return clean;
+            return self.annotate_clean_com(clean);
         }
         if let Some(clean) = self.board_data.as_ref().and_then(|index| {
             index.threads.iter().find_map(|t| {
@@ -319,7 +376,7 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
                     .and_then(|p| p.clean_com())
             })
         }) {
-            return clean;
+            return self.annotate_clean_com(clean);
         }
         if let Some(clean) = self.archive_threads.as_ref().and_then(|threads| {
             threads
@@ -327,7 +384,7 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
                 .find(|t| t.thread_no == post_no)
                 .and_then(|t| t.to_op_post().clean_com())
         }) {
-            return clean;
+            return self.annotate_clean_com(clean);
         }
         String::new()
     }

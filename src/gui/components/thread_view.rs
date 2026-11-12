@@ -149,14 +149,25 @@ impl ThreadView {
         }
 
         if unread_count > 0 {
+            let unread_you = ctx.tab_state.unread_you_count;
+            let badge_label = if unread_you > 0 {
+                format!("▼ +{} new ({} You)", unread_count, unread_you)
+            } else {
+                format!("▼ +{} new", unread_count)
+            };
+            let badge_bg = if unread_you > 0 {
+                p.accent_orange
+            } else {
+                p.accent_green
+            };
             let unread_badge = button(
-                text(format!("▼ +{} new", unread_count))
+                text(badge_label)
                     .size(12)
                     .color(p.text_primary),
             )
             .padding([4, 8])
             .style(move |_theme, _status| iced::widget::button::Style {
-                background: Some(p.accent_green.into()),
+                background: Some(badge_bg.into()),
                 border: iced::Border {
                     radius: 4.0.into(),
                     ..Default::default()
@@ -168,7 +179,15 @@ impl ThreadView {
             toolbar = toolbar.push_left(unread_badge);
         }
 
+        let reply_btn = toolbar_toggle_button(
+            "✏ Reply",
+            ctx.tab_state.draft.is_open,
+            palette,
+            PostStreamMessage::ToggleQuickReply,
+        );
+
         let toolbar_container = toolbar
+            .push_left(reply_btn)
             .push_right(all_btn)
             .push_right(images_btn)
             .push_right(gallery_btn)
@@ -301,12 +320,21 @@ impl ThreadView {
 
         let empty_replies = Vec::new();
         let replies_to_this = replies_map.get(&post.no).unwrap_or(&empty_replies);
-        let reply_buttons = render_reply_backlinks(
+        let reply_buttons = crate::gui::components::rich_comment::render_reply_backlinks_with_you(
             replies_to_this.clone(),
             &current_path,
             p.bg_input,
             11.0,
             palette,
+            &ctx.tab_state.you_posts,
+            |action| match action {
+                QuoteAction::LeftClicked { path, target } => {
+                    PostStreamMessage::QuoteLeftClicked { path, target }
+                }
+                QuoteAction::RightClicked { target } => {
+                    PostStreamMessage::QuoteRightClicked { target }
+                }
+            },
         );
 
         let com_element: Option<Element<'a, PostStreamMessage>> = post
@@ -323,17 +351,37 @@ impl ThreadView {
         );
 
         let is_root_focused = is_focused && ctx.tab_state.focused_nested_path.is_none();
+        let is_you = ctx.tab_state.is_you_post(post.no);
+        let quotes_you = ctx.tab_state.quotes_you_post(post);
+        let delete_bar = ctx
+            .tab_state
+            .delete_confirm
+            .as_ref()
+            .filter(|d| d.post_no == post.no)
+            .map(|d| {
+                crate::gui::components::quick_reply::QuickReplyPanel::view_delete_confirmation(
+                    d, palette,
+                )
+                .map(PostStreamMessage::QuickReply)
+                .boxed()
+            });
 
         let mut post_card = PostCard::new(post, ctx.storage_dir, idx, palette)
             .id(post_card_id(post.no))
             .focused(is_root_focused)
             .matched(is_matched)
+            .is_you(is_you)
+            .quotes_you(quotes_you)
             .font_scale(ctx.font_scale)
             .show_badges(true, true, true)
             .file_info(file_info_element)
             .media(media_element, should_push_down)
             .replies_row(reply_buttons)
             .comment(com_element)
+            .delete_bar(delete_bar)
+            .on_number_click(PostStreamMessage::QuotePost(post.no))
+            .on_toggle_you(PostStreamMessage::TogglePostYou(post.no))
+            .on_delete_request(PostStreamMessage::OpenDeletePost(post.no))
             .on_press(PostStreamMessage::PostFocused(idx));
 
         for nested_el in nested_elements {

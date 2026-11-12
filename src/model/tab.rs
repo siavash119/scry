@@ -98,6 +98,8 @@ pub struct TabNode {
     pub is_collapsed: bool,
     pub unread_count: usize,
     #[serde(default)]
+    pub unread_you_count: usize,
+    #[serde(default)]
     pub is_dead: bool,
 }
 
@@ -111,6 +113,7 @@ impl TabNode {
             kind,
             is_collapsed: false,
             unread_count: 0,
+            unread_you_count: 0,
             is_dead: false,
         }
     }
@@ -138,6 +141,8 @@ pub struct FlatTabItem {
     pub parent_id: Option<TabId>,
     pub unread_count: usize,
     pub total_unread_count: usize,
+    pub unread_you_count: usize,
+    pub total_unread_you_count: usize,
     pub is_dead: bool,
 }
 
@@ -783,6 +788,17 @@ impl TabTree {
         count
     }
 
+    /// Sums unread `(You)` reply count for a tab and all of its descendant tabs recursively.
+    pub fn total_unread_you_count(&self, id: TabId) -> usize {
+        let mut count = self.nodes.get(&id).map(|n| n.unread_you_count).unwrap_or(0);
+        if let Some(node) = self.nodes.get(&id) {
+            for &child_id in &node.children {
+                count += self.total_unread_you_count(child_id);
+            }
+        }
+        count
+    }
+
     /// Flattens the visible tree for rendering in the tree-style tabs sidebar.
     /// Hidden children of collapsed nodes are excluded.
     pub fn flatten_visible(&self) -> Vec<FlatTabItem> {
@@ -799,6 +815,8 @@ impl TabTree {
             let has_children = !node.children.is_empty();
             let unread_count = node.unread_count;
             let total_unread_count = self.total_unread_count(id);
+            let unread_you_count = node.unread_you_count;
+            let total_unread_you_count = self.total_unread_you_count(id);
             let is_dead = node.is_dead;
 
             list.push(FlatTabItem {
@@ -814,6 +832,8 @@ impl TabTree {
                 parent_id: node.parent_id,
                 unread_count,
                 total_unread_count,
+                unread_you_count,
+                total_unread_you_count,
                 is_dead,
             });
 

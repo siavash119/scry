@@ -5,6 +5,7 @@ pub mod client;
 pub mod endpoint;
 pub mod index;
 pub mod post;
+pub mod posting;
 
 pub use archive::Archive;
 pub use board::{Board, BoardCooldowns, BoardsResponse};
@@ -12,7 +13,14 @@ pub use catalog::{CatalogExt, CatalogPage, CatalogResponse, CatalogThread};
 pub use client::ChanClient;
 pub use endpoint::ChanSite;
 pub use index::{IndexPage, PageThread, PageThreadStub, ThreadsIndexResponse, ThreadsPage};
-pub use post::{clean_html_comment, decode_html_entities, merge_thread_posts, quote_target_at_col, Post, Thread};
+pub use post::{
+    annotate_you_quotes, clean_html_comment, decode_html_entities, merge_thread_posts,
+    quote_target_at_col, Post, Thread,
+};
+pub use posting::{
+    CaptchaChallenge, CaptchaTask, DeletePostRequest, PassAuthOutcome, PostSubmissionOutcome,
+    PostSubmissionRequest,
+};
 
 use std::fmt;
 

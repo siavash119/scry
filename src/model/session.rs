@@ -1,13 +1,111 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::model::api::catalog::CatalogThread;
 use crate::model::api::index::{IndexPage, PageThread};
 use crate::model::api::post::{Post, QuoteTarget};
-use crate::model::api::Thread;
+use crate::model::api::{CaptchaChallenge, Thread};
 use crate::model::db::ArchivedThreadRecord;
 use crate::model::filter::FilterRule;
 use crate::model::tab::TabKind;
+
+/// Per-tab draft state for the Quick Reply / New Thread composer.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PostDraft {
+    pub is_open: bool,
+    pub is_collapsed: bool,
+    pub show_subject: bool,
+    pub name: String,
+    pub options: String,
+    pub subject: String,
+    pub comment: String,
+    pub file_path: Option<PathBuf>,
+    pub clipboard_image_png: Option<Vec<u8>>,
+    pub spoiler: bool,
+    pub randomize_filename: bool,
+    pub captcha_challenge: Option<CaptchaChallenge>,
+    pub captcha_slider_offset: f32,
+    pub captcha_response: String,
+    pub captcha_task_selections: Vec<Option<usize>>,
+    pub is_loading_captcha: bool,
+    pub is_submitting: bool,
+    pub status_error: Option<String>,
+    pub status_info: Option<String>,
+}
+
+impl PostDraft {
+    /// Clears the draft fields after a successful post or thread submission while preserving user name.
+    pub fn clear_after_submit(&mut self) {
+        self.is_open = false;
+        self.is_collapsed = false;
+        self.options.clear();
+        self.subject.clear();
+        self.comment.clear();
+        self.file_path = None;
+        self.clipboard_image_png = None;
+        self.spoiler = false;
+        self.captcha_challenge = None;
+        self.captcha_slider_offset = 0.0;
+        self.captcha_response.clear();
+        self.captcha_task_selections.clear();
+        self.is_loading_captcha = false;
+        self.is_submitting = false;
+        self.status_error = None;
+        self.status_info = None;
+    }
+
+    /// Selects or toggles a candidate image (`item_idx`) in task `task_idx` of a 2026 multi-task 4chan captcha,
+    /// and updates `self.captcha_response` to the concatenated 0-based selected indices (`Chan4CaptchaLayoutViewModel.CaptchaInfo.solution()`).
+    pub fn select_captcha_task_item(&mut self, task_idx: usize, item_idx: usize) {
+        if let Some(ref ch) = self.captcha_challenge
+            && self.captcha_task_selections.len() < ch.tasks.len()
+        {
+            self.captcha_task_selections.resize(ch.tasks.len(), None);
+        }
+        if let Some(slot) = self.captcha_task_selections.get_mut(task_idx) {
+            if *slot == Some(item_idx) {
+                *slot = None;
+            } else {
+                *slot = Some(item_idx);
+            }
+        }
+        let mut solution = String::new();
+        for sel in &self.captcha_task_selections {
+            if let Some(idx) = sel {
+                solution.push_str(&idx.to_string());
+            }
+        }
+        self.captcha_response = solution;
+    }
+
+    /// Toggles the `"sage"` option token inside `self.options`.
+    pub fn toggle_sage(&mut self) {
+        let tokens: Vec<&str> = self.options.split_whitespace().collect();
+        if tokens.iter().any(|w| w.eq_ignore_ascii_case("sage")) {
+            let filtered: Vec<&str> = tokens
+                .into_iter()
+                .filter(|w| !w.eq_ignore_ascii_case("sage"))
+                .collect();
+            self.options = filtered.join(" ");
+        } else if self.options.trim().is_empty() {
+            self.options = "sage".to_string();
+        } else {
+            self.options = format!("{} sage", self.options.trim());
+        }
+    }
+}
+
+/// Per-tab inline post deletion confirmation state (`mode=usrdel`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeleteConfirmationState {
+    pub post_no: u64,
+    pub board_code: String,
+    pub has_file: bool,
+    pub password: String,
+    pub is_deleting: bool,
+    pub error: Option<String>,
+}
 
 /// View mode for thread and merged container post streams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -229,6 +327,10 @@ pub struct TabSession<C = ()> {
     pub pending_media_check_path: Option<NestedReplyPath>,
     pub focused_nested_path: Option<NestedReplyPath>,
     pub jump_list: JumpList,
+    pub draft: PostDraft,
+    pub delete_confirm: Option<DeleteConfirmationState>,
+    pub you_posts: HashMap<u64, String>,
+    pub unread_you_count: usize,
 }
 
 impl<C> Default for TabSession<C> {
@@ -268,6 +370,10 @@ impl<C> Default for TabSession<C> {
             archive_expanded_media: Vec::new(),
             is_scanning: false,
             scan_status_message: None,
+            draft: PostDraft::default(),
+            delete_confirm: None,
+            you_posts: HashMap::new(),
+            unread_you_count: 0,
         }
     }
 }
@@ -297,6 +403,7 @@ impl<C> TabSession<C> {
 
         if is_at_bottom {
             self.unread_count = 0;
+            self.unread_you_count = 0;
             return 0;
         }
 
@@ -319,7 +426,118 @@ impl<C> TabSession<C> {
             self.unread_count = self.unread_count.min(remaining);
         }
 
+        self.recalculate_unread_you_count();
         self.unread_count
+    }
+
+    /// Returns `true` if `post_no` is tracked as a `(You)` post in this tab session.
+    pub fn is_you_post(&self, post_no: u64) -> bool {
+        self.you_posts.contains_key(&post_no)
+    }
+
+    /// Returns `true` if `post` contains a local quote (`>>123456`) referencing any `(You)` post.
+    pub fn quotes_you_post(&self, post: &Post) -> bool {
+        if self.you_posts.is_empty() {
+            return false;
+        }
+        post.extract_quote_targets()
+            .into_iter()
+            .any(|target| matches!(target, QuoteTarget::Local(q_no) if self.you_posts.contains_key(&q_no)))
+    }
+
+    /// Recomputes `unread_you_count` among the currently unread posts at the tail of `thread_data`.
+    pub fn recalculate_unread_you_count(&mut self) -> usize {
+        if self.unread_count == 0 || self.you_posts.is_empty() {
+            self.unread_you_count = 0;
+            return 0;
+        }
+        let Some(thread) = &self.thread_data else {
+            self.unread_you_count = 0;
+            return 0;
+        };
+        let total = thread.posts.len();
+        let start_idx = total.saturating_sub(self.unread_count);
+        let mut count = 0;
+        for post in &thread.posts[start_idx..] {
+            if self.quotes_you_post(post) {
+                count += 1;
+            }
+        }
+        self.unread_you_count = count;
+        count
+    }
+
+    /// Opens the Quick Reply / New Thread composer and appends `>>{post_no}` (plus optional quoted selection).
+    pub fn quote_post_into_draft(
+        &mut self,
+        post_no: u64,
+        selected_text: Option<&str>,
+        default_name: &str,
+    ) {
+        self.draft.is_open = true;
+        self.draft.is_collapsed = false;
+        if self.draft.name.is_empty() && !default_name.trim().is_empty() {
+            self.draft.name = default_name.to_string();
+        }
+        let quote_line = format!(">>{}", post_no);
+        if !self.draft.comment.is_empty() && !self.draft.comment.ends_with('\n') {
+            self.draft.comment.push('\n');
+        }
+        if !self.draft.comment.ends_with(&format!("{}\n", quote_line)) {
+            self.draft.comment.push_str(&quote_line);
+            self.draft.comment.push('\n');
+        }
+        if let Some(sel) = selected_text {
+            let trimmed = sel.trim();
+            if !trimmed.is_empty() {
+                for line in trimmed.lines() {
+                    self.draft.comment.push_str("> ");
+                    self.draft.comment.push_str(line.trim_end());
+                    self.draft.comment.push('\n');
+                }
+            }
+        }
+    }
+
+    /// Toggles the Quick Reply / New Thread composer open or closed, returning `true` if now open.
+    pub fn toggle_quick_reply(&mut self, default_name: &str) -> bool {
+        if self.draft.is_open && self.draft.is_collapsed {
+            self.draft.is_collapsed = false;
+            return true;
+        }
+        self.draft.is_open = !self.draft.is_open;
+        self.draft.is_collapsed = false;
+        if self.draft.is_open && self.draft.name.is_empty() && !default_name.trim().is_empty() {
+            self.draft.name = default_name.to_string();
+        }
+        self.draft.is_open
+    }
+
+    /// Opens the inline post deletion confirmation bar for `post_no` if it is a `(You)` post.
+    pub fn open_delete_confirmation(
+        &mut self,
+        post_no: u64,
+        board_code: &str,
+        has_file: bool,
+        default_password: &str,
+    ) {
+        if !self.is_you_post(post_no) {
+            return;
+        }
+        let pwd = self
+            .you_posts
+            .get(&post_no)
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| default_password.to_string());
+        self.delete_confirm = Some(DeleteConfirmationState {
+            post_no,
+            board_code: board_code.trim_matches('/').to_string(),
+            has_file,
+            password: pwd,
+            is_deleting: false,
+            error: None,
+        });
     }
 
     /// Looks up a post by its `post_no` together with its `(thread_no, board_code)` context
@@ -1025,6 +1243,7 @@ impl<C> TabSession<C> {
                         if idx >= first_unread {
                             let remaining = total_posts.saturating_sub(idx + 1);
                             self.unread_count = self.unread_count.min(remaining);
+                            self.recalculate_unread_you_count();
                         }
                         return NavTarget::FocusCard {
                             item_no: post_no,
@@ -1033,6 +1252,7 @@ impl<C> TabSession<C> {
                         };
                     } else {
                         self.unread_count = 0;
+                        self.unread_you_count = 0;
                         return NavTarget::SnapEnd;
                     }
                 }
@@ -1359,6 +1579,7 @@ impl<C> TabSession<C> {
                         self.focused_idx = last_idx;
                     }
                     self.unread_count = 0;
+                    self.unread_you_count = 0;
                     return NavTarget::SnapEnd;
                 }
             }
@@ -2151,6 +2372,7 @@ impl<C> TabSession<C> {
             self.scroll_y = 0.0;
         }
         self.thread_data = Some(remote_thread);
+        self.recalculate_unread_you_count();
 
         (is_dead, self.unread_count, None, is_initial_load)
     }

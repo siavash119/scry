@@ -9,6 +9,7 @@ use crate::model::settings::{AppSettings, CustomColors};
 impl IcedApp {
     pub(crate) fn open_settings(&mut self) -> Task<Message> {
         self.settings_modal.open(&self.settings);
+        self.settings_modal.sync_cookies(&self.cookie_store);
         Task::none()
     }
 
@@ -232,6 +233,143 @@ impl IcedApp {
                 Task::none()
             }
             SettingsMessage::SavePostFilters => Task::none(),
+            SettingsMessage::PassTokenChanged(val) => {
+                self.settings_modal.pass_token_input = val;
+                Task::none()
+            }
+            SettingsMessage::PassPinChanged(val) => {
+                self.settings_modal.pass_pin_input = val;
+                Task::none()
+            }
+            SettingsMessage::LoginPass => {
+                let token = self.settings_modal.pass_token_input.trim().to_string();
+                let pin = self.settings_modal.pass_pin_input.trim().to_string();
+                if token.is_empty() || pin.is_empty() {
+                    self.settings_modal.status_message =
+                        Some("Please enter both your 4chan Pass Token and PIN.".to_string());
+                    return Task::none();
+                }
+                self.settings_modal.is_authenticating_pass = true;
+                self.settings_modal.status_message = None;
+                let cookie_header = self.cookie_store.cookie_header_value();
+                let ua = self.settings.user_agent.clone();
+                Task::perform(
+                    async move {
+                        let client =
+                            crate::model::api::client::ChanClient::new(crate::model::api::ChanSite::four_chan());
+                        client
+                            .authenticate_pass(&token, &pin, &ua, cookie_header.as_deref())
+                            .await
+                    },
+                    |res| Message::Settings(SettingsMessage::PassLoginCompleted(res)),
+                )
+            }
+            SettingsMessage::PassLoginCompleted(result) => {
+                self.settings_modal.is_authenticating_pass = false;
+                match result {
+                    Ok(outcome) => {
+                        self.cookie_store
+                            .ingest_set_cookie_headers(&outcome.set_cookies);
+                        self.cookie_store.set("pass_enabled", "1");
+                        let _ = self.cookie_store.save();
+                        self.settings_modal.sync_cookies(&self.cookie_store);
+                        self.settings_modal.pass_pin_input.clear();
+                        self.settings_modal.status_message =
+                            Some(format!("✓ {}", outcome.message));
+                    }
+                    Err(err) => {
+                        self.settings_modal.status_message =
+                            Some(format!("Pass login failed: {}", err));
+                    }
+                }
+                Task::none()
+            }
+            SettingsMessage::RawCookieInputChanged(val) => {
+                self.settings_modal.raw_cookie_input = val;
+                Task::none()
+            }
+            SettingsMessage::ImportRawCookies => {
+                let (count, extracted_ua) = self
+                    .cookie_store
+                    .import_headers_or_cookies(&self.settings_modal.raw_cookie_input);
+                let _ = self.cookie_store.save();
+                self.settings_modal.sync_cookies(&self.cookie_store);
+                self.settings_modal.raw_cookie_input.clear();
+                if let Some(ua) = extracted_ua {
+                    self.settings.user_agent = ua.clone();
+                    self.settings_modal.user_agent_input = ua;
+                    let _ = self.settings.save();
+                    self.settings_modal.status_message = Some(format!(
+                        "✓ Imported {} cookie(s) & updated matching User-Agent",
+                        count
+                    ));
+                } else {
+                    self.settings_modal.status_message =
+                        Some(format!("✓ Imported {} cookie(s) into cookies.json", count));
+                }
+                Task::none()
+            }
+            SettingsMessage::PasteHeadersFromClipboard => {
+                iced::clipboard::read(iced::clipboard::Kind::Text).map(|res| {
+                    if let Ok(content_arc) = res
+                        && let iced::clipboard::Content::Text(ref txt) = *content_arc
+                    {
+                        return Message::Settings(SettingsMessage::RawCookieInputChanged(
+                            txt.clone(),
+                        ));
+                    }
+                    Message::AnimationTick
+                })
+                .chain(Task::done(Message::Settings(
+                    SettingsMessage::ImportRawCookies,
+                )))
+            }
+            SettingsMessage::OpenEmailVerificationSignIn => {
+                if !crate::model::settings::is_test_env() {
+                    let _ = crate::gui::video::open_native_player("https://sys.4chan.org/signin");
+                }
+                self.settings_modal.status_message = Some(
+                    "🌐 Opened https://sys.4chan.org/signin — verify your email in browser, then copy '4chan_pass' (or Request Headers) and click Paste.".to_string(),
+                );
+                Task::none()
+            }
+            SettingsMessage::ClearCookies => {
+                self.cookie_store.clear();
+                let _ = self.cookie_store.save();
+                self.settings_modal.sync_cookies(&self.cookie_store);
+                self.settings_modal.status_message =
+                    Some("✓ Cleared all stored cookies".to_string());
+                Task::none()
+            }
+            SettingsMessage::UserAgentChanged(val) => {
+                self.settings_modal.user_agent_input = val;
+                Task::none()
+            }
+            SettingsMessage::DefaultNameChanged(val) => {
+                self.settings_modal.default_name_input = val;
+                Task::none()
+            }
+            SettingsMessage::DeletionPasswordChanged(val) => {
+                self.settings_modal.deletion_password_input = val;
+                Task::none()
+            }
+            SettingsMessage::SavePostingDefaults => {
+                let ua = self.settings_modal.user_agent_input.trim().to_string();
+                if !ua.is_empty() {
+                    self.settings.user_agent = ua;
+                }
+                self.settings.default_post_name =
+                    self.settings_modal.default_name_input.trim().to_string();
+                self.settings.deletion_password = self
+                    .settings_modal
+                    .deletion_password_input
+                    .trim()
+                    .to_string();
+                let _ = self.settings.save();
+                self.settings_modal.status_message =
+                    Some("✓ Saved posting defaults & User-Agent".to_string());
+                Task::none()
+            }
         }
     }
 }

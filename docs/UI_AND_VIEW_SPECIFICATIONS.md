@@ -165,9 +165,19 @@ All content view scrollables enable **native middle-click autoscrolling** (`.aut
 - Floating bottom bar with regex query input (`BOTTOM_SEARCH_INPUT_ID`), match counter (`"{current}/{total}"` or `"No matches"` in `danger`), `▲` Prev (`N`), `▼` Next (`n`), `Highlight` toggle, and `✕` Close (`Escape`).
 
 ### 6.2 Settings Modal (`SettingsModal`, `src/gui/components/settings_modal.rs`, key `Ctrl+,`)
-Encapsulated in `SettingsModalState` and `Message::Settings(SettingsMessage)`, organized into 5 tabs:
+Encapsulated in `SettingsModalState` and `Message::Settings(SettingsMessage)`, organized into 6 tabs:
 1. **`⚙ General`:** Auto-Archive toggle, Auto-Update (30s) toggle, and Post Font Scale controls (`0.6x` to `2.5x`).
 2. **`💾 Storage`:** Storage directory input, Config file path input, Session file path input, `Save & Apply` / `Reset to Default` buttons, and `Open in File Explorer` button.
 3. **`🎨 Theme & Colors`:** Preset selector (`Dark`, `Light`, `Custom`), base preset reset buttons, and 19 live hex color inputs (`CustomColors::set_field`) with color swatch previews.
-4. **`⌨ Keybinds`:** Scrollable list of all 54 actions with comma-separated multi-chord text inputs, conflict resolution (`AppSettings::update_action_keybinds`), and `↺ Reset Keybindings to Default`.
+4. **`⌨ Keybinds`:** Scrollable list of all 59 actions with comma-separated multi-chord text inputs, conflict resolution (`AppSettings::update_action_keybinds`), and `↺ Reset Keybindings to Default`.
 5. **`🔍 Post Filters`:** Category dropdown (`pick_list` for all 14 `FilterField` categories), syntax reference box, multiline `text_editor` for 4chan X filter rules, and `↺ Reset Category`.
+6. **`🔐 Auth & Posting`:** 4chan Pass authentication (`Token` + `PIN` login against `https://sys.4chan.org/auth`), raw `Cookie:` header import & `Clear Cookies` button, active cookie list display, and default `User-Agent`, `Name`, and `Deletion Password` settings.
+
+### 6.3 Floating & Detachable Quick Reply / New Thread Composer (`QuickReplyPanel`, `src/gui/components/quick_reply.rs`, keys `q` / `Q` / `a`)
+- **In-Window Floating Mode:** Anchored at bottom-right by default; draggable anywhere inside the main window via its `⠿` header bar, resizable via its bottom-right `◢` handle, and collapsible (`—` / `▢`) into a compact header bar.
+- **Detached Native OS Window Mode (`iced::daemon`):** Clicking `↗ Detach` or dragging the floating panel past the outer edge of the main window spawns a standalone native OS window (`detached_window_id`) that can be moved freely across monitors and resized natively. Includes `📌 Pin` (locks composer to a specific tab across tab switches), `⬆ Top` (`AlwaysOnTop`), and `↙ Dock` (returns composer to the main window without losing draft state).
+- **Form Controls:** `Name`, `Options` + `[Sage]` toggle, `Subject` (always shown on New Thread, toggleable `[Subj]` on Reply), multiline `Comment` with `>>post_no` quote insertion and `↵ +Line`, file attachment (`📁` browse, drag-and-drop `FileDropped`, `📋 Img` clipboard paste, `[Spoiler]`, `[Randomize Filename]`), interactive T-Captcha widget (base64 `bg` + `img` PNG layers + horizontal alignment slider + response input, automatically bypassed when 4chan Pass is active), and `Ctrl+Enter` / `Ctrl+s` submission.
+- **`(You)` Tracking & Inline Post Deletion (`mode=usrdel`):**
+  - Submitted posts are automatically recorded in `archive.db` (`user_posts` table) and can be toggled manually on any post via `Y` or clicking the `(You)` / `Mark (You)` header badge.
+  - `(You)` posts display a green `(You)` pill and `accent_green` border; replies quoting a `(You)` post display an orange `↩ (You)` badge, `accent_orange` border, `>>123456 (You)` inline quote labels, and highlighted `(You)` unread counters in the Thread Toolbar and Sidebar Tab Tree.
+  - Pressing `D` / `Delete` or clicking `🗑` in a post header opens an inline deletion confirmation bar (`Delete #post_no?`, editable deletion password, `🗑 Delete Post`, `🖼 File Only`, and `Cancel`). Remotely deleted posts are preserved locally with `deleted = Some(1)` (or `filedeleted = Some(1)`).
