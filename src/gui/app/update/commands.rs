@@ -614,8 +614,23 @@ impl IcedApp {
                     }
                 }
             }
-            AppCommand::ExpandImage => {
-                return self.update(Message::CommandTriggered(AppCommand::ToggleInlineExpand));
+            AppCommand::ToggleCatalog => {
+                if let Some(tab) = self.tab_tree.get_active_tab().cloned() {
+                    match tab.kind {
+                        TabKind::Board { board_code, .. } => {
+                            return self.update(Message::Board(BoardMessage::OpenCatalog(board_code)));
+                        }
+                        TabKind::Catalog { .. } => {
+                            return self.update(Message::Catalog(
+                                crate::gui::components::catalog_view::CatalogMessage::BackToBoard,
+                            ));
+                        }
+                        TabKind::Thread { .. } => {
+                            return self.update(Message::PostStream(PostStreamMessage::BackToBoard));
+                        }
+                        _ => {}
+                    }
+                }
             }
             AppCommand::ToggleVideoPlayback => {
                 if let Some(player) = &self.video_player {
@@ -1081,6 +1096,27 @@ impl IcedApp {
             }
             AppCommand::DeleteSelectedPost => {
                 if let Some(id) = active_id {
+                    let archive_target = self.tab_tree.get_active_tab().and_then(|tab| {
+                        if matches!(tab.kind, TabKind::Archive { .. }) {
+                            let state = self.tab_states.entry(id).or_default();
+                            state
+                                .archive_threads
+                                .as_ref()
+                                .and_then(|threads| threads.get(state.focused_idx))
+                                .map(|r| (r.board.clone(), r.thread_no))
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some((board_code, thread_no)) = archive_target {
+                        return self.handle_archive_message(
+                            crate::gui::components::archive_view::ArchiveMessage::DeleteThread {
+                                board_code,
+                                thread_no,
+                            },
+                        );
+                    }
+
                     let target = self.tab_tree.get_active_tab().and_then(|tab| {
                         let state = self.tab_states.entry(id).or_default();
                         state

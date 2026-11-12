@@ -381,6 +381,147 @@ impl IcedApp {
                 is_input_focused,
             } => {
                 self.current_modifiers = modifiers;
+                let ctrl = modifiers.control() || modifiers.command();
+
+                // 1. Settings Modal keyboard navigation & background isolation
+                if self.settings_modal.is_open {
+                    if matches!(
+                        key.as_ref(),
+                        iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
+                    ) || code == iced::keyboard::key::Code::Escape
+                    {
+                        return self.update(Message::CommandTriggered(
+                            crate::model::command::AppCommand::CloseOverlay,
+                        ));
+                    }
+                    let is_tab_key = code == iced::keyboard::key::Code::Tab
+                        || matches!(
+                            key.as_ref(),
+                            iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab)
+                        )
+                        || matches!(
+                            key.as_ref(),
+                            iced::keyboard::Key::Character(s)
+                                if s.eq_ignore_ascii_case("tab")
+                                    || s.eq_ignore_ascii_case("backtab")
+                                    || s == "ISO_Left_Tab"
+                        );
+                    let is_backtab = modifiers.shift()
+                        || matches!(
+                            key.as_ref(),
+                            iced::keyboard::Key::Character(s)
+                                if s.eq_ignore_ascii_case("backtab") || s == "ISO_Left_Tab"
+                        );
+
+                    if ctrl && !modifiers.alt() {
+                        if is_tab_key {
+                            let next_tab = if is_backtab {
+                                self.settings_modal.active_tab.prev()
+                            } else {
+                                self.settings_modal.active_tab.next()
+                            };
+                            return self.update(Message::Settings(
+                                crate::gui::components::settings_modal::SettingsMessage::TabSelected(
+                                    next_tab,
+                                ),
+                            ));
+                        }
+                        if matches!(
+                            key.as_ref(),
+                            iced::keyboard::Key::Named(iced::keyboard::key::Named::PageDown)
+                        ) || code == iced::keyboard::key::Code::PageDown
+                        {
+                            let next_tab = self.settings_modal.active_tab.next();
+                            return self.update(Message::Settings(
+                                crate::gui::components::settings_modal::SettingsMessage::TabSelected(
+                                    next_tab,
+                                ),
+                            ));
+                        }
+                        if matches!(
+                            key.as_ref(),
+                            iced::keyboard::Key::Named(iced::keyboard::key::Named::PageUp)
+                        ) || code == iced::keyboard::key::Code::PageUp
+                        {
+                            let prev_tab = self.settings_modal.active_tab.prev();
+                            return self.update(Message::Settings(
+                                crate::gui::components::settings_modal::SettingsMessage::TabSelected(
+                                    prev_tab,
+                                ),
+                            ));
+                        }
+                    }
+
+                    if modifiers.alt() && !ctrl && !modifiers.shift() {
+                        let digit_idx = match code {
+                            iced::keyboard::key::Code::Digit1 | iced::keyboard::key::Code::Numpad1 => Some(0),
+                            iced::keyboard::key::Code::Digit2 | iced::keyboard::key::Code::Numpad2 => Some(1),
+                            iced::keyboard::key::Code::Digit3 | iced::keyboard::key::Code::Numpad3 => Some(2),
+                            iced::keyboard::key::Code::Digit4 | iced::keyboard::key::Code::Numpad4 => Some(3),
+                            iced::keyboard::key::Code::Digit5 | iced::keyboard::key::Code::Numpad5 => Some(4),
+                            iced::keyboard::key::Code::Digit6 | iced::keyboard::key::Code::Numpad6 => Some(5),
+                            _ => match key.as_ref() {
+                                iced::keyboard::Key::Character(c) if c.len() == 1 => {
+                                    let ch = c.chars().next().unwrap_or('\0');
+                                    ('1'..='6').contains(&ch).then(|| (ch as u8 - b'1') as usize)
+                                }
+                                _ => None,
+                            },
+                        };
+                        if let Some(idx) = digit_idx
+                            && let Some(tab) =
+                                crate::gui::components::settings_modal::SettingsTab::from_index(idx)
+                        {
+                            return self.update(Message::Settings(
+                                crate::gui::components::settings_modal::SettingsMessage::TabSelected(
+                                    tab,
+                                ),
+                            ));
+                        }
+                    }
+
+                    if !ctrl && !modifiers.alt() && is_tab_key {
+                        return if is_backtab {
+                            iced::widget::operation::focus_previous()
+                        } else {
+                            iced::widget::operation::focus_next()
+                        };
+                    }
+
+                    return Task::none();
+                }
+
+                // 2. Inline Post Delete Confirmation Bar keyboard handling
+                if let Some(active_id) = self.tab_tree.active_tab_id
+                    && let Some(confirm) = self
+                        .tab_states
+                        .get(&active_id)
+                        .and_then(|s| s.delete_confirm.as_ref())
+                {
+                    let has_file = confirm.has_file;
+                    if matches!(
+                        key.as_ref(),
+                        iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
+                    ) || code == iced::keyboard::key::Code::Escape
+                    {
+                        return self.update(Message::CommandTriggered(
+                            crate::model::command::AppCommand::CloseOverlay,
+                        ));
+                    }
+                    if matches!(
+                        key.as_ref(),
+                        iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter)
+                    ) || code == iced::keyboard::key::Code::Enter
+                    {
+                        let image_only = modifiers.alt() && has_file;
+                        return self.handle_quick_reply_message(
+                            crate::gui::components::quick_reply::QuickReplyMessage::ConfirmDelete {
+                                image_only,
+                            },
+                        );
+                    }
+                }
+
                 let qr_target = self.quick_reply_target_tab_id();
                 let (qr_open, qr_captcha_focused, qr_captcha_complete) = qr_target
                     .and_then(|id| self.tab_states.get(&id))
@@ -394,7 +535,6 @@ impl IcedApp {
                     .unwrap_or((false, false, false));
 
                 if qr_open {
-                    let ctrl = modifiers.control() || modifiers.command();
                     if !ctrl
                         && !modifiers.alt()
                         && matches!(
@@ -417,6 +557,60 @@ impl IcedApp {
                         return self.handle_quick_reply_message(
                             crate::gui::components::quick_reply::QuickReplyMessage::PasteOrAttachClipboard,
                         );
+                    }
+                    if modifiers.alt() && !ctrl && !modifiers.shift() {
+                        use crate::gui::components::quick_reply::QuickReplyMessage;
+                        let alt_ch = match code {
+                            iced::keyboard::key::Code::KeyS => Some('s'),
+                            iced::keyboard::key::Code::KeyP => Some('p'),
+                            iced::keyboard::key::Code::KeyF => Some('f'),
+                            iced::keyboard::key::Code::KeyI => Some('i'),
+                            iced::keyboard::key::Code::KeyD => Some('d'),
+                            _ => match key.as_ref() {
+                                iced::keyboard::Key::Character(s) if s.len() == 1 => {
+                                    s.chars().next().map(|c| c.to_ascii_lowercase())
+                                }
+                                _ => None,
+                            },
+                        };
+                        match alt_ch {
+                            Some('s') => {
+                                return self.handle_quick_reply_message(QuickReplyMessage::ToggleSage);
+                            }
+                            Some('p') => {
+                                let cur = qr_target
+                                    .and_then(|id| self.tab_states.get(&id))
+                                    .map(|s| s.draft.spoiler)
+                                    .unwrap_or(false);
+                                return self.handle_quick_reply_message(
+                                    QuickReplyMessage::ToggleSpoiler(!cur),
+                                );
+                            }
+                            Some('f') => {
+                                let cur = qr_target
+                                    .and_then(|id| self.tab_states.get(&id))
+                                    .map(|s| s.draft.randomize_filename)
+                                    .unwrap_or(false);
+                                return self.handle_quick_reply_message(
+                                    QuickReplyMessage::ToggleRandomizeFilename(!cur),
+                                );
+                            }
+                            Some('i') => {
+                                return self.handle_quick_reply_message(QuickReplyMessage::TogglePin);
+                            }
+                            Some('d') => {
+                                return if self.quick_reply_window.detached_window_id.is_some() {
+                                    self.handle_quick_reply_message(
+                                        QuickReplyMessage::DockToMainWindow,
+                                    )
+                                } else {
+                                    self.handle_quick_reply_message(
+                                        QuickReplyMessage::DetachToWindow,
+                                    )
+                                };
+                            }
+                            _ => {}
+                        }
                     }
                 }
 

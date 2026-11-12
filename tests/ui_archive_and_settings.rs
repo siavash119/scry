@@ -2050,3 +2050,248 @@ fn test_archive_view_configurable_keybinds() {
     let rescan_task = app.update(Message::CommandTriggered(AppCommand::ArchiveRescan));
     let _ = rescan_task;
 }
+
+#[test]
+fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
+    use iced::keyboard::key::{Code, Named};
+    use iced::keyboard::{Key, Modifiers};
+    use rschan::gui::components::settings_modal::{SettingsMessage, SettingsTab};
+    use rschan::model::command::{parse_key_command, AppCommand};
+    use rschan::model::db::ArchivedThreadRecord;
+
+    // 1. Verify Vim-aligned default keybindings
+    assert_eq!(
+        parse_key_command(&Key::Character("h".into()), &Code::KeyH, &Modifiers::empty(), false),
+        Some(AppCommand::CollapseActiveTab)
+    );
+    assert_eq!(
+        parse_key_command(&Key::Character("l".into()), &Code::KeyL, &Modifiers::empty(), false),
+        Some(AppCommand::ExpandActiveTab)
+    );
+    let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
+    assert_eq!(
+        parse_key_command(&Key::Character("H".into()), &Code::KeyH, &alt_shift, false),
+        Some(AppCommand::DecreaseIndent)
+    );
+    assert_eq!(
+        parse_key_command(&Key::Character("L".into()), &Code::KeyL, &alt_shift, false),
+        Some(AppCommand::IncreaseIndent)
+    );
+    assert_eq!(
+        parse_key_command(&Key::Character("J".into()), &Code::KeyJ, &alt_shift, false),
+        Some(AppCommand::MoveTabDown)
+    );
+    assert_eq!(
+        parse_key_command(&Key::Character("K".into()), &Code::KeyK, &alt_shift, false),
+        Some(AppCommand::MoveTabUp)
+    );
+    assert_eq!(
+        parse_key_command(&Key::Character("x".into()), &Code::KeyX, &Modifiers::empty(), false),
+        Some(AppCommand::CloseActiveTab)
+    );
+    assert_eq!(
+        parse_key_command(&Key::Character("f".into()), &Code::KeyF, &Modifiers::empty(), false),
+        Some(AppCommand::FocusFilterInput)
+    );
+    assert_eq!(
+        parse_key_command(&Key::Character("V".into()), &Code::KeyV, &Modifiers::SHIFT, false),
+        Some(AppCommand::ToggleCatalog)
+    );
+    assert_eq!(
+        parse_key_command(&Key::Character("L".into()), &Code::KeyL, &Modifiers::SHIFT, false),
+        Some(AppCommand::NextPage)
+    );
+    assert_eq!(
+        parse_key_command(&Key::Character("H".into()), &Code::KeyH, &Modifiers::SHIFT, false),
+        Some(AppCommand::PrevPage)
+    );
+    assert_eq!(
+        parse_key_command(&Key::Named(Named::PageDown), &Code::PageDown, &Modifiers::CTRL, false),
+        Some(AppCommand::SelectNextTab)
+    );
+    assert_eq!(
+        parse_key_command(&Key::Named(Named::PageUp), &Code::PageUp, &Modifiers::CTRL, false),
+        Some(AppCommand::SelectPrevTab)
+    );
+
+    // 2. ToggleCatalog ('V') switches Board <-> Catalog and Thread -> Board
+    let mut app = create_test_app();
+    let board_tab_id = app.tab_tree.active_tab_id.unwrap();
+    assert!(matches!(app.tab_tree.get_active_tab().unwrap().kind, TabKind::Board { .. }));
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleCatalog));
+    assert!(matches!(
+        app.tab_tree.get_active_tab().unwrap().kind,
+        TabKind::Catalog { ref board_code, .. } if board_code == "g"
+    ));
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleCatalog));
+    assert!(matches!(
+        app.tab_tree.get_active_tab().unwrap().kind,
+        TabKind::Board { ref board_code, .. } if board_code == "g"
+    ));
+
+    let thread_tab_id = app.tab_tree.add_tab(
+        Some(board_tab_id),
+        "/g/ - Thread 900".to_string(),
+        TabKind::thread("g".to_string(), 900, "Thread 900".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(thread_tab_id);
+    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleCatalog));
+    assert!(matches!(
+        app.tab_tree.get_active_tab().unwrap().kind,
+        TabKind::Board { ref board_code, .. } if board_code == "g"
+    ));
+    app.tab_tree.select_tab(thread_tab_id);
+
+    // 3. SettingsModal keyboard navigation (Ctrl+Tab, Ctrl+Shift+Tab, Alt+1..6) and background isolation
+    let _ = app.update(Message::Settings(SettingsMessage::Open));
+    assert!(app.settings_modal.is_open);
+    assert_eq!(app.settings_modal.active_tab, SettingsTab::General);
+
+    // Pressing 'x' while SettingsModal is open must NOT close the background tab
+    let tab_count_before = app.tab_tree.nodes.len();
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("x".into()),
+        code: Code::KeyX,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    assert_eq!(app.tab_tree.nodes.len(), tab_count_before);
+
+    // Ctrl+Tab cycles Settings tabs forward
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Named(Named::Tab),
+        code: Code::Tab,
+        modifiers: Modifiers::CTRL,
+        is_input_focused: false,
+    });
+    assert_eq!(app.settings_modal.active_tab, SettingsTab::Auth);
+
+    // Alt+5 jumps directly to Keybinds tab
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("5".into()),
+        code: Code::Digit5,
+        modifiers: Modifiers::ALT,
+        is_input_focused: false,
+    });
+    assert_eq!(app.settings_modal.active_tab, SettingsTab::Keybinds);
+
+    // Escape closes SettingsModal
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Named(Named::Escape),
+        code: Code::Escape,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    assert!(!app.settings_modal.is_open);
+
+    // 4. Quick Reply Alt+s / Alt+p / Alt+f / Alt+i keyboard toggles
+    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleQuickReply));
+    assert!(app.tab_states[&thread_tab_id].draft.is_open);
+    assert!(!app.tab_states[&thread_tab_id].draft.spoiler);
+    assert!(!app.tab_states[&thread_tab_id].draft.randomize_filename);
+    assert!(app.quick_reply_window.pinned_tab_id.is_none());
+
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("s".into()),
+        code: Code::KeyS,
+        modifiers: Modifiers::ALT,
+        is_input_focused: true,
+    });
+    assert!(app.tab_states[&thread_tab_id].draft.options.contains("sage"));
+
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("p".into()),
+        code: Code::KeyP,
+        modifiers: Modifiers::ALT,
+        is_input_focused: true,
+    });
+    assert!(app.tab_states[&thread_tab_id].draft.spoiler);
+
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("f".into()),
+        code: Code::KeyF,
+        modifiers: Modifiers::ALT,
+        is_input_focused: true,
+    });
+    assert!(app.tab_states[&thread_tab_id].draft.randomize_filename);
+
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("i".into()),
+        code: Code::KeyI,
+        modifiers: Modifiers::ALT,
+        is_input_focused: true,
+    });
+    assert_eq!(app.quick_reply_window.pinned_tab_id, Some(thread_tab_id));
+
+    // Close Quick Reply
+    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleQuickReply));
+    assert!(!app.tab_states[&thread_tab_id].draft.is_open);
+
+    // 5. DeleteSelectedPost ('D' / 'Delete') in ArchiveView deletes the focused archived thread
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenArchive));
+    let archive_id = app.tab_tree.active_tab_id.unwrap();
+    app.tab_states.entry(archive_id).or_default().archive_threads = Some(vec![
+        ArchivedThreadRecord {
+            board: "g".to_string(),
+            thread_no: 4001,
+            op_time: 1700000000,
+            last_modified: 1700000100,
+            subject: Some("Thread 4001".to_string()),
+            comment: None,
+            author: Some("Anonymous".to_string()),
+            tripcode: None,
+            replies_count: 2,
+            images_count: 1,
+            is_closed: false,
+            is_sticky: false,
+            is_dead: false,
+            op_media_tim: None,
+            op_media_filename: None,
+            op_media_ext: None,
+            op_media_w: None,
+            op_media_h: None,
+            op_media_size: None,
+            op_media_md5: None,
+            folder_path: "g/2023-11/4001".to_string(),
+            has_thumbnail: false,
+            has_original_media: false,
+            is_fully_archived: false,
+            scanned_at: 1700000000,
+        },
+        ArchivedThreadRecord {
+            board: "g".to_string(),
+            thread_no: 4002,
+            op_time: 1700000000,
+            last_modified: 1700000200,
+            subject: Some("Thread 4002".to_string()),
+            comment: None,
+            author: Some("Anonymous".to_string()),
+            tripcode: None,
+            replies_count: 3,
+            images_count: 1,
+            is_closed: false,
+            is_sticky: false,
+            is_dead: false,
+            op_media_tim: None,
+            op_media_filename: None,
+            op_media_ext: None,
+            op_media_w: None,
+            op_media_h: None,
+            op_media_size: None,
+            op_media_md5: None,
+            folder_path: "g/2023-11/4002".to_string(),
+            has_thumbnail: false,
+            has_original_media: false,
+            is_fully_archived: false,
+            scanned_at: 1700000000,
+        },
+    ]);
+    app.tab_states.entry(archive_id).or_default().focused_idx = 0;
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::DeleteSelectedPost));
+    let remaining = app.tab_states[&archive_id].archive_threads.as_ref().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].thread_no, 4002);
+}

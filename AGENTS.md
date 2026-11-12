@@ -34,10 +34,13 @@ The project's complete, framework-agnostic specifications are modularized in `do
 6. **Scroll & Tree State Preservation:**
    - Never reset scroll offsets or collapse tab tree branches on background updates or tab switches.
    - Enable native middle-click autoscrolling (`.auto_scroll(true)`) across all content scrollables.
-7. **Test Isolation & Mandatory Verification:**
+7. **100% Keyboard-Only (Mouseless) Operation:**
+   - Every user-facing workflow, view transition, modal, and action must be completable via keyboard alone without requiring mouse hover, drag, or click.
+   - Never embed hardcoded keybind/shortcut reminders in button labels or UI text, as all `AppCommand` keybindings are user-configurable in `SettingsModal`.
+8. **Test Isolation & Mandatory Verification:**
    - Running `cargo test` must **never** modify the user's live `settings.json` or `tab_tree_session.json`.
    - Always run `cargo check --all-targets` and `cargo test` before completing any task, ensuring zero warnings and 100% passing tests.
-8. **Progress Reports:**
+9. **Progress Reports:**
    - Document major architectural additions and bug fixes in `progress_reports/{YYYYMMDD}-{title}.md`.
 
 ---
@@ -105,9 +108,9 @@ rschan/
 - **Thread & Merged Container Views (`thread_view`, `container_merged_view`):**
   - Precomputed O(1) reply backlink map (`HashMap<u64, Vec<u64>>`), selectable read-only comment text (`SelectCommentEditor` + `ChanHighlighter`) with hit-tested clickable quotes/URLs and full Vim keybinding pass-through, infinite recursive inline quote nesting (`>>123456` left-click or `c`/`C`), right-click jump with Jump List history (`Ctrl+o`/`Ctrl+i`), wide-image text pushdown (`> 55%` card width), and 3 view modes (`All Posts`, `📷 Images`, `🖼 Gallery`).
 - **Vim Keybinding Defaults (`model::command`):**
-  - Navigation: `j`/`k` (next/prev post), `J`/`K` (next/prev nested reply), `g`/`G` (top/bottom), `t`/`b` (align selected top/bottom), `Ctrl+d`/`Ctrl+u` (page down/up), `Ctrl+o`/`Ctrl+i` (jump back/forward).
-  - Actions: `o`/`Enter` (open/expand), `Alt+o` (open in background), `e`/`E` (expand inline/all), `O` (open external/visit root), `y` (copy post text), `p` (copy post original media), `q` (quote selected post), `Q`/`a` (toggle quick reply), `Ctrl+Enter`/`Ctrl+s` (submit post), `D`/`Delete` (delete selected post), `Y` (toggle `(You)` on selected post), `c`/`C` (nest root/sub replies), `i` (images only), `v` (gallery), `s` (cycle catalog sort), `r` (refresh active view), `R` (refresh all threads), `u` (per-thread auto-update).
-  - Tabs & Overlays: `Ctrl+Tab`/`Ctrl+Shift+Tab`, `Ctrl+t` (new tab), `Ctrl+Shift+t` (new container), `Ctrl+w` (close), `Ctrl+b` (sidebar), `Ctrl+]`/`Ctrl+[` (indent/outdent), `Alt+p`/`Alt+c`/`Alt+j`/`Alt+k` (tree nav), `/` (search), `n`/`N` (next/prev match), `Ctrl+f` (filter input), `Ctrl+l` (URL bar), `Ctrl+,` (settings), `Escape` (close overlay).
+  - Navigation: `j`/`k` (next/prev post), `J`/`K` (next/prev nested reply), `g`/`G` (top/bottom), `t`/`b` (align selected top/bottom), `Ctrl+d`/`Ctrl+u` (page down/up), `Ctrl+o`/`Ctrl+i` (jump back/forward), `H`/`L` (prev/next board page), `]`/`[` (next/prev `(You)` reply).
+  - Actions: `o`/`Enter` (open/expand), `Alt+o` (open in background), `e`/`E` (expand inline/all), `O` (open external/visit root), `y` (copy post text), `p` (copy post original media), `q` (quote selected post), `Q`/`a` (toggle quick reply), `Ctrl+Enter`/`Ctrl+s` (submit post), `D`/`Delete` (delete selected post or archived thread), `Y` (toggle `(You)` on selected post), `c`/`C` (nest root/sub replies), `i` (images only), `v` (gallery), `V` (toggle board index / catalog), `s` (cycle catalog sort), `r` (refresh active view), `R` (refresh all threads), `u` (per-thread auto-update).
+  - Tabs & Overlays: `Ctrl+Tab`/`Ctrl+PageDown` and `Ctrl+Shift+Tab`/`Ctrl+PageUp` (next/prev tab), `Ctrl+t` (new tab), `Ctrl+Shift+t` (new container), `Ctrl+w`/`x` (close), `Ctrl+b` (sidebar), `h`/`l` (collapse/expand tab branch), `Alt+h`/`Alt+j`/`Alt+k`/`Alt+l` (tree nav), `Alt+H`/`Alt+J`/`Alt+K`/`Alt+L` or `Ctrl+[`/`Ctrl+]` (tree outdent/move down/move up/indent), `/` (search), `n`/`N` (next/prev match), `f`/`Ctrl+f` (filter input), `Ctrl+l` (URL bar), `Ctrl+,` (settings), `Escape` (close overlay).
 
 ---
 

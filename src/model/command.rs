@@ -35,11 +35,11 @@ pub enum AppCommand {
     OpenFileExplorer,
     ToggleImagesOnly,
     ToggleGallery,
+    ToggleCatalog,
     RefreshView,
     RefreshAllThreads,
     ToggleInlineExpand,
     ToggleAllInlineExpand,
-    ExpandImage,
     ToggleVideoPlayback,
     ToggleVideoMute,
     NextPage,
@@ -116,11 +116,11 @@ impl AppCommand {
             AppCommand::OpenFileExplorer,
             AppCommand::ToggleImagesOnly,
             AppCommand::ToggleGallery,
+            AppCommand::ToggleCatalog,
             AppCommand::RefreshView,
             AppCommand::RefreshAllThreads,
             AppCommand::ToggleInlineExpand,
             AppCommand::ToggleAllInlineExpand,
-            AppCommand::ExpandImage,
             AppCommand::ToggleVideoPlayback,
             AppCommand::ToggleVideoMute,
             AppCommand::NextPage,
@@ -197,11 +197,11 @@ impl AppCommand {
             AppCommand::OpenFileExplorer => "open_file_explorer",
             AppCommand::ToggleImagesOnly => "toggle_images_only",
             AppCommand::ToggleGallery => "toggle_gallery",
+            AppCommand::ToggleCatalog => "toggle_catalog",
             AppCommand::RefreshView => "refresh_view",
             AppCommand::RefreshAllThreads => "refresh_all_threads",
             AppCommand::ToggleInlineExpand => "toggle_inline_expand",
             AppCommand::ToggleAllInlineExpand => "toggle_all_inline_expand",
-            AppCommand::ExpandImage => "expand_image",
             AppCommand::ToggleVideoPlayback => "toggle_video_playback",
             AppCommand::ToggleVideoMute => "toggle_video_mute",
             AppCommand::NextPage => "next_page",
@@ -278,11 +278,11 @@ impl AppCommand {
             "open_file_explorer" => Some(AppCommand::OpenFileExplorer),
             "toggle_images_only" => Some(AppCommand::ToggleImagesOnly),
             "toggle_gallery" => Some(AppCommand::ToggleGallery),
+            "toggle_catalog" => Some(AppCommand::ToggleCatalog),
             "refresh_view" => Some(AppCommand::RefreshView),
             "refresh_all_threads" => Some(AppCommand::RefreshAllThreads),
-            "toggle_inline_expand" => Some(AppCommand::ToggleInlineExpand),
+            "toggle_inline_expand" | "expand_image" => Some(AppCommand::ToggleInlineExpand),
             "toggle_all_inline_expand" => Some(AppCommand::ToggleAllInlineExpand),
-            "expand_image" => Some(AppCommand::ExpandImage),
             "toggle_video_playback" => Some(AppCommand::ToggleVideoPlayback),
             "toggle_video_mute" => Some(AppCommand::ToggleVideoMute),
             "next_page" => Some(AppCommand::NextPage),
@@ -428,15 +428,26 @@ impl KeybindChord {
 /// Returns the complete default keybindings map.
 pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     let mut m = HashMap::new();
-    m.insert("select_next_tab".to_string(), vec!["Ctrl+Tab".to_string()]);
-    m.insert("select_prev_tab".to_string(), vec!["Ctrl+Shift+Tab".to_string()]);
+    m.insert(
+        "select_next_tab".to_string(),
+        vec!["Ctrl+Tab".to_string(), "Ctrl+PageDown".to_string()],
+    );
+    m.insert(
+        "select_prev_tab".to_string(),
+        vec!["Ctrl+Shift+Tab".to_string(), "Ctrl+PageUp".to_string()],
+    );
     m.insert("new_tab".to_string(), vec!["Ctrl+t".to_string()]);
     m.insert("new_container".to_string(), vec!["Ctrl+Shift+t".to_string(), "Ctrl+n".to_string()]);
-    m.insert("close_active_tab".to_string(), vec!["Ctrl+w".to_string()]);
+    m.insert(
+        "close_active_tab".to_string(),
+        vec!["Ctrl+w".to_string(), "x".to_string()],
+    );
     m.insert("toggle_sidebar".to_string(), vec!["Ctrl+b".to_string()]);
     m.insert(
         "move_tab_up".to_string(),
         vec![
+            "Alt+K".to_string(),
+            "Alt+Shift+k".to_string(),
             "Ctrl+Shift+ArrowUp".to_string(),
             "Ctrl+Shift+Up".to_string(),
             "Alt+ArrowUp".to_string(),
@@ -446,6 +457,8 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "move_tab_down".to_string(),
         vec![
+            "Alt+J".to_string(),
+            "Alt+Shift+j".to_string(),
             "Ctrl+Shift+ArrowDown".to_string(),
             "Ctrl+Shift+Down".to_string(),
             "Alt+ArrowDown".to_string(),
@@ -455,6 +468,8 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "increase_indent".to_string(),
         vec![
+            "Alt+L".to_string(),
+            "Alt+Shift+l".to_string(),
             "Ctrl+]".to_string(),
             "Ctrl+ArrowRight".to_string(),
             "Ctrl+Right".to_string(),
@@ -465,6 +480,8 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "decrease_indent".to_string(),
         vec![
+            "Alt+H".to_string(),
+            "Alt+Shift+h".to_string(),
             "Ctrl+[".to_string(),
             "Ctrl+ArrowLeft".to_string(),
             "Ctrl+Left".to_string(),
@@ -472,8 +489,14 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
             "Alt+Left".to_string(),
         ],
     );
-    m.insert("collapse_active_tab".to_string(), vec!["ArrowLeft".to_string(), "Left".to_string()]);
-    m.insert("expand_active_tab".to_string(), vec!["ArrowRight".to_string(), "Right".to_string()]);
+    m.insert(
+        "collapse_active_tab".to_string(),
+        vec!["h".to_string(), "ArrowLeft".to_string(), "Left".to_string()],
+    );
+    m.insert(
+        "expand_active_tab".to_string(),
+        vec!["l".to_string(), "ArrowRight".to_string(), "Right".to_string()],
+    );
     m.insert("rename_active_tab".to_string(), vec!["F2".to_string()]);
     m.insert("navigate_next".to_string(), vec!["j".to_string()]);
     m.insert("navigate_prev".to_string(), vec!["k".to_string()]);
@@ -487,6 +510,10 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("open_file_explorer".to_string(), vec!["Ctrl+e".to_string()]);
     m.insert("toggle_images_only".to_string(), vec!["i".to_string()]);
     m.insert("toggle_gallery".to_string(), vec!["v".to_string()]);
+    m.insert(
+        "toggle_catalog".to_string(),
+        vec!["V".to_string(), "Shift+v".to_string()],
+    );
     m.insert("refresh_view".to_string(), vec!["r".to_string()]);
     m.insert(
         "refresh_all_threads".to_string(),
@@ -494,15 +521,23 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     );
     m.insert("toggle_inline_expand".to_string(), vec!["e".to_string()]);
     m.insert("toggle_all_inline_expand".to_string(), vec!["E".to_string(), "Shift+e".to_string()]);
-    m.insert("expand_image".to_string(), vec!["x".to_string()]);
     m.insert("toggle_video_playback".to_string(), vec!["Space".to_string()]);
     m.insert("toggle_video_mute".to_string(), vec!["m".to_string()]);
-    m.insert("next_page".to_string(), vec![]);
-    m.insert("prev_page".to_string(), vec![]);
+    m.insert(
+        "next_page".to_string(),
+        vec!["L".to_string(), "Shift+l".to_string()],
+    );
+    m.insert(
+        "prev_page".to_string(),
+        vec!["H".to_string(), "Shift+h".to_string()],
+    );
     m.insert("copy_post_text".to_string(), vec!["y".to_string()]);
     m.insert("copy_post_media".to_string(), vec!["p".to_string()]);
     m.insert("open_search".to_string(), vec!["/".to_string()]);
-    m.insert("focus_filter_input".to_string(), vec!["Ctrl+f".to_string()]);
+    m.insert(
+        "focus_filter_input".to_string(),
+        vec!["f".to_string(), "Ctrl+f".to_string()],
+    );
     m.insert("find_next".to_string(), vec!["n".to_string()]);
     m.insert("find_prev".to_string(), vec!["N".to_string(), "Shift+n".to_string()]);
     m.insert("toggle_auto_update".to_string(), vec!["u".to_string()]);
@@ -905,9 +940,11 @@ fn is_blocked_while_input_focused(candidate: &KeybindChord, cmd: AppCommand) -> 
             | AppCommand::ToggleSubNesting
             | AppCommand::ToggleInlineExpand
             | AppCommand::ToggleAllInlineExpand
-            | AppCommand::ExpandImage
             | AppCommand::ToggleImagesOnly
             | AppCommand::ToggleGallery
+            | AppCommand::ToggleCatalog
+            | AppCommand::NextPage
+            | AppCommand::PrevPage
             | AppCommand::CycleCatalogSort
             | AppCommand::RefreshView
             | AppCommand::RefreshAllThreads
@@ -1210,7 +1247,7 @@ mod tests {
 
         assert_eq!(
             parse_key_command(&x_key, &code_x, &empty_mod, false),
-            Some(AppCommand::ExpandImage)
+            Some(AppCommand::CloseActiveTab)
         );
     }
 

@@ -25,7 +25,7 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 
 ---
 
-## 2. Complete Registry of `AppCommand` Actions (59 Commands)
+## 2. Complete Registry of `AppCommand` Actions (60 Commands)
 
 ### Post & Grid Navigation
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
@@ -38,6 +38,8 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | `navigate_prev_nested` | `NavigatePrevNested` | `["K", "Shift+k", "Shift+Up"]` | Steps backward through inline nested replies (`focused_nested_path`) |
 | `jump_backward` | `JumpBackward` | `["Ctrl+o"]` (+ Mouse Back) | Pops previous post/scroll position from the per-tab Jump List (max 100 entries) |
 | `jump_forward` | `JumpForward` | `["Ctrl+i"]` (+ Mouse Forward) | Moves forward in the per-tab Jump List |
+| `navigate_next_you_reply` | `NavigateNextYouReply` | `["]"]` | Jumps to the next `(You)` post or reply quoting `(You)` |
+| `navigate_prev_you_reply` | `NavigatePrevYouReply` | `["["]` | Jumps to the previous `(You)` post or reply quoting `(You)` |
 
 ### Viewport Scrolling
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
@@ -56,7 +58,6 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | `open_thread_background` | `OpenThreadBackground` | `["Alt+o"]` | Opens selected thread in a background child/sibling tab (or blinks existing tab if already open) |
 | `toggle_inline_expand` | `ToggleInlineExpand` | `["e"]` | Toggles inline image/GIF expansion on focused post (or focused nested reply); skips videos |
 | `toggle_all_inline_expand` | `ToggleAllInlineExpand` | `["E", "Shift+e"]` | Expands all images in thread/container if any are unexpanded; otherwise collapses all |
-| `expand_image` | `ExpandImage` | `["x"]` | Alias for inline image expansion |
 | `open_image_external` | `OpenImageExternal` | `["O", "Shift+o"]` | Downloads original media (if needed) and opens in OS default viewer (`xdg-open`/`open`/`start`); if focused on a nested reply, jumps to that reply's root post |
 | `open_file_explorer` | `OpenFileExplorer` | `["Ctrl+e"]` | Opens the active thread/board local archive folder in the system file manager |
 | `toggle_post_nesting` | `TogglePostNesting` | `["c"]` | Nests all direct replies and outgoing quotes under the selected root post (or collapses them if already nested) |
@@ -67,8 +68,11 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | `copy_post_media` | `CopyPostMedia` | `["p"]` | Copies the focused post's (or focused nested reply's) original media to the system clipboard (downloading original media first if not yet cached locally) |
 | `quote_selected_post` | `QuoteSelectedPost` | `["q"]` | Opens the Quick Reply composer and appends `>>post_no` for the currently focused post |
 | `toggle_quick_reply` | `ToggleQuickReply` | `["Q", "Shift+q", "a"]` | Opens or closes the Quick Reply / New Thread composer |
+| `toggle_post_preview` | `TogglePostPreview` | `["Ctrl+p"]` | Toggles between Edit and Preview modes in the Quick Reply composer |
+| `load_captcha` | `LoadCaptcha` | `["Ctrl+r"]` | Loads or reloads the CAPTCHA challenge in Quick Reply |
+| `toggle_captcha_focus` | `ToggleCaptchaFocus` | `["Ctrl+k"]` | Toggles keyboard focus between the comment editor and CAPTCHA challenge |
 | `submit_post` | `SubmitPost` | `["Ctrl+Enter", "Ctrl+s"]` | Submits the active Quick Reply or New Thread draft (fires even when a text input is focused) |
-| `delete_selected_post` | `DeleteSelectedPost` | `["D", "Shift+d", "Delete"]` | Opens the inline post/file deletion confirmation bar (`mode=usrdel`) on the focused post |
+| `delete_selected_post` | `DeleteSelectedPost` | `["D", "Shift+d", "Delete"]` | Opens the inline post/file deletion confirmation bar (`mode=usrdel`) on the focused `(You)` post, or deletes the focused archived thread in Archive View |
 | `toggle_post_you` | `TogglePostYou` | `["Y", "Shift+y"]` | Toggles `(You)` ownership tracking on the focused post and persists it in `archive.db` (`user_posts` table) |
 
 ### View Modes, Refresh & Pagination
@@ -76,29 +80,30 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | :--- | :--- | :--- | :--- |
 | `toggle_images_only` | `ToggleImagesOnly` | `["i"]` | Toggles between `All Posts` and `Images Only` view modes |
 | `toggle_gallery` | `ToggleGallery` | `["v"]` | Toggles `Gallery` grid mode in Thread and Container views |
+| `toggle_catalog` | `ToggleCatalog` | `["V", "Shift+v"]` | Switches between Board Index and Catalog (`Board <-> Catalog`) or returns from a Thread to its Board Index |
 | `cycle_catalog_sort` | `CycleCatalogSort` | `["s"]` | Cycles Catalog sort order: `BumpOrder -> Date -> Replies -> Images -> BumpOrder` |
 | `refresh_view` | `RefreshView` | `["r"]` | Refreshes active Board, Catalog, Thread, Container, or Archive view and resets the thread's auto-update timer |
 | `refresh_all_threads` | `RefreshAllThreads` | `["R", "Shift+r"]` | Refreshes all non-dead open Thread tabs in the background and resets each thread's auto-update timer |
 | `toggle_auto_update` | `ToggleAutoUpdate` | `["u"]` | Toggles periodic background auto-updating (`auto_update_interval_secs`, default `30s`) for the active Thread tab |
-| `next_page` | `NextPage` | `[]` | Advances to next board index page |
-| `prev_page` | `PrevPage` | `[]` | Returns to previous board index page |
+| `next_page` | `NextPage` | `["L", "Shift+l"]` | Advances to next board index page |
+| `prev_page` | `PrevPage` | `["H", "Shift+h"]` | Returns to previous board index page |
 
 ### Tab Tree & Hierarchy Management
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
 | :--- | :--- | :--- | :--- |
-| `select_next_tab` | `SelectNextTab` | `["Ctrl+Tab"]` | Switches to next visible tab in flattened tree order (wraps around) |
-| `select_prev_tab` | `SelectPrevTab` | `["Ctrl+Shift+Tab"]` | Switches to previous visible tab in flattened tree order (wraps around) |
+| `select_next_tab` | `SelectNextTab` | `["Ctrl+Tab", "Ctrl+PageDown"]` | Switches to next visible tab in flattened tree order (wraps around) |
+| `select_prev_tab` | `SelectPrevTab` | `["Ctrl+Shift+Tab", "Ctrl+PageUp"]` | Switches to previous visible tab in flattened tree order (wraps around) |
 | `new_tab` | `NewTab` | `["Ctrl+t"]` | Creates a new blank tab and focuses the URL input |
 | `new_container` | `NewContainer` | `["Ctrl+Shift+t", "Ctrl+n"]` | Creates a new Container folder tab |
-| `close_active_tab` | `CloseActiveTab` | `["Ctrl+w"]` | Closes the active tab (and its subtree) |
+| `close_active_tab` | `CloseActiveTab` | `["Ctrl+w", "x"]` | Closes the active tab (and its subtree) |
 | `toggle_sidebar` | `ToggleSidebar` | `["Ctrl+b"]` | Shows/hides the left Tree Style Tab sidebar |
 | `rename_active_tab` | `RenameActiveTab` | `["F2"]` | Starts inline renaming of the active tab |
-| `collapse_active_tab` | `CollapseActiveTab` | `["ArrowLeft", "Left"]` | Collapses active tab's children (or selects parent if already collapsed/leaf) |
-| `expand_active_tab` | `ExpandActiveTab` | `["ArrowRight", "Right"]` | Expands active tab's children |
-| `increase_indent` | `IncreaseIndent` | `["Ctrl+]", "Ctrl+Right", "Alt+Right"]` | Indents active tab to become a child of its preceding sibling |
-| `decrease_indent` | `DecreaseIndent` | `["Ctrl+[", "Ctrl+Left", "Alt+Left"]` | Outdents active tab to become the next sibling of its parent |
-| `move_tab_up` | `MoveTabUp` | `["Ctrl+Shift+Up", "Alt+Up"]` | Swaps active tab with its preceding sibling |
-| `move_tab_down` | `MoveTabDown` | `["Ctrl+Shift+Down", "Alt+Down"]` | Swaps active tab with its next sibling |
+| `collapse_active_tab` | `CollapseActiveTab` | `["h", "ArrowLeft", "Left"]` | Collapses active tab's children (or selects parent if already collapsed/leaf) |
+| `expand_active_tab` | `ExpandActiveTab` | `["l", "ArrowRight", "Right"]` | Expands active tab's children |
+| `increase_indent` | `IncreaseIndent` | `["Alt+L", "Alt+Shift+l", "Ctrl+]", "Ctrl+Right", "Alt+Right"]` | Indents active tab to become a child of its preceding sibling |
+| `decrease_indent` | `DecreaseIndent` | `["Alt+H", "Alt+Shift+h", "Ctrl+[", "Ctrl+Left", "Alt+Left"]` | Outdents active tab to become the next sibling of its parent |
+| `move_tab_up` | `MoveTabUp` | `["Alt+K", "Alt+Shift+k", "Ctrl+Shift+Up", "Alt+Up"]` | Swaps active tab with its preceding sibling |
+| `move_tab_down` | `MoveTabDown` | `["Alt+J", "Alt+Shift+j", "Ctrl+Shift+Down", "Alt+Down"]` | Swaps active tab with its next sibling |
 | `switch_parent_tab` | `SwitchParentTab` | `["Alt+p", "Alt+h", "Ctrl+1"]` | Selects the parent tab of the active tab |
 | `switch_child_tab` | `SwitchChildTab` | `["Alt+c", "Alt+l", "Ctrl+4"]` | Selects the first child tab of the active tab (uncollapsing if needed) |
 | `switch_prev_sibling_tab` | `SwitchPrevSiblingTab` | `["Alt+k", "Ctrl+2"]` | Selects previous sibling tab under the same parent (loops around) |
@@ -110,7 +115,7 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | `open_search` | `OpenSearch` | `["/"]` | Opens bottom in-page regex search bar and focuses its input |
 | `find_next` | `FindNext` | `["n"]` | Jumps to next search match in active view |
 | `find_prev` | `FindPrev` | `["N", "Shift+n"]` | Jumps to previous search match in active view |
-| `focus_filter_input` | `FocusFilterInput` | `["Ctrl+f"]` | Focuses top toolbar `Filter` text input |
+| `focus_filter_input` | `FocusFilterInput` | `["f", "Ctrl+f"]` | Focuses top toolbar `Filter` text input |
 | `focus_url_input` | `FocusUrlInput` | `["Ctrl+l"]` | Unhides sidebar (if hidden) and focuses top URL input |
 | `open_settings` | `OpenSettings` | `["Ctrl+,"]` | Opens Settings Modal |
 | `open_archive` | `OpenArchive` | `["Ctrl+Shift+a"]` | Opens Local Archive Explorer tab |
@@ -120,7 +125,7 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | `increase_font_size` | `IncreaseFontSize` | `["Ctrl+=", "Ctrl++"]` | Increases `post_font_scale` by `0.1` (up to `3.0`) |
 | `decrease_font_size` | `DecreaseFontSize` | `["Ctrl+-", "Ctrl+_"]` | Decreases `post_font_scale` by `0.1` (down to `0.5`) |
 | `reset_font_size` | `ResetFontSize` | `["Ctrl+0"]` | Resets `post_font_scale` to `1.0` |
-| `close_overlay` | `CloseOverlay` | `["Escape"]` | Closes Settings modal, board picker, rename input, context menu, or search bar |
+| `close_overlay` | `CloseOverlay` | `["Escape"]` | Closes Settings modal, Quick Reply, delete confirmation bar, board picker, rename input, context menu, or search bar |
 
 ---
 
