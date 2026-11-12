@@ -31,6 +31,10 @@ pub enum BoardMessage {
     PrevPage,
     Refresh,
     ThreadFocused(usize),
+    ReplyFocused {
+        thread_idx: usize,
+        path: Vec<u64>,
+    },
     ToggleExpandMedia(u64),
     ToggleExpandComment(u64),
     CommentAction {
@@ -56,6 +60,10 @@ pub const BOARD_SCROLLABLE_ID: &str = "board_scrollable";
 
 pub fn thread_card_id(thread_no: u64) -> iced::widget::Id {
     iced::widget::Id::from(format!("thread_card_{}", thread_no))
+}
+
+pub fn board_op_card_id(thread_no: u64) -> iced::widget::Id {
+    iced::widget::Id::from(format!("board_op_card_{}", thread_no))
 }
 
 pub struct BoardView;
@@ -192,7 +200,7 @@ impl BoardView {
 
                     for reply in thread.replies() {
                         let indented_reply =
-                            Self::view_board_reply(reply, board_code, op.no, ctx);
+                            Self::view_board_reply(reply, board_code, op.no, idx, ctx);
                         extra_children.push(indented_reply);
                     }
 
@@ -216,6 +224,8 @@ impl BoardView {
                             )
                         });
 
+                    let is_root_focused =
+                        is_focused && ctx.tab_state.focused_nested_path.is_none();
                     let is_you = ctx.tab_state.is_you_post(op.no);
                     let quotes_you = ctx.tab_state.quotes_you_post(op);
                     let delete_bar = ctx
@@ -233,12 +243,13 @@ impl BoardView {
 
                     let mut op_card = PostCard::new(op, ctx.storage_dir, idx, palette)
                         .id(thread_card_id(op.no))
-                        .focused(is_focused)
+                        .body_id(board_op_card_id(op.no))
+                        .focused(is_root_focused)
                         .matched(is_matched)
                         .is_you(is_you)
                         .quotes_you(quotes_you)
                         .font_scale(ctx.font_scale)
-                        .number_color(if is_focused { p.accent } else { p.text_muted })
+                        .number_color(if is_root_focused { p.accent } else { p.text_muted })
                         .padding(12.0)
                         .background(p.bg_card)
                         .push_trailing_header(stats_badge)
@@ -298,12 +309,18 @@ impl BoardView {
         reply: &'a Post,
         board_code: &'a str,
         thread_no: u64,
+        thread_idx: usize,
         ctx: ViewContext<'a, '_>,
     ) -> Element<'a, BoardMessage> {
         let palette = ctx.palette;
         let p = *palette;
         let scale = ctx.font_scale.clamp(0.5, 3.0);
         let s_nested = (11.0 * scale).round();
+        let reply_card_path = vec![thread_no, reply.no];
+        let is_reply_focused =
+            ctx.tab_state.focused_nested_path.as_deref() == Some(reply_card_path.as_slice());
+        let border_color = if is_reply_focused { p.accent } else { p.border_color };
+        let border_width = if is_reply_focused { 2.0 } else { 1.0 };
 
         let mut reply_header = row![text(format!("↳ #{}", reply.no)).size(s_nested).color(p.accent)]
             .spacing(6)
@@ -390,20 +407,27 @@ impl BoardView {
         }
 
         let reply_box = container(reply_card_col)
-            .id(crate::gui::components::thread_view::post_card_id(reply.no))
+            .id(crate::gui::components::thread_view::post_path_card_id(&reply_card_path))
             .padding(8)
             .width(Length::Fill)
             .style(move |_theme| iced::widget::container::Style {
                 background: Some(p.bg_input.into()),
                 border: iced::Border {
-                    color: p.border_color,
-                    width: 1.0,
+                    color: border_color,
+                    width: border_width,
                     radius: 4.0.into(),
                 },
                 ..Default::default()
             });
 
-        row![Space::new().width(Length::Fixed(24.0)), reply_box]
+        let interactive_reply = mouse_area(reply_box)
+            .on_press(BoardMessage::ReplyFocused {
+                thread_idx,
+                path: reply_card_path,
+            })
+            .interaction(iced::mouse::Interaction::Pointer);
+
+        row![Space::new().width(Length::Fixed(24.0)), interactive_reply]
             .spacing(4)
             .width(Length::Fill)
             .boxed()

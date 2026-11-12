@@ -16,6 +16,8 @@ pub enum ScrollAlignmentMode {
     AlignEdge { align_top: bool },
     /// Post-expansion media visibility check (`o` / `e` / thumbnail click).
     ExpandedMedia,
+    /// Post-expansion card visibility check (expanding OP comment overflow or inline nested replies).
+    ExpandedCard,
     /// Post-collapse card visibility check (collapsing OP comment overflow or inline nested replies).
     CollapsedCard,
 }
@@ -76,16 +78,26 @@ pub fn compute_placement_scroll_delta(
             };
             (d.abs() > 1.0).then_some(d)
         }
+        ScrollAlignmentMode::ExpandedCard => {
+            let d = if card_bottom > win_bottom {
+                if card_height <= win_height {
+                    card_bottom - win_bottom
+                } else {
+                    card_top - win_top
+                }
+            } else {
+                0.0
+            };
+            (d.abs() > 1.0).then_some(d)
+        }
         ScrollAlignmentMode::CollapsedCard => {
             let d = if card_top < win_top {
                 card_top - win_top
             } else if card_bottom > win_bottom {
                 if card_height <= win_height {
                     card_bottom - win_bottom
-                } else if card_top > win_bottom || card_top + (win_height * 0.5) > win_bottom {
-                    card_top - win_top
                 } else {
-                    0.0
+                    card_top - win_top
                 }
             } else {
                 0.0
@@ -217,11 +229,28 @@ mod tests {
             Some(-32.0)
         );
 
-        // 3. Collapsed card above viewport (card [20..80], win_top = 112) -> scrolls up by -92
+        // 3. Collapsed/expanded card above or below viewport:
         let collapsed_above = placement(20.0, 60.0, 100.0, 400.0);
         assert_eq!(
             compute_placement_scroll_delta(&collapsed_above, ScrollAlignmentMode::CollapsedCard),
             Some(-92.0)
+        );
+        // ExpandedCard when card_top < win_top but card_bottom <= win_bottom must NOT scroll
+        assert_eq!(
+            compute_placement_scroll_delta(&collapsed_above, ScrollAlignmentMode::ExpandedCard),
+            None
+        );
+        // Expanded card whose bottom is below win_bottom (488.0) and fits in window (height 250 <= 376) -> aligns bottom (550 - 488 = 62)
+        let expanded_fits = placement(300.0, 250.0, 100.0, 400.0);
+        assert_eq!(
+            compute_placement_scroll_delta(&expanded_fits, ScrollAlignmentMode::ExpandedCard),
+            Some(62.0)
+        );
+        // Expanded card whose bottom is below win_bottom and exceeds window height (500 > 376) -> aligns top (200 - 112 = 88)
+        let expanded_tall = placement(200.0, 500.0, 100.0, 400.0);
+        assert_eq!(
+            compute_placement_scroll_delta(&expanded_tall, ScrollAlignmentMode::ExpandedCard),
+            Some(88.0)
         );
     }
 }

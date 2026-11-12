@@ -432,6 +432,7 @@ pub enum NavTarget {
 pub enum PendingFrameRequest {
     ScrollToPost(u64),
     CheckExpandedMedia(NestedReplyPath),
+    CheckExpandedCard(NestedReplyPath),
     CheckCollapsedCard(NestedReplyPath),
 }
 
@@ -550,6 +551,7 @@ pub struct TabSession<C = ()> {
     pub pending_scroll_target: Option<u64>,
     pub pending_scroll_realign: Option<NavTarget>,
     pub pending_media_check_path: Option<NestedReplyPath>,
+    pub pending_expand_check_path: Option<NestedReplyPath>,
     pub pending_collapse_check_path: Option<NestedReplyPath>,
     pub focused_nested_path: Option<NestedReplyPath>,
     pub jump_list: JumpList,
@@ -581,6 +583,7 @@ impl<C> Default for TabSession<C> {
             pending_scroll_target: None,
             pending_scroll_realign: None,
             pending_media_check_path: None,
+            pending_expand_check_path: None,
             pending_collapse_check_path: None,
             focused_nested_path: None,
             jump_list: JumpList::default(),
@@ -952,7 +955,14 @@ impl<C> TabSession<C> {
                             .find(|t| is_thread_visible(t, board_code, &self.search_filter, filters))
                     })?;
                 let op = thread.op()?;
-                Some((op.clone(), op.no, board_code.clone()))
+                let post = if let Some(ref nested_path) = self.focused_nested_path
+                    && let Some(&target_no) = nested_path.last()
+                {
+                    thread.posts.iter().find(|p| p.no == target_no).unwrap_or(op)
+                } else {
+                    op
+                };
+                Some((post.clone(), op.no, board_code.clone()))
             }
             TabKind::Catalog { board_code, .. } => {
                 let visible = self.visible_catalog_threads(board_code, filters);
@@ -1012,15 +1022,18 @@ impl<C> TabSession<C> {
     pub fn has_pending_frame_request(&self) -> bool {
         self.pending_scroll_target.is_some()
             || self.pending_media_check_path.is_some()
+            || self.pending_expand_check_path.is_some()
             || self.pending_collapse_check_path.is_some()
     }
 
-    /// Takes the highest-priority pending post-render frame request (`ScrollToPost`, `CheckExpandedMedia`, or `CheckCollapsedCard`).
+    /// Takes the highest-priority pending post-render frame request (`ScrollToPost`, `CheckExpandedMedia`, `CheckExpandedCard`, or `CheckCollapsedCard`).
     pub fn take_pending_frame_request(&mut self) -> Option<PendingFrameRequest> {
         if let Some(target_no) = self.pending_scroll_target.take() {
             Some(PendingFrameRequest::ScrollToPost(target_no))
         } else if let Some(path) = self.pending_media_check_path.take() {
             Some(PendingFrameRequest::CheckExpandedMedia(path))
+        } else if let Some(path) = self.pending_expand_check_path.take() {
+            Some(PendingFrameRequest::CheckExpandedCard(path))
         } else {
             self.pending_collapse_check_path
                 .take()
@@ -1517,13 +1530,26 @@ impl<C> TabSession<C> {
                 self.focused_idx = idx;
             } else if let Some(idx) = self.merged_posts.iter().position(|i| i.post.no == top_no) {
                 self.focused_idx = idx;
-            } else if let Some(index) = &self.board_data
-                && let Some(idx) = index
-                    .threads
-                    .iter()
-                    .position(|t| t.op().map(|op| op.no == top_no).unwrap_or(false))
-            {
-                self.focused_idx = idx;
+            } else if let Some(index) = &self.board_data {
+                if let Some((idx, is_reply, op_no)) =
+                    index.threads.iter().enumerate().find_map(|(i, t)| {
+                        let op_no = t.op()?.no;
+                        if op_no == top_no {
+                            Some((i, false, op_no))
+                        } else if t.replies().iter().any(|r| r.no == top_no) {
+                            Some((i, true, op_no))
+                        } else {
+                            None
+                        }
+                    })
+                {
+                    self.focused_idx = idx;
+                    if is_reply {
+                        self.focused_nested_path = Some(vec![op_no, top_no]);
+                    } else {
+                        self.focused_nested_path = None;
+                    }
+                }
             } else if let Some(threads) = &self.archive_threads
                 && let Some(idx) = threads
                     .iter()
@@ -1557,6 +1583,7 @@ impl<C> TabSession<C> {
             false
         } else {
             self.expanded_comments.push(post_no);
+            self.pending_expand_check_path = Some(vec![post_no]);
             true
         }
     }
@@ -1625,12 +1652,12 @@ impl<C> TabSession<C> {
         let all_expanded = visible_ids
             .iter()
             .all(|no| self.expanded_comments.contains(no));
+        let focus_no = self
+            .focused_post_with_context(tab_kind, filters)
+            .map(|(p, _, _)| p.no)
+            .filter(|no| visible_ids.contains(no))
+            .or_else(|| visible_ids.first().copied());
         if all_expanded {
-            let focus_no = self
-                .focused_post_with_context(tab_kind, filters)
-                .map(|(p, _, _)| p.no)
-                .filter(|no| visible_ids.contains(no))
-                .or_else(|| visible_ids.first().copied());
             self.expanded_comments.retain(|no| !visible_ids.contains(no));
             if let Some(no) = focus_no {
                 self.pending_collapse_check_path = Some(vec![no]);
@@ -1641,6 +1668,9 @@ impl<C> TabSession<C> {
                 if !self.expanded_comments.contains(&no) {
                     self.expanded_comments.push(no);
                 }
+            }
+            if let Some(no) = focus_no {
+                self.pending_expand_check_path = Some(vec![no]);
             }
             true
         }
@@ -1669,6 +1699,7 @@ impl<C> TabSession<C> {
             false
         } else {
             self.nested_quotes.push(pair);
+            self.pending_expand_check_path = Some(path);
             true
         }
     }
@@ -2213,6 +2244,7 @@ impl<C> TabSession<C> {
 
                     if let Some(idx) = next_idx {
                         self.focused_idx = idx;
+                        self.focused_nested_path = None;
                         if let Some(op) = index.threads.get(idx).and_then(|t| t.op()) {
                             return NavTarget::FocusCard {
                                 item_no: op.no,
@@ -2352,6 +2384,7 @@ impl<C> TabSession<C> {
                     })
                 {
                     self.focused_idx = idx;
+                    self.focused_nested_path = None;
                     if let Some(op) = index.threads.get(idx).and_then(|t| t.op()) {
                         return NavTarget::FocusCard {
                             item_no: op.no,
@@ -2454,6 +2487,7 @@ impl<C> TabSession<C> {
                 NavTarget::SnapStart
             }
             TabKind::Board { board_code, .. } => {
+                self.focused_nested_path = None;
                 if let Some(index) = &self.board_data
                     && let Some(first_idx) = (0..index.threads.len()).find(|&i| {
                         is_thread_visible(&index.threads[i], board_code, &self.search_filter, filters)
@@ -2519,6 +2553,7 @@ impl<C> TabSession<C> {
                 }
             }
             TabKind::Board { board_code, .. } => {
+                self.focused_nested_path = None;
                 if let Some(index) = &self.board_data {
                     if let Some(last_idx) = (0..index.threads.len()).rfind(|&i| {
                         is_thread_visible(&index.threads[i], board_code, &self.search_filter, filters)
@@ -2609,7 +2644,7 @@ impl<C> TabSession<C> {
                     if let Some(p) = post {
                         return NavTarget::AlignCard {
                             item_no: p.no,
-                            nested_path: None,
+                            nested_path: self.focused_nested_path.clone(),
                             align_top,
                         };
                     }
@@ -2635,7 +2670,10 @@ impl<C> TabSession<C> {
                     if let Some(op) = thread.and_then(|t| t.op()) {
                         return NavTarget::AlignCard {
                             item_no: op.no,
-                            nested_path: None,
+                            nested_path: self
+                                .focused_nested_path
+                                .clone()
+                                .or_else(|| Some(vec![op.no])),
                             align_top,
                         };
                     }
@@ -2680,7 +2718,7 @@ impl<C> TabSession<C> {
                 if let Some(item) = item {
                     return NavTarget::AlignCard {
                         item_no: item.post.no,
-                        nested_path: None,
+                        nested_path: self.focused_nested_path.clone(),
                         align_top,
                     };
                 }
@@ -2700,6 +2738,31 @@ impl<C> TabSession<C> {
                         nested_path: None,
                         align_top,
                     };
+                }
+            }
+            TabKind::Archive { .. } => {
+                if let Some(records) = &self.archive_threads {
+                    let is_vis = |r: &ArchivedThreadRecord| {
+                        (!self.archive_full_media_only || r.is_fully_archived)
+                            && is_archive_record_visible(r, &self.search_filter)
+                    };
+                    let record = records
+                        .get(self.focused_idx)
+                        .filter(|r| is_vis(r))
+                        .or_else(|| {
+                            if align_top {
+                                records.iter().find(|r| is_vis(r))
+                            } else {
+                                records.iter().rfind(|r| is_vis(r))
+                            }
+                        });
+                    if let Some(r) = record {
+                        return NavTarget::AlignCard {
+                            item_no: r.thread_no,
+                            nested_path: None,
+                            align_top,
+                        };
+                    }
                 }
             }
             _ => {}
@@ -2757,6 +2820,9 @@ impl<C> TabSession<C> {
                     for target_no in targets {
                         self.nested_quotes.push((vec![post_no], target_no));
                     }
+                    if added {
+                        self.pending_expand_check_path = Some(vec![post_no]);
+                    }
                     added
                 }
             }
@@ -2804,6 +2870,9 @@ impl<C> TabSession<C> {
                     let added = !targets.is_empty();
                     for target_no in targets {
                         self.nested_quotes.push((vec![post_no], target_no));
+                    }
+                    if added {
+                        self.pending_expand_check_path = Some(vec![post_no]);
                     }
                     added
                 }
@@ -2873,6 +2942,9 @@ impl<C> TabSession<C> {
                     for target_item in targets {
                         self.nested_quotes.push((target_path.clone(), target_item));
                     }
+                    if added {
+                        self.pending_expand_check_path = Some(target_path);
+                    }
                     added
                 } else {
                     false
@@ -2935,6 +3007,9 @@ impl<C> TabSession<C> {
                     for target_item in targets {
                         self.nested_quotes.push((target_path.clone(), target_item));
                     }
+                    if added {
+                        self.pending_expand_check_path = Some(target_path);
+                    }
                     added
                 } else {
                     false
@@ -2944,23 +3019,55 @@ impl<C> TabSession<C> {
         }
     }
 
-    /// Steps focus forward (`J`) or backward (`K`) through the inline `NestedReplyPath` tree under the current root post.
+    /// Steps focus forward (`J`) or backward (`K`) through the inline `NestedReplyPath` tree
+    /// (in `Thread` and `Container` views) or board preview replies (in `Board` view) under the current root post.
     pub fn navigate_nested(&mut self, tab_kind: &TabKind, is_forward: bool) -> NavTarget {
-        let root_post_no = match tab_kind {
-            TabKind::Thread { .. } => self
-                .thread_data
-                .as_ref()
-                .and_then(|t| t.posts.get(self.focused_idx))
-                .map(|p| p.no),
-            TabKind::Container => self.merged_posts.get(self.focused_idx).map(|i| i.post.no),
-            _ => None,
+        let (root_post_no, nested_paths) = match tab_kind {
+            TabKind::Thread { .. } => {
+                let Some(root_no) = self
+                    .thread_data
+                    .as_ref()
+                    .and_then(|t| t.posts.get(self.focused_idx))
+                    .map(|p| p.no)
+                else {
+                    return NavTarget::None;
+                };
+                (
+                    root_no,
+                    collect_nested_paths_in_order(root_no, &self.nested_quotes),
+                )
+            }
+            TabKind::Container => {
+                let Some(root_no) = self.merged_posts.get(self.focused_idx).map(|i| i.post.no)
+                else {
+                    return NavTarget::None;
+                };
+                (
+                    root_no,
+                    collect_nested_paths_in_order(root_no, &self.nested_quotes),
+                )
+            }
+            TabKind::Board { .. } => {
+                let Some(thread) = self
+                    .board_data
+                    .as_ref()
+                    .and_then(|b| b.threads.get(self.focused_idx))
+                else {
+                    return NavTarget::None;
+                };
+                let Some(root_no) = thread.op().map(|op| op.no) else {
+                    return NavTarget::None;
+                };
+                let paths = thread
+                    .replies()
+                    .iter()
+                    .map(|r| vec![root_no, r.no])
+                    .collect();
+                (root_no, paths)
+            }
+            _ => return NavTarget::None,
         };
 
-        let Some(root_no) = root_post_no else {
-            return NavTarget::None;
-        };
-
-        let nested_paths = collect_nested_paths_in_order(root_no, &self.nested_quotes);
         if nested_paths.is_empty() {
             return NavTarget::None;
         }
@@ -2998,9 +3105,14 @@ impl<C> TabSession<C> {
         };
 
         self.focused_nested_path = target_path.clone();
+        let scroll_nested_path = if target_path.is_none() && matches!(tab_kind, TabKind::Board { .. }) {
+            Some(vec![root_post_no])
+        } else {
+            target_path
+        };
         NavTarget::FocusCard {
-            item_no: root_no,
-            nested_path: target_path,
+            item_no: root_post_no,
+            nested_path: scroll_nested_path,
             is_down: is_forward,
         }
     }

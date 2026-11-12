@@ -239,7 +239,7 @@ impl ContainerMergedView {
                             .boxed()
                         });
 
-                    let card = PostCard::new(post, ctx.storage_dir, idx, palette)
+                    let mut card = PostCard::new(post, ctx.storage_dir, idx, palette)
                         .id(container_post_card_id(post.no))
                         .focused(is_root_focused)
                         .matched(is_matched)
@@ -255,17 +255,15 @@ impl ContainerMergedView {
                         .on_number_click(PostStreamMessage::QuotePost(post.no))
                         .on_toggle_you(PostStreamMessage::TogglePostYou(post.no))
                         .on_delete_request(PostStreamMessage::OpenDeletePost(post.no))
-                        .on_press(PostStreamMessage::PostFocused(idx))
-                        .view();
-                    let mut card_col = column![card].spacing(4);
+                        .on_press(PostStreamMessage::PostFocused(idx));
 
                     let nested_children =
                         Self::render_nested_replies(&current_path, &replies_map, ctx);
                     for child in nested_children {
-                        card_col = card_col.push(child);
+                        card = card.push_extra_child(child);
                     }
 
-                    post_list = post_list.push(card_col.boxed());
+                    post_list = post_list.push(card.view());
                 }
             }
 

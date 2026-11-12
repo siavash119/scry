@@ -6,7 +6,7 @@ use crate::gui::app::message::Message;
 use crate::gui::app::tasks::{fetch_archive_threads, fetch_board, fetch_catalog, fetch_container, fetch_thread};
 use crate::gui::app::IcedApp;
 use crate::gui::components::archive_view::{archive_thread_card_id, ARCHIVE_SCROLLABLE_ID};
-use crate::gui::components::board_view::{thread_card_id, BOARD_SCROLLABLE_ID};
+use crate::gui::components::board_view::{board_op_card_id, thread_card_id, BOARD_SCROLLABLE_ID};
 use crate::gui::components::catalog_view::{catalog_thread_card_id, CATALOG_SCROLLABLE_ID};
 use crate::gui::components::container_merged_view::{
     container_gallery_post_card_id, container_post_card_id, CONTAINER_SCROLLABLE_ID,
@@ -54,7 +54,11 @@ impl IcedApp {
             } else {
                 container_post_card_id(item_no)
             }),
-            TabKind::Board { .. } => Some(thread_card_id(item_no)),
+            TabKind::Board { .. } => Some(if nested_path.is_some() {
+                board_op_card_id(item_no)
+            } else {
+                thread_card_id(item_no)
+            }),
             TabKind::Catalog { .. } => Some(catalog_thread_card_id(item_no)),
             TabKind::Archive { .. } => Some(archive_thread_card_id(item_no)),
             _ => None,
