@@ -381,6 +381,7 @@ pub struct TabSession<C = ()> {
     pub search_filter: String,
     pub view_mode: ThreadViewMode,
     pub expanded_media: Vec<NestedReplyPath>,
+    pub expanded_comments: Vec<u64>,
     pub nested_quotes: Vec<(NestedReplyPath, u64)>,
     pub comment_contents: HashMap<NestedReplyPath, C>,
     pub pending_target_post: Option<u64>,
@@ -406,6 +407,7 @@ pub struct TabSession<C = ()> {
     pub pending_scroll_target: Option<u64>,
     pub pending_scroll_realign: Option<NavTarget>,
     pub pending_media_check_path: Option<NestedReplyPath>,
+    pub pending_collapse_check_path: Option<NestedReplyPath>,
     pub focused_nested_path: Option<NestedReplyPath>,
     pub jump_list: JumpList,
     pub draft: PostDraft,
@@ -429,12 +431,14 @@ impl<C> Default for TabSession<C> {
             search_filter: String::new(),
             view_mode: ThreadViewMode::All,
             expanded_media: Vec::new(),
+            expanded_comments: Vec::new(),
             nested_quotes: Vec::new(),
             comment_contents: HashMap::new(),
             pending_target_post: None,
             pending_scroll_target: None,
             pending_scroll_realign: None,
             pending_media_check_path: None,
+            pending_collapse_check_path: None,
             focused_nested_path: None,
             jump_list: JumpList::default(),
             archive_full_media_only: false,
@@ -823,7 +827,14 @@ impl<C> TabSession<C> {
             }
             TabKind::Archive { .. } => {
                 let records = self.archive_threads.as_ref()?;
-                let record = records.get(self.focused_idx)?;
+                let is_vis = |r: &ArchivedThreadRecord| {
+                    (!self.archive_full_media_only || r.is_fully_archived)
+                        && is_archive_record_visible(r, &self.search_filter)
+                };
+                let record = records
+                    .get(self.focused_idx)
+                    .filter(|r| is_vis(r))
+                    .or_else(|| records.iter().find(|r| is_vis(r)))?;
                 Some((record.to_op_post(), record.thread_no, record.board.clone()))
             }
             _ => None,
@@ -854,18 +865,128 @@ impl<C> TabSession<C> {
             .filter(|s| !s.is_empty())
     }
 
+    /// Returns `true` if the OP post comment for `post_no` has been expanded beyond the default max height.
+    pub fn is_comment_expanded(&self, post_no: u64) -> bool {
+        self.expanded_comments.contains(&post_no)
+    }
+
+    /// Toggles full comment expansion for `post_no` in Board Index or Archive views, returning `true` if now expanded.
+    pub fn toggle_comment_expansion(&mut self, post_no: u64) -> bool {
+        if self.expanded_comments.contains(&post_no) {
+            self.expanded_comments.retain(|&no| no != post_no);
+            self.pending_collapse_check_path = Some(vec![post_no]);
+            false
+        } else {
+            self.expanded_comments.push(post_no);
+            true
+        }
+    }
+
+    /// Toggles full comment expansion on the currently focused OP post in `Board` or `Archive` views.
+    /// Returns `Some(post_no)` when an OP post was toggled.
+    pub fn toggle_focused_op_comment_expansion(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+    ) -> Option<u64> {
+        if !matches!(tab_kind, TabKind::Board { .. } | TabKind::Archive { .. }) {
+            return None;
+        }
+        let (post, _, _) = self.focused_post_with_context(tab_kind, filters)?;
+        if post.com.as_ref().is_none_or(|c| c.trim().is_empty()) {
+            return None;
+        }
+        let post_no = post.no;
+        self.toggle_comment_expansion(post_no);
+        Some(post_no)
+    }
+
+    /// Toggles full comment expansion for all visible OP posts with comments in `Board` or `Archive` views.
+    /// Returns `true` if comments were expanded, or `false` if collapsed.
+    pub fn toggle_all_op_comment_expansion(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+    ) -> bool {
+        let visible_ids: Vec<u64> = match tab_kind {
+            TabKind::Board { board_code, .. } => {
+                let Some(index) = &self.board_data else {
+                    return false;
+                };
+                index
+                    .threads
+                    .iter()
+                    .filter(|t| is_thread_visible(t, board_code, &self.search_filter, filters))
+                    .filter_map(|t| t.op())
+                    .filter(|op| op.com.as_ref().is_some_and(|c| !c.trim().is_empty()))
+                    .map(|op| op.no)
+                    .collect()
+            }
+            TabKind::Archive { .. } => {
+                let Some(records) = &self.archive_threads else {
+                    return false;
+                };
+                records
+                    .iter()
+                    .filter(|r| {
+                        (!self.archive_full_media_only || r.is_fully_archived)
+                            && is_archive_record_visible(r, &self.search_filter)
+                            && r.comment.as_ref().is_some_and(|c| !c.trim().is_empty())
+                    })
+                    .map(|r| r.thread_no)
+                    .collect()
+            }
+            _ => return false,
+        };
+
+        if visible_ids.is_empty() {
+            return false;
+        }
+
+        let all_expanded = visible_ids
+            .iter()
+            .all(|no| self.expanded_comments.contains(no));
+        if all_expanded {
+            let focus_no = self
+                .focused_post_with_context(tab_kind, filters)
+                .map(|(p, _, _)| p.no)
+                .filter(|no| visible_ids.contains(no))
+                .or_else(|| visible_ids.first().copied());
+            self.expanded_comments.retain(|no| !visible_ids.contains(no));
+            if let Some(no) = focus_no {
+                self.pending_collapse_check_path = Some(vec![no]);
+            }
+            false
+        } else {
+            for no in visible_ids {
+                if !self.expanded_comments.contains(&no) {
+                    self.expanded_comments.push(no);
+                }
+            }
+            true
+        }
+    }
+
     /// Toggles a local quote `(path, quoted_no)` in `nested_quotes`.
     /// When unnesting, prunes all descendant `nested_quotes`, `expanded_media`, and `comment_contents`
     /// rooted at `[path.., quoted_no]`. Returns `true` if newly nested, `false` if unnested.
     pub fn toggle_quote_at_path(&mut self, path: NestedReplyPath, quoted_no: u64) -> bool {
         let pair = (path.clone(), quoted_no);
         if self.nested_quotes.contains(&pair) {
-            let mut prefix = path;
+            let mut prefix = path.clone();
             prefix.push(quoted_no);
             self.nested_quotes
                 .retain(|(p, q)| !p.starts_with(&prefix) && !(p == &pair.0 && q == &pair.1));
             self.expanded_media.retain(|p| !p.starts_with(&prefix));
             self.comment_contents.retain(|p, _| !p.starts_with(&prefix));
+            if self
+                .focused_nested_path
+                .as_ref()
+                .is_some_and(|fp| fp.starts_with(&prefix))
+            {
+                self.focused_nested_path = (path.len() > 1).then(|| path.clone());
+            }
+            self.pending_collapse_check_path = Some(path);
             false
         } else {
             self.nested_quotes.push(pair);
@@ -1931,6 +2052,7 @@ impl<C> TabSession<C> {
                     self.comment_contents
                         .retain(|p, _| p == &vec![post_no] || p.first() != Some(&post_no));
                     self.focused_nested_path = None;
+                    self.pending_collapse_check_path = Some(vec![post_no]);
                     false
                 } else {
                     let mut targets = Vec::new();
@@ -1976,6 +2098,7 @@ impl<C> TabSession<C> {
                     self.comment_contents
                         .retain(|p, _| p == &vec![post_no] || p.first() != Some(&post_no));
                     self.focused_nested_path = None;
+                    self.pending_collapse_check_path = Some(vec![post_no]);
                     false
                 } else {
                     let mut targets = Vec::new();
@@ -2037,6 +2160,15 @@ impl<C> TabSession<C> {
                         .retain(|p| !p.starts_with(&target_path) || p == &target_path);
                     self.comment_contents
                         .retain(|p, _| !p.starts_with(&target_path) || p == &target_path);
+                    if self
+                        .focused_nested_path
+                        .as_ref()
+                        .is_some_and(|fp| fp.starts_with(&target_path) && fp != &target_path)
+                    {
+                        self.focused_nested_path =
+                            (target_path.len() > 1).then(|| target_path.clone());
+                    }
+                    self.pending_collapse_check_path = Some(target_path);
                     false
                 } else if let Some(post) = thread.find_post(target_no) {
                     let mut targets = Vec::new();
@@ -2087,6 +2219,15 @@ impl<C> TabSession<C> {
                         .retain(|p| !p.starts_with(&target_path) || p == &target_path);
                     self.comment_contents
                         .retain(|p, _| !p.starts_with(&target_path) || p == &target_path);
+                    if self
+                        .focused_nested_path
+                        .as_ref()
+                        .is_some_and(|fp| fp.starts_with(&target_path) && fp != &target_path)
+                    {
+                        self.focused_nested_path =
+                            (target_path.len() > 1).then(|| target_path.clone());
+                    }
+                    self.pending_collapse_check_path = Some(target_path);
                     false
                 } else if let Some(item) = self.merged_posts.iter().find(|i| i.post.no == target_no)
                 {

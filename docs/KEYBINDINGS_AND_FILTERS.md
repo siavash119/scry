@@ -60,8 +60,8 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | `toggle_all_inline_expand` | `ToggleAllInlineExpand` | `["E", "Shift+e"]` | Expands all images in thread/container if any are unexpanded; otherwise collapses all |
 | `open_image_external` | `OpenImageExternal` | `["O", "Shift+o"]` | Downloads original media (if needed) and opens in OS default viewer (`xdg-open`/`open`/`start`); if focused on a nested reply, jumps to that reply's root post |
 | `open_file_explorer` | `OpenFileExplorer` | `["Ctrl+e"]` | Opens the active thread/board local archive folder in the system file manager |
-| `toggle_post_nesting` | `TogglePostNesting` | `["c"]` | Nests all direct replies and outgoing quotes under the selected root post (or collapses them if already nested) |
-| `toggle_sub_nesting` | `ToggleSubNesting` | `["C", "Shift+c"]` | Nests/collapses replies and quotes on the currently focused inline nested reply (`focused_nested_path`) |
+| `toggle_post_nesting` | `TogglePostNesting` | `["c"]` | In Thread/Container: nests/collapses all direct replies and outgoing quotes under the selected root post; in Board Index/Archive: expands/collapses the focused OP post's truncated comment |
+| `toggle_sub_nesting` | `ToggleSubNesting` | `["C", "Shift+c"]` | In Thread/Container: nests/collapses replies and quotes on the focused inline nested reply (`focused_nested_path`); in Board Index/Archive: expands/collapses all overflowing OP post comments in the view |
 | `toggle_video_playback` | `ToggleVideoPlayback` | `["Space"]` | Launches/toggles video playback for selected video post |
 | `toggle_video_mute` | `ToggleVideoMute` | `["m"]` | Toggles video audio mute state |
 | `copy_post_text` | `CopyPostText` | `["y"]` | Copies the focused post's (or focused nested reply's) cleaned comment text to the system clipboard |

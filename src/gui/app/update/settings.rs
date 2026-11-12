@@ -209,6 +209,46 @@ impl IcedApp {
                 let _ = self.settings.save();
                 Task::none()
             }
+            SettingsMessage::OpCommentMaxHeightInputChanged(val) => {
+                self.settings_modal.op_comment_max_height_input = val.clone();
+                if let Ok(parsed) = val.trim().parse::<f32>() {
+                    self.settings.op_comment_max_height =
+                        AppSettings::clamp_op_comment_max_height(parsed);
+                    let _ = self.settings.save();
+                }
+                Task::none()
+            }
+            SettingsMessage::IncreaseOpCommentMaxHeight => {
+                let cur = self.settings.effective_op_comment_max_height();
+                let next = if cur <= 0.0 {
+                    crate::model::settings::DEFAULT_OP_COMMENT_MAX_HEIGHT
+                } else {
+                    AppSettings::clamp_op_comment_max_height(cur + 20.0)
+                };
+                self.settings.op_comment_max_height = next;
+                self.settings_modal.op_comment_max_height_input = (next.round() as u32).to_string();
+                let _ = self.settings.save();
+                Task::none()
+            }
+            SettingsMessage::DecreaseOpCommentMaxHeight => {
+                let cur = self.settings.effective_op_comment_max_height();
+                let next = if cur <= crate::model::settings::MIN_OP_COMMENT_MAX_HEIGHT {
+                    crate::model::settings::MIN_OP_COMMENT_MAX_HEIGHT
+                } else {
+                    AppSettings::clamp_op_comment_max_height(cur - 20.0)
+                };
+                self.settings.op_comment_max_height = next;
+                self.settings_modal.op_comment_max_height_input = (next.round() as u32).to_string();
+                let _ = self.settings.save();
+                Task::none()
+            }
+            SettingsMessage::ResetOpCommentMaxHeight => {
+                let next = crate::model::settings::DEFAULT_OP_COMMENT_MAX_HEIGHT;
+                self.settings.op_comment_max_height = next;
+                self.settings_modal.op_comment_max_height_input = (next.round() as u32).to_string();
+                let _ = self.settings.save();
+                Task::none()
+            }
             SettingsMessage::ResetKeybindsToDefault => {
                 self.settings.keybinds = crate::model::command::default_keybinds();
                 self.settings_modal.sync_keybind_inputs(&self.settings);

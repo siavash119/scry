@@ -837,10 +837,25 @@ impl IcedApp {
                     let _ = player.stop();
                 }
                 if let Some(id) = active_id {
+                    let focus_expanded_comment = self.tab_tree.get_active_tab().and_then(|tab| {
+                        let state = self.tab_states.get(&id)?;
+                        if state.expanded_comments.is_empty() {
+                            return None;
+                        }
+                        state
+                            .focused_post_with_context(&tab.kind, &self.compiled_filters)
+                            .map(|(p, _, _)| p.no)
+                            .filter(|no| state.expanded_comments.contains(no))
+                            .or_else(|| state.expanded_comments.last().copied())
+                    });
                     let state = self.tab_states.entry(id).or_default();
                     state.in_page_search_highlight = false;
                     if !was_search_open {
                         state.expanded_media.clear();
+                        state.expanded_comments.clear();
+                        if let Some(no) = focus_expanded_comment {
+                            state.pending_collapse_check_path = Some(vec![no]);
+                        }
                         if state.view_mode != ThreadViewMode::All {
                             state.view_mode = ThreadViewMode::All;
                         }
@@ -868,7 +883,13 @@ impl IcedApp {
                         None => return Task::none(),
                     };
                     let state = self.tab_states.entry(id).or_default();
-                    if state.toggle_root_post_nesting(&tab_kind) {
+                    if matches!(tab_kind, TabKind::Board { .. } | TabKind::Archive { .. }) {
+                        if let Some(post_no) = state
+                            .toggle_focused_op_comment_expansion(&tab_kind, &self.compiled_filters)
+                        {
+                            state.ensure_comment_content_for_post_no(post_no);
+                        }
+                    } else if state.toggle_root_post_nesting(&tab_kind) {
                         state.ensure_comment_contents();
                     }
                 }
@@ -908,7 +929,11 @@ impl IcedApp {
                         None => return Task::none(),
                     };
                     let state = self.tab_states.entry(id).or_default();
-                    if state.toggle_sub_post_nesting(&tab_kind) {
+                    if matches!(tab_kind, TabKind::Board { .. } | TabKind::Archive { .. }) {
+                        if state.toggle_all_op_comment_expansion(&tab_kind, &self.compiled_filters) {
+                            state.ensure_comment_contents();
+                        }
+                    } else if state.toggle_sub_post_nesting(&tab_kind) {
                         state.ensure_comment_contents();
                     }
                 }

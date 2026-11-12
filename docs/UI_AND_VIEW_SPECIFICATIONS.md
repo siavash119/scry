@@ -108,7 +108,8 @@ All content view scrollables enable **native middle-click autoscrolling** (`.aut
 - **Toolbar:** Title `"/{board}/ - Board Index"`, `"Page {N}"` pill, `📋 Catalog` button, `💾 Archive` button, Filter input, `◀ Prev` button (disabled on Page 1), `Next ▶` button, Refresh button.
 - **Body:** Vertical stream of thread containers (`8px` spacing, `12px` padding). Each thread container shows:
   - **OP PostCard:** Full-width header, stats pill (`💬 {replies}  🖼 {images}`), `Open Thread →` button (left-click opens in current/child tab; middle-click opens in background), file metadata line directly under header (`1px` gap), thumbnail on left, subject and comment on right.
-  - **Preview Replies:** Indented (`24px` left) compact `PostCard`s for the thread's recent replies.
+  - **Collapsible OP Comment (`CollapsibleComment`):** OP post comments are measured against the exact available card width at layout time and capped by default at `op_comment_max_height * post_font_scale` (default `180px`, configurable in Settings → General) with overflow clipped (`renderer.with_layer` + cursor hit-test masking). Only when an OP comment's laid-out height exceeds the cap, a `▼ Show Full Post` / `▲ Collapse Post` toggle button is rendered beneath the comment (also toggleable via `c` for the focused OP card or `C` for all OP cards in the view). Collapsing an expanded OP comment schedules a post-layout bounds check (`pending_collapse_check_path` -> `CollapseBoundsResolved`) that scrolls the card back into view (`+12px` top inset) if the card's top edge had scrolled above the viewport, while leaving scroll position unchanged if the collapsed card is already visible.
+  - **Preview Replies:** Indented (`24px` left) compact `PostCard`s for the thread's recent replies (untruncated).
   - **Inline Media Expansion:** Clicking any OP or preview reply thumbnail expands/collapses the full media inline within the Board View.
 
 ### 5.2 Catalog Grid View (`CatalogView`, ID `"catalog_scrollable"`)
@@ -140,7 +141,7 @@ All content view scrollables enable **native middle-click autoscrolling** (`.aut
       - Uses a custom syntax highlighter (`ChanHighlighter`) to color greentext lines (`accent_green`), quote links `>>123456` / `>>>/board/123456` (`accent`), and HTTP/HTTPS URLs (`accent`).
       - **Vim Keybinding & Scroll Pass-Through:** Does not capture unmodified keyboard events or mouse wheel scroll events, ensuring single-key Vim navigation (`j`, `k`, `y`, `p`, `c`, `o`, etc.) and smooth scrolling work uninterrupted even after selecting text.
       - **Hit-Tested Quote & URL Clicks:** Single left-click or right-click on a `>>123456` quote token or URL resolves the exact `(line, column)` cursor coordinates via `quote_target_at_line_col`:
-        - **Left-clicking** any `>>123456` quote (in comment text or Replies bar) toggles **inline recursive post nesting** directly beneath the post (`nested_replies.rs`, alternating `bg_input` and `bg_input_alt`), and left-clicking a URL opens it in the browser.
+        - **Left-clicking** any `>>123456` quote (in comment text or Replies bar) toggles **inline recursive post nesting** directly beneath the post (`nested_replies.rs`, alternating `bg_input` and `bg_input_alt`), and left-clicking a URL opens it in the browser. Collapsing inline nested replies (via left-click, the `✕` unnest button, `c`, or `C`) checks the parent post or nested reply card bounds after layout (`pending_collapse_check_path` -> `CollapseBoundsResolved`) and realigns the viewport if the parent card ended up above the visible area.
         - **Right-clicking** any `>>123456` quote or nested post number records the current post in the Jump List and scrolls directly to the target post.
     - **Replies Bar:** Precomputed O(1) `replies_map: HashMap<u64, Vec<u64>>` renders a wrapping `Replies: >>123456 >>123457` bar at the bottom of the post.
 
@@ -155,7 +156,7 @@ All content view scrollables enable **native middle-click autoscrolling** (`.aut
 
 ### 5.5 Local Archive Explorer (`ArchiveView`, ID `"archive_scrollable"`)
 - **Toolbar:** Title `"💾 Local Archive"` (or `"/{board}/ - Local Archive"`), `"{N} Threads"` pill, Board Picker Dropdown (`All Boards` or specific board), `💾 Full Media` filter toggle (`is_fully_archived`), Filter input, `🔄 Rescan Archive` button, `↺ Rebuild DB` button.
-- **Body:** Stream of archived thread cards loaded from `archive.db` showing OP metadata, `✓ FULL MEDIA` badge (if all thread media is saved locally), inline media preview expansion, `Open Cached Thread →` button, and `🗑 Delete` button (removes thread folder from disk and record from SQLite).
+- **Body:** Stream of archived thread cards loaded from `archive.db` showing OP metadata, `✓ FULL MEDIA` badge (if all thread media is saved locally), collapsible OP comment (`CollapsibleComment` capped at `op_comment_max_height * post_font_scale` with overflow hidden and `▼ Show Full Post` / `▲ Collapse Post` toggle button or `c`/`C` keyboard shortcuts), inline media preview expansion, `Open Cached Thread →` button, and `🗑 Delete` button (removes thread folder from disk and record from SQLite).
 
 ---
 
@@ -166,7 +167,7 @@ All content view scrollables enable **native middle-click autoscrolling** (`.aut
 
 ### 6.2 Settings Modal (`SettingsModal`, `src/gui/components/settings_modal.rs`, key `Ctrl+,`)
 Encapsulated in `SettingsModalState` and `Message::Settings(SettingsMessage)`, organized into 6 tabs (`Ctrl+Tab`/`Ctrl+PageDown` and `Ctrl+Shift+Tab`/`Ctrl+PageUp` or `Alt+1`..`Alt+6` switch tabs; `Tab`/`Shift+Tab` cycles input focus; background post-stream/sidebar commands are isolated while open):
-1. **`⚙ General`:** Auto-Archive toggle, Auto-Update toggle & configurable interval (`10..=3600s`, default `30s`), and Post Font Scale controls (`0.6x` to `2.5x`).
+1. **`⚙ General`:** Auto-Archive toggle, Auto-Update toggle & configurable interval (`10..=3600s`, default `30s`), Post Font Scale controls (`0.6x` to `2.5x`), and OP Post Max Height for Index/Archive views (`60..=2000px` or `0` for unlimited, default `180px`).
 2. **`🔐 Auth & Posting`:** Email Verification cookie import, 4chan Pass authentication (`Token` + `PIN` login against `https://sys.4chan.org/auth`), raw `Cookie:` / Firefox DevTools Request Headers JSON import & `Clear Cookies` button, active cookie list display, and default `User-Agent`, `Name`, and `Deletion Password` settings.
 3. **`💾 Storage`:** Storage directory input, Config file path input, Session file path input, `Save & Apply` / `Reset Default` buttons, and `Open in File Manager` button.
 4. **`🎨 Theme`:** Preset selector (`Dark`, `Light`, `Custom`), base preset reset buttons, and 19 live hex color inputs (`CustomColors::set_field`) with color swatch previews.

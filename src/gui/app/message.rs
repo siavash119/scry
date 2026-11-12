@@ -40,6 +40,10 @@ pub enum Message {
     ProcessPendingFrameLifecycle,
     CheckMediaExpandedBounds(Vec<u64>),
     MediaExpandedBoundsResolved(Option<WidgetPlacement>),
+    CollapseBoundsResolved {
+        placement: Option<WidgetPlacement>,
+        scroller_id: Id,
+    },
     ScrollSelectedToTopResolved {
         placement: Option<WidgetPlacement>,
         scroller_id: Id,

@@ -72,6 +72,10 @@ pub enum SettingsMessage {
     IncreaseFontSize,
     DecreaseFontSize,
     ResetFontSize,
+    OpCommentMaxHeightInputChanged(String),
+    IncreaseOpCommentMaxHeight,
+    DecreaseOpCommentMaxHeight,
+    ResetOpCommentMaxHeight,
     ResetKeybindsToDefault,
     UpdateActionKeybinds { action: String, keys_str: String },
     FilterCategorySelected(String),
@@ -111,6 +115,7 @@ pub struct SettingsModalState {
     pub default_name_input: String,
     pub deletion_password_input: String,
     pub auto_update_interval_input: String,
+    pub op_comment_max_height_input: String,
     pub is_authenticating_pass: bool,
     pub active_cookie_names: Vec<String>,
     pub has_active_pass: bool,
@@ -160,6 +165,8 @@ impl SettingsModalState {
             default_name_input: settings.default_post_name.clone(),
             deletion_password_input: settings.deletion_password.clone(),
             auto_update_interval_input: settings.effective_auto_update_interval_secs().to_string(),
+            op_comment_max_height_input: (settings.effective_op_comment_max_height().round() as u32)
+                .to_string(),
             is_authenticating_pass: false,
             active_cookie_names: Vec::new(),
             has_active_pass: false,
@@ -197,6 +204,8 @@ impl SettingsModalState {
         self.default_name_input = settings.default_post_name.clone();
         self.deletion_password_input = settings.deletion_password.clone();
         self.auto_update_interval_input = settings.effective_auto_update_interval_secs().to_string();
+        self.op_comment_max_height_input =
+            (settings.effective_op_comment_max_height().round() as u32).to_string();
         self.status_message = None;
         self.keybind_inputs.clear();
         for (action, chords) in &settings.keybinds {
@@ -252,8 +261,8 @@ impl SettingsModal {
         ("toggle_all_inline_expand", "Expand All Media"),
         ("toggle_video_playback", "Play / Pause Video"),
         ("toggle_video_mute", "Toggle Video Mute"),
-        ("toggle_post_nesting", "Toggle Root Post Nesting"),
-        ("toggle_sub_nesting", "Toggle Sub-Post Nesting"),
+        ("toggle_post_nesting", "Toggle Root Post Nesting / Expand OP Post"),
+        ("toggle_sub_nesting", "Toggle Sub-Post Nesting / Expand All OP Posts"),
         ("copy_post_text", "Copy Post Text"),
         ("copy_post_media", "Copy Post Media (Original)"),
         ("open_image_external", "Open Image External"),
@@ -923,11 +932,80 @@ impl SettingsModal {
         .spacing(8)
         .align_y(iced::Alignment::Center);
 
+        let effective_op_max_h = settings.effective_op_comment_max_height();
+        let op_max_h_label = text(if effective_op_max_h > 0.0 {
+            format!("OP Post Max Height (Index/Archive): {:.0}px", effective_op_max_h)
+        } else {
+            "OP Post Max Height (Index/Archive): Unlimited".to_string()
+        })
+        .size(12)
+        .color(p.text_secondary);
+
+        let op_max_h_input = text_input("180", &state.op_comment_max_height_input)
+            .on_input(SettingsMessage::OpCommentMaxHeightInputChanged)
+            .padding([3, 6])
+            .size(11)
+            .width(Length::Fixed(56.0))
+            .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
+
+        let dec_op_max_h_btn = button(text("－20px").size(11))
+            .padding([2, 8])
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.bg_card.into()),
+                text_color: p.text_primary,
+                border: iced::Border {
+                    color: p.border_color,
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                ..Default::default()
+            })
+            .on_press(SettingsMessage::DecreaseOpCommentMaxHeight);
+
+        let inc_op_max_h_btn = button(text("＋20px").size(11))
+            .padding([2, 8])
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.bg_card.into()),
+                text_color: p.text_primary,
+                border: iced::Border {
+                    color: p.border_color,
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                ..Default::default()
+            })
+            .on_press(SettingsMessage::IncreaseOpCommentMaxHeight);
+
+        let reset_op_max_h_btn = button(text("Reset (180px)").size(11))
+            .padding([2, 8])
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.bg_card.into()),
+                text_color: p.text_muted,
+                border: iced::Border {
+                    color: p.border_color,
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                ..Default::default()
+            })
+            .on_press(SettingsMessage::ResetOpCommentMaxHeight);
+
+        let op_max_h_row = row![
+            op_max_h_label,
+            op_max_h_input,
+            dec_op_max_h_btn,
+            inc_op_max_h_btn,
+            reset_op_max_h_btn
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
+
         let prefs_col = column![
             prefs_header,
             row![archive_btn, update_btn].spacing(6),
             interval_row,
             font_row,
+            op_max_h_row,
         ]
         .spacing(6);
 
