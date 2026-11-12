@@ -18,8 +18,22 @@ pub struct ChanHighlighter {
 }
 
 impl ChanHighlighter {
-    pub fn new(settings: &()) -> Self {
-        <Self as iced::advanced::text::parser::Parser>::new(settings)
+    pub fn new<S>(_settings: &S) -> Self {
+        Self { current_line: 0 }
+    }
+
+    /// Computes a content-bound settings fingerprint for [`ChanHighlighter`] so Iced's
+    /// `TextEditor` resets `current_line` to `0` whenever a widget tree slot is bound
+    /// to a different or updated `text_editor::Content` buffer.
+    pub fn settings_for_content(content: &text_editor::Content) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (content as *const text_editor::Content as usize).hash(&mut hasher);
+        content.line_count().hash(&mut hasher);
+        for line in content.lines() {
+            line.text.hash(&mut hasher);
+        }
+        hasher.finish()
     }
 
     pub fn highlight_line<'a>(&'a mut self, line: &'a str) -> std::vec::IntoIter<(std::ops::Range<usize>, ChanHighlight)> {
@@ -28,7 +42,7 @@ impl ChanHighlighter {
 }
 
 impl iced::advanced::text::parser::Parser for ChanHighlighter {
-    type Settings = ();
+    type Settings = u64;
     type Output = ChanHighlight;
     type Iterator<'a> = std::vec::IntoIter<(std::ops::Range<usize>, Self::Output)>;
 
@@ -36,7 +50,9 @@ impl iced::advanced::text::parser::Parser for ChanHighlighter {
         Self { current_line: 0 }
     }
 
-    fn update(&mut self, _new_settings: &Self::Settings) {}
+    fn update(&mut self, _new_settings: &Self::Settings) {
+        self.current_line = 0;
+    }
 
     fn change_line(&mut self, line: usize) {
         self.current_line = line;
@@ -428,12 +444,14 @@ fn build_comment_editor<'a, Message: 'a + Clone>(
     let scale = font_scale.clamp(0.5, 3.0);
     let s_body = (base_font_size * scale).round();
 
+    let settings = ChanHighlighter::settings_for_content(content);
+
     text_editor(content)
         .size(s_body)
         .padding(0)
         .key_binding(read_only_comment_key_binding)
         .highlight_with::<ChanHighlighter>(
-            (),
+            settings,
             move |highlight: ChanHighlight, _theme: &iced::Theme| match highlight {
                 ChanHighlight::Greentext => highlighter::Style {
                     color: Some(p.accent_green),
@@ -489,7 +507,7 @@ pub fn render_selectable_comment<'a>(
     } else {
         let clean = crate::model::api::clean_html_comment(raw_com);
         let annotated = crate::model::api::annotate_you_quotes(&clean, &ctx.tab_state.you_posts);
-        render_comment_with_clickable_quotes(
+        render_cleaned_comment_with_clickable_quotes(
             &annotated,
             current_path,
             ctx.font_scale * (base_font_size / 13.0),
@@ -535,10 +553,22 @@ pub fn render_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
     palette: &AppPalette,
     map_action: impl Fn(QuoteAction) -> Message + 'a + Copy,
 ) -> Element<'a, Message> {
+    let clean = crate::model::api::clean_html_comment(raw_com);
+    render_cleaned_comment_with_clickable_quotes(&clean, current_path, font_scale, palette, map_action)
+}
+
+/// Renders already HTML-cleaned comment text with syntax coloring (greentext in green, quotes in blue)
+/// and interactive mouse areas for quote backlinks (left click to expand, right click to jump).
+pub fn render_cleaned_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
+    clean: &str,
+    current_path: &[u64],
+    font_scale: f32,
+    palette: &AppPalette,
+    map_action: impl Fn(QuoteAction) -> Message + 'a + Copy,
+) -> Element<'a, Message> {
     let scale = font_scale.clamp(0.5, 3.0);
     let s_body = (13.0 * scale).round();
     let line_height_px = (s_body * 1.3).round();
-    let clean = crate::model::api::clean_html_comment(raw_com);
     let mut com_column = column![].spacing(0);
 
     for line in clean.lines() {
@@ -769,5 +799,46 @@ mod tests {
             },
         });
         assert_eq!(tokens[2], CommentToken::Text(" for details."));
+    }
+
+    #[test]
+    fn test_chan_highlighter_resets_current_line_when_bound_content_changes() {
+        use iced::advanced::text::parser::Parser;
+
+        let prev_content = text_editor::Content::with_text(
+            &(0..15).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"),
+        );
+        let prev_settings = ChanHighlighter::settings_for_content(&prev_content);
+        let mut highlighter = <ChanHighlighter as Parser>::new(&prev_settings);
+
+        for line in prev_content.lines() {
+            let _ = highlighter.parse_line(&line.text).count();
+        }
+        assert_eq!(highlighter.current_line(), 15);
+
+        // Post 110307168 from /g/ thread 110304960 (10 lines; current_line 15 > last_visible_line 9
+        // previously caused Iced's Editor::highlight to return early without highlighting).
+        let raw_110307168 = "<a href=\"#p110304960\" class=\"quotelink\">&gt;&gt;110304960</a><br><span class=\"quote\">&gt;We can move data and processes cleanly.</span><br>Show us in detail how you do a vendor migrations for databases, queues, identities, etc. spanning 50 teams and hundreds of microservices without downtime.<br><br><span class=\"quote\">&gt;Just write a script to move the Petabytes of S3 bro!</span><br><br><a href=\"#p110305199\" class=\"quotelink\">&gt;&gt;110305199</a><br>You still have vendor specific glue even with Terraform.<br><br>You seem experienced enough where I don&#039;t think you are simple, so why be obtuse?";
+        let clean_110307168 = crate::model::api::clean_html_comment(raw_110307168);
+        let next_content = text_editor::Content::with_text(&clean_110307168);
+        let next_settings = ChanHighlighter::settings_for_content(&next_content);
+
+        assert_ne!(prev_settings, next_settings);
+
+        highlighter.update(&next_settings);
+        assert_eq!(
+            highlighter.current_line(),
+            0,
+            "ChanHighlighter::update must reset current_line to 0 when bound to a new Content buffer"
+        );
+
+        let lines: Vec<String> = next_content.lines().map(|l| l.text.into_owned()).collect();
+        assert_eq!(lines.len(), 10);
+
+        let line1_spans: Vec<_> = highlighter.parse_line(&lines[1]).collect();
+        assert_eq!(line1_spans, vec![(0..lines[1].len(), ChanHighlight::Greentext)]);
+
+        let line4_spans: Vec<_> = highlighter.parse_line(&lines[4]).collect();
+        assert_eq!(line4_spans, vec![(0..lines[4].len(), ChanHighlight::Greentext)]);
     }
 }
