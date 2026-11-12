@@ -36,14 +36,10 @@ impl CookieStore {
         if crate::model::settings::is_test_env()
             && std::env::var("RSCHAN_ALLOW_REAL_CONFIG_IN_TEST").is_err()
         {
-            return std::env::temp_dir()
-                .join(format!("rschan_test_{}", std::process::id()))
-                .join("cookies.json");
+            return crate::model::settings::test_process_temp_dir().join("cookies.json");
         }
         if std::env::var("RSCHAN_TEST_ISOLATION").is_ok() {
-            return std::env::temp_dir()
-                .join(format!("rschan_test_{}", std::process::id()))
-                .join("cookies.json");
+            return crate::model::settings::test_process_temp_dir().join("cookies.json");
         }
         Self::os_default_cookie_file_path()
     }
@@ -341,10 +337,8 @@ mod tests {
 
     #[test]
     fn test_cookie_store_parse_save_and_pass_detection() {
-        let tmp = std::env::temp_dir().join(format!(
-            "rschan_cookie_test_{}/cookies.json",
-            std::process::id()
-        ));
+        let sandbox = crate::model::settings::TestSandbox::new("cookie");
+        let tmp = sandbox.join("cookies.json");
         let mut store = CookieStore::load_from_path(&tmp);
         assert!(!store.has_active_pass());
         assert_eq!(store.cookie_header_value(), None);
@@ -360,8 +354,6 @@ mod tests {
         let reloaded = CookieStore::load_from_path(&tmp);
         assert_eq!(reloaded.cookies, store.cookies);
         assert!(reloaded.has_active_pass());
-
-        let _ = std::fs::remove_dir_all(tmp.parent().unwrap());
     }
 
     #[test]

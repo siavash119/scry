@@ -544,6 +544,9 @@ impl ArchiveStore {
         board: &str,
         thread_no: u64,
     ) -> std::collections::HashMap<u64, String> {
+        if !self.storage_dir.join("archive.db").exists() {
+            return std::collections::HashMap::new();
+        }
         ArchiveDatabase::open_or_create(&self.storage_dir)
             .and_then(|db| db.get_user_posts_for_thread(board, thread_no))
             .unwrap_or_default()
@@ -554,6 +557,9 @@ impl ArchiveStore {
         &self,
         board: &str,
     ) -> std::collections::HashMap<u64, String> {
+        if !self.storage_dir.join("archive.db").exists() {
+            return std::collections::HashMap::new();
+        }
         ArchiveDatabase::open_or_create(&self.storage_dir)
             .and_then(|db| db.get_user_posts_for_board(board))
             .unwrap_or_default()

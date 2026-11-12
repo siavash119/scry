@@ -473,15 +473,14 @@ mod tests {
 
     #[tokio::test]
     async fn test_run_cli_download_end_to_end() {
-        let temp_dir = std::env::temp_dir().join(format!("rschan_cli_test_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&temp_dir);
+        let temp_dir = crate::model::settings::TestSandbox::new("cli_download");
 
         let args = CliArgs {
             command: Some(CliCommand::Download {
                 target: "https://boards.4chan.org/g/thread/100000000".to_string(),
             }),
             config_file: None,
-            directory: Some(temp_dir.clone()),
+            directory: Some(temp_dir.path().to_path_buf()),
         };
 
         let summary = run_cli_download(args).await.unwrap();
@@ -498,15 +497,11 @@ mod tests {
         // 2. Thumbnails dir: {temp_dir}/g/{YYYY-MM}/100000000/thumbnails/
         let thumb_dir = temp_dir.join("g").join(&ym).join("100000000").join("thumbnails");
         assert!(thumb_dir.exists(), "thumbnails directory must exist at expected location");
-
-        // Clean up
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[tokio::test]
     async fn test_run_cli_download_with_custom_config_file() {
-        let temp_dir = std::env::temp_dir().join(format!("rschan_cli_cfg_test_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&temp_dir);
+        let temp_dir = crate::model::settings::TestSandbox::new("cli_cfg");
 
         let custom_archive_dir = temp_dir.join("archive_store");
         let config_file = temp_dir.join("settings.json");
@@ -529,8 +524,6 @@ mod tests {
         let ym = ArchiveStore::year_month_from_timestamp(1729324800);
         assert_eq!(summary.archive_dir, custom_archive_dir.join("g").join(&ym).join("100000000"));
         assert!(custom_archive_dir.join("g").join(&ym).join("100000000").join("thread.json").exists());
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[tokio::test]
@@ -574,8 +567,7 @@ mod tests {
 
     #[test]
     fn test_run_cli_rescan_end_to_end() {
-        let temp_dir = std::env::temp_dir().join(format!("rschan_cli_rescan_test_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&temp_dir);
+        let temp_dir = crate::model::settings::TestSandbox::new("cli_rescan");
 
         // Populate mock thread archive
         let thread_dir = temp_dir.join("g").join("2024-03").join("5005");
@@ -609,7 +601,7 @@ mod tests {
         let args = CliArgs {
             command: Some(CliCommand::Rescan { rebuild: false }),
             config_file: None,
-            directory: Some(temp_dir.clone()),
+            directory: Some(temp_dir.path().to_path_buf()),
         };
 
         let report = run_cli_rescan(args).expect("run_cli_rescan should succeed");
@@ -631,13 +623,11 @@ mod tests {
         let rebuild_args = CliArgs {
             command: Some(CliCommand::Rescan { rebuild: true }),
             config_file: None,
-            directory: Some(temp_dir.clone()),
+            directory: Some(temp_dir.path().to_path_buf()),
         };
         let report2 = run_cli_rescan(rebuild_args).expect("rebuild should succeed");
         assert_eq!(report2.threads_found, 1);
         assert_eq!(report2.threads_inserted, 1);
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
 

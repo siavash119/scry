@@ -398,9 +398,7 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
 #[test]
 fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() {
     let mut app = create_test_app();
-    let temp_dir = std::env::temp_dir().join(format!("rschan_unvisited_test_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&temp_dir);
-    app.settings.storage_directory = temp_dir.clone();
+    let temp_dir = app.settings.storage_directory.clone();
 
     // 1. Create a container tab
     let c1 = app.tab_tree.add_container(None, "Container".to_string());
@@ -461,8 +459,6 @@ fn test_open_selected_from_container_focuses_correct_post_on_unvisited_thread() 
     let state_t1 = app.tab_states.get(&t1).unwrap();
     assert_eq!(state_t1.focused_idx, 1, "focused_idx must be 1 for post 101!");
     assert_eq!(state_t1.thread_data.as_ref().unwrap().posts[state_t1.focused_idx].no, 101);
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[test]

@@ -52,7 +52,8 @@ fn test_sidebar_url_input_opens_boards_and_threads() {
 
 #[test]
 fn test_iced_app_session_saving_and_restoring() {
-    let temp_session = std::env::temp_dir().join(format!("rschan_session_test_{}.json", std::process::id()));
+    let sandbox = rschan::model::settings::TestSandbox::new("session_restore");
+    let temp_session = sandbox.join("session.json");
 
     // 1. Start test app, add tabs, and save to dedicated file
     let mut app = create_test_app();
@@ -68,13 +69,12 @@ fn test_iced_app_session_saving_and_restoring() {
     let (app2, _) = IcedApp::new_with_tree(restored_tree);
     let active2 = app2.tab_tree.get_active_tab().unwrap();
     assert_eq!(active2.title, "/biz/ - Board");
-
-    let _ = std::fs::remove_file(&temp_session);
 }
 
 #[test]
 fn test_open_application_with_empty_tab_tree_does_not_add_tabs() {
-    let temp_session = std::env::temp_dir().join(format!("rschan_empty_tree_test_{}.json", std::process::id()));
+    let sandbox = rschan::model::settings::TestSandbox::new("empty_tree");
+    let temp_session = sandbox.join("session.json");
 
     // 1. Save an empty tab tree to session file
     let empty_tree = TabTree::new();
@@ -99,8 +99,6 @@ fn test_open_application_with_empty_tab_tree_does_not_add_tabs() {
     // 4. View renders cleanly without errors or panics
     let _view = app.view();
     drop(_view);
-
-    let _ = std::fs::remove_file(&temp_session);
 }
 
 #[test]

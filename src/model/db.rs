@@ -872,8 +872,7 @@ mod tests {
 
     #[test]
     fn test_archive_db_open_and_upsert_thread() {
-        let temp_dir = std::env::temp_dir().join(format!("rschan_db_test_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&temp_dir);
+        let temp_dir = crate::model::settings::TestSandbox::new("db_open_upsert");
 
         let db = ArchiveDatabase::open_or_create(&temp_dir).expect("Failed to open database");
         assert!(temp_dir.join("archive.db").exists());
@@ -929,14 +928,11 @@ mod tests {
             .expect("Thread not found");
         assert_eq!(fetched2.replies_count, 50);
         assert!(fetched2.is_closed);
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
     fn test_archive_db_rescan_archive_folders() {
-        let temp_dir = std::env::temp_dir().join(format!("rschan_scan_test_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&temp_dir);
+        let temp_dir = crate::model::settings::TestSandbox::new("db_rescan");
 
         // 1. Create fake archive folder structure
         let thread_dir_g = temp_dir.join("g").join("2024-01").join("1001");
@@ -1015,13 +1011,11 @@ mod tests {
         let report2 = db.rescan_archive(&temp_dir, true).unwrap();
         assert_eq!(report2.threads_found, 2);
         assert_eq!(report2.threads_inserted, 2);
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
     fn test_is_fully_archived_detection_and_persistence() {
-        let temp_dir = std::env::temp_dir().join(format!("rschan_full_archive_test_{}", std::process::id()));
+        let temp_dir = crate::model::settings::TestSandbox::new("db_full_archive");
         let thread_dir = temp_dir.join("g").join("2024-03").join("5000");
         std::fs::create_dir_all(&thread_dir).unwrap();
 
@@ -1071,7 +1065,5 @@ mod tests {
         // Verify it is stored and persisted in archive.db
         let loaded3 = db.get_thread("g", 5000).unwrap().unwrap();
         assert!(loaded3.is_fully_archived, "Database must store is_fully_archived = 1");
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

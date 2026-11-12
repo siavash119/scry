@@ -1,19 +1,16 @@
 use rschan::gui::app::IcedApp;
-use rschan::model::settings::AppSettings;
+use rschan::model::settings::{AppSettings, TestSandbox};
 use rschan::model::tab::{TabKind, TabTree};
 
 pub fn create_test_app() -> IcedApp {
-    let test_id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let temp_dir = std::env::temp_dir().join(format!("rschan_test_env_{}_{}", std::process::id(), test_id));
-    let _ = std::fs::create_dir_all(&temp_dir);
+    let sandbox = TestSandbox::lazy("env");
+    let temp_dir = sandbox.path().to_path_buf();
+    std::mem::forget(sandbox);
 
     let test_config_path = temp_dir.join("settings.json");
     let test_session_path = temp_dir.join("session.json");
     let test_storage_dir = temp_dir.join("archives");
-    let _ = std::fs::create_dir_all(&test_storage_dir);
+    let test_cookie_path = temp_dir.join("cookies.json");
 
     let mut tree = TabTree::new();
     tree.session_path = Some(test_session_path.clone());
@@ -31,6 +28,7 @@ pub fn create_test_app() -> IcedApp {
         session_path: Some(test_session_path),
         ..Default::default()
     };
+    app.cookie_store.cookie_path = Some(test_cookie_path);
     app.compiled_filters = app.settings.compile_filters();
     app
 }

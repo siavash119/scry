@@ -1648,10 +1648,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     use rschan::model::api::post::Post;
 
     let mut app = create_test_app();
-    let temp_dir = std::env::temp_dir().join(format!("rschan_copy_test_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&temp_dir);
-    std::fs::create_dir_all(&temp_dir).unwrap();
-    app.settings.storage_directory = temp_dir.clone();
+    let temp_dir = app.settings.storage_directory.clone();
 
     app.tab_tree = TabTree::new();
     let t_id = app.tab_tree.add_tab(
@@ -1791,8 +1788,6 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
         &app.last_clipboard_content,
         Some(iced::clipboard::Content::Image(img)) if img.size == iced::Size::new(2, 2)
     ));
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
@@ -1805,15 +1800,7 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
     use rschan::model::command::AppCommand;
 
     let mut app = create_test_app();
-    let temp_dir = std::env::temp_dir().join(format!(
-        "rschan_test_qr_you_{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let _ = std::fs::create_dir_all(&temp_dir);
-    app.settings.storage_directory = temp_dir.clone();
+    let temp_dir = app.settings.storage_directory.clone();
 
     let t_id = app.tab_tree.add_tab(
         None,
@@ -2004,8 +1991,6 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
         app.tab_states[&t_id].thread_data.as_ref().unwrap().posts[1].deleted,
         Some(1)
     );
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
@@ -2653,9 +2638,7 @@ fn test_detached_quick_reply_saves_and_restores_window_size() {
     use rschan::gui::components::quick_reply::QuickReplyMessage;
 
     let mut app = create_test_app();
-    let cfg_path = std::env::temp_dir()
-        .join(format!("rschan_test_qr_size_{}.json", std::process::id()));
-    app.settings.config_path = Some(cfg_path.clone());
+    let cfg_path = app.settings.config_path.clone().unwrap();
 
     let t_id = app.tab_tree.add_tab(
         None,

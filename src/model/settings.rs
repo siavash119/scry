@@ -241,6 +241,93 @@ pub fn is_test_env() -> bool {
     false
 }
 
+/// Returns the unified root directory under `std::env::temp_dir()` for all test artifacts (`/tmp/rschan-tests`).
+pub fn test_temp_root() -> PathBuf {
+    std::env::temp_dir().join("rschan-tests")
+}
+
+/// Process-scoped default fallback directory under `test_temp_root()` for unconfigured test runs.
+pub fn test_process_temp_dir() -> PathBuf {
+    test_temp_root()
+        .join(format!("pid_{}", std::process::id()))
+        .join("rschan")
+}
+
+/// Removes the current test process's fallback directory and prunes `test_temp_root()` if empty.
+pub fn cleanup_test_temp_root() {
+    let pid_root = test_temp_root().join(format!("pid_{}", std::process::id()));
+    if pid_root.exists() {
+        let _ = std::fs::remove_dir_all(&pid_root);
+    }
+    let _ = std::fs::remove_dir(test_temp_root());
+}
+
+/// RAII temporary directory guard under `test_temp_root()` (`/tmp/rschan-tests/<prefix>_<pid>_<nanos>_<seq>`)
+/// that automatically removes its directory and prunes empty parent test folders on `Drop`.
+#[derive(Debug, Clone)]
+pub struct TestSandbox {
+    path: PathBuf,
+}
+
+impl TestSandbox {
+    /// Allocates a unique sandbox path under `test_temp_root()` without eagerly creating it on disk.
+    pub fn lazy(prefix: &str) -> Self {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = test_temp_root().join(format!(
+            "{}_{}_{}_{}",
+            prefix,
+            std::process::id(),
+            nanos,
+            seq
+        ));
+        Self { path }
+    }
+
+    /// Allocates and creates a unique sandbox directory under `test_temp_root()`.
+    pub fn new(prefix: &str) -> Self {
+        let s = Self::lazy(prefix);
+        let _ = std::fs::create_dir_all(&s.path);
+        s
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl std::ops::Deref for TestSandbox {
+    type Target = std::path::Path;
+    fn deref(&self) -> &Self::Target {
+        &self.path
+    }
+}
+
+impl AsRef<std::path::Path> for TestSandbox {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for TestSandbox {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.path.as_os_str()
+    }
+}
+
+impl Drop for TestSandbox {
+    fn drop(&mut self) {
+        if self.path.exists() {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+        cleanup_test_temp_root();
+    }
+}
+
 impl AppSettings {
     pub fn new() -> Self {
         Self::default()
@@ -254,7 +341,7 @@ impl AppSettings {
                 return PathBuf::from(custom);
             }
         if is_test_env() && std::env::var("RSCHAN_ALLOW_REAL_CONFIG_IN_TEST").is_err() {
-            return std::env::temp_dir().join("rschan").join("settings.json");
+            return test_process_temp_dir().join("settings.json");
         }
         if let Some(pref) = dirs::preference_dir() {
             pref.join("rschan").join("settings.json")
@@ -378,7 +465,7 @@ fn dirs_storage_dir() -> PathBuf {
             return PathBuf::from(custom);
         }
     if is_test_env() && std::env::var("RSCHAN_ALLOW_REAL_CONFIG_IN_TEST").is_err() {
-        return std::env::temp_dir().join("rschan").join("archives");
+        return test_process_temp_dir().join("archives");
     }
     if let Some(data) = dirs::data_dir() {
         data.join("rschan").join("archives")
@@ -395,7 +482,7 @@ mod tests {
 
     #[test]
     fn test_settings_save_and_reload_post_font_scale() {
-        let temp_dir = std::env::temp_dir().join(format!("rschan_settings_test_{}", std::process::id()));
+        let temp_dir = TestSandbox::new("settings_font_scale");
         let temp_file = temp_dir.join("settings.json");
 
         let mut settings = AppSettings::default();
@@ -412,9 +499,6 @@ mod tests {
         assert_eq!(reloaded.post_font_scale, 1.4);
         assert_eq!(reloaded.sidebar_width, 320.0);
         assert!(reloaded.auto_update_threads);
-
-        // Clean up
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
@@ -457,8 +541,7 @@ mod tests {
 
     #[test]
     fn test_settings_save_and_reload_custom_keybinds() {
-        let temp_dir = std::env::temp_dir().join(format!("rschan_test_settings_keys_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&temp_dir);
+        let temp_dir = TestSandbox::new("settings_keys");
         let temp_file = temp_dir.join("settings.json");
 
         let mut settings = AppSettings::default();
@@ -475,8 +558,6 @@ mod tests {
         let reloaded = AppSettings::load_from(&temp_file).expect("Must load settings from file");
         assert_eq!(reloaded.keybinds.get("navigate_next"), Some(&vec!["j".to_string(), "Down".to_string()]));
         assert_eq!(reloaded.keybinds.get("open_settings"), Some(&vec!["F1".to_string(), "Ctrl+,".to_string()]));
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
