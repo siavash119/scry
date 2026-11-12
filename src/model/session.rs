@@ -413,6 +413,9 @@ pub struct TabSession<C = ()> {
     pub delete_confirm: Option<DeleteConfirmationState>,
     pub you_posts: HashMap<u64, String>,
     pub unread_you_count: usize,
+    pub auto_update_override: Option<bool>,
+    pub last_refresh_at: std::time::Instant,
+    pub is_auto_updating: bool,
 }
 
 impl<C> Default for TabSession<C> {
@@ -458,6 +461,9 @@ impl<C> Default for TabSession<C> {
             delete_confirm: None,
             you_posts: HashMap::new(),
             unread_you_count: 0,
+            auto_update_override: None,
+            last_refresh_at: std::time::Instant::now(),
+            is_auto_updating: false,
         }
     }
 }
@@ -466,6 +472,49 @@ impl<C> TabSession<C> {
     /// Returns true if this tab has been marked dead (404 Not Found), archived, or closed.
     pub fn is_dead(&self) -> bool {
         self.is_dead || self.thread_data.as_ref().map(|t| t.is_dead()).unwrap_or(false)
+    }
+
+    /// Returns `true` if periodic auto-updating is enabled for this thread tab.
+    pub fn is_auto_update_enabled(&self, global_default: bool) -> bool {
+        !self.is_dead() && self.auto_update_override.unwrap_or(global_default)
+    }
+
+    /// Toggles per-thread auto-updating (`u` or toolbar button) and resets the refresh timer when enabling.
+    pub fn toggle_auto_update(&mut self, global_default: bool) -> bool {
+        let next = !self.auto_update_override.unwrap_or(global_default);
+        self.auto_update_override = Some(next);
+        if next {
+            self.last_refresh_at = std::time::Instant::now();
+        }
+        next
+    }
+
+    /// Resets this thread's auto-update timer to `Instant::now()`.
+    pub fn reset_refresh_timer(&mut self) {
+        self.last_refresh_at = std::time::Instant::now();
+    }
+
+    /// Returns the remaining seconds until the next auto-update for this thread.
+    pub fn remaining_auto_update_secs(
+        &self,
+        interval_secs: u64,
+        now: std::time::Instant,
+    ) -> u64 {
+        let elapsed = now.saturating_duration_since(self.last_refresh_at).as_secs();
+        interval_secs.saturating_sub(elapsed)
+    }
+
+    /// Returns `true` if this thread tab is eligible and due for a periodic auto-update at `now`.
+    pub fn is_auto_update_due(
+        &self,
+        global_default: bool,
+        interval_secs: u64,
+        now: std::time::Instant,
+    ) -> bool {
+        self.is_auto_update_enabled(global_default)
+            && !self.is_auto_updating
+            && now.saturating_duration_since(self.last_refresh_at)
+                >= std::time::Duration::from_secs(interval_secs)
     }
 
     /// Recalculates remaining unread count based on current scroll position and focused post.
@@ -2523,6 +2572,8 @@ impl<C> TabSession<C> {
         is_active_tab: bool,
         node_unread: usize,
     ) -> (bool, usize, Option<u64>, bool) {
+        self.last_refresh_at = std::time::Instant::now();
+        self.is_auto_updating = false;
         let is_dead = remote_thread.is_dead();
         if is_dead {
             self.is_dead = true;

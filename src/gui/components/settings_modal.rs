@@ -40,6 +40,10 @@ pub enum SettingsMessage {
     ResetSessionPathToDefault,
     ToggleAutoArchive,
     ToggleAutoUpdate,
+    AutoUpdateIntervalInputChanged(String),
+    IncreaseAutoUpdateInterval,
+    DecreaseAutoUpdateInterval,
+    ResetAutoUpdateInterval,
     IncreaseFontSize,
     DecreaseFontSize,
     ResetFontSize,
@@ -81,6 +85,7 @@ pub struct SettingsModalState {
     pub user_agent_input: String,
     pub default_name_input: String,
     pub deletion_password_input: String,
+    pub auto_update_interval_input: String,
     pub is_authenticating_pass: bool,
     pub active_cookie_names: Vec<String>,
     pub has_active_pass: bool,
@@ -129,6 +134,7 @@ impl SettingsModalState {
             user_agent_input: settings.user_agent.clone(),
             default_name_input: settings.default_post_name.clone(),
             deletion_password_input: settings.deletion_password.clone(),
+            auto_update_interval_input: settings.effective_auto_update_interval_secs().to_string(),
             is_authenticating_pass: false,
             active_cookie_names: Vec::new(),
             has_active_pass: false,
@@ -165,6 +171,7 @@ impl SettingsModalState {
         self.user_agent_input = settings.user_agent.clone();
         self.default_name_input = settings.default_post_name.clone();
         self.deletion_password_input = settings.deletion_password.clone();
+        self.auto_update_interval_input = settings.effective_auto_update_interval_secs().to_string();
         self.status_message = None;
         self.keybind_inputs.clear();
         for (action, chords) in &settings.keybinds {
@@ -746,9 +753,76 @@ impl SettingsModal {
             .spacing(8)
             .align_y(iced::Alignment::Center);
 
+        let interval_label = text(format!(
+            "Auto-Update Interval: {}s",
+            settings.effective_auto_update_interval_secs()
+        ))
+        .size(12)
+        .color(p.text_secondary);
+
+        let interval_input = text_input("30", &state.auto_update_interval_input)
+            .on_input(SettingsMessage::AutoUpdateIntervalInputChanged)
+            .padding([3, 6])
+            .size(11)
+            .width(Length::Fixed(56.0))
+            .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
+
+        let dec_interval_btn = button(text("－5s").size(11))
+            .padding([2, 8])
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.bg_card.into()),
+                text_color: p.text_primary,
+                border: iced::Border {
+                    color: p.border_color,
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                ..Default::default()
+            })
+            .on_press(SettingsMessage::DecreaseAutoUpdateInterval);
+
+        let inc_interval_btn = button(text("＋5s").size(11))
+            .padding([2, 8])
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.bg_card.into()),
+                text_color: p.text_primary,
+                border: iced::Border {
+                    color: p.border_color,
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                ..Default::default()
+            })
+            .on_press(SettingsMessage::IncreaseAutoUpdateInterval);
+
+        let reset_interval_btn = button(text("Reset (30s)").size(11))
+            .padding([2, 8])
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.bg_card.into()),
+                text_color: p.text_muted,
+                border: iced::Border {
+                    color: p.border_color,
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                ..Default::default()
+            })
+            .on_press(SettingsMessage::ResetAutoUpdateInterval);
+
+        let interval_row = row![
+            interval_label,
+            interval_input,
+            dec_interval_btn,
+            inc_interval_btn,
+            reset_interval_btn
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
+
         let prefs_col = column![
             prefs_header,
             row![archive_btn, update_btn].spacing(6),
+            interval_row,
             font_row,
         ]
         .spacing(6);
@@ -810,6 +884,7 @@ impl SettingsModal {
             ("scroll_selected_to_top", "Scroll Selected to Top"),
             ("scroll_selected_to_bottom", "Scroll Selected to Bottom"),
             ("refresh_view", "Refresh View"),
+            ("refresh_all_threads", "Refresh All Threads"),
             ("toggle_auto_update", "Toggle Auto-Update"),
             ("close_active_tab", "Close Active Tab"),
             ("new_tab", "New Tab"),

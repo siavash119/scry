@@ -37,13 +37,22 @@ impl IcedApp {
         match message {
             Message::AutoUpdateTick => {
                 let storage_dir = self.settings.storage_directory.clone();
+                let global_default = self.settings.auto_update_threads;
+                let interval_secs = self.settings.effective_auto_update_interval_secs();
+                let now = std::time::Instant::now();
                 let mut tasks = Vec::new();
 
                 for (&tab_id, node) in &self.tab_tree.nodes {
-                    if node.is_dead || self.tab_states.get(&tab_id).map(|s| s.is_dead()).unwrap_or(false) {
+                    if node.is_dead {
                         continue;
                     }
                     if let TabKind::Thread { board_code, thread_no, .. } = &node.kind {
+                        let state = self.tab_states.entry(tab_id).or_default();
+                        if !state.is_auto_update_due(global_default, interval_secs, now) {
+                            continue;
+                        }
+                        state.reset_refresh_timer();
+                        state.is_auto_updating = true;
                         let b = board_code.clone();
                         let t_no = *thread_no;
                         let s_dir = storage_dir.clone();
@@ -105,8 +114,10 @@ impl IcedApp {
                         self.ensure_focused_item_visible(tab_id);
                     }
                     Err(err_msg) => {
+                        let state = self.tab_states.entry(tab_id).or_default();
+                        state.is_auto_updating = false;
+                        state.reset_refresh_timer();
                         if err_msg.contains("404") || err_msg.contains("Not Found") {
-                            let state = self.tab_states.entry(tab_id).or_default();
                             state.is_dead = true;
                             if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
                                 node.is_dead = true;
@@ -649,8 +660,10 @@ impl IcedApp {
                         }
                     }
                     Err(err_msg) => {
+                        let state = self.tab_states.entry(tab_id).or_default();
+                        state.is_auto_updating = false;
+                        state.reset_refresh_timer();
                         if err_msg.contains("404") || err_msg.contains("Not Found") {
-                            let state = self.tab_states.entry(tab_id).or_default();
                             state.is_dead = true;
                             if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
                                 node.is_dead = true;

@@ -160,6 +160,38 @@ impl IcedApp {
                 let _ = self.settings.save();
                 Task::none()
             }
+            SettingsMessage::AutoUpdateIntervalInputChanged(val) => {
+                self.settings_modal.auto_update_interval_input = val.clone();
+                if let Ok(parsed) = val.trim().parse::<u64>() {
+                    self.settings.auto_update_interval_secs =
+                        AppSettings::clamp_auto_update_interval_secs(parsed);
+                    let _ = self.settings.save();
+                }
+                Task::none()
+            }
+            SettingsMessage::IncreaseAutoUpdateInterval => {
+                let cur = self.settings.effective_auto_update_interval_secs();
+                let next = AppSettings::clamp_auto_update_interval_secs(cur.saturating_add(5));
+                self.settings.auto_update_interval_secs = next;
+                self.settings_modal.auto_update_interval_input = next.to_string();
+                let _ = self.settings.save();
+                Task::none()
+            }
+            SettingsMessage::DecreaseAutoUpdateInterval => {
+                let cur = self.settings.effective_auto_update_interval_secs();
+                let next = AppSettings::clamp_auto_update_interval_secs(cur.saturating_sub(5));
+                self.settings.auto_update_interval_secs = next;
+                self.settings_modal.auto_update_interval_input = next.to_string();
+                let _ = self.settings.save();
+                Task::none()
+            }
+            SettingsMessage::ResetAutoUpdateInterval => {
+                let next = crate::model::settings::DEFAULT_AUTO_UPDATE_INTERVAL_SECS;
+                self.settings.auto_update_interval_secs = next;
+                self.settings_modal.auto_update_interval_input = next.to_string();
+                let _ = self.settings.save();
+                Task::none()
+            }
             SettingsMessage::IncreaseFontSize => {
                 let cur = self.settings.post_font_scale;
                 self.settings.post_font_scale = ((cur + 0.1).min(2.5) * 10.0).round() / 10.0;

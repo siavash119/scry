@@ -204,7 +204,15 @@ impl IcedApp {
             }
             PostStreamMessage::Refresh => self.manual_refresh_active_tab(),
             PostStreamMessage::ToggleAutoUpdate => {
-                self.settings.auto_update_threads = !self.settings.auto_update_threads;
+                if let Some(id) = active_id
+                    && matches!(active_kind, Some(TabKind::Thread { .. }))
+                {
+                    let global_default = self.settings.auto_update_threads;
+                    let state = self.tab_states.entry(id).or_default();
+                    state.toggle_auto_update(global_default);
+                } else {
+                    self.settings.auto_update_threads = !self.settings.auto_update_threads;
+                }
                 Task::none()
             }
             PostStreamMessage::BackToBoard => {

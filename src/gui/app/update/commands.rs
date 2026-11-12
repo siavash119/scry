@@ -630,9 +630,21 @@ impl IcedApp {
             AppCommand::RefreshView => {
                 return self.manual_refresh_active_tab();
             }
+            AppCommand::RefreshAllThreads => {
+                return self.refresh_all_threads();
+            }
             AppCommand::ToggleAutoUpdate => {
-                self.settings.auto_update_threads = !self.settings.auto_update_threads;
-                let _ = self.settings.save();
+                if let Some(id) = active_id
+                    && let Some(tab) = self.tab_tree.get_active_tab()
+                    && matches!(tab.kind, TabKind::Thread { .. })
+                {
+                    let global_default = self.settings.auto_update_threads;
+                    let state = self.tab_states.entry(id).or_default();
+                    state.toggle_auto_update(global_default);
+                } else {
+                    self.settings.auto_update_threads = !self.settings.auto_update_threads;
+                    let _ = self.settings.save();
+                }
             }
             AppCommand::NextPage => {
                 if let Some(active_id) = active_id

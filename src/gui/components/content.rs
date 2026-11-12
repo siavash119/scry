@@ -18,6 +18,7 @@ impl ContentArea {
         let tab_tree = &app.tab_tree;
         let is_refreshing = app.is_refreshing;
         let auto_update_threads = app.settings.auto_update_threads;
+        let auto_update_interval_secs = app.settings.effective_auto_update_interval_secs();
         let font_scale = app.settings.post_font_scale;
         let storage_dir = app.settings.storage_directory.as_path();
         let gif_cache = &app.gif_cache;
@@ -77,10 +78,20 @@ impl ContentArea {
                     } => {
                         let effective_unread = tab_state.unread_count.max(tab.unread_count);
                         let is_dead = tab.is_dead || tab_state.is_dead();
+                        let auto_update = tab_state.is_auto_update_enabled(auto_update_threads) && !is_dead;
+                        let auto_update_secs = if auto_update {
+                            tab_state.remaining_auto_update_secs(
+                                auto_update_interval_secs,
+                                std::time::Instant::now(),
+                            )
+                        } else {
+                            auto_update_interval_secs
+                        };
                         ThreadView::view(
                             board_code,
                             *thread_no,
-                            auto_update_threads && !is_dead,
+                            auto_update,
+                            auto_update_secs,
                             effective_unread,
                             is_dead,
                             ctx,

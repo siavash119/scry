@@ -9,7 +9,7 @@ use crate::gui::components::rich_comment::{ChanHighlight, ChanHighlighter};
 use crate::gui::components::toolbar::{
     toolbar_button, toolbar_button_style, toolbar_disabled_button_style, toolbar_toggle_button,
 };
-use crate::gui::theme::{text_editor_style, text_input_style, AppPalette};
+use crate::gui::theme::{checkbox_style, text_editor_style, text_input_style, AppPalette};
 use crate::model::api::{CaptchaChallenge, PostSubmissionOutcome};
 use crate::model::session::{DeleteConfirmationState, PostDraft};
 use crate::model::tab::{TabId, TabKind};
@@ -1683,12 +1683,14 @@ impl QuickReplyPanel {
                 .label("Spoiler")
                 .on_toggle(QuickReplyMessage::ToggleSpoiler)
                 .size(14)
-                .text_size(11),
+                .text_size(11)
+                .style(move |_t, status| checkbox_style(&p, status)),
             checkbox(draft.randomize_filename)
                 .label("Randomize Filename")
                 .on_toggle(QuickReplyMessage::ToggleRandomizeFilename)
                 .size(14)
-                .text_size(11),
+                .text_size(11)
+                .style(move |_t, status| checkbox_style(&p, status)),
         ]
         .spacing(14)
         .align_y(Alignment::Center);
@@ -1727,10 +1729,10 @@ impl QuickReplyPanel {
                 if cooldown_rem > 0 {
                     format!("🔄 Reload ({}s)", cooldown_rem)
                 } else {
-                    "🔄 Reload (Ctrl+r)".to_string()
+                    "🔄 Reload".to_string()
                 }
             } else {
-                "🔐 Load CAPTCHA (Ctrl+r)".to_string()
+                "🔐 Load CAPTCHA".to_string()
             };
             let load_btn = toolbar_button(
                 load_label,
@@ -1762,9 +1764,9 @@ impl QuickReplyPanel {
             if draft.captcha_challenge.is_some() {
                 let focus_toggle = toolbar_toggle_button(
                     if draft.captcha_focused {
-                        "⌨ Solving (i: Edit)"
+                        "⌨ Solving"
                     } else {
-                        "⌨ Focus (Ctrl+k)"
+                        "⌨ Focus"
                     },
                     draft.captcha_focused,
                     palette,
@@ -1829,7 +1831,7 @@ impl QuickReplyPanel {
 
                     if task_idx > 0 {
                         wizard_row = wizard_row.push(toolbar_button(
-                            "← Prev (Bksp)",
+                            "← Prev",
                             palette,
                             QuickReplyMessage::CaptchaPrevTask,
                         ));
@@ -2195,9 +2197,9 @@ impl QuickReplyPanel {
         let submit_label = if draft.is_submitting {
             "⏳ Submitting..."
         } else if is_new_thread {
-            "🚀 Create Thread (Ctrl+Enter)"
+            "Create Thread"
         } else {
-            "🚀 Post Reply (Ctrl+Enter)"
+            "Post Reply"
         };
 
         let submit_btn: Element<'a, QuickReplyMessage> = if draft.is_submitting {

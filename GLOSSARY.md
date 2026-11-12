@@ -7,7 +7,7 @@ Offline-first desktop imageboard client and local SQLite archiver with a hierarc
 ### Browsing & Navigation
 
 **TabSession**:
-The per-tab browsing state holding loaded board/thread/catalog/archive data, post focus, inline nested reply expansion paths, expanded media state, unread post counter, and jump history.
+The per-tab browsing state holding loaded board/thread/catalog/archive data, post focus, inline nested reply expansion paths, expanded media state, unread post counter, per-thread auto-refresh timer and toggle state, and jump history.
 _Avoid_: TabViewState, TabContext, ViewModel
 
 **MergedPostItem**:

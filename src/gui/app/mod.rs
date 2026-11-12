@@ -193,6 +193,14 @@ impl IcedApp {
         self.title()
     }
 
+    pub fn theme(&self, _window_id: iced::window::Id) -> iced::Theme {
+        if self.settings.theme.eq_ignore_ascii_case("light") {
+            iced::Theme::Light
+        } else {
+            iced::Theme::Dark
+        }
+    }
+
     pub fn title(&self) -> String {
         if let Some(tab) = self.tab_tree.get_active_tab() {
             let tab_title = tab.title.trim();
@@ -349,8 +357,19 @@ impl IcedApp {
             }));
         }
 
-        if self.settings.auto_update_threads {
-            subs.push(iced::time::every(std::time::Duration::from_secs(30)).map(|_| Message::AutoUpdateTick));
+        let has_auto_updating_threads = self.tab_tree.nodes.iter().any(|(&id, node)| {
+            !node.is_dead
+                && matches!(node.kind, TabKind::Thread { .. })
+                && self
+                    .tab_states
+                    .get(&id)
+                    .map(|s| s.is_auto_update_enabled(self.settings.auto_update_threads))
+                    .unwrap_or(self.settings.auto_update_threads)
+        });
+        if has_auto_updating_threads {
+            subs.push(
+                iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::AutoUpdateTick),
+            );
         }
 
         // Animate expanded GIFs continuously (~25 FPS) when present in thread or container tabs
