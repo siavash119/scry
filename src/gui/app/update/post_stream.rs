@@ -22,16 +22,18 @@ impl IcedApp {
             .get(&tab_id)
             .map(|n| n.unread_count)
             .unwrap_or(0);
-        let unread = if let Some(state) = self.tab_states.get_mut(&tab_id) {
+        let (unread, unread_you) = if let Some(state) = self.tab_states.get_mut(&tab_id) {
             if state.unread_count == 0 && node_unread > 0 {
                 state.unread_count = node_unread;
             }
-            state.update_unread_count()
+            let u = state.update_unread_count();
+            (u, state.unread_you_count)
         } else {
             return;
         };
         if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
             node.unread_count = unread;
+            node.unread_you_count = unread_you;
         }
     }
 
@@ -68,17 +70,23 @@ impl IcedApp {
                     container_remaining,
                     progress.is_at_bottom,
                 );
+                let new_you = child_state.unread_you_count;
                 if let Some(node) = self.tab_tree.nodes.get_mut(&child_id) {
                     node.unread_count = new_unread;
+                    node.unread_you_count = new_you;
                 }
             } else if max_seen_post_no.is_some() {
                 if let Some(node) = self.tab_tree.nodes.get_mut(&child_id) {
                     node.unread_count = node.unread_count.min(container_remaining);
+                    if node.unread_count == 0 {
+                        node.unread_you_count = 0;
+                    }
                 }
             } else if progress.is_at_bottom
                 && let Some(node) = self.tab_tree.nodes.get_mut(&child_id)
             {
                 node.unread_count = 0;
+                node.unread_you_count = 0;
             }
         }
     }
@@ -166,8 +174,10 @@ impl IcedApp {
                 if let Some(id) = active_id {
                     let state = self.tab_states.entry(id).or_default();
                     state.unread_count = 0;
+                    state.unread_you_count = 0;
                     if let Some(node) = self.tab_tree.nodes.get_mut(&id) {
                         node.unread_count = 0;
+                        node.unread_you_count = 0;
                     }
                     if let Some(thread) = &state.thread_data {
                         state.focused_idx = thread.posts.len().saturating_sub(1);
@@ -410,6 +420,32 @@ impl IcedApp {
                 }
                 Task::none()
             }
+            PostStreamMessage::ToggleQuickReply => {
+                self.update(Message::CommandTriggered(
+                    crate::model::command::AppCommand::ToggleQuickReply,
+                ))
+            }
+            PostStreamMessage::QuotePost(post_no) => {
+                self.handle_quick_reply_message(
+                    crate::gui::components::quick_reply::QuickReplyMessage::QuotePost(post_no),
+                )
+            }
+            PostStreamMessage::TogglePostYou(post_no) => {
+                if let Some(id) = active_id {
+                    self.toggle_post_you_on_tab(id, post_no);
+                }
+                Task::none()
+            }
+            PostStreamMessage::OpenDeletePost(post_no) => {
+                self.handle_quick_reply_message(
+                    crate::gui::components::quick_reply::QuickReplyMessage::OpenDeleteConfirm {
+                        post_no,
+                        board_code: String::new(),
+                        has_file: false,
+                    },
+                )
+            }
+            PostStreamMessage::QuickReply(qr_msg) => self.handle_quick_reply_message(qr_msg),
         }
     }
 }

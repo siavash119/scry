@@ -3,6 +3,7 @@ pub(crate) mod commands;
 pub(crate) mod media;
 pub(crate) mod navigation;
 pub(crate) mod post_stream;
+pub(crate) mod quick_reply;
 pub(crate) mod search;
 pub(crate) mod settings;
 pub(crate) mod sidebar;
@@ -80,6 +81,7 @@ impl IcedApp {
             Message::ThreadAutoUpdated { tab_id, result, .. } => {
                 match result {
                     Ok(remote_thread) => {
+                        self.load_you_posts_for_tab(tab_id);
                         let is_active = self.tab_tree.active_tab_id == Some(tab_id);
                         let node_unread = self
                             .tab_tree
@@ -87,17 +89,18 @@ impl IcedApp {
                             .get(&tab_id)
                             .map(|n| n.unread_count)
                             .unwrap_or(0);
-                        let (is_dead, unread, _, _) = {
+                        let (is_dead, unread, unread_you) = {
                             let state = self.tab_states.entry(tab_id).or_default();
-                            let out = state.apply_loaded_thread(remote_thread, is_active, node_unread);
+                            let (is_dead, unread, _, _) = state.apply_loaded_thread(remote_thread, is_active, node_unread);
                             state.ensure_comment_contents();
-                            out
+                            (is_dead, unread, state.unread_you_count)
                         };
                         if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
                             if is_dead {
                                 node.is_dead = true;
                             }
                             node.unread_count = unread;
+                            node.unread_you_count = unread_you;
                         }
                         self.ensure_focused_item_visible(tab_id);
                     }
@@ -418,6 +421,7 @@ impl IcedApp {
             Message::BoardLoaded { tab_id, result } => {
                 self.is_refreshing = false;
                 if let Ok(data) = result {
+                    self.load_you_posts_for_tab(tab_id);
                     let state = self.tab_states.entry(tab_id).or_default();
                     state.board_data = Some(data);
                     state.ensure_comment_contents();
@@ -431,6 +435,7 @@ impl IcedApp {
                 self.is_refreshing = false;
                 match result {
                     Ok(remote_thread) => {
+                        self.load_you_posts_for_tab(tab_id);
                         let is_active = self.tab_tree.active_tab_id == Some(tab_id);
                         let node_unread = self
                             .tab_tree
@@ -439,15 +444,15 @@ impl IcedApp {
                             .map(|n| n.unread_count)
                             .unwrap_or(0);
 
-                        let (is_dead, unread, target_post, is_initial_load) = {
+                        let (is_dead, unread, unread_you, target_post, is_initial_load) = {
                             let state = self.tab_states.entry(tab_id).or_default();
-                            let out = state.apply_loaded_thread(
+                            let (is_dead, unread, target_post, is_initial_load) = state.apply_loaded_thread(
                                 remote_thread,
                                 is_active,
                                 node_unread,
                             );
                             state.ensure_comment_contents();
-                            out
+                            (is_dead, unread, state.unread_you_count, target_post, is_initial_load)
                         };
 
                         if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
@@ -455,6 +460,7 @@ impl IcedApp {
                                 node.is_dead = true;
                             }
                             node.unread_count = unread;
+                            node.unread_you_count = unread_you;
                         }
 
                         if let Some(item_no) = target_post {
@@ -503,6 +509,7 @@ impl IcedApp {
             Message::MergedLoaded { tab_id, result } => {
                 self.is_refreshing = false;
                 if let Ok(posts) = result {
+                    self.load_you_posts_for_tab(tab_id);
                     let state = self.tab_states.entry(tab_id).or_default();
                     state.merged_posts = posts;
                     state.ensure_comment_contents();
@@ -612,7 +619,54 @@ impl IcedApp {
             Message::Board(board_msg) => self.handle_board_message(board_msg),
             Message::PostStream(post_stream_msg) => self.handle_post_stream_message(post_stream_msg),
             Message::SearchBar(search_msg) => self.handle_search_message(search_msg),
-            Message::WindowResized { width, height } => {
+            Message::QuickReply(qr_msg) => self.handle_quick_reply_message(qr_msg),
+            Message::MainWindowOpened(id) => {
+                self.main_window_id = Some(id);
+                Task::none()
+            }
+            Message::QuickReplyWindowOpened(id) => {
+                self.quick_reply_window.detached_window_id = Some(id);
+                Task::none()
+            }
+            Message::WindowClosed(id) => {
+                if Some(id) == self.main_window_id {
+                    return iced::exit();
+                }
+                if Some(id) == self.quick_reply_window.detached_window_id {
+                    self.quick_reply_window.detached_window_id = None;
+                    if let Some(target_id) = self.quick_reply_target_tab_id() {
+                        self.tab_states.entry(target_id).or_default().draft.is_open = false;
+                    }
+                    self.quick_reply_window.pinned_tab_id = None;
+                }
+                Task::none()
+            }
+            Message::FileDropped(path) => {
+                if let Some(target_id) = self.quick_reply_target_tab_id() {
+                    let is_open = self
+                        .tab_states
+                        .get(&target_id)
+                        .map(|s| s.draft.is_open)
+                        .unwrap_or(false);
+                    if is_open || self.quick_reply_window.detached_window_id.is_some() {
+                        let draft = &mut self.tab_states.entry(target_id).or_default().draft;
+                        draft.clipboard_image_png = None;
+                        draft.file_path = Some(path);
+                        draft.status_info = Some("✓ Attached dropped file".to_string());
+                    }
+                }
+                Task::none()
+            }
+            Message::WindowResized {
+                window_id,
+                width,
+                height,
+            } => {
+                if window_id.is_some() && window_id == self.quick_reply_window.detached_window_id {
+                    self.quick_reply_window.width = width;
+                    self.quick_reply_window.height = height;
+                    return Task::none();
+                }
                 self.window_width = width;
                 self.window_height = height;
                 let sidebar_w = if self.sidebar_visible { self.settings.sidebar_width } else { 0.0 };
@@ -681,6 +735,11 @@ impl IcedApp {
                         return self.switch_to_active_tab();
                     }
                 Task::none()
+            }
+            CatalogMessage::ToggleQuickReply => {
+                self.update(Message::CommandTriggered(
+                    crate::model::command::AppCommand::ToggleQuickReply,
+                ))
             }
         }
     }

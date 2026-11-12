@@ -13,6 +13,7 @@ use crate::model::tab::TabTree;
 pub enum SettingsTab {
     #[default]
     General,
+    Auth,
     Storage,
     Theme,
     Keybinds,
@@ -48,6 +49,19 @@ pub enum SettingsMessage {
     FilterAction(text_editor::Action),
     UpdatePostFilter { category: String, filter_text: String },
     SavePostFilters,
+    PassTokenChanged(String),
+    PassPinChanged(String),
+    LoginPass,
+    PassLoginCompleted(Result<crate::model::api::PassAuthOutcome, String>),
+    RawCookieInputChanged(String),
+    ImportRawCookies,
+    PasteHeadersFromClipboard,
+    OpenEmailVerificationSignIn,
+    ClearCookies,
+    UserAgentChanged(String),
+    DefaultNameChanged(String),
+    DeletionPasswordChanged(String),
+    SavePostingDefaults,
 }
 
 pub struct SettingsModalState {
@@ -61,6 +75,17 @@ pub struct SettingsModalState {
     pub keybind_inputs: HashMap<String, String>,
     pub filter_inputs: HashMap<String, text_editor::Content>,
     pub default_editor_content: text_editor::Content,
+    pub pass_token_input: String,
+    pub pass_pin_input: String,
+    pub raw_cookie_input: String,
+    pub user_agent_input: String,
+    pub default_name_input: String,
+    pub deletion_password_input: String,
+    pub is_authenticating_pass: bool,
+    pub active_cookie_names: Vec<String>,
+    pub has_active_pass: bool,
+    pub has_posting_cookie: bool,
+    pub has_captcha_ticket: bool,
 }
 
 impl Default for SettingsModalState {
@@ -98,7 +123,29 @@ impl SettingsModalState {
             keybind_inputs: HashMap::new(),
             filter_inputs,
             default_editor_content: text_editor::Content::new(),
+            pass_token_input: String::new(),
+            pass_pin_input: String::new(),
+            raw_cookie_input: String::new(),
+            user_agent_input: settings.user_agent.clone(),
+            default_name_input: settings.default_post_name.clone(),
+            deletion_password_input: settings.deletion_password.clone(),
+            is_authenticating_pass: false,
+            active_cookie_names: Vec::new(),
+            has_active_pass: false,
+            has_posting_cookie: false,
+            has_captcha_ticket: false,
         }
+    }
+
+    pub fn sync_cookies(&mut self, cookie_store: &crate::model::cookie_store::CookieStore) {
+        self.active_cookie_names = cookie_store.cookie_names();
+        self.has_active_pass = cookie_store.has_active_pass();
+        self.has_posting_cookie = cookie_store.has_posting_cookie();
+        self.has_captcha_ticket = cookie_store
+            .captcha_ticket
+            .as_ref()
+            .map(|t| !t.trim().is_empty())
+            .unwrap_or(false);
     }
 
     /// Opens the settings modal and synchronizes all transient text/editor buffers from `settings`.
@@ -115,6 +162,9 @@ impl SettingsModalState {
             .as_ref()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|| TabTree::session_file_path().to_string_lossy().to_string());
+        self.user_agent_input = settings.user_agent.clone();
+        self.default_name_input = settings.default_post_name.clone();
+        self.deletion_password_input = settings.deletion_password.clone();
         self.status_message = None;
         self.keybind_inputs.clear();
         for (action, chords) in &settings.keybinds {
@@ -784,6 +834,12 @@ impl SettingsModal {
             ("archive_cycle_board", "Archive: Select / Cycle Board"),
             ("archive_rescan", "Archive: Rescan Local Archive"),
             ("archive_toggle_full_media", "Archive: Toggle Full Media Filter"),
+            ("quote_selected_post", "Quote Selected Post into Reply"),
+            ("toggle_quick_reply", "Toggle Quick Reply / New Thread"),
+            ("load_captcha", "Load / Reload CAPTCHA"),
+            ("submit_post", "Submit Post / Reply"),
+            ("delete_selected_post", "Delete Selected Post"),
+            ("toggle_post_you", "Toggle (You) on Selected Post"),
         ];
 
         for (action, label) in action_items {
@@ -882,12 +938,269 @@ impl SettingsModal {
         ]
         .spacing(8);
 
+        // Section: Auth & Posting Tab
+        let pass_status_text = if state.has_active_pass {
+            "✓ 4chan Pass Active (Captcha Bypassed)"
+        } else {
+            "○ 4chan Pass Not Active (Uses In-App Captcha)"
+        };
+        let pass_status_col = if state.has_active_pass {
+            p.accent_green
+        } else {
+            p.text_muted
+        };
+
+        let pass_token_input = text_input("4chan Pass Token (10 chars)", &state.pass_token_input)
+            .on_input(SettingsMessage::PassTokenChanged)
+            .padding([6, 10])
+            .size(12)
+            .width(Length::FillPortion(2))
+            .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
+
+        let pass_pin_input = text_input("PIN", &state.pass_pin_input)
+            .on_input(SettingsMessage::PassPinChanged)
+            .on_submit(SettingsMessage::LoginPass)
+            .padding([6, 10])
+            .size(12)
+            .width(Length::FillPortion(1))
+            .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
+
+        let login_pass_btn = button(
+            text(if state.is_authenticating_pass {
+                "⏳ Authenticating..."
+            } else {
+                "🔑 Login 4chan Pass"
+            })
+            .size(12),
+        )
+        .padding([6, 12])
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.accent.into()),
+            text_color: p.text_primary,
+            border: iced::Border {
+                radius: 4.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .on_press_maybe(if state.is_authenticating_pass {
+            None
+        } else {
+            Some(SettingsMessage::LoginPass)
+        });
+
+        let (email_status_text, email_status_col) = if state.has_posting_cookie {
+            (
+                "✓ Email Verified (4chan_pass cookie is active — bypasses IP range blocks & cooldowns)",
+                p.accent_green,
+            )
+        } else {
+            (
+                "○ Email Not Verified (verify at sys.4chan.org/signin if your IP range is blocked)",
+                p.accent_orange,
+            )
+        };
+
+        let open_signin_btn = button(text("🌐 1. Open sys.4chan.org/signin").size(12))
+            .padding([6, 12])
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.accent.into()),
+                text_color: p.text_primary,
+                border: iced::Border {
+                    radius: 4.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .on_press(SettingsMessage::OpenEmailVerificationSignIn);
+
+        let paste_email_cookie_btn =
+            button(text("📋 2. Paste 4chan_pass / Headers from Clipboard").size(12))
+                .padding([6, 12])
+                .style(move |_theme, _status| iced::widget::button::Style {
+                    background: Some(p.bg_card.into()),
+                    text_color: p.text_primary,
+                    border: iced::Border {
+                        color: p.accent,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .on_press(SettingsMessage::PasteHeadersFromClipboard);
+
+        let ticket_status = if state.has_captcha_ticket {
+            " | Captcha Ticket: ✓ Saved"
+        } else {
+            " | Captcha Ticket: None"
+        };
+        let cookie_summary = if state.active_cookie_names.is_empty() {
+            format!("Stored cookies: None{}", ticket_status)
+        } else {
+            format!(
+                "Stored cookies: {}{}",
+                state.active_cookie_names.join(", "),
+                ticket_status
+            )
+        };
+
+        let raw_cookie_input = text_input(
+            "Paste 4chan_pass value, Cookie header, or DevTools requestHeaders JSON...",
+            &state.raw_cookie_input,
+        )
+        .on_input(SettingsMessage::RawCookieInputChanged)
+        .on_submit(SettingsMessage::ImportRawCookies)
+        .padding([6, 10])
+        .size(12)
+        .width(Length::Fill)
+        .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
+
+        let import_cookie_btn = button(text("📥 Import Cookies").size(12))
+            .padding([6, 12])
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.accent.into()),
+                text_color: p.text_primary,
+                border: iced::Border {
+                    radius: 4.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .on_press(SettingsMessage::ImportRawCookies);
+
+        let paste_clipboard_headers_btn = button(text("📋 Paste & Import Clipboard (JSON / Headers)").size(12))
+            .padding([6, 12])
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.bg_card.into()),
+                text_color: p.text_primary,
+                border: iced::Border {
+                    color: p.accent,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            })
+            .on_press(SettingsMessage::PasteHeadersFromClipboard);
+
+        let clear_cookie_btn = button(text("🗑 Clear Cookies").size(12))
+            .padding([6, 12])
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.danger.into()),
+                text_color: p.text_primary,
+                border: iced::Border {
+                    radius: 4.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .on_press(SettingsMessage::ClearCookies);
+
+        let ua_input = text_input("Browser User-Agent...", &state.user_agent_input)
+            .on_input(SettingsMessage::UserAgentChanged)
+            .padding([6, 10])
+            .size(12)
+            .width(Length::Fill)
+            .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
+
+        let def_name_input = text_input("Anonymous", &state.default_name_input)
+            .on_input(SettingsMessage::DefaultNameChanged)
+            .padding([6, 10])
+            .size(12)
+            .width(Length::FillPortion(1))
+            .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
+
+        let del_pwd_input = text_input("Deletion password", &state.deletion_password_input)
+            .on_input(SettingsMessage::DeletionPasswordChanged)
+            .padding([6, 10])
+            .size(12)
+            .width(Length::FillPortion(1))
+            .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
+
+        let save_posting_btn = button(text("💾 Save Posting Defaults").size(12))
+            .padding([6, 12])
+            .style(move |_theme, _status| iced::widget::button::Style {
+                background: Some(p.accent.into()),
+                text_color: p.text_primary,
+                border: iced::Border {
+                    radius: 4.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .on_press(SettingsMessage::SavePostingDefaults);
+
+        let mut auth_col = column![
+            text("4CHAN EMAIL VERIFICATION (sys.4chan.org/signin — 4chan_pass)")
+                .size(11)
+                .color(p.accent),
+            text(email_status_text).size(12).color(email_status_col),
+            text("1. Open sys.4chan.org/signin in Firefox, enter your email, and open the link sent to your email until it says 'This session is now verified.'\n2. Copy the '4chan_pass' cookie (DevTools Shift+F9 → Cookies → https://sys.4chan.org) or Request Headers JSON, then click Paste:")
+                .size(11)
+                .color(p.text_muted),
+            row![open_signin_btn, paste_email_cookie_btn]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+            Space::new().height(Length::Fixed(6.0)),
+            text("4CHAN PASS AUTHENTICATION").size(11).color(p.accent),
+            text(pass_status_text).size(12).color(pass_status_col),
+            row![pass_token_input, pass_pin_input, login_pass_btn]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+            Space::new().height(Length::Fixed(8.0)),
+            text("COOKIE JAR & BROWSER HEADER IMPORT (cookies.json)")
+                .size(11)
+                .color(p.accent),
+            text(cookie_summary).size(11).color(p.text_muted),
+            raw_cookie_input,
+            row![import_cookie_btn, paste_clipboard_headers_btn, clear_cookie_btn]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+            Space::new().height(Length::Fixed(8.0)),
+            text("POSTING DEFAULTS & USER-AGENT").size(11).color(p.accent),
+            text("User-Agent (must match browser if importing cf_clearance):")
+                .size(11)
+                .color(p.text_muted),
+            ua_input,
+            row![
+                column![
+                    text("Default Name:").size(11).color(p.text_muted),
+                    def_name_input,
+                ]
+                .spacing(4)
+                .width(Length::FillPortion(1)),
+                column![
+                    text("Deletion Password:").size(11).color(p.text_muted),
+                    del_pwd_input,
+                ]
+                .spacing(4)
+                .width(Length::FillPortion(1)),
+            ]
+            .spacing(8),
+            save_posting_btn,
+        ]
+        .spacing(6);
+
+        if let Some(msg) = &state.status_message {
+            let status_badge = container(text(msg).size(12).color(p.accent_green))
+                .padding([4, 8])
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_input.into()),
+                    border: iced::Border {
+                        color: p.accent_green,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                });
+            auth_col = auth_col.push(status_badge.boxed());
+        }
+
         // Settings Tabs Bar
         let active_tab = state.active_tab;
         let tab_button = move |tab: SettingsTab, label: &'static str| -> Element<'a, SettingsMessage> {
             let is_active = active_tab == tab;
             button(text(label).size(12))
-                .padding([6, 12])
+                .padding([6, 10])
                 .style(move |_theme, _status| iced::widget::button::Style {
                     background: if is_active {
                         Some(p.accent.into())
@@ -908,15 +1221,17 @@ impl SettingsModal {
 
         let tabs_bar = row![
             tab_button(SettingsTab::General, "⚙ General"),
+            tab_button(SettingsTab::Auth, "🔐 Auth & Posting"),
             tab_button(SettingsTab::Storage, "💾 Storage"),
-            tab_button(SettingsTab::Theme, "🎨 Theme & Colors"),
+            tab_button(SettingsTab::Theme, "🎨 Theme"),
             tab_button(SettingsTab::Keybinds, "⌨ Keybinds"),
-            tab_button(SettingsTab::Filters, "🔍 Post Filters"),
+            tab_button(SettingsTab::Filters, "🔍 Filters"),
         ]
         .spacing(6);
 
         let active_tab_content: Element<'_, SettingsMessage> = match state.active_tab {
             SettingsTab::General => prefs_col.boxed(),
+            SettingsTab::Auth => auth_col.boxed(),
             SettingsTab::Storage => storage_col.boxed(),
             SettingsTab::Theme => theme_col.boxed(),
             SettingsTab::Keybinds => keybinds_col.boxed(),

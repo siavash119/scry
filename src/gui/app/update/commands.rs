@@ -148,6 +148,9 @@ impl IcedApp {
                         && let Some(node) = self.tab_tree.nodes.get_mut(&id)
                     {
                         node.unread_count = unread;
+                        if unread == 0 {
+                            node.unread_you_count = 0;
+                        }
                     }
                     return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
                 }
@@ -203,6 +206,9 @@ impl IcedApp {
                         && let Some(node) = self.tab_tree.nodes.get_mut(&id)
                     {
                         node.unread_count = unread;
+                        if unread == 0 {
+                            node.unread_you_count = 0;
+                        }
                     }
                     return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
                 }
@@ -760,6 +766,10 @@ impl IcedApp {
             AppCommand::CloseOverlay => {
                 if let Some(id) = active_id {
                     let state = self.tab_states.entry(id).or_default();
+                    if state.delete_confirm.is_some() {
+                        state.delete_confirm = None;
+                        return Task::none();
+                    }
                     if state.archive_board_picker_open {
                         state.archive_board_picker_open = false;
                         return Task::none();
@@ -768,6 +778,17 @@ impl IcedApp {
                 if self.settings_modal.is_open {
                     self.settings_modal.close();
                     return Task::none();
+                }
+                if let Some(target_id) = self.quick_reply_target_tab_id()
+                    && self
+                        .tab_states
+                        .get(&target_id)
+                        .map(|s| s.draft.is_open)
+                        .unwrap_or(false)
+                {
+                    return self.handle_quick_reply_message(
+                        crate::gui::components::quick_reply::QuickReplyMessage::Close,
+                    );
                 }
                 if self.renaming_tab.is_some() {
                     self.renaming_tab = None;
@@ -982,6 +1003,100 @@ impl IcedApp {
                                 },
                             );
                         }
+                    }
+                }
+            }
+            AppCommand::QuoteSelectedPost => {
+                if let Some(id) = active_id {
+                    let target_post_no = self.tab_tree.get_active_tab().and_then(|tab| {
+                        let state = self.tab_states.entry(id).or_default();
+                        state
+                            .focused_post_with_context(&tab.kind, &self.compiled_filters)
+                            .map(|(p, _, _)| p.no)
+                    });
+                    if let Some(post_no) = target_post_no {
+                        return self.handle_quick_reply_message(
+                            crate::gui::components::quick_reply::QuickReplyMessage::QuotePost(
+                                post_no,
+                            ),
+                        );
+                    }
+                }
+            }
+            AppCommand::ToggleQuickReply => {
+                if let Some(target_id) = self.quick_reply_target_tab_id() {
+                    let is_currently_open = self
+                        .tab_states
+                        .get(&target_id)
+                        .map(|s| s.draft.is_open)
+                        .unwrap_or(false);
+                    if is_currently_open {
+                        return self.handle_quick_reply_message(
+                            crate::gui::components::quick_reply::QuickReplyMessage::Close,
+                        );
+                    } else {
+                        return self.handle_quick_reply_message(
+                            crate::gui::components::quick_reply::QuickReplyMessage::Open,
+                        );
+                    }
+                }
+            }
+            AppCommand::LoadCaptcha => {
+                if let Some(target_id) = self.quick_reply_target_tab_id()
+                    && self
+                        .tab_states
+                        .get(&target_id)
+                        .map(|s| s.draft.is_open)
+                        .unwrap_or(false)
+                {
+                    return self.handle_quick_reply_message(
+                        crate::gui::components::quick_reply::QuickReplyMessage::LoadCaptcha,
+                    );
+                }
+            }
+            AppCommand::SubmitPost => {
+                if let Some(target_id) = self.quick_reply_target_tab_id()
+                    && self
+                        .tab_states
+                        .get(&target_id)
+                        .map(|s| s.draft.is_open)
+                        .unwrap_or(false)
+                {
+                    return self.handle_quick_reply_message(
+                        crate::gui::components::quick_reply::QuickReplyMessage::Submit,
+                    );
+                }
+            }
+            AppCommand::DeleteSelectedPost => {
+                if let Some(id) = active_id {
+                    let target = self.tab_tree.get_active_tab().and_then(|tab| {
+                        let state = self.tab_states.entry(id).or_default();
+                        state
+                            .focused_post_with_context(&tab.kind, &self.compiled_filters)
+                            .filter(|(p, _, _)| state.is_you_post(p.no))
+                            .map(|(p, _, b)| (p.no, b, p.has_file()))
+                    });
+                    if let Some((post_no, board_code, has_file)) = target {
+                        return self.handle_quick_reply_message(
+                            crate::gui::components::quick_reply::QuickReplyMessage::OpenDeleteConfirm {
+                                post_no,
+                                board_code,
+                                has_file,
+                            },
+                        );
+                    }
+                }
+            }
+            AppCommand::TogglePostYou => {
+                if let Some(id) = active_id {
+                    let target_post_no = self.tab_tree.get_active_tab().and_then(|tab| {
+                        let state = self.tab_states.entry(id).or_default();
+                        state
+                            .focused_post_with_context(&tab.kind, &self.compiled_filters)
+                            .map(|(p, _, _)| p.no)
+                    });
+                    if let Some(post_no) = target_post_no {
+                        self.toggle_post_you_on_tab(id, post_no);
                     }
                 }
             }

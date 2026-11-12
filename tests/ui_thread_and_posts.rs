@@ -1794,3 +1794,435 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
+    use iced::keyboard::key::Code;
+    use iced::keyboard::{Key, Modifiers};
+    use rschan::gui::components::quick_reply::QuickReplyMessage;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::{CaptchaChallenge, PostSubmissionOutcome};
+    use rschan::model::command::AppCommand;
+
+    let mut app = create_test_app();
+    let temp_dir = std::env::temp_dir().join(format!(
+        "rschan_test_qr_you_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::create_dir_all(&temp_dir);
+    app.settings.storage_directory = temp_dir.clone();
+
+    let t_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #700".to_string(),
+        TabKind::thread("g".to_string(), 700, "Posting Test".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t_id);
+
+    let p700 = Post {
+        no: 700,
+        resto: 0,
+        com: Some("OP 700".to_string()),
+        ..Default::default()
+    };
+    let p701 = Post {
+        no: 701,
+        resto: 700,
+        tim: Some(1700000701),
+        filename: Some("diagram".to_string()),
+        ext: Some(".png".to_string()),
+        com: Some(">>700 First reply".to_string()),
+        ..Default::default()
+    };
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t_id,
+        result: Ok(rschan::model::api::Thread {
+            posts: vec![p700.clone(), p701.clone()],
+        }),
+    });
+
+    // 1. Focus post 701 and press 'q' (QuoteSelectedPost) -> opens Quick Reply and quotes >>701
+    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 1;
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("q".into()),
+        code: Code::KeyQ,
+        modifiers: Modifiers::empty(),
+        is_input_focused: false,
+    });
+    assert!(app.tab_states[&t_id].draft.is_open);
+    assert_eq!(app.tab_states[&t_id].draft.comment, ">>701\n");
+    assert!(
+        !app.tab_states[&t_id].draft.is_loading_captcha,
+        "Opening Quick Reply must not load captcha until user explicitly clicks or triggers load_captcha keybind"
+    );
+
+    // Trigger LoadCaptcha via configurable keybind (default Ctrl+r) even while input is focused
+    let _ = app.update(Message::KeyPressed {
+        key: Key::Character("r".into()),
+        code: Code::KeyR,
+        modifiers: Modifiers::CTRL,
+        is_input_focused: true,
+    });
+    assert!(
+        app.tab_states[&t_id].draft.is_loading_captcha,
+        "Pressing load_captcha keybind (Ctrl+r) must trigger LoadCaptcha"
+    );
+
+    // 2. Toggle Sage, append comment line, and load/solve T-Captcha
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::ToggleSage));
+    assert_eq!(app.tab_states[&t_id].draft.options, "sage");
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::CommentChanged(
+        ">>701\nMy reply text".to_string(),
+    )));
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::CaptchaLoaded {
+        tab_id: t_id,
+        result: Ok(CaptchaChallenge {
+            challenge: "c_tok_123".to_string(),
+            ttl: 120,
+            cd: 3,
+            img_width: 220,
+            img_height: 80,
+            bg_width: 270,
+            img_png_bytes: vec![137, 80, 78, 71],
+            bg_png_bytes: Some(vec![137, 80, 78, 71]),
+            ..Default::default()
+        }),
+    }));
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::CaptchaSliderChanged(24.0)));
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::CaptchaResponseChanged(
+        "ABCD".to_string(),
+    )));
+    assert_eq!(app.tab_states[&t_id].draft.captcha_slider_offset, 24.0);
+    assert_eq!(app.tab_states[&t_id].draft.captcha_response, "ABCD");
+
+    // 3. Submit reply -> PostSubmitted records post #702 as (You) in archive.db and TabSession
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::PostSubmitted {
+        tab_id: t_id,
+        is_new_thread: false,
+        password: "my_secret_pwd".to_string(),
+        subject: String::new(),
+        comment: ">>701\nMy reply text".to_string(),
+        result: Ok(PostSubmissionOutcome {
+            board: "g".to_string(),
+            thread_no: 700,
+            post_no: 702,
+            set_cookies: Vec::new(),
+        }),
+    }));
+
+    assert!(!app.tab_states[&t_id].draft.is_open);
+    assert!(app.tab_states[&t_id].is_you_post(702));
+    let store = rschan::model::archive_store::ArchiveStore::new(&temp_dir);
+    assert_eq!(
+        store.get_user_posts_for_thread("g", 700).get(&702).map(|s| s.as_str()),
+        Some("my_secret_pwd")
+    );
+
+    // 4. Simulate thread update containing #702 (You) and #703 quoting >>702
+    let p702 = Post {
+        no: 702,
+        resto: 700,
+        com: Some(r##"<a href="#p701" class="quotelink">&gt;&gt;701</a><br>My reply text"##.to_string()),
+        ..Default::default()
+    };
+    let p703 = Post {
+        no: 703,
+        resto: 700,
+        com: Some(r##"<a href="#p702" class="quotelink">&gt;&gt;702</a><br>Replying to You!"##.to_string()),
+        ..Default::default()
+    };
+    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 0;
+    app.tab_states.get_mut(&t_id).unwrap().scroll_y = 10.0;
+    app.tab_states.get_mut(&t_id).unwrap().content_height = 2000.0;
+    app.tab_states.get_mut(&t_id).unwrap().viewport_height = 500.0;
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t_id,
+        result: Ok(rschan::model::api::Thread {
+            posts: vec![p700, p701, p702, p703],
+        }),
+    });
+
+    let state = &app.tab_states[&t_id];
+    assert!(state.quotes_you_post(&state.thread_data.as_ref().unwrap().posts[3]));
+    assert_eq!(state.unread_you_count, 1);
+    assert_eq!(app.tab_tree.nodes[&t_id].unread_you_count, 1);
+    let rendered_703 = state.comment_contents.get(&vec![703]).unwrap().text();
+    assert!(
+        rendered_703.contains(">>702 (You)"),
+        "Comment quoting a (You) post must annotate >>702 (You), got: {}",
+        rendered_703
+    );
+
+    // 5. Manual toggle (You) via 'Y' (TogglePostYou) on post 700
+    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 0;
+    let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostYou));
+    assert!(app.tab_states[&t_id].is_you_post(700));
+    let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostYou));
+    assert!(!app.tab_states[&t_id].is_you_post(700));
+
+    // 6. Delete post 701 via 'D' (DeleteSelectedPost) -> must only work when post is marked (You)
+    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 1;
+    assert!(!app.tab_states[&t_id].is_you_post(701));
+    let _ = app.update(Message::CommandTriggered(AppCommand::DeleteSelectedPost));
+    assert!(
+        app.tab_states[&t_id].delete_confirm.is_none(),
+        "DeleteSelectedPost must not open confirmation on non-(You) posts"
+    );
+
+    // Mark post 701 as (You) via 'Y', then press 'D' -> opens inline confirmation bar
+    let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostYou));
+    assert!(app.tab_states[&t_id].is_you_post(701));
+    let _ = app.update(Message::CommandTriggered(AppCommand::DeleteSelectedPost));
+    let del_confirm = app.tab_states[&t_id].delete_confirm.as_ref().expect("Should open delete confirm on (You) post");
+    assert_eq!(del_confirm.post_no, 701);
+    assert!(del_confirm.has_file);
+
+    // Complete image-only deletion first, then full post deletion (preserving ghost post locally)
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::DeleteCompleted {
+        tab_id: t_id,
+        board_code: "g".to_string(),
+        post_no: 701,
+        image_only: true,
+        result: Ok(()),
+    }));
+    assert_eq!(
+        app.tab_states[&t_id].thread_data.as_ref().unwrap().posts[1].filedeleted,
+        Some(1)
+    );
+
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::DeleteCompleted {
+        tab_id: t_id,
+        board_code: "g".to_string(),
+        post_no: 701,
+        image_only: false,
+        result: Ok(()),
+    }));
+    assert_eq!(
+        app.tab_states[&t_id].thread_data.as_ref().unwrap().posts[1].deleted,
+        Some(1)
+    );
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_quick_reply_detached_window_and_auth_settings() {
+    use rschan::gui::components::quick_reply::QuickReplyMessage;
+    use rschan::gui::components::settings_modal::SettingsMessage;
+    use rschan::model::api::PassAuthOutcome;
+
+    let mut app = create_test_app();
+    let t_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #800".to_string(),
+        TabKind::thread("g".to_string(), 800, "Detach Test".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t_id);
+
+    // 1. Open Quick Reply and detach into a native OS window
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::Open));
+    assert!(app.tab_states[&t_id].draft.is_open);
+    assert!(app.quick_reply_window.detached_window_id.is_none());
+
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::DetachToWindow));
+    let detached_id = app
+        .quick_reply_window
+        .detached_window_id
+        .expect("Should allocate detached window ID");
+
+    // Verify view_window renders the detached window without panicking and window_title reflects the thread
+    let _ = app.view_window(detached_id);
+    assert_eq!(
+        app.window_title(detached_id),
+        "rschan — ✏ Reply — /g/ #800"
+    );
+
+    // 2. Pin to tab #800 and switch active tab -> Quick Reply stays locked to #800
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::TogglePin));
+    assert_eq!(app.quick_reply_window.pinned_tab_id, Some(t_id));
+
+    let other_id = app.tab_tree.add_tab(
+        None,
+        "/a/ - Anime".to_string(),
+        TabKind::board("a", "4chan"),
+    );
+    app.tab_tree.select_tab(other_id);
+    assert_eq!(app.quick_reply_target_tab_id(), Some(t_id));
+
+    // Toggle AlwaysOnTop and Dock back into main window
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::ToggleAlwaysOnTop));
+    assert!(app.quick_reply_window.always_on_top);
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::DockToMainWindow));
+    assert!(app.quick_reply_window.detached_window_id.is_none());
+
+    // 3. Dragging in-window floating Quick Reply past the outer edge of the main window auto-detaches it
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::PointerMoved(
+        iced::Point::new(900.0, 500.0),
+    )));
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::StartDragHeader));
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::PointerMoved(
+        iced::Point::new(-200.0, 500.0),
+    )));
+    assert!(
+        app.quick_reply_window.detached_window_id.is_some(),
+        "Dragging Quick Reply past outer window edge must auto-detach into an OS window"
+    );
+
+    // 4. Test 4chan Pass login and raw cookie import via SettingsMessage
+    let _ = app.update(Message::Settings(SettingsMessage::PassLoginCompleted(Ok(
+        PassAuthOutcome {
+            message: "Your device is now authorized.".to_string(),
+            set_cookies: vec![
+                "pass_id=tok_abc_session; Path=/; Domain=.4chan.org".to_string(),
+                "pass_enabled=1; Path=/; Domain=.4chan.org".to_string(),
+            ],
+        },
+    ))));
+    assert!(app.cookie_store.has_active_pass());
+    assert!(app.settings_modal.has_active_pass);
+
+    let _ = app.update(Message::Settings(SettingsMessage::RawCookieInputChanged(
+        "cf_clearance=cf_token_999".to_string(),
+    )));
+    let _ = app.update(Message::Settings(SettingsMessage::ImportRawCookies));
+    assert_eq!(
+        app.cookie_store.cookies.get("cf_clearance").map(|s| s.as_str()),
+        Some("cf_token_999")
+    );
+}
+
+#[test]
+fn test_new_thread_submission_auto_opens_child_thread_tab() {
+    use rschan::gui::components::quick_reply::QuickReplyMessage;
+    use rschan::model::api::PostSubmissionOutcome;
+
+    let mut app = create_test_app();
+    let b_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - Technology".to_string(),
+        TabKind::board("g", "4chan"),
+    );
+    app.tab_tree.select_tab(b_id);
+
+    // 1. Open Quick Reply on Board tab -> New Thread mode requires file attachment
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::Open));
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::CommentChanged(
+        "New thread OP text".to_string(),
+    )));
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::Submit));
+    assert_eq!(
+        app.tab_states[&b_id].draft.status_error.as_deref(),
+        Some("New threads require a file attachment.")
+    );
+
+    // 2. Complete New Thread submission -> auto-opens child thread tab under board tab
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::PostSubmitted {
+        tab_id: b_id,
+        is_new_thread: true,
+        password: "pwd".to_string(),
+        subject: "Rust GUI Architecture".to_string(),
+        comment: "New thread OP text".to_string(),
+        result: Ok(PostSubmissionOutcome {
+            board: "g".to_string(),
+            thread_no: 999111,
+            post_no: 999111,
+            set_cookies: Vec::new(),
+        }),
+    }));
+
+    let active_tab = app.tab_tree.get_active_tab().expect("Active tab should be new thread");
+    assert_eq!(active_tab.title, "/g/ - Rust GUI Architecture");
+    assert!(matches!(
+        active_tab.kind,
+        TabKind::Thread {
+            ref board_code,
+            thread_no: 999111,
+            ..
+        } if board_code == "g"
+    ));
+    assert_eq!(active_tab.parent_id, Some(b_id));
+}
+
+#[test]
+fn test_kuroba_multi_task_captcha_ticket_and_firefox_headers_import() {
+    use rschan::gui::components::quick_reply::QuickReplyMessage;
+    use rschan::gui::components::settings_modal::SettingsMessage;
+    use rschan::model::api::posting::parse_captcha_json;
+
+    let mut app = create_test_app();
+    let t_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #110203754".to_string(),
+        TabKind::thread("g", 110203754, "Rust Thread", "4chan"),
+    );
+    app.tab_tree.select_tab(t_id);
+
+    // 1. Import Firefox DevTools `requestHeaders` JSON -> updates both cookies and User-Agent
+    let firefox_json = r#"{
+	"requestHeaders": {
+		"headers": [
+			{
+				"name": "Cookie",
+				"value": "cf_clearance=cf_live_token; __cf_bm=bm_live_token; _tcs=tcs_live_token"
+			},
+			{
+				"name": "User-Agent",
+				"value": "Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0"
+			}
+		]
+	}
+}"#;
+    let _ = app.update(Message::Settings(SettingsMessage::RawCookieInputChanged(
+        firefox_json.to_string(),
+    )));
+    let _ = app.update(Message::Settings(SettingsMessage::ImportRawCookies));
+    assert_eq!(
+        app.settings.user_agent,
+        "Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0"
+    );
+    assert_eq!(
+        app.cookie_store.cookies.get("cf_clearance").map(|s| s.as_str()),
+        Some("cf_live_token")
+    );
+    assert_eq!(
+        app.cookie_store.cookies.get("_tcs").map(|s| s.as_str()),
+        Some("tcs_live_token")
+    );
+
+    // 2. Load 2026 multi-task captcha from `.postMessage({"twister":...})` HTML
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let html = format!(
+        r#"<html><body><script>window.parent.postMessage({{"twister":{{"challenge":"tw_ch_1","ttl":120,"ticket":"tkt_777","tasks":[{{"str":"Select odd one","items":["{0}","{0}","{0}","{0}"]}},{{"str":"Select matching shape","items":["{0}","{0}","{0}"]}}]}}}}, '*');</script></body></html>"#,
+        png_b64
+    );
+    let challenge = parse_captcha_json(&html).expect("Should parse 2026 twister captcha");
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::Open));
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::CaptchaLoaded {
+        tab_id: t_id,
+        result: Ok(challenge),
+    }));
+
+    assert_eq!(app.cookie_store.captcha_ticket.as_deref(), Some("tkt_777"));
+    let _ = app.view();
+
+    // 3. Select image 2 in task 0 and image 1 in task 1 -> solution is "21"
+    let _ = app.update(Message::QuickReply(
+        QuickReplyMessage::CaptchaTaskItemClicked {
+            task_idx: 0,
+            item_idx: 2,
+        },
+    ));
+    let _ = app.update(Message::QuickReply(
+        QuickReplyMessage::CaptchaTaskItemClicked {
+            task_idx: 1,
+            item_idx: 1,
+        },
+    ));
+    assert_eq!(app.tab_states[&t_id].draft.captcha_response, "21");
+    let _ = app.view();
+}
+
+

@@ -1,6 +1,7 @@
 pub mod api;
 pub mod archive_store;
 pub mod command;
+pub mod cookie_store;
 pub mod db;
 pub mod filter;
 pub mod session;

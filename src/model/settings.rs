@@ -128,6 +128,12 @@ pub struct AppSettings {
     pub keybinds: HashMap<String, Vec<String>>,
     #[serde(default)]
     pub post_filters: HashMap<String, String>,
+    #[serde(default = "default_user_agent")]
+    pub user_agent: String,
+    #[serde(default)]
+    pub default_post_name: String,
+    #[serde(default = "generate_default_password")]
+    pub deletion_password: String,
     #[serde(default)]
     pub config_path: Option<PathBuf>,
     #[serde(default)]
@@ -140,6 +146,29 @@ fn default_post_font_scale() -> f32 {
 
 fn default_sidebar_width() -> f32 {
     250.0
+}
+
+pub fn default_user_agent() -> String {
+    "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0".to_string()
+}
+
+pub fn generate_default_password() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x5f3759df);
+    let mut state = nanos ^ (std::process::id() as u64).wrapping_mul(0x9e3779b97f4a7c15);
+    const CHARSET: &[u8] = b"abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut out = String::with_capacity(10);
+    for _ in 0..10 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let idx = (state as usize) % CHARSET.len();
+        out.push(CHARSET[idx] as char);
+    }
+    out
 }
 
 impl Default for AppSettings {
@@ -156,6 +185,9 @@ impl Default for AppSettings {
             sidebar_width: 250.0,
             keybinds: default_keybinds(),
             post_filters: HashMap::new(),
+            user_agent: default_user_agent(),
+            default_post_name: String::new(),
+            deletion_password: generate_default_password(),
             config_path: None,
             session_path: None,
         }
@@ -247,6 +279,26 @@ impl AppSettings {
                 prev_keys.retain(|k| k != "p");
             }
             settings.keybinds.insert("copy_post_media".to_string(), vec!["p".to_string()]);
+        }
+        let defaults = default_keybinds();
+        for key in [
+            "quote_selected_post",
+            "toggle_quick_reply",
+            "submit_post",
+            "delete_selected_post",
+            "toggle_post_you",
+        ] {
+            if !settings.keybinds.contains_key(key)
+                && let Some(def_val) = defaults.get(key)
+            {
+                settings.keybinds.insert(key.to_string(), def_val.clone());
+            }
+        }
+        if settings.deletion_password.trim().is_empty() {
+            settings.deletion_password = generate_default_password();
+        }
+        if settings.user_agent.trim().is_empty() {
+            settings.user_agent = default_user_agent();
         }
         Some(settings)
     }

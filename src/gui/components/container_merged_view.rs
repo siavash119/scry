@@ -8,9 +8,7 @@ pub use crate::gui::components::PostStreamMessage;
 pub use crate::model::session::MergedPostItem;
 
 use crate::gui::components::post_card::{build_thread_post_media, PostCard};
-use crate::gui::components::rich_comment::{
-    render_reply_backlinks, render_selectable_comment, QuoteAction,
-};
+use crate::gui::components::rich_comment::{render_selectable_comment, QuoteAction};
 use crate::gui::components::thread_view::ThreadViewMode;
 use crate::gui::components::toolbar::{toolbar_toggle_button, Toolbar};
 use crate::gui::components::ViewContext;
@@ -64,11 +62,19 @@ impl ContainerMergedView {
             PostStreamMessage::ViewModeChanged(ThreadViewMode::Gallery),
         );
 
+        let reply_btn = toolbar_toggle_button(
+            "✏ Reply",
+            ctx.tab_state.draft.is_open,
+            palette,
+            PostStreamMessage::ToggleQuickReply,
+        );
+
         let toolbar = Toolbar::new(palette)
             .title(format!("📁 {}", container_title))
             .push_pill(format!("{} threads", child_thread_count))
             .push_pill(format!("{} posts", total_posts))
             .push_pill(format!("{} images", total_images))
+            .push_left(reply_btn)
             .push_right(all_btn)
             .push_right(images_btn)
             .push_right(gallery_btn)
@@ -180,12 +186,13 @@ impl ContainerMergedView {
 
                     let empty_replies = Vec::new();
                     let replies_to_this = replies_map.get(&post.no).unwrap_or(&empty_replies);
-                    let reply_buttons = render_reply_backlinks(
+                    let reply_buttons = crate::gui::components::rich_comment::render_reply_backlinks_with_you(
                         replies_to_this.clone(),
                         &current_path,
                         p.bg_input,
                         11.0,
                         palette,
+                        &ctx.tab_state.you_posts,
                         |action| match action {
                             QuoteAction::LeftClicked { path, target } => {
                                 PostStreamMessage::QuoteLeftClicked { path, target }
@@ -202,17 +209,37 @@ impl ContainerMergedView {
                         .map(|com| render_selectable_comment(ctx, com, &current_path, post.no, 13.0));
 
                     let is_root_focused = is_focused && ctx.tab_state.focused_nested_path.is_none();
+                    let is_you = ctx.tab_state.is_you_post(post.no);
+                    let quotes_you = ctx.tab_state.quotes_you_post(post);
+                    let delete_bar = ctx
+                        .tab_state
+                        .delete_confirm
+                        .as_ref()
+                        .filter(|d| d.post_no == post.no)
+                        .map(|d| {
+                            crate::gui::components::quick_reply::QuickReplyPanel::view_delete_confirmation(
+                                d, palette,
+                            )
+                            .map(PostStreamMessage::QuickReply)
+                            .boxed()
+                        });
 
                     let card = PostCard::new(post, ctx.storage_dir, idx, palette)
                         .id(container_post_card_id(post.no))
                         .focused(is_root_focused)
                         .matched(is_matched)
+                        .is_you(is_you)
+                        .quotes_you(quotes_you)
                         .font_scale(ctx.font_scale)
                         .push_leading_header(source_badge)
                         .file_info(file_info)
                         .media(media, should_push_down)
                         .replies_row(reply_buttons)
                         .comment(com_element)
+                        .delete_bar(delete_bar)
+                        .on_number_click(PostStreamMessage::QuotePost(post.no))
+                        .on_toggle_you(PostStreamMessage::TogglePostYou(post.no))
+                        .on_delete_request(PostStreamMessage::OpenDeletePost(post.no))
                         .on_press(PostStreamMessage::PostFocused(idx))
                         .view();
                     let mut card_col = column![card].spacing(4);

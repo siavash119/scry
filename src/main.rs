@@ -100,17 +100,12 @@ fn main() -> iced::Result {
         tracing::error!(location = %loc, message = %msg, "rschan caught panic");
     }));
 
-    iced::application(
-        IcedApp::new,
+    iced::daemon(
+        IcedApp::boot_daemon,
         IcedApp::update,
-        IcedApp::view,
+        IcedApp::view_window,
     )
-    .title(IcedApp::title)
+    .title(IcedApp::window_title)
     .subscription(IcedApp::subscription)
-    .window(iced::window::Settings {
-        size: iced::Size::new(1280.0, 840.0),
-        ..Default::default()
-    })
-    .centered()
     .run()
 }

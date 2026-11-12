@@ -58,6 +58,9 @@ pub struct IcedApp {
     pub tab_blink: Option<TabBlinkState>,
     pub current_modifiers: iced::keyboard::Modifiers,
     pub last_clipboard_content: Option<iced::clipboard::Content>,
+    pub cookie_store: crate::model::cookie_store::CookieStore,
+    pub quick_reply_window: crate::gui::components::quick_reply::QuickReplyWindowState,
+    pub main_window_id: Option<iced::window::Id>,
 }
 
 impl IcedApp {
@@ -65,15 +68,33 @@ impl IcedApp {
         Self::new_with_tree(TabTree::load_or_default())
     }
 
+    pub fn boot_daemon() -> (Self, Task<Message>) {
+        let (mut app, initial_task) = Self::new();
+        let (main_id, open_task) = iced::window::open(iced::window::Settings {
+            size: iced::Size::new(1280.0, 840.0),
+            position: iced::window::Position::Centered,
+            ..Default::default()
+        });
+        app.main_window_id = Some(main_id);
+        (
+            app,
+            Task::batch(vec![open_task.map(Message::MainWindowOpened), initial_task]),
+        )
+    }
+
     pub fn new_with_tree(mut tab_tree: TabTree) -> (Self, Task<Message>) {
         let settings = AppSettings::load_or_default();
         if tab_tree.session_path.is_none() {
             tab_tree.session_path = settings.session_path.clone();
         }
+        let cookie_store = crate::model::cookie_store::CookieStore::load_or_default(
+            settings.config_path.as_deref(),
+        );
         let active_palette = settings.resolve_palette();
         let video_player = VideoPlayer::new().ok();
         let storage_dir = settings.storage_directory.clone();
-        let settings_modal = SettingsModalState::new(&settings);
+        let mut settings_modal = SettingsModalState::new(&settings);
+        settings_modal.sync_cookies(&cookie_store);
         let compiled_filters = settings.compile_filters();
 
         let has_active_tab = tab_tree.get_active_tab().is_some();
@@ -93,9 +114,10 @@ impl IcedApp {
 
         let mut tab_states = HashMap::new();
         for (&id, node) in &tab_tree.nodes {
-            if node.unread_count > 0 || node.is_dead {
+            if node.unread_count > 0 || node.unread_you_count > 0 || node.is_dead {
                 let state = TabSession {
                     unread_count: node.unread_count,
+                    unread_you_count: node.unread_you_count,
                     is_dead: node.is_dead,
                     viewport_width: (1280.0_f32 - 250.0).max(400.0),
                     viewport_height: (840.0_f32 - 80.0).max(300.0),
@@ -105,41 +127,60 @@ impl IcedApp {
             }
         }
 
-        (
-            Self {
-                tab_tree,
-                settings,
-                navbar: Navbar::new(),
-                tab_states,
-                default_state: TabSession {
-                    viewport_width: (1280.0_f32 - 250.0).max(400.0),
-                    viewport_height: (840.0_f32 - 80.0).max(300.0),
-                    ..Default::default()
-                },
-                sidebar_url_input: String::new(),
-                is_refreshing: has_active_tab,
-                sidebar_visible: true,
-                is_search_open: false,
-                video_player,
-                gif_cache: HashMap::new(),
-                animation_start: std::time::Instant::now(),
-                dragged_tab: None,
-                drop_target: None,
-                is_resizing_sidebar: false,
-                context_menu_tab: None,
-                renaming_tab: None,
-                renaming_title: String::new(),
-                active_palette,
-                settings_modal,
-                compiled_filters,
-                window_width: 1280.0,
-                window_height: 840.0,
-                tab_blink: None,
-                current_modifiers: iced::keyboard::Modifiers::empty(),
-                last_clipboard_content: None,
+        let mut app = Self {
+            tab_tree,
+            settings,
+            navbar: Navbar::new(),
+            tab_states,
+            default_state: TabSession {
+                viewport_width: (1280.0_f32 - 250.0).max(400.0),
+                viewport_height: (840.0_f32 - 80.0).max(300.0),
+                ..Default::default()
             },
-            initial_task,
-        )
+            sidebar_url_input: String::new(),
+            is_refreshing: has_active_tab,
+            sidebar_visible: true,
+            is_search_open: false,
+            video_player,
+            gif_cache: HashMap::new(),
+            animation_start: std::time::Instant::now(),
+            dragged_tab: None,
+            drop_target: None,
+            is_resizing_sidebar: false,
+            context_menu_tab: None,
+            renaming_tab: None,
+            renaming_title: String::new(),
+            active_palette,
+            settings_modal,
+            compiled_filters,
+            window_width: 1280.0,
+            window_height: 840.0,
+            tab_blink: None,
+            current_modifiers: iced::keyboard::Modifiers::empty(),
+            last_clipboard_content: None,
+            cookie_store,
+            quick_reply_window: Default::default(),
+            main_window_id: None,
+        };
+        if let Some(active_id) = app.tab_tree.active_tab_id {
+            app.load_you_posts_for_tab(active_id);
+        }
+        (app, initial_task)
+    }
+
+    pub fn window_title(&self, window_id: iced::window::Id) -> String {
+        if Some(window_id) == self.quick_reply_window.detached_window_id {
+            if let Some(target_id) = self.quick_reply_target_tab_id()
+                && let Some(node) = self.tab_tree.nodes.get(&target_id)
+            {
+                return format!(
+                    "rschan — {}",
+                    crate::gui::components::quick_reply::QuickReplyPanel::header_title(&node.kind)
+                );
+            }
+            return "rschan — Quick Reply".to_string();
+        }
+        self.title()
     }
 
     pub fn title(&self) -> String {
@@ -203,12 +244,19 @@ impl IcedApp {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let window_sub = iced::event::listen_with(|event, status, _window_id| match event {
+        let window_sub = iced::event::listen_with(|event, status, window_id| match event {
             iced::Event::Window(iced::window::Event::Resized(size)) => {
                 Some(Message::WindowResized {
+                    window_id: Some(window_id),
                     width: size.width,
                     height: size.height,
                 })
+            }
+            iced::Event::Window(iced::window::Event::Closed) => {
+                Some(Message::WindowClosed(window_id))
+            }
+            iced::Event::Window(iced::window::Event::FileDropped(path)) => {
+                Some(Message::FileDropped(path))
             }
             iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                 key,
@@ -269,6 +317,24 @@ impl IcedApp {
                 iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
                     Some(Message::SidebarResizeEnded)
                 }
+                _ => None,
+            }));
+        }
+
+        if self.quick_reply_window.is_dragging || self.quick_reply_window.is_resizing {
+            subs.push(iced::event::listen_with(|event, _status, _window_id| match event {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    Some(Message::QuickReply(
+                        crate::gui::components::quick_reply::QuickReplyMessage::PointerMoved(
+                            position,
+                        ),
+                    ))
+                }
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )) => Some(Message::QuickReply(
+                    crate::gui::components::quick_reply::QuickReplyMessage::PointerReleased,
+                )),
                 _ => None,
             }));
         }

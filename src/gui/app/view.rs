@@ -1,14 +1,42 @@
 use iced::Widget;
-use iced::widget::{container, mouse_area, row, stack, Space};
+use iced::widget::{container, mouse_area, row, Space};
 use iced::{Element, Length};
 
 use crate::gui::app::message::Message;
 use crate::gui::app::IcedApp;
 use crate::gui::components::content::ContentArea;
+use crate::gui::components::quick_reply::QuickReplyPanel;
 use crate::gui::components::settings_modal::SettingsModal;
 use crate::gui::components::sidebar::Sidebar;
 
 impl IcedApp {
+    pub fn view_window(&self, window_id: iced::window::Id) -> Element<'_, Message> {
+        if Some(window_id) == self.quick_reply_window.detached_window_id {
+            let target_id = self.quick_reply_target_tab_id();
+            let draft = target_id
+                .and_then(|id| self.tab_states.get(&id))
+                .map(|s| &s.draft)
+                .unwrap_or(&self.default_state.draft);
+            let tab_kind = target_id
+                .and_then(|id| self.tab_tree.nodes.get(&id))
+                .map(|n| &n.kind)
+                .unwrap_or(&crate::model::tab::TabKind::Container);
+            return QuickReplyPanel::view(
+                draft,
+                tab_kind,
+                &self.quick_reply_window,
+                self.cookie_store.has_active_pass(),
+                true,
+                self.quick_reply_window.width,
+                self.quick_reply_window.height,
+                &self.active_palette,
+            )
+            .map(Message::QuickReply)
+            .boxed();
+        }
+        self.view()
+    }
+
     pub fn view(&self) -> Element<'_, Message> {
         let palette = &self.active_palette;
         let p = *palette;
@@ -66,17 +94,45 @@ impl IcedApp {
                 ..Default::default()
             });
 
+        let mut layers: Vec<Element<'_, Message>> = vec![base_layout.boxed()];
+
+        if self.quick_reply_window.detached_window_id.is_none()
+            && let Some(target_id) = self.quick_reply_target_tab_id()
+            && let Some(state) = self.tab_states.get(&target_id)
+            && state.draft.is_open
+            && let Some(node) = self.tab_tree.nodes.get(&target_id)
+        {
+            layers.push(
+                QuickReplyPanel::view(
+                    &state.draft,
+                    &node.kind,
+                    &self.quick_reply_window,
+                    self.cookie_store.has_active_pass(),
+                    false,
+                    self.window_width,
+                    self.window_height,
+                    &self.active_palette,
+                )
+                .map(Message::QuickReply)
+                .boxed(),
+            );
+        }
+
         if self.settings_modal.is_open {
-            stack![
-                base_layout,
+            layers.push(
                 SettingsModal::view(&self.settings_modal, &self.settings, &self.active_palette)
                     .map(Message::Settings)
-            ]
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .boxed()
+                    .boxed(),
+            );
+        }
+
+        if layers.len() == 1 {
+            layers.pop().unwrap()
         } else {
-            base_layout.boxed()
+            iced::widget::Stack::with_children(layers)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .boxed()
         }
     }
 }

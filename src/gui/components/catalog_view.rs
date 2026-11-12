@@ -32,6 +32,7 @@ pub enum CatalogMessage {
     ThreadFocused(usize),
     Refresh,
     BackToBoard,
+    ToggleQuickReply,
 }
 
 pub struct CatalogView;
@@ -68,10 +69,18 @@ impl CatalogView {
 
         let total_count = threads.len();
 
+        let new_thread_btn = toolbar_toggle_button(
+            "✏ New Thread",
+            ctx.tab_state.draft.is_open,
+            palette,
+            CatalogMessage::ToggleQuickReply,
+        );
+
         let toolbar = Toolbar::new(palette)
             .title(format!("/{}/ - Catalog", board_code))
             .push_pill(format!("{} threads", total_count))
             .push_left(toolbar_button("📌 Index", palette, CatalogMessage::BackToBoard))
+            .push_left(new_thread_btn)
             .push_right(sort_btn(CatalogSort::BumpOrder, "Bump Order"))
             .push_right(sort_btn(CatalogSort::Date, "Creation Date"))
             .push_right(sort_btn(CatalogSort::Replies, "Reply Count"))

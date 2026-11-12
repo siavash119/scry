@@ -9,6 +9,12 @@ pub struct ChanSite {
     pub api_base: String,
     pub image_base: String,
     pub static_base: String,
+    #[serde(default = "default_sys_base")]
+    pub sys_base: String,
+}
+
+fn default_sys_base() -> String {
+    "https://sys.4chan.org".to_string()
 }
 
 impl Default for ChanSite {
@@ -25,6 +31,7 @@ impl ChanSite {
             api_base: "https://a.4cdn.org".to_string(),
             image_base: "https://i.4cdn.org".to_string(),
             static_base: "https://s.4cdn.org".to_string(),
+            sys_base: "https://sys.4chan.org".to_string(),
         }
     }
 
@@ -35,6 +42,7 @@ impl ChanSite {
             api_base: api_base.into().trim_end_matches('/').to_string(),
             image_base: image_base.into().trim_end_matches('/').to_string(),
             static_base: static_base.into().trim_end_matches('/').to_string(),
+            sys_base: default_sys_base(),
         }
     }
 
@@ -91,6 +99,43 @@ impl ChanSite {
     /// URL for country flag icon.
     pub fn country_flag_url(&self, country_code: &str) -> String {
         format!("{}/image/country/{}.gif", self.static_base, country_code.to_lowercase())
+    }
+
+    /// URL for submitting a new thread or reply (`mode=regist`).
+    pub fn post_url(&self, board: &str) -> String {
+        format!("{}/{}/post", self.sys_base, board.trim_matches('/'))
+    }
+
+    /// URL for deleting a post or its file attachment (`mode=usrdel` via `imgboard.php`).
+    pub fn delete_url(&self, board: &str) -> String {
+        format!("{}/{}/imgboard.php", self.sys_base, board.trim_matches('/'))
+    }
+
+    /// URL for fetching a 4chan T-Captcha challenge.
+    pub fn captcha_url(&self, board: &str, thread_no: u64) -> String {
+        self.captcha_url_with_ticket(board, thread_no, None)
+    }
+
+    /// URL for fetching a 4chan T-Captcha challenge with an optional persisted `ticket` token.
+    pub fn captcha_url_with_ticket(&self, board: &str, thread_no: u64, ticket: Option<&str>) -> String {
+        let b = board.trim_matches('/');
+        let mut url = if thread_no > 0 {
+            format!("{}/captcha?board={}&thread_id={}", self.sys_base, b, thread_no)
+        } else {
+            format!("{}/captcha?board={}", self.sys_base, b)
+        };
+        if let Some(t) = ticket
+            && !t.trim().is_empty()
+        {
+            url.push_str("&ticket=");
+            url.push_str(t.trim());
+        }
+        url
+    }
+
+    /// URL for authenticating a 4chan Pass Token and PIN.
+    pub fn auth_url(&self) -> String {
+        format!("{}/auth", self.sys_base)
     }
 }
 

@@ -299,6 +299,12 @@ pub struct PostCard<'a, Message> {
     show_op_badge: bool,
     show_sticky_badge: bool,
     show_deleted_badge: bool,
+    is_you: bool,
+    quotes_you: bool,
+    on_number_click: Option<Message>,
+    on_toggle_you: Option<Message>,
+    on_delete_request: Option<Message>,
+    delete_bar: Option<Element<'a, Message>>,
 }
 
 impl<'a, Message: 'a> PostCard<'a, Message> {
@@ -329,6 +335,12 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             show_op_badge: false,
             show_sticky_badge: false,
             show_deleted_badge: false,
+            is_you: false,
+            quotes_you: false,
+            on_number_click: None,
+            on_toggle_you: None,
+            on_delete_request: None,
+            delete_bar: None,
         }
     }
 
@@ -425,6 +437,36 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
         self
     }
 
+    pub fn is_you(mut self, is_you: bool) -> Self {
+        self.is_you = is_you;
+        self
+    }
+
+    pub fn quotes_you(mut self, quotes_you: bool) -> Self {
+        self.quotes_you = quotes_you;
+        self
+    }
+
+    pub fn on_number_click(mut self, msg: Message) -> Self {
+        self.on_number_click = Some(msg);
+        self
+    }
+
+    pub fn on_toggle_you(mut self, msg: Message) -> Self {
+        self.on_toggle_you = Some(msg);
+        self
+    }
+
+    pub fn on_delete_request(mut self, msg: Message) -> Self {
+        self.on_delete_request = Some(msg);
+        self
+    }
+
+    pub fn delete_bar(mut self, element: Option<Element<'a, Message>>) -> Self {
+        self.delete_bar = element;
+        self
+    }
+
     pub fn view(self) -> Element<'a, Message>
     where
         Message: Clone,
@@ -447,10 +489,63 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             p.text_primary
         });
 
-        let post_num_widget = text(format!("{}{}", self.number_prefix, self.post.no))
+        let post_num_text = text(format!("{}{}", self.number_prefix, self.post.no))
             .size(s_body)
             .color(num_color);
-        header_row = header_row.push(post_num_widget.boxed());
+        let post_num_widget: Element<'a, Message> = if let Some(quote_msg) = self.on_number_click {
+            button(post_num_text)
+                .padding([0, 2])
+                .style(|_t, _s| button::Style {
+                    background: None,
+                    border: iced::Border::default(),
+                    ..Default::default()
+                })
+                .on_press(quote_msg)
+                .boxed()
+        } else {
+            post_num_text.boxed()
+        };
+        header_row = header_row.push(post_num_widget);
+
+        if self.is_you {
+            let you_pill = container(text("(You)").size(10).color(p.text_primary))
+                .padding([2, 5])
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.accent_green.into()),
+                    border: iced::Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            if let Some(toggle_msg) = self.on_toggle_you.clone() {
+                header_row = header_row.push(
+                    button(you_pill)
+                        .padding(0)
+                        .style(|_t, _s| button::Style::default())
+                        .on_press(toggle_msg)
+                        .boxed(),
+                );
+            } else {
+                header_row = header_row.push(you_pill.boxed());
+            }
+        }
+
+        if self.quotes_you && !self.is_you {
+            header_row = header_row.push(
+                container(text("↩ (You)").size(10).color(iced::Color::BLACK))
+                    .padding([2, 5])
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.accent_orange.into()),
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .boxed(),
+            );
+        }
 
         if self.is_matched {
             header_row = header_row.push(
@@ -540,7 +635,40 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             header_row = header_row.push(item);
         }
 
-        let mut top_header_col = column![header_row].spacing(1);
+        if let Some(del_msg) = self.on_delete_request
+            && !self.post.is_deleted()
+            && self.is_you
+        {
+            header_row = header_row.push(
+                button(text("🗑").size(11).color(p.text_muted))
+                    .padding([1, 4])
+                    .style(move |_t, status| iced::widget::button::Style {
+                        background: if matches!(status, iced::widget::button::Status::Hovered) {
+                            Some(p.bg_card_hover.into())
+                        } else {
+                            None
+                        },
+                        text_color: if matches!(status, iced::widget::button::Status::Hovered) {
+                            p.danger
+                        } else {
+                            p.text_muted
+                        },
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .on_press(del_msg)
+                    .boxed(),
+            );
+        }
+
+        let mut top_header_col = column![header_row].spacing(2);
+
+        if let Some(del_bar) = self.delete_bar {
+            top_header_col = top_header_col.push(del_bar);
+        }
 
         if let Some(f_info) = self.file_info {
             top_header_col = top_header_col.push(f_info);
@@ -592,6 +720,8 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
 
         let is_focused = self.is_focused;
         let is_matched = self.is_matched;
+        let is_you = self.is_you;
+        let quotes_you = self.quotes_you;
 
         let mut container_widget = container(card_content)
             .padding(self.padding)
@@ -603,10 +733,18 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
                         p.accent
                     } else if is_matched {
                         p.match_highlight
+                    } else if is_you {
+                        p.accent_green
+                    } else if quotes_you {
+                        p.accent_orange
                     } else {
                         p.border_color
                     },
-                    width: if is_focused || is_matched { 2.0 } else { 1.0 },
+                    width: if is_focused || is_matched || is_you || quotes_you {
+                        2.0
+                    } else {
+                        1.0
+                    },
                     radius: 6.0.into(),
                 },
                 ..Default::default()

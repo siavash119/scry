@@ -3,9 +3,7 @@ use iced::widget::{button, column, container, mouse_area, row, text, Space};
 use iced::{Alignment, Element, Length, Widget};
 
 use crate::gui::components::post_card::build_thread_post_media;
-use crate::gui::components::rich_comment::{
-    render_reply_backlinks, render_selectable_comment, QuoteAction,
-};
+use crate::gui::components::rich_comment::{render_selectable_comment, QuoteAction};
 use crate::gui::components::thread_view::post_path_card_id;
 use crate::gui::components::{PostStreamMessage, ViewContext};
 use crate::model::api::post::{Post, QuoteTarget};
@@ -84,12 +82,43 @@ pub fn render_nested_replies<'a>(
                     .size((11.0 * scale).round())
                     .color(p.accent),
             )
+            .on_press(PostStreamMessage::QuotePost(quoted_post.no))
             .on_right_press(PostStreamMessage::QuoteRightClicked {
                 target: QuoteTarget::Local(quoted_post.no),
             })
             .interaction(iced::mouse::Interaction::Pointer);
 
             let mut nested_header = row![post_number_btn].spacing(6).align_y(Alignment::Center);
+
+            if ctx.tab_state.is_you_post(quoted_post.no) {
+                nested_header = nested_header.push(
+                    container(text("(You)").size((9.0 * scale).round()).color(p.bg_base))
+                        .padding([1, 4])
+                        .style(move |_theme| iced::widget::container::Style {
+                            background: Some(p.accent_green.into()),
+                            border: iced::Border {
+                                radius: 2.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        })
+                        .boxed(),
+                );
+            } else if ctx.tab_state.quotes_you_post(quoted_post) {
+                nested_header = nested_header.push(
+                    container(text("↩ (You)").size((9.0 * scale).round()).color(p.bg_base))
+                        .padding([1, 4])
+                        .style(move |_theme| iced::widget::container::Style {
+                            background: Some(p.accent_orange.into()),
+                            border: iced::Border {
+                                radius: 2.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        })
+                        .boxed(),
+                );
+            }
 
             if let Some(code) = &quoted_post.country {
                 let flag_widget = crate::gui::components::render_flag_badge(
@@ -127,12 +156,13 @@ pub fn render_nested_replies<'a>(
 
             // Replies to this nested post
             let nested_replies = replies_map.get(&quoted_post.no).cloned().unwrap_or_default();
-            if let Some(r_row) = render_reply_backlinks(
+            if let Some(r_row) = crate::gui::components::rich_comment::render_reply_backlinks_with_you(
                 nested_replies,
                 &child_path,
                 p.bg_card,
                 10.0,
                 palette,
+                &ctx.tab_state.you_posts,
                 |action| match action {
                     QuoteAction::LeftClicked { path, target } => {
                         PostStreamMessage::QuoteLeftClicked { path, target }

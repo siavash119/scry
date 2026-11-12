@@ -13,6 +13,7 @@ pub mod toolbar;
 pub mod gallery_card;
 pub mod nested_replies;
 pub mod page_layout;
+pub mod quick_reply;
 pub mod settings_modal;
 
 use std::collections::HashMap;
@@ -111,6 +112,11 @@ pub enum PostStreamMessage {
         thread_no: u64,
         post_no: u64,
     },
+    ToggleQuickReply,
+    QuotePost(u64),
+    TogglePostYou(u64),
+    OpenDeletePost(u64),
+    QuickReply(crate::gui::components::quick_reply::QuickReplyMessage),
 }
 
 /// Converts a 2-letter ISO country code into its Unicode flag emoji representation (e.g. "US" -> "🇺🇸").
