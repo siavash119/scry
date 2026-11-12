@@ -73,6 +73,11 @@ impl IcedApp {
         let (main_id, open_task) = iced::window::open(iced::window::Settings {
             size: iced::Size::new(1280.0, 840.0),
             position: iced::window::Position::Centered,
+            #[cfg(target_os = "linux")]
+            platform_specific: iced::window::settings::PlatformSpecific {
+                application_id: "rschan".to_string(),
+                override_redirect: false,
+            },
             ..Default::default()
         });
         app.main_window_id = Some(main_id);

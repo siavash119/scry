@@ -2225,4 +2225,80 @@ fn test_kuroba_multi_task_captcha_ticket_and_firefox_headers_import() {
     let _ = app.view();
 }
 
+#[test]
+fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
+    use iced::widget::text_editor::{Action, Edit, Motion};
+    use rschan::gui::components::quick_reply::QuickReplyMessage;
+    use std::sync::Arc;
+
+    let mut app = create_test_app();
+    let t_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #110203754".to_string(),
+        TabKind::thread("g", 110203754, "Rust Thread", "4chan"),
+    );
+    app.tab_tree.select_tab(t_id);
+
+    // 1. Quote post 110203754 -> opens in Edit mode (!preview_mode) with synchronized editor content
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::QuotePost(110203754)));
+    assert!(app.tab_states[&t_id].draft.is_open);
+    assert!(!app.tab_states[&t_id].draft.preview_mode);
+    assert_eq!(app.tab_states[&t_id].draft.comment, ">>110203754\n");
+    assert_eq!(
+        app.tab_states[&t_id]
+            .draft_comment_content
+            .as_ref()
+            .map(|c| c.text()),
+        Some(">>110203754\n".to_string())
+    );
+
+    // 2. Typing, pressing Enter, and moving cursor with arrow keys inside the multi-line comment editor
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
+        Action::Edit(Edit::Paste(Arc::new(">greentext line".to_string()))),
+    )));
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
+        Action::Edit(Edit::Enter),
+    )));
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
+        Action::Edit(Edit::Paste(Arc::new("normal reply line".to_string()))),
+    )));
+    assert_eq!(
+        app.tab_states[&t_id].draft.comment,
+        ">>110203754\n>greentext line\nnormal reply line"
+    );
+
+    // Move cursor up one line and insert character in the middle without losing lines
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
+        Action::Move(Motion::Up),
+    )));
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
+        Action::Move(Motion::End),
+    )));
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
+        Action::Edit(Edit::Insert('!')),
+    )));
+    assert_eq!(
+        app.tab_states[&t_id].draft.comment,
+        ">>110203754\n>greentext line!\nnormal reply line"
+    );
+    let _ = app.view();
+
+    // 3. Switch to Preview mode -> replaces editor with preview (preview_mode = true)
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::SetPreviewMode(true)));
+    assert!(app.tab_states[&t_id].draft.preview_mode);
+    let _ = app.view();
+
+    // 4. Switch back to Edit mode -> replaces preview with editor (preview_mode = false) and preserves text
+    let _ = app.update(Message::QuickReply(QuickReplyMessage::SetPreviewMode(
+        false,
+    )));
+    assert!(!app.tab_states[&t_id].draft.preview_mode);
+    assert_eq!(
+        app.tab_states[&t_id].draft.comment,
+        ">>110203754\n>greentext line!\nnormal reply line"
+    );
+    let _ = app.view();
+}
+
+
 

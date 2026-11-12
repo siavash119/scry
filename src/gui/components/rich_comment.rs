@@ -265,18 +265,26 @@ pub fn read_only_comment_key_binding<Message>(
     }
 }
 
-/// Lightweight widget wrapper that forwards right-button mouse clicks with local coordinates
-/// while delegating all layout, drawing, and left-click/drag selection to the inner widget.
+/// Lightweight widget wrapper for read-only post comments that hides the blinking caret cursor
+/// (while preserving text selection highlighting, copy, and click/drag selection) and optionally
+/// forwards right-button mouse clicks with local coordinates.
 pub struct RightClickArea<'a, Message, W> {
     content: W,
-    on_right_press: Box<dyn Fn(iced::Point) -> Message + 'a>,
+    on_right_press: Option<Box<dyn Fn(iced::Point) -> Message + 'a>>,
 }
 
 impl<'a, Message, W> RightClickArea<'a, Message, W> {
     pub fn new(content: W, on_right_press: impl Fn(iced::Point) -> Message + 'a) -> Self {
         Self {
             content,
-            on_right_press: Box::new(on_right_press),
+            on_right_press: Some(Box::new(on_right_press)),
+        }
+    }
+
+    pub fn read_only(content: W) -> Self {
+        Self {
+            content,
+            on_right_press: None,
         }
     }
 }
@@ -316,13 +324,14 @@ where
 
     fn operate(
         &mut self,
-        tree: &mut iced::advanced::widget::Tree,
-        layout: iced::advanced::Layout,
-        viewport: &iced::Rectangle,
-        renderer: &Renderer,
-        operation: &mut dyn iced::advanced::widget::Operation,
+        _tree: &mut iced::advanced::widget::Tree,
+        _layout: iced::advanced::Layout,
+        _viewport: &iced::Rectangle,
+        _renderer: &Renderer,
+        _operation: &mut dyn iced::advanced::widget::Operation,
     ) {
-        self.content.operate(tree, layout, viewport, renderer, operation);
+        // Read-only post comments must not register as `Focusable` / `TextInput` targets
+        // so they never steal input focus or show a blinking caret via `focus_next`.
     }
 
     fn update(
@@ -335,8 +344,24 @@ where
         shell: &mut iced::advanced::Shell<'_, Message>,
         viewport: &iced::Rectangle,
     ) {
-        self.content
-            .update(tree, event, layout, cursor, renderer, shell, viewport);
+        // Never forward `window::Event::Focused` to read-only post comments, and keep
+        // `focus.is_window_focused = false` via `window::Event::Unfocused` so `TextEditor`
+        // never draws a blinking caret cursor or schedules 500ms blink redraws on posts,
+        // while keeping `state.focus.is_some()` active for range selection & `Ctrl+C` copy.
+        if !matches!(event, iced::Event::Window(iced::window::Event::Focused)) {
+            self.content
+                .update(tree, event, layout, cursor, renderer, shell, viewport);
+        }
+
+        self.content.update(
+            tree,
+            &iced::Event::Window(iced::window::Event::Unfocused),
+            layout,
+            cursor,
+            renderer,
+            shell,
+            viewport,
+        );
 
         if shell.is_event_captured() {
             return;
@@ -344,9 +369,10 @@ where
 
         if let iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Right)) =
             event
+            && let Some(on_right_press) = &self.on_right_press
             && let Some(point) = cursor.position_in(layout.bounds())
         {
-            shell.publish((self.on_right_press)(point));
+            shell.publish(on_right_press(point));
             shell.capture_event();
         }
     }
@@ -424,7 +450,7 @@ fn build_comment_editor<'a, Message: 'a + Clone>(
             border: iced::Border::default(),
             placeholder: p.text_muted,
             value: p.text_primary,
-            selection: p.accent,
+            selection: crate::gui::theme::text_selection_color(&p),
         })
         .on_action(on_action)
 }
@@ -486,14 +512,14 @@ pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
 ) -> Element<'a, Message> {
     if let Some(content) = ctx.tab_state.comment_contents.get(current_path) {
         let path_for_action = current_path.to_vec();
-        build_comment_editor(
+        let editor = build_comment_editor(
             content,
             ctx.palette,
             ctx.font_scale,
             base_font_size,
             move |action| on_action(path_for_action.clone(), post_no, action),
-        )
-        .boxed()
+        );
+        RightClickArea::read_only(editor).boxed()
     } else {
         render_comment_static(raw_com, ctx.font_scale * (base_font_size / 13.0), ctx.palette)
     }

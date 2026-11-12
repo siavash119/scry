@@ -15,6 +15,7 @@ use crate::model::tab::TabKind;
 pub struct PostDraft {
     pub is_open: bool,
     pub is_collapsed: bool,
+    pub preview_mode: bool,
     pub show_subject: bool,
     pub name: String,
     pub options: String,
@@ -39,6 +40,7 @@ impl PostDraft {
     pub fn clear_after_submit(&mut self) {
         self.is_open = false;
         self.is_collapsed = false;
+        self.preview_mode = false;
         self.options.clear();
         self.subject.clear();
         self.comment.clear();
@@ -328,6 +330,7 @@ pub struct TabSession<C = ()> {
     pub focused_nested_path: Option<NestedReplyPath>,
     pub jump_list: JumpList,
     pub draft: PostDraft,
+    pub draft_comment_content: Option<C>,
     pub delete_confirm: Option<DeleteConfirmationState>,
     pub you_posts: HashMap<u64, String>,
     pub unread_you_count: usize,
@@ -371,6 +374,7 @@ impl<C> Default for TabSession<C> {
             is_scanning: false,
             scan_status_message: None,
             draft: PostDraft::default(),
+            draft_comment_content: None,
             delete_confirm: None,
             you_posts: HashMap::new(),
             unread_you_count: 0,
@@ -476,6 +480,7 @@ impl<C> TabSession<C> {
     ) {
         self.draft.is_open = true;
         self.draft.is_collapsed = false;
+        self.draft.preview_mode = false;
         if self.draft.name.is_empty() && !default_name.trim().is_empty() {
             self.draft.name = default_name.to_string();
         }

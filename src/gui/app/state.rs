@@ -490,4 +490,32 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
             .line(cursor.position.line)
             .and_then(|line| crate::model::api::quote_target_at_col(&line.text, cursor.position.index))
     }
+
+    /// Synchronizes the Quick Reply `draft_comment_content` (`text_editor::Content`) with `self.draft.comment`
+    /// and positions the cursor at the end of the buffer when updated externally (e.g. quoting a post).
+    pub fn sync_draft_comment_editor(&mut self) {
+        let needs_sync = match &self.draft_comment_content {
+            Some(content) => content.text() != self.draft.comment,
+            None => true,
+        };
+        if needs_sync {
+            let mut content = iced::widget::text_editor::Content::with_text(&self.draft.comment);
+            content.perform(iced::widget::text_editor::Action::Move(
+                iced::widget::text_editor::Motion::DocumentEnd,
+            ));
+            self.draft_comment_content = Some(content);
+        }
+    }
+
+    /// Applies an editable `text_editor::Action` to the Quick Reply comment buffer and keeps `self.draft.comment` synchronized.
+    pub fn apply_draft_comment_action(&mut self, action: iced::widget::text_editor::Action) {
+        self.sync_draft_comment_editor();
+        let is_edit = action.is_edit();
+        if let Some(ref mut content) = self.draft_comment_content {
+            content.perform(action);
+            if is_edit {
+                self.draft.comment = content.text();
+            }
+        }
+    }
 }

@@ -1,19 +1,239 @@
 use iced::Widget;
 use iced::widget::{
     button, checkbox, column, container, image as iced_image, mouse_area, row, scrollable, slider,
-    stack, text, text_input, Space,
+    stack, text, text_editor, text_input, Space,
 };
 use iced::{Alignment, Border, Color, Element, Length, Padding};
 
+use crate::gui::components::rich_comment::{ChanHighlight, ChanHighlighter};
 use crate::gui::components::toolbar::{
     toolbar_button, toolbar_button_style, toolbar_disabled_button_style, toolbar_toggle_button,
 };
-use crate::gui::theme::{text_input_style, AppPalette};
+use crate::gui::theme::{text_editor_style, text_input_style, AppPalette};
 use crate::model::api::{CaptchaChallenge, PostSubmissionOutcome};
 use crate::model::session::{DeleteConfirmationState, PostDraft};
 use crate::model::tab::{TabId, TabKind};
 
 pub const QUICK_REPLY_COMMENT_INPUT_ID: &str = "quick_reply_comment_input";
+
+struct HasFocusedInput {
+    is_focused: bool,
+}
+
+impl iced::advanced::widget::Operation for HasFocusedInput {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
+        if !self.is_focused {
+            operate(self);
+        }
+    }
+
+    fn focusable(
+        &mut self,
+        _id: Option<&iced::widget::Id>,
+        _bounds: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        if state.is_focused() {
+            self.is_focused = true;
+        }
+    }
+}
+
+/// Widget wrapper that captures keyboard events (`shell.capture_event()`) whenever any
+/// descendant `Focusable` widget (`TextInput` or `TextEditor`) is focused, preventing
+/// keys like `Enter`, arrow keys, `Tab`, `Delete`, `PageUp`/`PageDown`, etc. from leaking
+/// out of text editors or inputs into global application keybindings.
+pub struct FocusKeyboardCapturer<'a, Message> {
+    content: Element<'a, Message>,
+}
+
+impl<'a, Message> FocusKeyboardCapturer<'a, Message> {
+    pub fn new(content: Element<'a, Message>) -> Self {
+        Self { content }
+    }
+}
+
+pub fn capture_focused_keyboard<'a, Message: 'a>(
+    content: Element<'a, Message>,
+) -> Element<'a, Message> {
+    FocusKeyboardCapturer::new(content).boxed()
+}
+
+impl<Message> iced::advanced::widget::Meta for FocusKeyboardCapturer<'_, Message> {}
+
+impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for FocusKeyboardCapturer<'_, Message>
+{
+    fn size(&self) -> iced::Size<Length> {
+        self.content.size()
+    }
+
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        self.content.tag()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        self.content.state()
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        self.content.diff(tree);
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        self.content.layout(tree, renderer, limits);
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content
+            .operate(tree, layout, viewport, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        let is_keyboard = matches!(event, iced::Event::Keyboard(_));
+        let mut was_focused = false;
+        if is_keyboard {
+            let mut op = HasFocusedInput { is_focused: false };
+            self.content
+                .operate(tree, layout, viewport, renderer, &mut op);
+            was_focused = op.is_focused;
+        }
+
+        self.content
+            .update(tree, event, layout, cursor, renderer, shell, viewport);
+
+        if is_keyboard && !shell.is_event_captured() {
+            let mut is_now_focused = was_focused;
+            if !is_now_focused {
+                let mut op = HasFocusedInput { is_focused: false };
+                self.content
+                    .operate(tree, layout, viewport, renderer, &mut op);
+                is_now_focused = op.is_focused;
+            }
+            if is_now_focused {
+                shell.capture_event();
+            }
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.content
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: iced::Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.content
+            .overlay(tree, layout, renderer, viewport, translation, window)
+    }
+}
+
+fn quick_reply_comment_key_binding(
+    key_press: text_editor::KeyPress,
+) -> Option<text_editor::Binding<QuickReplyMessage>> {
+    use iced::keyboard::key::Named;
+    use iced::keyboard::Key;
+    use iced::widget::text_editor::{Binding, Motion};
+
+    if !key_press.is_focused {
+        return None;
+    }
+
+    let modifiers = key_press.modifiers;
+    let ctrl = modifiers.control() || modifiers.command();
+    let shift = modifiers.shift();
+    let alt = modifiers.alt();
+
+    if matches!(key_press.key.as_ref(), Key::Named(Named::Escape)) {
+        return Some(Binding::Unfocus);
+    }
+
+    if ctrl && !alt {
+        if matches!(key_press.key.as_ref(), Key::Named(Named::Enter)) {
+            return Some(Binding::Custom(QuickReplyMessage::Submit));
+        }
+        if let Some('s') = key_press.key.to_latin(key_press.physical_key)
+            && !shift
+        {
+            return Some(Binding::Custom(QuickReplyMessage::Submit));
+        }
+        if let Some('r') = key_press.key.to_latin(key_press.physical_key)
+            && !shift
+        {
+            return Some(Binding::Custom(QuickReplyMessage::LoadCaptcha));
+        }
+    }
+
+    // Tab (without Ctrl/Alt) inserts 4 spaces in the comment editor instead of leaking
+    if !ctrl && !alt && matches!(key_press.key.as_ref(), Key::Named(Named::Tab)) {
+        if !shift {
+            return Some(Binding::Sequence(vec![
+                Binding::Insert(' '),
+                Binding::Insert(' '),
+                Binding::Insert(' '),
+                Binding::Insert(' '),
+            ]));
+        } else {
+            return Some(Binding::Move(Motion::Left));
+        }
+    }
+
+    // Enter (without Ctrl/Alt) inserts a newline at cursor
+    if !ctrl && !alt && matches!(key_press.key.as_ref(), Key::Named(Named::Enter)) {
+        return Some(Binding::Enter);
+    }
+
+    Binding::from_key_press(key_press)
+}
 
 #[derive(Debug, Clone)]
 pub enum QuickReplyMessage {
@@ -21,6 +241,8 @@ pub enum QuickReplyMessage {
     ToggleOpen,
     Close,
     ToggleCollapse,
+    TogglePreviewMode,
+    SetPreviewMode(bool),
     ToggleShowSubject,
     TogglePin,
     ToggleAlwaysOnTop,
@@ -35,6 +257,7 @@ pub enum QuickReplyMessage {
     ToggleSage,
     SubjectChanged(String),
     CommentChanged(String),
+    CommentEditorAction(text_editor::Action),
     AppendCommentNewline,
     QuotePost(u64),
     FilePathChanged(String),
@@ -169,6 +392,7 @@ pub struct QuickReplyWindowState {
     pub drag_anchor_rect: Option<(f32, f32, f32, f32)>,
     pub last_cursor_pos: Option<(f32, f32)>,
     pub captcha_handle_cache: std::sync::Arc<std::sync::Mutex<Option<CachedCaptchaHandles>>>,
+    pub empty_comment_editor: text_editor::Content,
 }
 
 impl Default for QuickReplyWindowState {
@@ -187,6 +411,7 @@ impl Default for QuickReplyWindowState {
             drag_anchor_rect: None,
             last_cursor_pos: None,
             captcha_handle_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            empty_comment_editor: text_editor::Content::new(),
         }
     }
 }
@@ -251,6 +476,7 @@ impl QuickReplyPanel {
     /// (`is_detached_window == false`) or filling a standalone native OS window (`is_detached_window == true`).
     pub fn view<'a>(
         draft: &'a PostDraft,
+        comment_editor: Option<&'a text_editor::Content>,
         tab_kind: &'a TabKind,
         win_state: &'a QuickReplyWindowState,
         has_active_pass: bool,
@@ -424,51 +650,100 @@ impl QuickReplyPanel {
             form_col = form_col.push(subj_input.boxed());
         }
 
-        // Multiline Comment Section: shows existing multiline preview if > 1 line + active input
+        // Comment Section: Edit Post and Preview Post replace each other (never shown simultaneously)
         let line_count = draft.comment.lines().count().max(1);
         let char_count = draft.comment.chars().count();
+
+        let edit_mode_btn = toolbar_toggle_button(
+            "✏ Edit",
+            !draft.preview_mode,
+            palette,
+            QuickReplyMessage::SetPreviewMode(false),
+        );
+        let preview_mode_btn = toolbar_toggle_button(
+            "👁 Preview",
+            draft.preview_mode,
+            palette,
+            QuickReplyMessage::SetPreviewMode(true),
+        );
 
         let comment_header = row![
             text(format!("Comment ({} chars, {} lines)", char_count, line_count))
                 .size(11)
                 .color(p.text_secondary),
             Space::new().width(Length::Fill),
-            toolbar_button(
-                "↵ +Line",
-                palette,
-                QuickReplyMessage::AppendCommentNewline,
-            ),
+            edit_mode_btn,
+            preview_mode_btn,
         ]
+        .spacing(4)
         .align_y(Alignment::Center);
 
-        let comment_preview: Element<'a, QuickReplyMessage> = if draft.comment.contains('\n') {
-            let mut lines_col = column![].spacing(2);
-            for (idx, l) in draft.comment.lines().enumerate() {
-                let col_color = if l.starts_with(">>") {
-                    p.accent
-                } else if l.starts_with('>') {
-                    p.accent_green
-                } else {
-                    p.text_primary
-                };
-                lines_col = lines_col.push(
-                    text(format!("{:>2}: {}", idx + 1, l))
-                        .size(12)
-                        .color(col_color)
+        let comment_body: Element<'a, QuickReplyMessage> = if draft.preview_mode {
+            let display_name = if draft.name.trim().is_empty() {
+                "Anonymous"
+            } else {
+                draft.name.trim()
+            };
+            let mut preview_header = row![
+                text(display_name).size(11).color(p.accent_green),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+
+            if !draft.subject.trim().is_empty() {
+                preview_header = preview_header.push(
+                    text(draft.subject.trim())
+                        .size(11)
+                        .color(p.accent)
                         .boxed(),
                 );
             }
+            if is_sage {
+                preview_header = preview_header.push(
+                    text("[sage]")
+                        .size(10)
+                        .color(p.danger)
+                        .boxed(),
+                );
+            }
+
+            let mut lines_col = column![preview_header].spacing(3);
+            if draft.comment.is_empty() {
+                lines_col = lines_col.push(
+                    text("(Empty comment)")
+                        .size(12)
+                        .color(p.text_muted)
+                        .boxed(),
+                );
+            } else {
+                for l in draft.comment.split('\n') {
+                    let col_color = if l.starts_with(">>") {
+                        p.accent
+                    } else if l.starts_with('>') {
+                        p.accent_green
+                    } else {
+                        p.text_primary
+                    };
+                    lines_col = lines_col.push(
+                        text(if l.is_empty() { " " } else { l })
+                            .size(12)
+                            .color(col_color)
+                            .boxed(),
+                    );
+                }
+            }
+
             container(
                 scrollable(lines_col)
-                    .height(Length::Fixed(72.0))
+                    .height(Length::Fixed(100.0))
                     .width(Length::Fill),
             )
-            .padding(6)
+            .padding([6, 8])
             .width(Length::Fill)
             .style(move |_t| container::Style {
                 background: Some(p.bg_input.into()),
                 border: Border {
-                    color: p.border_subtle,
+                    color: p.border_color,
                     width: 1.0,
                     radius: 4.0.into(),
                 },
@@ -476,22 +751,38 @@ impl QuickReplyPanel {
             })
             .boxed()
         } else {
-            Space::new().height(Length::Fixed(0.0)).boxed()
+            let editor_content = comment_editor.unwrap_or(&win_state.empty_comment_editor);
+            text_editor(editor_content)
+                .id(iced::widget::Id::new(QUICK_REPLY_COMMENT_INPUT_ID))
+                .placeholder("Write comment or >>quote...")
+                .on_action(QuickReplyMessage::CommentEditorAction)
+                .key_binding(quick_reply_comment_key_binding)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                .height(Length::Fixed(100.0))
+                .padding([6, 8])
+                .size(12)
+                .style(move |_t, status| text_editor_style(&p, status))
+                .highlight_with::<ChanHighlighter>(
+                    (),
+                    move |highlight: ChanHighlight, _theme: &iced::Theme| match highlight {
+                        ChanHighlight::Greentext => iced::advanced::text::highlighter::Style {
+                            color: Some(p.accent_green),
+                            style: None,
+                        },
+                        ChanHighlight::Quote | ChanHighlight::Url => {
+                            iced::advanced::text::highlighter::Style {
+                                color: Some(p.accent),
+                                style: None,
+                            }
+                        }
+                    },
+                )
+                .boxed()
         };
-
-        let comment_input = text_input("Write comment or >>quote...", &draft.comment)
-            .id(iced::widget::Id::new(QUICK_REPLY_COMMENT_INPUT_ID))
-            .on_input(QuickReplyMessage::CommentChanged)
-            .on_submit(QuickReplyMessage::AppendCommentNewline)
-            .padding([6, 8])
-            .size(12)
-            .width(Length::Fill)
-            .style(move |_t, status| text_input_style(&p, status));
 
         form_col = form_col
             .push(comment_header.boxed())
-            .push(comment_preview)
-            .push(comment_input.boxed());
+            .push(comment_body);
 
         // File Attachment Row
         let file_display: &str = if draft.clipboard_image_png.is_some() {
@@ -970,7 +1261,7 @@ impl QuickReplyPanel {
         .width(Length::Fill)
         .height(Length::Fill);
 
-        if is_detached_window {
+        let panel_root: Element<'a, QuickReplyMessage> = if is_detached_window {
             container(body_col)
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -1003,7 +1294,8 @@ impl QuickReplyPanel {
             .width(Length::Fill)
             .height(Length::Fill)
             .boxed()
-        }
+        };
+        capture_focused_keyboard(panel_root)
     }
 
     /// Renders the inline post/image deletion confirmation bar inside a `PostCard`.
@@ -1062,7 +1354,7 @@ impl QuickReplyPanel {
             bar_row = bar_row.push(text(format!("⚠ {}", err)).size(11).color(p.danger).boxed());
         }
 
-        container(bar_row)
+        let bar = container(bar_row)
             .padding([6, 10])
             .width(Length::Fill)
             .style(move |_t| container::Style {
@@ -1074,6 +1366,7 @@ impl QuickReplyPanel {
                 },
                 ..Default::default()
             })
-            .boxed()
+            .boxed();
+        capture_focused_keyboard(bar)
     }
 }

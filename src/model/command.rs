@@ -784,7 +784,7 @@ pub fn parse_key_command_with_config(
 
     for candidate in &candidates {
         if let Some(&cmd) = compiled_map.get(candidate) {
-            if is_input_focused && !candidate.ctrl && !candidate.alt {
+            if is_input_focused && is_blocked_while_input_focused(candidate, cmd) {
                 continue;
             }
             return Some(cmd);
@@ -792,6 +792,88 @@ pub fn parse_key_command_with_config(
     }
 
     None
+}
+
+/// Returns `true` if `candidate` / `cmd` should be suppressed while a text input or multi-line
+/// comment editor has keyboard focus so typing, cursor movement, word selection, and clipboard
+/// shortcuts never leak into background thread/sidebar actions.
+fn is_blocked_while_input_focused(candidate: &KeybindChord, cmd: AppCommand) -> bool {
+    // Any chord without Ctrl or Alt (single keys, Shift+keys, Enter, Arrows, Tab, Delete, PageUp/Down)
+    // is reserved for the focused text editor/input.
+    if !candidate.ctrl && !candidate.alt {
+        return true;
+    }
+
+    // Cursor movement, selection, and editing keys must never trigger app commands even with Ctrl/Alt
+    // (e.g. Ctrl+ArrowLeft/Right word navigation, Ctrl+Backspace/Delete word deletion, Ctrl+Home/End).
+    let k = candidate.key.as_str();
+    if matches!(
+        k,
+        "arrowup"
+            | "up"
+            | "arrowdown"
+            | "down"
+            | "arrowleft"
+            | "left"
+            | "arrowright"
+            | "right"
+            | "home"
+            | "end"
+            | "pageup"
+            | "pagedown"
+            | "backspace"
+            | "delete"
+            | "space"
+    ) {
+        return true;
+    }
+
+    // Standard clipboard / selection / undo shortcuts inside text editors
+    if candidate.ctrl && !candidate.alt && !candidate.shift && matches!(k, "a" | "c" | "x" | "v" | "z" | "y") {
+        return true;
+    }
+
+    // Background thread/post/scroll/tree commands that should not fire while editing text
+    matches!(
+        cmd,
+        AppCommand::NavigateNext
+            | AppCommand::NavigatePrev
+            | AppCommand::NavigateNextNested
+            | AppCommand::NavigatePrevNested
+            | AppCommand::NavigateTop
+            | AppCommand::NavigateBottom
+            | AppCommand::ScrollSelectedToTop
+            | AppCommand::ScrollSelectedToBottom
+            | AppCommand::ScrollViewUp
+            | AppCommand::ScrollViewDown
+            | AppCommand::ScrollViewPageUp
+            | AppCommand::ScrollViewPageDown
+            | AppCommand::CollapseActiveTab
+            | AppCommand::ExpandActiveTab
+            | AppCommand::IncreaseIndent
+            | AppCommand::DecreaseIndent
+            | AppCommand::MoveTabUp
+            | AppCommand::MoveTabDown
+            | AppCommand::OpenSelected
+            | AppCommand::OpenImageExternal
+            | AppCommand::OpenFileExplorer
+            | AppCommand::OpenThreadBackground
+            | AppCommand::JumpBackward
+            | AppCommand::JumpForward
+            | AppCommand::DeleteSelectedPost
+            | AppCommand::TogglePostYou
+            | AppCommand::QuoteSelectedPost
+            | AppCommand::CopyPostText
+            | AppCommand::CopyPostMedia
+            | AppCommand::TogglePostNesting
+            | AppCommand::ToggleSubNesting
+            | AppCommand::ToggleInlineExpand
+            | AppCommand::ToggleAllInlineExpand
+            | AppCommand::ExpandImage
+            | AppCommand::ToggleImagesOnly
+            | AppCommand::ToggleGallery
+            | AppCommand::CycleCatalogSort
+    )
 }
 
 /// Translates raw keyboard events and modifier states using default keybindings.
@@ -1345,6 +1427,73 @@ mod tests {
         assert_eq!(
             parse_key_command_with_config(&p_key, &Code::KeyP, &Modifiers::CTRL, false, &custom),
             Some(AppCommand::CopyPostMedia)
+        );
+    }
+
+    #[test]
+    fn test_editor_navigation_and_editing_keys_do_not_leak_when_input_focused() {
+        let empty = Modifiers::empty();
+        let ctrl = Modifiers::CTRL;
+        let alt = Modifiers::ALT;
+
+        // Enter (without Ctrl) must not leak OpenSelected when focused in editor
+        assert_eq!(
+            parse_key_command(&Key::Named(Named::Enter), &Code::Enter, &empty, true),
+            None
+        );
+        // Ctrl+Enter still submits post when focused in editor
+        assert_eq!(
+            parse_key_command(&Key::Named(Named::Enter), &Code::Enter, &ctrl, true),
+            Some(AppCommand::SubmitPost)
+        );
+
+        // Arrow keys (plain, Ctrl+Arrows for word jump, Alt+Arrows) must not leak
+        for (named, code) in [
+            (Named::ArrowUp, Code::ArrowUp),
+            (Named::ArrowDown, Code::ArrowDown),
+            (Named::ArrowLeft, Code::ArrowLeft),
+            (Named::ArrowRight, Code::ArrowRight),
+        ] {
+            let key = Key::Named(named);
+            assert_eq!(parse_key_command(&key, &code, &empty, true), None);
+            assert_eq!(parse_key_command(&key, &code, &ctrl, true), None);
+            assert_eq!(parse_key_command(&key, &code, &alt, true), None);
+        }
+
+        // Tab & Shift+Tab must not leak when focused, while Ctrl+Tab still switches tabs
+        assert_eq!(
+            parse_key_command(&Key::Named(Named::Tab), &Code::Tab, &empty, true),
+            None
+        );
+        assert_eq!(
+            parse_key_command(&Key::Named(Named::Tab), &Code::Tab, &Modifiers::SHIFT, true),
+            None
+        );
+        assert_eq!(
+            parse_key_command(&Key::Named(Named::Tab), &Code::Tab, &ctrl, true),
+            Some(AppCommand::SelectNextTab)
+        );
+
+        // Delete, Backspace, PageUp, PageDown, Home, End, Ctrl+d, Ctrl+u must not leak
+        assert_eq!(
+            parse_key_command(&Key::Named(Named::Delete), &Code::Delete, &empty, true),
+            None
+        );
+        assert_eq!(
+            parse_key_command(&Key::Named(Named::PageUp), &Code::PageUp, &empty, true),
+            None
+        );
+        assert_eq!(
+            parse_key_command(&Key::Named(Named::PageDown), &Code::PageDown, &empty, true),
+            None
+        );
+        assert_eq!(
+            parse_key_command(&Key::Character("d".into()), &Code::KeyD, &ctrl, true),
+            None
+        );
+        assert_eq!(
+            parse_key_command(&Key::Character("u".into()), &Code::KeyU, &ctrl, true),
+            None
         );
     }
 }
