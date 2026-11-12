@@ -27,10 +27,14 @@ A scrollable sequence of post cards (Thread, Merged Container, Board Index previ
 _Avoid_: PostList, FeedView
 
 **SettingsModal**:
-The four-tab configuration overlay (Storage & General, Theme & Colors, Keybindings, and Post Filters) holding transient editor buffers before changes are persisted to user settings.
+The five-tab configuration overlay (Storage & General, Theme & Colors, Keybindings, Post Filters, and Auth & Posting) holding transient editor buffers before changes are persisted to user settings.
 _Avoid_: PreferencesDialog, ConfigWindow, OptionsPopup
 
-### Archiving & Media
+### Archiving, Persistence & Auth
+
+**CookieStore**:
+The machine-local credential and session jar (`dirs::data_local_dir()/rschan/cookies.json`, mode `0600`) persisting imageboard authentication cookies (`pass_id`, `4chan_pass`, `cf_clearance`) and automatically updated `Set-Cookie` / `captcha_ticket` tokens outside user-versioned preferences.
+_Avoid_: CookieJar, AuthConfig, SessionCookies
 
 **ArchiveStore**:
 The local storage authority owning the `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/` directory hierarchy, magic-byte media verification, atomic `.part` file writes, and SQLite `archive.db` indexing.

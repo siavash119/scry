@@ -14,7 +14,7 @@ To allow the GUI layer to be swapped or rebuilt in any framework (e.g., Iced, eg
    - **Local Archive Database (`model::db`):** SQLite index (`archive.db`) for instant local search, filtering, and directory rescanning.
    - **Per-Tab Session Domain State (`model::session`):** Framework-independent `TabSession<C>` owning per-tab data, view mode (`ThreadViewMode`), catalog sort (`CatalogSort`), inline quote nesting (`nested_quotes`), media expansion (`expanded_media`), Jump List (`JumpList`), and domain transitions (`navigate_next`, `navigate_prev`, `navigate_top`, `navigate_bottom`, `navigate_nested`, `toggle_root_post_nesting`, `toggle_sub_post_nesting`, `step_search_match`, `apply_loaded_thread`, `build_merged_posts`, `compute_container_unread_progress`, `reconcile_child_unread`, `toggle_quote_at_path`, `toggle_media_at_path`, `toggle_all_inline_media`, `apply_view_mode`, `apply_search_filter`, `jump_to_local_post`, `focused_post_with_context`, `focused_text_for_copy`, `update_unread_count`).
    - **Tab Tree State (`model::tab`):** Hierarchical n-ary tab tree with drag-and-drop reordering, indentation, branch collapsing, unread & `(You)` unread counters (`unread_you_count`), centralized tab deduplication (`find_thread_tab`, `find_board_tab`, `find_catalog_tab`, `find_archive_tab`), and JSON session persistence.
-   - **Cookie & Auth Store (`model::cookie_store`):** Dedicated `cookies.json` (`0600` Unix permissions, auto-isolated in `std::env::temp_dir()` under `cargo test`) storing `pass_id`, `pass_enabled`, `4chan_pass`, `cf_clearance`, and `Set-Cookie` headers.
+   - **Cookie & Auth Store (`model::cookie_store`):** Dedicated `dirs::data_local_dir()/rschan/cookies.json` (`0600` Unix permissions, auto-isolated in `std::env::temp_dir()` under `cargo test`) storing `pass_id`, `pass_enabled`, `4chan_pass`, `cf_clearance`, `captcha_ticket`, and `Set-Cookie` headers.
    - **Command & Keybinding Engine (`model::command`):** 59 semantic application commands (`AppCommand`), chord parser (`KeybindChord`), and user-configurable multi-chord mapping.
    - **4chan X Filter Engine (`model::filter`):** Regex and exact-string rule compiler and post matcher across 14 filter categories.
    - **Settings & Theme Data (`model::settings`):** JSON-serialized user preferences, path overrides, 19 hex color tokens (`CustomColors::set_field`), and keybind chord conflict resolution (`AppSettings::update_action_keybinds`).
@@ -227,8 +227,9 @@ A thread is marked `is_fully_archived = true` if and only if `thread.json` exist
 
 - **Settings Path:** `dirs::preference_dir()/rschan/settings.json` (or `RSCHAN_CONFIG_PATH` environment variable).
 - **Session Path:** `dirs::data_local_dir()/rschan/tab_tree_session.json` (or `RSCHAN_SESSION_PATH` environment variable).
+- **Cookies Path:** `dirs::data_local_dir()/rschan/cookies.json` (or `RSCHAN_COOKIES_FILE` environment variable).
 - **Strict Test Isolation Rule:**
-  - Whenever running under `cargo test` (`cfg!(test)` or executable inside `target/debug/deps/`), `AppSettings::save()` and `TabTree::save_session()` **must never** write to the user's real home/config directories unless an explicit temporary path or env var override is provided by the test.
+  - Whenever running under `cargo test` (`cfg!(test)` or executable inside `target/debug/deps/`), `AppSettings::save()`, `TabTree::save_session()`, and `CookieStore::save()` **must never** write to the user's real home/config/local-data directories unless an explicit temporary path or env var override is provided by the test.
 
 ---
 

@@ -13,7 +13,8 @@ pub struct CookieStore {
 }
 
 impl CookieStore {
-    /// Returns the default path for `cookies.json`, respecting test isolation and environment overrides.
+    /// Returns the default path for `cookies.json` (`dirs::data_local_dir()/rschan/cookies.json`),
+    /// respecting test isolation and environment overrides.
     pub fn default_cookie_file_path(config_path: Option<&Path>) -> PathBuf {
         if let Ok(file) = std::env::var("RSCHAN_COOKIES_FILE") {
             let trimmed = file.trim();
@@ -44,10 +45,20 @@ impl CookieStore {
                 .join(format!("rschan_test_{}", std::process::id()))
                 .join("cookies.json");
         }
-        if let Some(mut dir) = dirs::preference_dir().or_else(dirs::config_dir) {
-            dir.push("rschan");
-            dir.push("cookies.json");
-            return dir;
+        Self::os_default_cookie_file_path()
+    }
+
+    /// Returns the OS-native machine-local data path (`dirs::data_local_dir()/rschan/cookies.json`).
+    pub fn os_default_cookie_file_path() -> PathBuf {
+        if let Some(data_dir) = dirs::data_local_dir() {
+            return data_dir.join("rschan").join("cookies.json");
+        }
+        if let Some(home) = dirs::home_dir() {
+            return home
+                .join(".local")
+                .join("share")
+                .join("rschan")
+                .join("cookies.json");
         }
         PathBuf::from("cookies.json")
     }
@@ -387,6 +398,19 @@ mod tests {
         assert_eq!(
             store.cookies.get("_tcs").map(|s| s.as_str()),
             Some("tcs_789")
+        );
+    }
+
+    #[test]
+    fn test_cookie_store_os_default_uses_data_local_dir() {
+        let os_path = CookieStore::os_default_cookie_file_path();
+        if let Some(local_data) = dirs::data_local_dir() {
+            assert_eq!(os_path, local_data.join("rschan").join("cookies.json"));
+        }
+        let custom_cfg = PathBuf::from("/tmp/rschan_custom_cfg_dir/settings.json");
+        assert_eq!(
+            CookieStore::default_cookie_file_path(Some(&custom_cfg)),
+            PathBuf::from("/tmp/rschan_custom_cfg_dir/cookies.json")
         );
     }
 }
