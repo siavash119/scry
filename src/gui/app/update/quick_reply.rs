@@ -1038,7 +1038,9 @@ impl IcedApp {
                     actual_has_file,
                     &default_pwd,
                 );
-                Task::none()
+                iced::widget::operation::focus(iced::widget::Id::new(
+                    crate::gui::components::quick_reply::DELETE_CONFIRM_PASSWORD_INPUT_ID,
+                ))
             }
             QuickReplyMessage::CancelDelete => {
                 self.tab_states

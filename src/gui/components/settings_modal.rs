@@ -20,6 +20,31 @@ pub enum SettingsTab {
     Filters,
 }
 
+impl SettingsTab {
+    pub const ALL: [Self; 6] = [
+        Self::General,
+        Self::Auth,
+        Self::Storage,
+        Self::Theme,
+        Self::Keybinds,
+        Self::Filters,
+    ];
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|&t| t == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        let idx = Self::ALL.iter().position(|&t| t == self).unwrap_or(0);
+        Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
+    pub fn from_index(idx: usize) -> Option<Self> {
+        Self::ALL.get(idx).copied()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum SettingsMessage {
     Open,
@@ -200,6 +225,85 @@ impl SettingsModalState {
 pub struct SettingsModal;
 
 impl SettingsModal {
+    pub const ACTION_ITEMS: &'static [(&'static str, &'static str)] = &[
+        ("increase_indent", "Indent Tab (Make Child)"),
+        ("decrease_indent", "Outdent Tab (Promote)"),
+        ("move_tab_up", "Move Tab Up"),
+        ("move_tab_down", "Move Tab Down"),
+        ("collapse_active_tab", "Collapse Active Tab"),
+        ("expand_active_tab", "Expand Active Tab"),
+        ("navigate_next", "Navigate Next Post"),
+        ("navigate_prev", "Navigate Prev Post"),
+        ("navigate_top", "Navigate First Post (Top)"),
+        ("navigate_bottom", "Navigate Last Post (Bottom)"),
+        ("navigate_next_nested", "Select Next Nested Reply"),
+        ("navigate_prev_nested", "Select Prev Nested Reply"),
+        ("jump_backward", "Jump Backward in Jump List"),
+        ("jump_forward", "Jump Forward in Jump List"),
+        ("open_selected", "Open Selected"),
+        ("open_thread_background", "Open Thread in Background"),
+        ("toggle_images_only", "Toggle Images Only Mode"),
+        ("toggle_gallery", "Toggle Gallery Mode"),
+        ("toggle_catalog", "Toggle Board Index / Catalog"),
+        ("cycle_catalog_sort", "Cycle Catalog Sort Mode"),
+        ("next_page", "Next Board Index Page"),
+        ("prev_page", "Previous Board Index Page"),
+        ("toggle_inline_expand", "Expand Selected Media"),
+        ("toggle_all_inline_expand", "Expand All Media"),
+        ("toggle_video_playback", "Play / Pause Video"),
+        ("toggle_video_mute", "Toggle Video Mute"),
+        ("toggle_post_nesting", "Toggle Root Post Nesting"),
+        ("toggle_sub_nesting", "Toggle Sub-Post Nesting"),
+        ("copy_post_text", "Copy Post Text"),
+        ("copy_post_media", "Copy Post Media (Original)"),
+        ("open_image_external", "Open Image External"),
+        ("open_file_explorer", "Open Archive Folder in File Manager"),
+        ("scroll_selected_to_top", "Scroll Selected to Top"),
+        ("scroll_selected_to_bottom", "Scroll Selected to Bottom"),
+        ("refresh_view", "Refresh View"),
+        ("refresh_all_threads", "Refresh All Threads"),
+        ("toggle_auto_update", "Toggle Auto-Update"),
+        ("close_active_tab", "Close Active Tab"),
+        ("new_tab", "New Tab"),
+        ("new_container", "New Container Tab"),
+        ("select_next_tab", "Select Next Tab"),
+        ("select_prev_tab", "Select Previous Tab"),
+        ("switch_parent_tab", "Select Parent Tab"),
+        ("switch_child_tab", "Select First Child Tab"),
+        ("switch_next_sibling_tab", "Select Next Sibling Tab"),
+        ("switch_prev_sibling_tab", "Select Previous Sibling Tab"),
+        ("toggle_sidebar", "Toggle Sidebar"),
+        ("open_search", "Open Search"),
+        ("find_next", "Find Next Search Match"),
+        ("find_prev", "Find Previous Search Match"),
+        ("scroll_view_up", "Scroll View Up"),
+        ("scroll_view_down", "Scroll View Down"),
+        ("scroll_view_page_up", "Scroll View Page Up"),
+        ("scroll_view_page_down", "Scroll View Page Down"),
+        ("increase_font_size", "Increase Font Size"),
+        ("decrease_font_size", "Decrease Font Size"),
+        ("reset_font_size", "Reset Font Size"),
+        ("rename_active_tab", "Rename Tab"),
+        ("focus_url_input", "Focus URL Input"),
+        ("focus_filter_input", "Focus Filter Posts Input"),
+        ("open_settings", "Open Settings"),
+        ("open_archive", "Open Local Archive"),
+        ("archive_cycle_board", "Archive: Select / Cycle Board"),
+        ("archive_rescan", "Archive: Rescan Local Archive"),
+        ("archive_toggle_full_media", "Archive: Toggle Full Media Filter"),
+        ("quote_selected_post", "Quote Selected Post into Reply"),
+        ("toggle_quick_reply", "Toggle Quick Reply / New Thread"),
+        ("load_captcha", "Load / Reload CAPTCHA"),
+        ("toggle_post_preview", "Toggle Post Edit / Preview"),
+        ("toggle_captcha_focus", "Toggle Editor / CAPTCHA Focus"),
+        ("submit_post", "Submit Post / Reply"),
+        ("delete_selected_post", "Delete Selected Post / Thread"),
+        ("toggle_post_you", "Toggle (You) on Selected Post"),
+        ("navigate_next_you_reply", "Jump to Next (You) Post / Reply"),
+        ("navigate_prev_you_reply", "Jump to Prev (You) Post / Reply"),
+        ("close_overlay", "Close Overlay / Modal"),
+    ];
+
     pub fn view<'a>(
         state: &'a SettingsModalState,
         settings: &'a AppSettings,
@@ -855,73 +959,7 @@ impl SettingsModal {
 
         let mut keybinds_col = column![keybinds_header, keybinds_desc, reset_keys_btn].spacing(6);
 
-        let action_items = [
-            ("increase_indent", "Indent Tab (Make Child)"),
-            ("decrease_indent", "Outdent Tab (Promote)"),
-            ("move_tab_up", "Move Tab Up"),
-            ("move_tab_down", "Move Tab Down"),
-            ("collapse_active_tab", "Collapse Active Tab"),
-            ("expand_active_tab", "Expand Active Tab"),
-            ("navigate_next", "Navigate Next Post"),
-            ("navigate_prev", "Navigate Prev Post"),
-            ("navigate_next_nested", "Select Next Nested Reply"),
-            ("navigate_prev_nested", "Select Prev Nested Reply"),
-            ("jump_backward", "Jump Backward in Jump List"),
-            ("jump_forward", "Jump Forward in Jump List"),
-            ("open_selected", "Open Selected"),
-            ("open_thread_background", "Open Thread in Background"),
-            ("toggle_images_only", "Toggle Images Only Mode"),
-            ("toggle_gallery", "Toggle Gallery Mode"),
-            ("toggle_inline_expand", "Expand Selected Media"),
-            ("toggle_all_inline_expand", "Expand All Media"),
-            ("toggle_video_playback", "Play / Pause Video"),
-            ("toggle_video_mute", "Toggle Video Mute"),
-            ("toggle_post_nesting", "Toggle Root Post Nesting"),
-            ("toggle_sub_nesting", "Toggle Sub-Post Nesting"),
-            ("copy_post_text", "Copy Post Text"),
-            ("copy_post_media", "Copy Post Media (Original)"),
-            ("open_image_external", "Open Image External"),
-            ("scroll_selected_to_top", "Scroll Selected to Top"),
-            ("scroll_selected_to_bottom", "Scroll Selected to Bottom"),
-            ("refresh_view", "Refresh View"),
-            ("refresh_all_threads", "Refresh All Threads"),
-            ("toggle_auto_update", "Toggle Auto-Update"),
-            ("close_active_tab", "Close Active Tab"),
-            ("new_tab", "New Tab"),
-            ("new_container", "New Container Tab"),
-            ("select_next_tab", "Select Next Tab"),
-            ("select_prev_tab", "Select Previous Tab"),
-            ("switch_parent_tab", "Select Parent Tab"),
-            ("switch_child_tab", "Select First Child Tab"),
-            ("switch_next_sibling_tab", "Select Next Sibling Tab"),
-            ("switch_prev_sibling_tab", "Select Previous Sibling Tab"),
-            ("toggle_sidebar", "Toggle Sidebar"),
-            ("open_search", "Open Search"),
-            ("scroll_view_up", "Scroll View Up"),
-            ("scroll_view_down", "Scroll View Down"),
-            ("scroll_view_page_up", "Scroll View Page Up"),
-            ("scroll_view_page_down", "Scroll View Page Down"),
-            ("rename_active_tab", "Rename Tab"),
-            ("focus_url_input", "Focus URL Input"),
-            ("focus_filter_input", "Focus Filter Posts Input"),
-            ("open_settings", "Open Settings"),
-            ("open_archive", "Open Local Archive"),
-            ("archive_cycle_board", "Archive: Select / Cycle Board"),
-            ("archive_rescan", "Archive: Rescan Local Archive"),
-            ("archive_toggle_full_media", "Archive: Toggle Full Media Filter"),
-            ("quote_selected_post", "Quote Selected Post into Reply"),
-            ("toggle_quick_reply", "Toggle Quick Reply / New Thread"),
-            ("load_captcha", "Load / Reload CAPTCHA"),
-            ("toggle_post_preview", "Toggle Post Edit / Preview"),
-            ("toggle_captcha_focus", "Toggle Editor / CAPTCHA Focus"),
-            ("submit_post", "Submit Post / Reply"),
-            ("delete_selected_post", "Delete Selected Post"),
-            ("toggle_post_you", "Toggle (You) on Selected Post"),
-            ("navigate_next_you_reply", "Jump to Next (You) Post / Reply"),
-            ("navigate_prev_you_reply", "Jump to Prev (You) Post / Reply"),
-        ];
-
-        for (action, label) in action_items {
+        for &(action, label) in Self::ACTION_ITEMS {
             let current_keys = state
                 .keybind_inputs
                 .get(action)
@@ -1474,5 +1512,31 @@ impl std::fmt::Display for FilterCategoryDisplay {
             Self::Filesize => write!(f, "Filesize"),
             Self::Md5 => write!(f, "Image MD5"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::command::AppCommand;
+
+    #[test]
+    fn test_settings_modal_action_items_cover_all_app_commands() {
+        for &cmd in AppCommand::all() {
+            let name = cmd.action_name();
+            assert!(
+                SettingsModal::ACTION_ITEMS
+                    .iter()
+                    .any(|&(action, _)| action == name),
+                "AppCommand::{:?} ({}) is missing from SettingsModal::ACTION_ITEMS",
+                cmd,
+                name
+            );
+        }
+        assert_eq!(
+            SettingsModal::ACTION_ITEMS.len(),
+            AppCommand::all().len(),
+            "SettingsModal::ACTION_ITEMS length must match AppCommand::all().len()"
+        );
     }
 }

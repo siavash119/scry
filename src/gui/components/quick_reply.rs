@@ -17,6 +17,7 @@ use crate::model::tab::{TabId, TabKind};
 pub const QUICK_REPLY_COMMENT_INPUT_ID: &str = "quick_reply_comment_input";
 pub const QUICK_REPLY_CAPTCHA_INPUT_ID: &str = "quick_reply_captcha_input";
 pub const QUICK_REPLY_CAPTCHA_SOLVER_FOCUS_ID: &str = "quick_reply_captcha_solver_focus";
+pub const DELETE_CONFIRM_PASSWORD_INPUT_ID: &str = "delete_confirm_password_input";
 pub const QUICK_REPLY_COMMENT_MIN_HEIGHT: f32 = 110.0;
 
 struct HasFocusedInput {
@@ -2307,7 +2308,9 @@ impl QuickReplyPanel {
     ) -> Element<'a, QuickReplyMessage> {
         let p = *palette;
         let pwd_input = text_input("Deletion password", &confirm.password)
+            .id(iced::widget::Id::new(DELETE_CONFIRM_PASSWORD_INPUT_ID))
             .on_input(QuickReplyMessage::DeletePasswordChanged)
+            .on_submit(QuickReplyMessage::ConfirmDelete { image_only: false })
             .padding([3, 6])
             .size(11)
             .width(Length::Fixed(130.0))
