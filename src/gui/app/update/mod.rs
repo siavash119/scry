@@ -149,6 +149,15 @@ impl IcedApp {
                     false,
                 )
             }
+            Message::ExpandBoundsResolved {
+                placement,
+                scroller_id,
+            } => self.apply_resolved_scroll_bounds(
+                placement,
+                scroller_id,
+                ScrollAlignmentMode::ExpandedCard,
+                false,
+            ),
             Message::CollapseBoundsResolved {
                 placement,
                 scroller_id,
@@ -847,6 +856,21 @@ impl IcedApp {
                 let target_id = crate::gui::components::post_card::post_media_id(&path);
                 return iced::advanced::widget::operate(find_bounds(target_id))
                     .map(Message::MediaExpandedBoundsResolved);
+            }
+            PendingFrameRequest::CheckExpandedCard(path) => {
+                if let Some(&item_no) = path.first()
+                    && let (Some(target_id), Some(scroller_id)) = (
+                        Self::card_id_for_kind(&tab_kind, view_mode, item_no, Some(&path)),
+                        Self::scroller_id_for_kind(&tab_kind),
+                    )
+                {
+                    return iced::advanced::widget::operate(find_bounds(target_id)).map(
+                        move |placement| Message::ExpandBoundsResolved {
+                            placement,
+                            scroller_id: scroller_id.clone(),
+                        },
+                    );
+                }
             }
             PendingFrameRequest::CheckCollapsedCard(path) => {
                 if let Some(&item_no) = path.first()

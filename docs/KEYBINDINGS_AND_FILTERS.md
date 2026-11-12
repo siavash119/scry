@@ -34,8 +34,8 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | `navigate_prev` | `NavigatePrev` | `["k"]` | Selects previous visible post/card and scrolls into view (scrolls to `0.0` when on first post) |
 | `navigate_top` | `NavigateTop` | `["g"]` | Selects first visible post/card and snaps viewport to top (`0.0`) |
 | `navigate_bottom` | `NavigateBottom` | `["G", "Shift+g"]` | Selects last visible post/card and snaps viewport to bottom |
-| `navigate_next_nested` | `NavigateNextNested` | `["J", "Shift+j", "Shift+Down"]` | Steps forward through inline nested replies (`focused_nested_path`) in depth-first order |
-| `navigate_prev_nested` | `NavigatePrevNested` | `["K", "Shift+k", "Shift+Up"]` | Steps backward through inline nested replies (`focused_nested_path`) |
+| `navigate_next_nested` | `NavigateNextNested` | `["J", "Shift+j", "Shift+Down"]` | Steps forward through inline nested replies (Thread/Container) or preview replies (Board Index) (`focused_nested_path`) |
+| `navigate_prev_nested` | `NavigatePrevNested` | `["K", "Shift+k", "Shift+Up"]` | Steps backward through inline nested replies (Thread/Container) or preview replies (Board Index) (`focused_nested_path`) |
 | `jump_backward` | `JumpBackward` | `["Ctrl+o"]` (+ Mouse Back) | Pops previous post/scroll position from the per-tab Jump List (max 100 entries) |
 | `jump_forward` | `JumpForward` | `["Ctrl+i"]` (+ Mouse Forward) | Moves forward in the per-tab Jump List |
 | `navigate_next_you_reply` | `NavigateNextYouReply` | `["]"]` | Jumps to the next `(You)` post or reply quoting `(You)` |
@@ -44,8 +44,8 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 ### Viewport Scrolling
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
 | :--- | :--- | :--- | :--- |
-| `scroll_selected_to_top` | `ScrollSelectedToTop` | `["t"]` | Aligns top edge of currently selected post card with top of viewport |
-| `scroll_selected_to_bottom` | `ScrollSelectedToBottom` | `["b"]` | Aligns bottom edge of currently selected post card with bottom of viewport |
+| `scroll_selected_to_top` | `ScrollSelectedToTop` | `["t"]` | Aligns top edge of currently selected post, OP section, nested/preview reply, or card with top of viewport across Thread, Container, Board Index, Catalog, and Archive views |
+| `scroll_selected_to_bottom` | `ScrollSelectedToBottom` | `["b"]` | Aligns bottom edge of currently selected post, OP section, nested/preview reply, or card with bottom of viewport across Thread, Container, Board Index, Catalog, and Archive views |
 | `scroll_view_up` | `ScrollViewUp` | `["ArrowUp"]` | Scrolls active view up by `60px` without changing post selection |
 | `scroll_view_down` | `ScrollViewDown` | `["ArrowDown"]` | Scrolls active view down by `60px` without changing post selection |
 | `scroll_view_page_up` | `ScrollViewPageUp` | `["Ctrl+u", "PageUp"]` | Scrolls active view up by `0.8 * viewport_height` |

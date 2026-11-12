@@ -484,14 +484,20 @@ impl IcedApp {
                 {
                     let target_path = {
                         let state = self.tab_states.entry(id).or_default();
-                        state
-                            .focused_nested_path
-                            .clone()
-                            .or_else(|| {
-                                state
-                                    .focused_post_with_context(&tab_kind, &self.compiled_filters)
-                                    .map(|(p, _, _)| vec![p.no])
-                            })
+                        if matches!(tab_kind, TabKind::Board { .. }) {
+                            state
+                                .focused_post_with_context(&tab_kind, &self.compiled_filters)
+                                .map(|(p, _, _)| vec![p.no])
+                        } else {
+                            state
+                                .focused_nested_path
+                                .clone()
+                                .or_else(|| {
+                                    state
+                                        .focused_post_with_context(&tab_kind, &self.compiled_filters)
+                                        .map(|(p, _, _)| vec![p.no])
+                                })
+                        }
                     };
                     if let Some(path) = target_path {
                         return self.toggle_media_at_path(id, &tab_kind, path, true);
@@ -751,6 +757,9 @@ impl IcedApp {
                     let (nav, view_mode) = {
                         let state = self.tab_states.entry(id).or_default();
                         let nav = state.navigate_nested(&tab_kind, true);
+                        if let Some(&reply_no) = state.focused_nested_path.as_ref().and_then(|p| p.last()) {
+                            state.ensure_comment_content_for_post_no(reply_no);
+                        }
                         (nav, state.view_mode)
                     };
                     return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
@@ -765,6 +774,9 @@ impl IcedApp {
                     let (nav, view_mode) = {
                         let state = self.tab_states.entry(id).or_default();
                         let nav = state.navigate_nested(&tab_kind, false);
+                        if let Some(&reply_no) = state.focused_nested_path.as_ref().and_then(|p| p.last()) {
+                            state.ensure_comment_content_for_post_no(reply_no);
+                        }
                         (nav, state.view_mode)
                     };
                     return self.scroll_to_nav_target(&tab_kind, view_mode, nav);

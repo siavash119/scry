@@ -19,7 +19,7 @@ A post from a child thread tab projected into a parent Container folder's chrono
 _Avoid_: ContainerPost, FlattenedPost
 
 **NestedReplyPath**:
-An ordered chain of post numbers (`Vec<u64>`, starting at a root post number and ending at the inline-expanded quoted or replying post number) that uniquely identifies an inline nested reply card at any recursion depth.
+An ordered chain of post numbers (`Vec<u64>`, starting at a root or OP post number and ending at the inline-expanded quoted/replying post number or Board Index preview reply number) that uniquely identifies an inline nested or preview reply card at any depth.
 _Avoid_: QuoteChain, ReplyTreeKey
 
 **JumpList**:

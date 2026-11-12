@@ -37,7 +37,19 @@ impl IcedApp {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let state = self.tab_states.entry(id).or_default();
                     state.focused_idx = idx;
+                    state.focused_nested_path = None;
                     state.ensure_comment_content_at(idx);
+                }
+                Task::none()
+            }
+            BoardMessage::ReplyFocused { thread_idx, path } => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.focused_idx = thread_idx;
+                    if let Some(&reply_no) = path.last() {
+                        state.ensure_comment_content_for_post_no(reply_no);
+                    }
+                    state.focused_nested_path = Some(path);
                 }
                 Task::none()
             }

@@ -2552,11 +2552,33 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
         state.focused_idx = 0;
     }
 
-    // Expanding does NOT set pending_collapse_check_path
+    // Expanding sets pending_expand_check_path = Some(vec![7001]) to ensure expanded OP is in view
     let _ = app.update(Message::Board(BoardMessage::ToggleExpandComment(7001)));
     assert_eq!(
-        app.tab_states[&board_tab_id].pending_collapse_check_path,
-        None
+        app.tab_states[&board_tab_id].pending_expand_check_path,
+        Some(vec![7001])
+    );
+
+    // Simulate expanded OP whose bottom (900.0) is below win_bottom (736.0) and fits in window (400.0 <= 676.0) -> aligns bottom like 'b' (+164.0)
+    let expanded_fits_below = WidgetPlacement {
+        card_screen_bounds: Rectangle {
+            x: 12.0,
+            y: 500.0,
+            width: 876.0,
+            height: 400.0,
+        },
+        viewport_screen_bounds: viewport,
+    };
+    app.tab_states.get_mut(&board_tab_id).unwrap().scroll_y = 100.0;
+    let _ = app.update(Message::ProcessPendingFrameLifecycle);
+    let _ = app.update(Message::ExpandBoundsResolved {
+        placement: Some(expanded_fits_below),
+        scroller_id: Id::new(BOARD_SCROLLABLE_ID),
+    });
+    assert_eq!(
+        app.tab_states[&board_tab_id].scroll_y,
+        264.0,
+        "Expanding OP comment that fits in one window must align bottom edge like 'b'"
     );
 
     // Collapsing via button sets pending_collapse_check_path = Some(vec![7001])
@@ -2585,7 +2607,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
         "CollapseBoundsResolved must adjust scroll_y by -400.0 so the collapsed OP card is back in view"
     );
 
-    // 3. Verify Thread nested reply collapse (root & sub-nested) sets pending_collapse_check_path
+    // 3. Verify Thread nested reply expansion and collapse (root & sub-nested) sets pending_expand/collapse_check_path
     let thread_tab_id = app.tab_tree.add_tab(
         None,
         "/g/ - Thread #8001".to_string(),
@@ -2619,18 +2641,40 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
         state.focused_idx = 0;
     }
 
-    // Press 'c' to nest replies under root #8001
+    // Press 'c' to nest replies under root #8001 -> sets pending_expand_check_path = Some(vec![8001])
     let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostNesting));
     assert_eq!(
         app.tab_states[&thread_tab_id].nested_quotes,
         vec![(vec![8001], 8002)]
     );
     assert_eq!(
-        app.tab_states[&thread_tab_id].pending_collapse_check_path,
-        None
+        app.tab_states[&thread_tab_id].pending_expand_check_path,
+        Some(vec![8001])
     );
 
-    // Focus nested reply [8001, 8002] and press 'C' to nest sub-reply #8003
+    // Simulate expanded post + nested replies now bigger than one window (height 900.0 > 676.0, top at 300.0 > win_top 60.0) -> aligns top like 't' (+240.0)
+    let expanded_tall_below = WidgetPlacement {
+        card_screen_bounds: Rectangle {
+            x: 12.0,
+            y: 300.0,
+            width: 876.0,
+            height: 900.0,
+        },
+        viewport_screen_bounds: viewport,
+    };
+    app.tab_states.get_mut(&thread_tab_id).unwrap().scroll_y = 50.0;
+    let _ = app.update(Message::ProcessPendingFrameLifecycle);
+    let _ = app.update(Message::ExpandBoundsResolved {
+        placement: Some(expanded_tall_below),
+        scroller_id: Id::new(THREAD_SCROLLABLE_ID),
+    });
+    assert_eq!(
+        app.tab_states[&thread_tab_id].scroll_y,
+        290.0,
+        "Expanding nested replies that make post taller than one window must align top edge like 't'"
+    );
+
+    // Focus nested reply [8001, 8002] and press 'C' to nest sub-reply #8003 -> sets pending_expand_check_path = Some(vec![8001, 8002])
     let _ = app.update(Message::PostStream(PostStreamMessage::NestedPostFocused(
         vec![8001, 8002],
     )));
@@ -2639,6 +2683,10 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
         app.tab_states[&thread_tab_id]
             .nested_quotes
             .contains(&(vec![8001, 8002], 8003))
+    );
+    assert_eq!(
+        app.tab_states[&thread_tab_id].pending_expand_check_path,
+        Some(vec![8001, 8002])
     );
 
     // Focus deeper nested reply [8001, 8002, 8003] and unnest it via QuoteLeftClicked on parent [8001, 8002]
@@ -2680,13 +2728,156 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
         "Collapsing nested replies when root card is above viewport must scroll up to keep card in view"
     );
 
-    // Verify Archive comment collapse also sets pending_collapse_check_path
+    // 4. Verify Archive comment expansion/collapse and 't'/'b' alignment targets
     let _ = app.update(Message::CommandTriggered(AppCommand::OpenArchive));
     let arch_id = app.tab_tree.active_tab_id.unwrap();
-    app.tab_states.entry(arch_id).or_default().expanded_comments.push(9001);
+    {
+        let arch_state = app.tab_states.entry(arch_id).or_default();
+        arch_state.archive_threads = Some(vec![rschan::model::db::ArchivedThreadRecord {
+            thread_no: 9001,
+            board: "g".to_string(),
+            subject: Some("Archive Subject".to_string()),
+            comment: Some("Archive OP Comment".to_string()),
+            author: Some("Anonymous".to_string()),
+            tripcode: None,
+            op_time: 1700000000,
+            last_modified: 1700000100,
+            replies_count: 5,
+            images_count: 2,
+            is_closed: false,
+            is_sticky: false,
+            is_dead: false,
+            op_media_tim: None,
+            op_media_filename: None,
+            op_media_ext: None,
+            op_media_w: None,
+            op_media_h: None,
+            op_media_size: None,
+            op_media_md5: None,
+            folder_path: "/tmp/g/2023-11/9001".to_string(),
+            has_thumbnail: false,
+            has_original_media: false,
+            is_fully_archived: true,
+            scanned_at: 1700000000,
+        }]);
+        arch_state.focused_idx = 0;
+        arch_state.expanded_comments.push(9001);
+    }
     let _ = app.update(Message::Archive(ArchiveMessage::ToggleExpandComment(9001)));
     assert_eq!(
         app.tab_states[&arch_id].pending_collapse_check_path,
         Some(vec![9001])
     );
+
+    let arch_kind = app.tab_tree.get_active_tab().unwrap().kind.clone();
+    assert_eq!(
+        app.tab_states[&arch_id].selected_scroll_target(&arch_kind, &[], true),
+        rschan::model::session::NavTarget::AlignCard {
+            item_no: 9001,
+            nested_path: None,
+            align_top: true,
+        }
+    );
+    assert_eq!(
+        app.tab_states[&arch_id].selected_scroll_target(&arch_kind, &[], false),
+        rschan::model::session::NavTarget::AlignCard {
+            item_no: 9001,
+            nested_path: None,
+            align_top: false,
+        }
+    );
+
+    // 5. Verify Board Index J/K preview reply navigation, post actions, and t/b alignment
+    app.tab_tree.select_tab(board_tab_id);
+    {
+        let state = app.tab_states.entry(board_tab_id).or_default();
+        state.board_data = Some(IndexPage {
+            threads: vec![
+                PageThread {
+                    posts: vec![
+                        Post {
+                            no: 7001,
+                            resto: 0,
+                            com: Some("OP 7001".to_string()),
+                            ..Default::default()
+                        },
+                        Post {
+                            no: 7002,
+                            resto: 7001,
+                            com: Some("Preview reply 1".to_string()),
+                            ..Default::default()
+                        },
+                        Post {
+                            no: 7003,
+                            resto: 7001,
+                            com: Some("Preview reply 2".to_string()),
+                            ..Default::default()
+                        },
+                    ],
+                },
+                PageThread {
+                    posts: vec![Post {
+                        no: 7010,
+                        resto: 0,
+                        com: Some("OP 7010".to_string()),
+                        ..Default::default()
+                    }],
+                },
+            ],
+        });
+        state.focused_idx = 0;
+        state.focused_nested_path = None;
+    }
+
+    let board_kind = app.tab_tree.get_active_tab().unwrap().kind.clone();
+    // When OP is focused on Board, t/b targets the OP post section (Some(vec![7001]))
+    assert_eq!(
+        app.tab_states[&board_tab_id].selected_scroll_target(&board_kind, &[], false),
+        rschan::model::session::NavTarget::AlignCard {
+            item_no: 7001,
+            nested_path: Some(vec![7001]),
+            align_top: false,
+        }
+    );
+
+    // Press J -> focuses first preview reply [7001, 7002]
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNextNested));
+    assert_eq!(
+        app.tab_states[&board_tab_id].focused_nested_path,
+        Some(vec![7001, 7002])
+    );
+    assert_eq!(
+        app.tab_states[&board_tab_id]
+            .focused_text_for_copy(&board_kind, &[])
+            .as_deref(),
+        Some("Preview reply 1")
+    );
+    // When preview reply is focused, t/b aligns that preview reply card [7001, 7002]
+    assert_eq!(
+        app.tab_states[&board_tab_id].selected_scroll_target(&board_kind, &[], true),
+        rschan::model::session::NavTarget::AlignCard {
+            item_no: 7001,
+            nested_path: Some(vec![7001, 7002]),
+            align_top: true,
+        }
+    );
+
+    // Press J -> focuses second preview reply [7001, 7003]
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNextNested));
+    assert_eq!(
+        app.tab_states[&board_tab_id].focused_nested_path,
+        Some(vec![7001, 7003])
+    );
+
+    // Press K -> steps back to first preview reply [7001, 7002]
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigatePrevNested));
+    assert_eq!(
+        app.tab_states[&board_tab_id].focused_nested_path,
+        Some(vec![7001, 7002])
+    );
+
+    // Press j -> steps to next thread #7010 and clears focused_nested_path
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNext));
+    assert_eq!(app.tab_states[&board_tab_id].focused_idx, 1);
+    assert_eq!(app.tab_states[&board_tab_id].focused_nested_path, None);
 }

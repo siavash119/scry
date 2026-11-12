@@ -279,6 +279,7 @@ pub struct PostCard<'a, Message> {
     idx: usize,
     palette: &'a AppPalette,
     card_id: Option<iced::widget::Id>,
+    body_id: Option<iced::widget::Id>,
     is_focused: bool,
     is_matched: bool,
     font_scale: f32,
@@ -315,6 +316,7 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             idx,
             palette,
             card_id: None,
+            body_id: None,
             is_focused: false,
             is_matched: false,
             font_scale: 1.0,
@@ -346,6 +348,11 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
 
     pub fn id(mut self, id: iced::widget::Id) -> Self {
         self.card_id = Some(id);
+        self
+    }
+
+    pub fn body_id(mut self, id: iced::widget::Id) -> Self {
+        self.body_id = Some(id);
         self
     }
 
@@ -674,7 +681,7 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             top_header_col = top_header_col.push(f_info);
         }
 
-        let mut card_content = column![top_header_col].spacing(6);
+        let mut body_col = column![top_header_col].spacing(6);
 
         let mut right_col: iced::widget::Column<Element<'a, Message>> = column![].spacing(4).width(Length::Fill);
 
@@ -698,15 +705,21 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
 
         if let Some(media) = self.media {
             if self.should_push_down {
-                card_content = card_content.push(media);
-                card_content = card_content.push(right_col.boxed());
+                body_col = body_col.push(media);
+                body_col = body_col.push(right_col.boxed());
             } else {
                 let body_row = row![media, right_col.boxed()].spacing(8).align_y(Alignment::Start);
-                card_content = card_content.push(body_row.boxed());
+                body_col = body_col.push(body_row.boxed());
             }
         } else {
-            card_content = card_content.push(right_col.boxed());
+            body_col = body_col.push(right_col.boxed());
         }
+
+        let mut card_content = if let Some(b_id) = self.body_id {
+            column![container(body_col).id(b_id).width(Length::Fill).boxed()].spacing(6)
+        } else {
+            body_col
+        };
 
         for child in self.extra_children {
             card_content = card_content.push(child);
