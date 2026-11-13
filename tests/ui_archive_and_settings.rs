@@ -665,12 +665,29 @@ fn test_ui_settings_modal_keybind_updates_in_app() {
     });
     assert_eq!(app.tab_states[&t1].focused_idx, 2, "Second keybind 'Down' must ALSO trigger navigate_next");
 
-    // 7. Reset keybinds to defaults restores 'j'
+    // 7. Reset keybinds to defaults restores 'j' and scopes status message to Keybinds tab
+    let _ = app.update(Message::Settings(SettingsMessage::TabSelected(
+        rschan::gui::app::SettingsTab::Keybinds,
+    )));
     let _ = app.update(Message::Settings(SettingsMessage::ResetKeybindsToDefault));
     assert_eq!(
         app.settings.keybinds.get("navigate_next"),
         Some(&vec!["j".to_string()])
     );
+    assert_eq!(
+        app.settings_modal
+            .status_for_tab(rschan::gui::app::SettingsTab::Keybinds),
+        Some("✓ Keybindings reset to defaults")
+    );
+    assert_eq!(
+        app.settings_modal
+            .status_for_tab(rschan::gui::app::SettingsTab::Auth),
+        None
+    );
+    let _ = app.update(Message::Settings(SettingsMessage::TabSelected(
+        rschan::gui::app::SettingsTab::Auth,
+    )));
+    assert_eq!(app.settings_modal.status_message, None);
 
     // 8. Custom keybindings for images only and gallery mode in thread view
     let _ = app.update(Message::Settings(SettingsMessage::UpdateActionKeybinds {
