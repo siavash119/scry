@@ -3030,7 +3030,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostNesting));
     let _ = app.update(Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts));
 
-    let single_path = hard_screenshots_dir.join("screenshot_5000_p5000.png");
+    let single_path = hard_screenshots_dir.join("g_5000_p5000.png");
     assert!(
         single_path.exists(),
         "Focused post screenshot PNG should be saved in hard_screenshots_dir by default"
@@ -3060,7 +3060,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     assert!(app.tab_states[&t_id].is_post_selected(5002));
 
     let _ = app.update(Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts));
-    let multi_path = thread_screenshots_dir.join("screenshot_5000_selected_5000-5002.png");
+    let multi_path = thread_screenshots_dir.join("g_5000_selected_5000-5002.png");
     assert!(
         multi_path.exists(),
         "Multi-post screenshot PNG in RelativeToData mode should be saved in {{thread_folder}}/screenshots/"
@@ -3074,7 +3074,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     // 3. Entire thread screenshot in Gallery mode (RelativeToData -> {thread_folder}/screenshots/)
     let _ = app.update(Message::CommandTriggered(AppCommand::ToggleGallery));
     let _ = app.update(Message::CommandTriggered(AppCommand::ScreenshotThread));
-    let gallery_path = thread_screenshots_dir.join("screenshot_5000_gallery.png");
+    let gallery_path = thread_screenshots_dir.join("g_5000_gallery.png");
     assert!(
         gallery_path.exists(),
         "Gallery mode thread screenshot PNG should be saved in {{thread_folder}}/screenshots/"

@@ -322,6 +322,7 @@ impl SettingsModal {
         ("toggle_post_you", "Toggle (You) on Selected Post"),
         ("navigate_next_you_reply", "Jump to Next (You) Post / Reply"),
         ("navigate_prev_you_reply", "Jump to Prev (You) Post / Reply"),
+        ("jump_to_new_posts", "Jump to First New Post"),
         ("toggle_post_selection", "Mark / Unmark Post for Screenshot"),
         ("screenshot_selected_posts", "Screenshot Focused / Selected Post(s)"),
         ("screenshot_thread", "Screenshot Entire Thread / Container"),

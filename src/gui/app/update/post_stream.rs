@@ -1,6 +1,4 @@
-use iced::widget::operation::scrollable::{
-    scroll_by, scroll_to, snap_to, AbsoluteOffset, RelativeOffset,
-};
+use iced::widget::operation::scrollable::{scroll_by, scroll_to, AbsoluteOffset};
 use iced::widget::Id;
 use iced::Task;
 
@@ -287,25 +285,9 @@ impl IcedApp {
                 Task::none()
             }
             PostStreamMessage::JumpToNewPosts => {
-                if let Some(id) = active_id {
-                    {
-                        let state = self.tab_states.entry(id).or_default();
-                        state.unread_count = 0;
-                        state.unread_you_count = 0;
-                        if let Some(thread) = &state.thread_data {
-                            state.focused_idx = thread.posts.len().saturating_sub(1);
-                        }
-                        let idx = state.focused_idx;
-                        state.ensure_comment_content_at(idx);
-                    }
-                    self.sync_tab_unread_badges(id);
-                    return snap_to(
-                        Id::new(THREAD_SCROLLABLE_ID),
-                        RelativeOffset::END,
-                        iced::widget::operation::Animation::Instant,
-                    );
-                }
-                Task::none()
+                self.update(Message::CommandTriggered(
+                    crate::model::command::AppCommand::JumpToNewPosts,
+                ))
             }
             PostStreamMessage::JumpToNextYouReply => {
                 self.update(Message::CommandTriggered(

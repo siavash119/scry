@@ -436,6 +436,13 @@ impl AppSettings {
             "submit_post",
             "delete_selected_post",
             "toggle_post_you",
+            "navigate_next_you_reply",
+            "navigate_prev_you_reply",
+            "jump_to_new_posts",
+            "toggle_selected_only",
+            "toggle_post_selection",
+            "screenshot_selected_posts",
+            "screenshot_thread",
         ] {
             if !settings.keybinds.contains_key(key)
                 && let Some(def_val) = defaults.get(key)
@@ -697,7 +704,7 @@ mod tests {
         let single_plan = ScreenshotPlan {
             post_nos: vec![100, 101],
             single_thread: Some(("g".to_string(), 100)),
-            filename: "screenshot_100_all.png".to_string(),
+            filename: "g_100_all.png".to_string(),
             view_mode: ThreadViewMode::All,
         };
         let mixed_plan = ScreenshotPlan {
@@ -710,7 +717,7 @@ mod tests {
         // 1. Default HardPath mode: both single-thread and mixed-thread save to screenshots_directory
         assert_eq!(
             settings.resolve_screenshot_output_path(&single_plan, 1700000000),
-            hard_screenshots_dir.join("screenshot_100_all.png")
+            hard_screenshots_dir.join("g_100_all.png")
         );
         assert_eq!(
             settings.resolve_screenshot_output_path(&mixed_plan, 1700000000),
@@ -722,12 +729,12 @@ mod tests {
         let store = ArchiveStore::new(&archives_dir);
         let expected_thread_shot = store
             .thread_screenshots_dir("g", 1700000000, 100)
-            .join("screenshot_100_all.png");
+            .join("g_100_all.png");
         assert_eq!(
             settings.resolve_screenshot_output_path(&single_plan, 1700000000),
             expected_thread_shot
         );
-        assert!(expected_thread_shot.ends_with("g/2023-11/100/screenshots/screenshot_100_all.png"));
+        assert!(expected_thread_shot.ends_with("g/2023-11/100/screenshots/g_100_all.png"));
 
         let expected_mixed_shot = store.screenshots_dir().join("container_tech_all.png");
         assert_eq!(

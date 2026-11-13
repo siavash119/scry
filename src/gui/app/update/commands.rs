@@ -1134,6 +1134,29 @@ impl IcedApp {
                     return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
                 }
             }
+            AppCommand::JumpToNewPosts => {
+                if let Some(id) = active_id {
+                    let tab_kind = match self.tab_tree.get_active_tab() {
+                        Some(tab) => tab.kind.clone(),
+                        None => return Task::none(),
+                    };
+                    let node_unread = self
+                        .tab_tree
+                        .get_node(id)
+                        .map(|n| n.unread_count)
+                        .unwrap_or(0);
+                    let (nav, view_mode) = {
+                        let state = self.tab_states.entry(id).or_default();
+                        if state.unread_count == 0 && node_unread > 0 {
+                            state.unread_count = node_unread;
+                        }
+                        let nav = state.jump_to_new_posts(&tab_kind, &self.compiled_filters);
+                        (nav, state.view_mode)
+                    };
+                    self.sync_tab_unread_badges(id);
+                    return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
+                }
+            }
             AppCommand::TogglePostSelection => {
                 if let Some(id) = active_id
                     && let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone())

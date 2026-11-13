@@ -291,11 +291,24 @@ fn test_new_posts_badge_counter_lifecycle() {
     assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 2, "Unread badge must increment by exactly 2");
     assert_eq!(app.tab_states[&t1].unread_count, 2);
 
-    // 3. User clicks JumpToNewPosts -> unread_count resets to 0 and jumps to last post
+    // 3. User clicks JumpToNewPosts -> jumps to first new post (index 3, post #4), NOT the bottom (index 4),
+    //    and decrements unread_count to 1 remaining unread post (#5 at index 4)
     let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::JumpToNewPosts));
+    assert_eq!(app.tab_states[&t1].focused_idx, 3, "Must jump to the first new post (index 3), not the bottom (index 4)");
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 1);
+    assert_eq!(app.tab_states[&t1].unread_count, 1);
+
+    // 4. Triggering AppCommand::JumpToNewPosts keybind advances to the remaining unread post (index 4) and clears unread_count
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::JumpToNewPosts));
+    assert_eq!(app.tab_states[&t1].focused_idx, 4);
     assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 0);
     assert_eq!(app.tab_states[&t1].unread_count, 0);
-    assert_eq!(app.tab_states[&t1].focused_idx, 4);
+
+    // 5. Ctrl+o (JumpBackward) returns through jump_list back to index 3 and then index 0
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::JumpBackward));
+    assert_eq!(app.tab_states[&t1].focused_idx, 3);
+    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::JumpBackward));
+    assert_eq!(app.tab_states[&t1].focused_idx, 0);
 }
 
 #[test]

@@ -1463,15 +1463,18 @@ impl<C> TabSession<C> {
         };
 
         let filename = match (&single_thread, scope) {
-            (Some((_, thread_no)), ScreenshotScope::EntireThread) => {
-                format!("screenshot_{}_{}.png", thread_no, self.view_mode.slug())
+            (Some((board_code, thread_no)), ScreenshotScope::EntireThread) => {
+                let clean_board = crate::model::archive_store::ArchiveStore::clean_board(board_code);
+                format!("{}_{}_{}.png", clean_board, thread_no, self.view_mode.slug())
             }
-            (Some((_, thread_no)), ScreenshotScope::SelectedOrFocused) => {
+            (Some((board_code, thread_no)), ScreenshotScope::SelectedOrFocused) => {
+                let clean_board = crate::model::archive_store::ArchiveStore::clean_board(board_code);
                 if post_nos.len() == 1 {
-                    format!("screenshot_{}_p{}.png", thread_no, post_nos[0])
+                    format!("{}_{}_p{}.png", clean_board, thread_no, post_nos[0])
                 } else {
                     format!(
-                        "screenshot_{}_selected_{}-{}.png",
+                        "{}_{}_selected_{}-{}.png",
+                        clean_board,
                         thread_no,
                         post_nos.first().unwrap_or(&0),
                         post_nos.last().unwrap_or(&0)
@@ -3588,6 +3591,57 @@ impl<C> TabSession<C> {
         }
     }
 
+    /// Jumps focus to the first unread post in the active thread (`total_posts - unread_count`),
+    /// recording the origin position in `self.jump_list` (`Ctrl+o` / `Ctrl+i`), updating
+    /// `self.unread_count` for the newly reached position, and returning `NavTarget::AlignCard`.
+    pub fn jump_to_new_posts(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+    ) -> NavTarget {
+        if let TabKind::Thread { board_code, .. } = tab_kind
+            && let Some(thread) = &self.thread_data
+        {
+            let total_posts = thread.posts.len();
+            if total_posts == 0 || self.unread_count == 0 {
+                return NavTarget::None;
+            }
+            let first_unread_idx = total_posts.saturating_sub(self.unread_count);
+            let target_idx = (first_unread_idx..total_posts)
+                .find(|&i| self.is_post_visible_in_tab(&thread.posts[i], board_code, filters))
+                .or_else(|| {
+                    (0..total_posts).rfind(|&i| {
+                        self.is_post_visible_in_tab(&thread.posts[i], board_code, filters)
+                    })
+                });
+            let Some(idx) = target_idx else {
+                return NavTarget::None;
+            };
+            let item_no = thread.posts[idx].no;
+            if let Some(orig_post) = thread.posts.get(self.focused_idx)
+                && orig_post.no != item_no
+            {
+                self.jump_list.record_jump(JumpPosition {
+                    post_no: orig_post.no,
+                    nested_path: self.focused_nested_path.clone(),
+                });
+            }
+            self.focused_idx = idx;
+            self.focused_nested_path = None;
+            if idx >= first_unread_idx {
+                let remaining = total_posts.saturating_sub(idx + 1);
+                self.unread_count = self.unread_count.min(remaining);
+                self.recalculate_unread_you_count();
+            }
+            return NavTarget::AlignCard {
+                item_no,
+                nested_path: None,
+                align_top: true,
+            };
+        }
+        NavTarget::None
+    }
+
     /// Steps backward in `jump_list` (`Ctrl+o`) and applies the target position to the active stream.
     pub fn jump_backward_in_tab(&mut self, tab_kind: &TabKind) -> NavTarget {
         let cur_pos = match tab_kind {
@@ -4289,7 +4343,7 @@ mod tests {
             .expect("should resolve focused post screenshot plan");
         assert_eq!(plan_focused.post_nos, vec![101]);
         assert_eq!(plan_focused.single_thread, Some(("g".to_string(), 100)));
-        assert_eq!(plan_focused.filename, "screenshot_100_p101.png");
+        assert_eq!(plan_focused.filename, "g_100_p101.png");
 
         // 2. Multi-post selection preserves visible stream order even if marked out-of-order
         assert!(session.toggle_post_selection(103));
@@ -4302,17 +4356,22 @@ mod tests {
             .expect("should resolve multi-post screenshot plan");
         assert_eq!(plan_selected.post_nos, vec![101, 103]);
         assert_eq!(plan_selected.single_thread, Some(("g".to_string(), 100)));
-        assert_eq!(plan_selected.filename, "screenshot_100_selected_101-103.png");
+        assert_eq!(plan_selected.filename, "g_100_selected_101-103.png");
         // Selection remains intact after resolving screenshot
         assert_eq!(session.selected_posts.len(), 2);
 
-        // 3. Entire thread in ImagesOnly mode only includes posts with files (#100, #102, #103; skips text-only #101)
+        // 3. Entire thread in All mode and ImagesOnly mode
+        let plan_all_thread = session
+            .resolve_screenshot_request(&thread_kind, "/g/ - OP", &[], ScreenshotScope::EntireThread)
+            .expect("should resolve entire thread screenshot plan in All mode");
+        assert_eq!(plan_all_thread.filename, "g_100_all.png");
+
         session.view_mode = ThreadViewMode::ImagesOnly;
         let plan_images_thread = session
             .resolve_screenshot_request(&thread_kind, "/g/ - OP", &[], ScreenshotScope::EntireThread)
             .expect("should resolve entire thread screenshot plan");
         assert_eq!(plan_images_thread.post_nos, vec![100, 102, 103]);
-        assert_eq!(plan_images_thread.filename, "screenshot_100_images.png");
+        assert_eq!(plan_images_thread.filename, "g_100_images.png");
 
         // 4. Multi-thread Container resolves single_thread = None when posts span multiple threads
         let mut t2 = sample_thread();
