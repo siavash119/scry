@@ -40,7 +40,6 @@ impl ContainerMergedView {
         let merged_posts = &ctx.tab_state.merged_posts;
         let view_mode = ctx.tab_state.view_mode;
         let search_filter = &ctx.tab_state.search_filter;
-        let focused_idx = ctx.tab_state.focused_idx;
 
         let total_posts = merged_posts.len();
         let total_images = merged_posts.iter().filter(|i| i.post.has_file()).count();
@@ -73,6 +72,23 @@ impl ContainerMergedView {
             PostStreamMessage::ToggleQuickReply,
         );
 
+        let selected_count = ctx.tab_state.selected_posts.len();
+        let shot_post_label = if selected_count > 0 {
+            format!("📸 Selected ({})", selected_count)
+        } else {
+            "📸 Post".to_string()
+        };
+        let shot_post_btn = toolbar_button(
+            shot_post_label,
+            palette,
+            PostStreamMessage::ScreenshotSelectedPosts,
+        );
+        let shot_thread_btn = toolbar_button(
+            "📸 Thread",
+            palette,
+            PostStreamMessage::ScreenshotThread,
+        );
+
         let mut toolbar = Toolbar::new(palette)
             .title(format!("📁 {}", container_title))
             .push_pill(format!("{} threads", child_thread_count))
@@ -92,8 +108,25 @@ impl ContainerMergedView {
             toolbar = toolbar.push_left(you_replies_btn);
         }
 
-        let toolbar = toolbar
+        let mut toolbar = toolbar
             .push_left(reply_btn)
+            .push_left(shot_post_btn)
+            .push_left(shot_thread_btn);
+
+        if selected_count > 0 {
+            let clear_sel_btn = toolbar_button(
+                format!("✕ Clear ({})", selected_count),
+                palette,
+                PostStreamMessage::ClearSelectedPosts,
+            );
+            toolbar = toolbar.push_left(clear_sel_btn);
+        }
+
+        if let Some(ref status) = ctx.tab_state.screenshot_status {
+            toolbar = toolbar.push_pill(status.clone());
+        }
+
+        let toolbar = toolbar
             .push_right(all_btn)
             .push_right(images_btn)
             .push_right(gallery_btn)
@@ -123,7 +156,7 @@ impl ContainerMergedView {
                 ) {
                     continue;
                 }
-                let card = Self::view_container_gallery_card(item, orig_idx, ctx);
+                let card = Self::view_container_gallery_card(item, orig_idx, false, ctx);
                 cards.push(card);
             }
             let gallery_grid = row(cards).spacing(12).wrap();
@@ -164,111 +197,8 @@ impl ContainerMergedView {
                         continue;
                     }
 
-                    let post = &item.post;
-                    let is_focused = idx == focused_idx;
-                    let is_matched = ctx.highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
-                    let current_path = vec![post.no];
-
-                    let source_badge = mouse_area(
-                        container(
-                            text(format!("/{}/#{}", item.board_code, item.thread_no))
-                                .size(11)
-                                .color(p.accent),
-                        )
-                        .padding([1, 4])
-                        .style(move |_theme| iced::widget::container::Style {
-                            background: Some(p.bg_input.into()),
-                            border: iced::Border {
-                                color: p.border_color,
-                                width: 1.0,
-                                radius: 3.0.into(),
-                            },
-                            ..Default::default()
-                        }),
-                    )
-                    .on_press(PostStreamMessage::OpenThread {
-                        board_code: item.board_code.clone(),
-                        thread_no: item.thread_no,
-                        post_no: post.no,
-                    })
-                    .interaction(iced::mouse::Interaction::Pointer);
-
-                    let (file_info, media, should_push_down) = build_thread_post_media(
-                        ctx.with_thumbnail_size(175.0),
-                        &item.board_code,
-                        item.thread_no,
-                        post,
-                        &current_path,
-                        PostStreamMessage::ToggleExpandMedia(current_path.clone()),
-                        Some(PostStreamMessage::OpenMediaExternal(post.no)),
-                    );
-
-                    let empty_replies = Vec::new();
-                    let replies_to_this = replies_map.get(&post.no).unwrap_or(&empty_replies);
-                    let reply_buttons = crate::gui::components::rich_comment::render_reply_backlinks_with_you(
-                        replies_to_this.clone(),
-                        &current_path,
-                        p.bg_input,
-                        11.0,
-                        palette,
-                        &ctx.tab_state.you_posts,
-                        |action| match action {
-                            QuoteAction::LeftClicked { path, target } => {
-                                PostStreamMessage::QuoteLeftClicked { path, target }
-                            }
-                            QuoteAction::RightClicked { target } => {
-                                PostStreamMessage::QuoteRightClicked { target }
-                            }
-                        },
-                    );
-
-                    let com_element: Option<Element<'a, PostStreamMessage>> = post
-                        .com
-                        .as_ref()
-                        .map(|com| render_selectable_comment(ctx, com, &current_path, post.no, 13.0));
-
-                    let is_root_focused = is_focused && ctx.tab_state.focused_nested_path.is_none();
-                    let is_you = ctx.tab_state.is_you_post(post.no);
-                    let quotes_you = ctx.tab_state.quotes_you_post(post);
-                    let delete_bar = ctx
-                        .tab_state
-                        .delete_confirm
-                        .as_ref()
-                        .filter(|d| d.post_no == post.no)
-                        .map(|d| {
-                            crate::gui::components::quick_reply::QuickReplyPanel::view_delete_confirmation(
-                                d, palette,
-                            )
-                            .map(PostStreamMessage::QuickReply)
-                            .boxed()
-                        });
-
-                    let mut card = PostCard::new(post, ctx.storage_dir, idx, palette)
-                        .id(container_post_card_id(post.no))
-                        .body_id(container_post_body_card_id(post.no))
-                        .focused(is_root_focused)
-                        .matched(is_matched)
-                        .is_you(is_you)
-                        .quotes_you(quotes_you)
-                        .font_scale(ctx.font_scale)
-                        .push_leading_header(source_badge)
-                        .file_info(file_info)
-                        .media(media, should_push_down)
-                        .replies_row(reply_buttons)
-                        .comment(com_element)
-                        .delete_bar(delete_bar)
-                        .on_number_click(PostStreamMessage::QuotePost(post.no))
-                        .on_toggle_you(PostStreamMessage::TogglePostYou(post.no))
-                        .on_delete_request(PostStreamMessage::OpenDeletePost(post.no))
-                        .on_press(PostStreamMessage::PostFocused(idx));
-
-                    let nested_children =
-                        Self::render_nested_replies(&current_path, &replies_map, ctx);
-                    for child in nested_children {
-                        card = card.push_extra_child(child);
-                    }
-
-                    post_list = post_list.push(card.view());
+                    let card = Self::view_single_container_post(item, idx, &replies_map, false, ctx);
+                    post_list = post_list.push(card);
                 }
             }
 
@@ -281,6 +211,181 @@ impl ContainerMergedView {
         };
 
         crate::gui::components::page_layout::PageLayout::view(toolbar, body_content, palette)
+    }
+
+    pub fn render_screenshot_element<'a>(
+        post_nos: &[u64],
+        ctx: ViewContext<'a, '_>,
+    ) -> Element<'a, PostStreamMessage> {
+        let p = *ctx.palette;
+        let merged_posts = &ctx.tab_state.merged_posts;
+        let view_mode = ctx.tab_state.view_mode;
+
+        if view_mode == ThreadViewMode::Gallery {
+            let mut cards = Vec::new();
+            for (orig_idx, item) in merged_posts.iter().enumerate() {
+                if !post_nos.contains(&item.post.no) || !item.post.has_file() {
+                    continue;
+                }
+                cards.push(Self::view_container_gallery_card(item, orig_idx, true, ctx));
+            }
+            let gallery_grid = row(cards).spacing(12).wrap();
+            container(gallery_grid)
+                .padding(16)
+                .width(Length::Fixed(ctx.viewport_width))
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_base.into()),
+                    ..Default::default()
+                })
+                .boxed()
+        } else {
+            let mut replies_map: HashMap<u64, Vec<u64>> = HashMap::new();
+            for item in merged_posts {
+                for q in item.post.extract_reply_quotes() {
+                    replies_map.entry(q).or_default().push(item.post.no);
+                }
+            }
+
+            let mut post_list = column![].spacing(12).padding(12).width(Length::Fixed(ctx.viewport_width));
+            for (idx, item) in merged_posts.iter().enumerate() {
+                if !post_nos.contains(&item.post.no) {
+                    continue;
+                }
+                let card = Self::view_single_container_post(item, idx, &replies_map, true, ctx);
+                post_list = post_list.push(card);
+            }
+            container(post_list)
+                .width(Length::Fixed(ctx.viewport_width))
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_base.into()),
+                    ..Default::default()
+                })
+                .boxed()
+        }
+    }
+
+    fn view_single_container_post<'a>(
+        item: &'a MergedPostItem,
+        idx: usize,
+        replies_map: &HashMap<u64, Vec<u64>>,
+        for_screenshot: bool,
+        ctx: ViewContext<'a, '_>,
+    ) -> Element<'a, PostStreamMessage> {
+        let palette = ctx.palette;
+        let p = *palette;
+        let post = &item.post;
+        let is_focused = !for_screenshot && idx == ctx.tab_state.focused_idx;
+        let is_matched = !for_screenshot && ctx.highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
+        let current_path = vec![post.no];
+
+        let source_badge = mouse_area(
+            container(
+                text(format!("/{}/#{}", item.board_code, item.thread_no))
+                    .size(11)
+                    .color(p.accent),
+            )
+            .padding([1, 4])
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_input.into()),
+                border: iced::Border {
+                    color: p.border_color,
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                ..Default::default()
+            }),
+        )
+        .on_press(PostStreamMessage::OpenThread {
+            board_code: item.board_code.clone(),
+            thread_no: item.thread_no,
+            post_no: post.no,
+        })
+        .interaction(iced::mouse::Interaction::Pointer);
+
+        let (file_info, media, should_push_down) = build_thread_post_media(
+            ctx.with_thumbnail_size(175.0),
+            &item.board_code,
+            item.thread_no,
+            post,
+            &current_path,
+            PostStreamMessage::ToggleExpandMedia(current_path.clone()),
+            Some(PostStreamMessage::OpenMediaExternal(post.no)),
+        );
+
+        let empty_replies = Vec::new();
+        let replies_to_this = replies_map.get(&post.no).unwrap_or(&empty_replies);
+        let reply_buttons = crate::gui::components::rich_comment::render_reply_backlinks_with_you(
+            replies_to_this.clone(),
+            &current_path,
+            p.bg_input,
+            11.0,
+            palette,
+            &ctx.tab_state.you_posts,
+            |action| match action {
+                QuoteAction::LeftClicked { path, target } => {
+                    PostStreamMessage::QuoteLeftClicked { path, target }
+                }
+                QuoteAction::RightClicked { target } => {
+                    PostStreamMessage::QuoteRightClicked { target }
+                }
+            },
+        );
+
+        let com_element: Option<Element<'a, PostStreamMessage>> = post
+            .com
+            .as_ref()
+            .map(|com| render_selectable_comment(ctx, com, &current_path, post.no, 13.0));
+
+        let is_root_focused = is_focused && ctx.tab_state.focused_nested_path.is_none();
+        let is_selected = !for_screenshot && ctx.tab_state.is_post_selected(post.no);
+        let is_you = ctx.tab_state.is_you_post(post.no);
+        let quotes_you = ctx.tab_state.quotes_you_post(post);
+        let delete_bar = if for_screenshot {
+            None
+        } else {
+            ctx.tab_state
+                .delete_confirm
+                .as_ref()
+                .filter(|d| d.post_no == post.no)
+                .map(|d| {
+                    crate::gui::components::quick_reply::QuickReplyPanel::view_delete_confirmation(
+                        d, palette,
+                    )
+                    .map(PostStreamMessage::QuickReply)
+                    .boxed()
+                })
+        };
+
+        let mut card = PostCard::new(post, ctx.storage_dir, idx, palette)
+            .id(container_post_card_id(post.no))
+            .body_id(container_post_body_card_id(post.no))
+            .focused(is_root_focused)
+            .matched(is_matched)
+            .selected(is_selected)
+            .is_you(is_you)
+            .quotes_you(quotes_you)
+            .font_scale(ctx.font_scale)
+            .push_leading_header(source_badge)
+            .file_info(file_info)
+            .media(media, should_push_down)
+            .replies_row(reply_buttons)
+            .comment(com_element)
+            .delete_bar(delete_bar)
+            .on_number_click(PostStreamMessage::QuotePost(post.no))
+            .on_toggle_you(PostStreamMessage::TogglePostYou(post.no))
+            .on_delete_request(PostStreamMessage::OpenDeletePost(post.no))
+            .on_press(PostStreamMessage::PostFocused(idx));
+
+        if !for_screenshot {
+            card = card.on_toggle_select(PostStreamMessage::ToggleSelectPost(post.no));
+        }
+
+        let nested_children = Self::render_nested_replies(&current_path, replies_map, ctx);
+        for child in nested_children {
+            card = card.push_extra_child(child);
+        }
+
+        card.view()
     }
 
     fn render_nested_replies<'a>(
@@ -311,6 +416,7 @@ impl ContainerMergedView {
     fn view_container_gallery_card<'a>(
         item: &'a MergedPostItem,
         orig_idx: usize,
+        for_screenshot: bool,
         ctx: ViewContext<'a, '_>,
     ) -> Element<'a, PostStreamMessage> {
         let p = *ctx.palette;
@@ -318,7 +424,8 @@ impl ContainerMergedView {
         let p_no = post.no;
         let board_code = &item.board_code;
         let thread_no = item.thread_no;
-        let is_focused = orig_idx == ctx.tab_state.focused_idx;
+        let is_focused = !for_screenshot && orig_idx == ctx.tab_state.focused_idx;
+        let is_selected = !for_screenshot && ctx.tab_state.is_post_selected(p_no);
 
         let source_badge = container(
             text(format!("/{}/#{}", board_code, thread_no))
@@ -338,7 +445,7 @@ impl ContainerMergedView {
             ..Default::default()
         });
 
-        crate::gui::components::gallery_card::GalleryCard::new(
+        let mut card = crate::gui::components::gallery_card::GalleryCard::new(
             post,
             board_code,
             thread_no,
@@ -348,6 +455,7 @@ impl ContainerMergedView {
         )
         .font_scale(ctx.font_scale)
         .focused(is_focused)
+        .selected(is_selected)
         .source_badge(Some(source_badge.boxed()))
         .on_focus(PostStreamMessage::PostFocused(orig_idx))
         .on_open_media(PostStreamMessage::OpenMediaExternal(p_no))
@@ -355,7 +463,12 @@ impl ContainerMergedView {
             board_code: board_code.clone(),
             thread_no,
             post_no: p_no,
-        })
-        .view()
+        });
+
+        if !for_screenshot {
+            card = card.on_toggle_select(PostStreamMessage::ToggleSelectPost(p_no));
+        }
+
+        card.view()
     }
 }

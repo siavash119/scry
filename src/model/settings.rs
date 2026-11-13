@@ -144,10 +144,18 @@ pub struct AppSettings {
     pub quick_reply_width: f32,
     #[serde(default = "default_quick_reply_height")]
     pub quick_reply_height: f32,
+    #[serde(default = "default_true")]
+    pub screenshot_save_to_archive: bool,
+    #[serde(default = "default_true")]
+    pub screenshot_copy_to_clipboard: bool,
     #[serde(default)]
     pub config_path: Option<PathBuf>,
     #[serde(default)]
     pub session_path: Option<PathBuf>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 pub const DEFAULT_AUTO_UPDATE_INTERVAL_SECS: u64 = 30;
@@ -227,6 +235,8 @@ impl Default for AppSettings {
             quick_reply_detached: false,
             quick_reply_width: default_quick_reply_width(),
             quick_reply_height: default_quick_reply_height(),
+            screenshot_save_to_archive: true,
+            screenshot_copy_to_clipboard: true,
             config_path: None,
             session_path: None,
         }

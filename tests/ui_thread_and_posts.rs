@@ -2948,4 +2948,158 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
     assert_eq!(app.settings.effective_auto_update_interval_secs(), 30);
 }
 
+#[test]
+fn test_post_and_thread_screenshots_across_modes_and_selection() {
+    use rschan::gui::components::PostStreamMessage;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::archive_store::ArchiveStore;
+    use rschan::model::command::AppCommand;
+    use rschan::model::settings::TestSandbox;
+
+    let sandbox = TestSandbox::new("screenshot_gui");
+    let mut app = create_test_app();
+    app.settings.storage_directory = sandbox.to_path_buf();
+
+    let t_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #5000".to_string(),
+        TabKind::thread("g", 5000, "Screenshot Test", "4chan"),
+    );
+    app.tab_tree.select_tab(t_id);
+
+    let thread = Thread {
+        posts: vec![
+            Post {
+                no: 5000,
+                resto: 0,
+                time: 1700000000,
+                sub: Some("Screenshot Thread".to_string()),
+                com: Some("OP post with image".to_string()),
+                tim: Some(1700000000001),
+                filename: Some("op".to_string()),
+                ext: Some(".png".to_string()),
+                w: Some(400),
+                h: Some(300),
+                tn_w: Some(125),
+                tn_h: Some(93),
+                ..Default::default()
+            },
+            Post {
+                no: 5001,
+                resto: 5000,
+                time: 1700000010,
+                com: Some(">>5000 First reply".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 5002,
+                resto: 5000,
+                time: 1700000020,
+                com: Some(">>5001 Second reply with image".to_string()),
+                tim: Some(1700000020001),
+                filename: Some("reply".to_string()),
+                ext: Some(".jpg".to_string()),
+                w: Some(600),
+                h: Some(400),
+                tn_w: Some(125),
+                tn_h: Some(83),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let store = ArchiveStore::new(&sandbox);
+    store.save_thread("g", 5000, &thread).unwrap();
+    let thread_dir = store.resolve_thread_dir("g", 1700000000, 5000);
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t_id,
+        result: Ok(thread),
+    });
+
+    // 1. Focused post screenshot (`ScreenshotSelectedPosts` when selection is empty) with nested reply
+    let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostNesting));
+    let _ = app.update(Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts));
+
+    let single_path = thread_dir.join("screenshot_5000_p5000.png");
+    assert!(single_path.exists(), "Focused post screenshot PNG should be saved in thread archive dir");
+    let single_bytes = std::fs::read(&single_path).unwrap();
+    assert!(single_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    let decoded_single = image::load_from_memory(&single_bytes).unwrap();
+    assert!(decoded_single.width() > 200 && decoded_single.height() > 50);
+    assert!(matches!(
+        app.last_clipboard_content,
+        Some(iced::clipboard::Content::Image(_))
+    ));
+
+    // 2. Multi-post selection via 's' (`CycleCatalogSort` in Thread view) and `TogglePostSelection`
+    let _ = app.update(Message::CommandTriggered(AppCommand::CycleCatalogSort)); // marks #5000
+    assert!(app.tab_states[&t_id].is_post_selected(5000));
+    let _ = app.update(Message::PostStream(PostStreamMessage::ToggleSelectPost(5002)));
+    assert!(app.tab_states[&t_id].is_post_selected(5002));
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts));
+    let multi_path = thread_dir.join("screenshot_5000_selected_5000-5002.png");
+    assert!(multi_path.exists(), "Multi-post screenshot PNG should be saved in thread archive dir");
+    assert_eq!(
+        app.tab_states[&t_id].selected_posts.len(),
+        2,
+        "Selected posts should remain selected after taking screenshot"
+    );
+
+    // 3. Entire thread screenshot in Gallery mode
+    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleGallery));
+    let _ = app.update(Message::CommandTriggered(AppCommand::ScreenshotThread));
+    let gallery_path = thread_dir.join("screenshot_5000_gallery.png");
+    assert!(gallery_path.exists(), "Gallery mode thread screenshot PNG should be saved");
+    let decoded_gallery = image::open(&gallery_path).unwrap();
+    assert!(decoded_gallery.width() > 200 && decoded_gallery.height() > 100);
+
+    // 4. First Escape clears selected_posts without leaving Gallery mode
+    let _ = app.update(Message::CommandTriggered(AppCommand::CloseOverlay));
+    assert!(app.tab_states[&t_id].selected_posts.is_empty());
+    assert_eq!(
+        app.tab_states[&t_id].view_mode,
+        rschan::gui::components::thread_view::ThreadViewMode::Gallery
+    );
+
+    // 5. Multi-thread Container view screenshot saves to {storage_dir}/screenshots/
+    let c_id = app.tab_tree.add_container(None, "Rust & Go".to_string());
+    app.tab_tree.select_tab(c_id);
+    let _ = app.update(Message::MergedLoaded {
+        tab_id: c_id,
+        result: Ok(vec![
+            rschan::model::session::MergedPostItem {
+                board_code: "g".to_string(),
+                thread_no: 5000,
+                post: Post {
+                    no: 5000,
+                    time: 1700000000,
+                    com: Some("From thread 5000".to_string()),
+                    ..Default::default()
+                },
+            },
+            rschan::model::session::MergedPostItem {
+                board_code: "g".to_string(),
+                thread_no: 6000,
+                post: Post {
+                    no: 6001,
+                    time: 1700000050,
+                    com: Some("From thread 6000".to_string()),
+                    ..Default::default()
+                },
+            },
+        ]),
+    });
+    let _ = app.update(Message::CommandTriggered(AppCommand::ScreenshotThread));
+    let container_path = sandbox
+        .join("screenshots")
+        .join("container_rust_go_all.png");
+    assert!(
+        container_path.exists(),
+        "Multi-thread container screenshot should save under screenshots/ subfolder"
+    );
+}
+
 

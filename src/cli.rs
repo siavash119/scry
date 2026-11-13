@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::{parse_target_url, ChanSite, ParsedTarget};
 use crate::model::archive_store::ArchiveStore;
+use crate::model::session::ThreadViewMode;
 use crate::model::settings::AppSettings;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +15,15 @@ pub struct CliArgs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliCommand {
     Download { target: String },
+    Screenshot {
+        target: String,
+        posts: Vec<u64>,
+        mode: ThreadViewMode,
+        expand_images: bool,
+        width: u32,
+        output: Option<PathBuf>,
+        clipboard: bool,
+    },
     Rescan { rebuild: bool },
     Help,
 }
@@ -26,6 +36,31 @@ pub struct DownloadSummary {
     pub thumbnails_downloaded: usize,
     pub originals_downloaded: usize,
     pub archive_dir: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreparedScreenshotInput {
+    pub storage_dir: PathBuf,
+    pub settings: AppSettings,
+    pub board: String,
+    pub thread_no: u64,
+    pub thread: crate::model::api::Thread,
+    pub posts: Vec<u64>,
+    pub mode: ThreadViewMode,
+    pub expand_images: bool,
+    pub width: u32,
+    pub output: Option<PathBuf>,
+    pub clipboard: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenshotSummary {
+    pub board: String,
+    pub thread_no: u64,
+    pub post_count: usize,
+    pub width: u32,
+    pub height: u32,
+    pub output_path: PathBuf,
 }
 
 impl CliArgs {
@@ -47,7 +82,40 @@ impl CliArgs {
         let mut directory = None;
         let mut command = None;
         let mut rebuild = false;
+        let mut posts: Vec<u64> = Vec::new();
+        let mut mode = ThreadViewMode::All;
+        let mut expand_images = false;
+        let mut width: u32 = 960;
+        let mut output: Option<PathBuf> = None;
+        let mut clipboard = false;
         let mut positional = Vec::new();
+
+        let parse_posts_csv = |s: &str| -> Result<Vec<u64>, String> {
+            let mut out = Vec::new();
+            for part in s.split(',') {
+                let trimmed = part.trim().trim_start_matches('#');
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let no = trimmed
+                    .parse::<u64>()
+                    .map_err(|_| format!("Invalid post number '{}' in --posts", trimmed))?;
+                out.push(no);
+            }
+            Ok(out)
+        };
+
+        let parse_mode_str = |s: &str| -> Result<ThreadViewMode, String> {
+            match s.trim().to_ascii_lowercase().as_str() {
+                "all" | "all-posts" => Ok(ThreadViewMode::All),
+                "images" | "images-only" | "images_only" => Ok(ThreadViewMode::ImagesOnly),
+                "gallery" => Ok(ThreadViewMode::Gallery),
+                other => Err(format!(
+                    "Invalid --mode '{}'. Expected 'all', 'images', or 'gallery'",
+                    other
+                )),
+            }
+        };
 
         let mut iter = slice.iter();
         while let Some(arg) = iter.next() {
@@ -59,6 +127,42 @@ impl CliArgs {
                 });
             } else if arg == "--rebuild" {
                 rebuild = true;
+            } else if arg == "--expand-images" {
+                expand_images = true;
+            } else if arg == "--clipboard" {
+                clipboard = true;
+            } else if arg == "--posts" {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "Missing value for --posts argument".to_string())?;
+                posts.extend(parse_posts_csv(val)?);
+            } else if let Some(val) = arg.strip_prefix("--posts=") {
+                posts.extend(parse_posts_csv(val)?);
+            } else if arg == "--mode" {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "Missing value for --mode argument".to_string())?;
+                mode = parse_mode_str(val)?;
+            } else if let Some(val) = arg.strip_prefix("--mode=") {
+                mode = parse_mode_str(val)?;
+            } else if arg == "--width" {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "Missing value for --width argument".to_string())?;
+                width = val
+                    .parse::<u32>()
+                    .map_err(|_| format!("Invalid --width value '{}'", val))?;
+            } else if let Some(val) = arg.strip_prefix("--width=") {
+                width = val
+                    .parse::<u32>()
+                    .map_err(|_| format!("Invalid --width value '{}'", val))?;
+            } else if arg == "-o" || arg == "--output" {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "Missing value for --output argument".to_string())?;
+                output = Some(PathBuf::from(val));
+            } else if let Some(val) = arg.strip_prefix("--output=") {
+                output = Some(PathBuf::from(val));
             } else if arg == "-c" || arg == "--config" {
                 if let Some(val) = iter.next() {
                     config_file = Some(PathBuf::from(val));
@@ -91,6 +195,21 @@ impl CliArgs {
                         return Err("Missing thread target for 'download' command. Example: ./rschan download https://boards.4chan.org/g/thread/110203754".to_string());
                     }
                 }
+                "screenshot" => {
+                    if positional.len() > 1 {
+                        command = Some(CliCommand::Screenshot {
+                            target: positional[1].clone(),
+                            posts,
+                            mode,
+                            expand_images,
+                            width,
+                            output,
+                            clipboard,
+                        });
+                    } else {
+                        return Err("Missing thread target for 'screenshot' command. Example: ./rschan screenshot /g/110203754".to_string());
+                    }
+                }
                 "rescan" | "rebuild-db" | "scan" => {
                     let is_rebuild = rebuild || positional.iter().any(|p| p == "--rebuild" || p == "rebuild") || positional[0] == "rebuild-db";
                     command = Some(CliCommand::Rescan {
@@ -98,7 +217,7 @@ impl CliArgs {
                     });
                 }
                 cmd => {
-                    return Err(format!("Unknown command '{}'. Supported commands: 'download', 'rescan', 'rebuild-db', '--help'", cmd));
+                    return Err(format!("Unknown command '{}'. Supported commands: 'download', 'screenshot', 'rescan', 'rebuild-db', '--help'", cmd));
                 }
             }
         } else if rebuild {
@@ -120,6 +239,7 @@ pub fn print_help() {
 USAGE:
     rschan [OPTIONS]
     rschan download <TARGET> [OPTIONS]
+    rschan screenshot <TARGET> [OPTIONS]
     rschan rescan [OPTIONS]
     rschan rebuild-db [OPTIONS]
 
@@ -129,10 +249,17 @@ COMMANDS:
                            - https://boards.4chan.org/g/thread/110203754
                            - /g/110203754 or g/110203754
                            - /g/thread/110203754
+    screenshot <TARGET>  Render a PNG screenshot of a thread or selected posts.
     rescan, rebuild-db   Scan the local archive directory and build/update the local SQLite database.
     help, -h, --help     Print this help message
 
 OPTIONS:
+    --posts <P1,P2,...>       Comma-separated post numbers to include in screenshot
+    --mode <all|images|gallery> View mode for screenshot rendering (default: all)
+    --expand-images           Expand full-size images inline when rendering screenshot
+    --width <PX>              Screenshot viewport width in pixels (default: 960)
+    -o, --output <FILE>       Explicit PNG output path for screenshot
+    --clipboard               Copy rendered screenshot PNG to system clipboard
     --rebuild                 Wipe existing database records and perform a complete clean rebuild
     -c, --config <FILE>       Load settings from a specific config file instead of default
     -d, --directory <DIR>     Override the local archive storage directory
@@ -165,6 +292,9 @@ pub fn run_cli_rescan(args: CliArgs) -> Result<crate::model::db::ScanReport, Str
 pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> {
     let target = match args.command {
         Some(CliCommand::Download { target }) => target,
+        Some(CliCommand::Screenshot { .. }) => {
+            return Err("Command 'screenshot' cannot be used with run_cli_download".to_string());
+        }
         Some(CliCommand::Help) => {
             print_help();
             return Err("Help displayed".to_string());
@@ -344,6 +474,136 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
         thumbnails_downloaded,
         originals_downloaded,
         archive_dir: thread_dir,
+    })
+}
+
+/// Prepares a thread and its required local media files (thumbnails and optional expanded originals)
+/// for headless CLI screenshot rendering. Loads from local `ArchiveStore` first or fetches from remote.
+pub async fn prepare_cli_screenshot(args: CliArgs) -> Result<PreparedScreenshotInput, String> {
+    let (target, posts, mode, expand_images, width, output, clipboard) = match args.command {
+        Some(CliCommand::Screenshot {
+            target,
+            posts,
+            mode,
+            expand_images,
+            width,
+            output,
+            clipboard,
+        }) => (target, posts, mode, expand_images, width, output, clipboard),
+        _ => return Err("Expected 'screenshot' command".to_string()),
+    };
+
+    let mut settings = if let Some(ref config_path) = args.config_file {
+        AppSettings::load_from(config_path)
+            .ok_or_else(|| format!("Failed to load configuration from {}", config_path.display()))?
+    } else {
+        AppSettings::load_or_default()
+    };
+
+    if let Some(dir) = args.directory {
+        settings.storage_directory = dir;
+    }
+
+    let parsed = parse_target_url(&target).ok_or_else(|| {
+        format!(
+            "Invalid target '{}'. Specify a thread URL or shorthand like '/g/110203754'.",
+            target
+        )
+    })?;
+
+    let (board_code, thread_no) = match parsed {
+        ParsedTarget::Thread {
+            board_code,
+            thread_no,
+        } => (board_code, thread_no),
+        _ => {
+            return Err(format!(
+                "Target '{}' is not a thread. Please specify a thread like '/g/110203754'.",
+                target
+            ));
+        }
+    };
+
+    let storage_dir = settings.storage_directory.clone();
+    std::fs::create_dir_all(&storage_dir).map_err(|e| {
+        format!(
+            "Failed to create storage directory {}: {}",
+            storage_dir.display(),
+            e
+        )
+    })?;
+
+    let clean_board = ArchiveStore::clean_board(&board_code);
+    let store = ArchiveStore::new(&storage_dir);
+    let client = ChanClient::new(ChanSite::four_chan());
+
+    let thread = if let Some(cached) = store.load_thread(&clean_board, thread_no) {
+        cached
+    } else {
+        client
+            .fetch_thread(&clean_board, thread_no, Some(&storage_dir))
+            .await
+            .map_err(|e| format!("Failed to fetch thread /{}/{}: {}", clean_board, thread_no, e))?
+    };
+
+    let op_time = thread.op().map(|op| op.time).unwrap_or(0);
+    let thread_dir = store.resolve_thread_dir(&clean_board, op_time, thread_no);
+    let thumb_dir = thread_dir.join("thumbnails");
+    let _ = std::fs::create_dir_all(&thumb_dir);
+
+    for post in &thread.posts {
+        if !posts.is_empty() && !posts.contains(&post.no) {
+            continue;
+        }
+        if post.has_file() {
+            let tim = post.tim.unwrap_or(post.no);
+            let thumb_filename = format!("{}s.jpg", tim);
+            let thumb_dest = thumb_dir.join(&thumb_filename);
+            if !ArchiveStore::is_real_media_file(&thumb_dest) {
+                let thumb_url = client.site.thumbnail_url(&clean_board, tim);
+                let _ = client
+                    .download_and_save_thumbnail(
+                        &clean_board,
+                        thread_no,
+                        &thumb_url,
+                        &thumb_filename,
+                        &storage_dir,
+                    )
+                    .await;
+            }
+
+            if expand_images && !post.is_video() {
+                let filename = ArchiveStore::post_original_filename(post);
+                let orig_dest = thread_dir.join(&filename);
+                if !ArchiveStore::is_real_media_file(&orig_dest) {
+                    let ext = post.ext.as_deref().unwrap_or(".jpg");
+                    let remote_url = client.site.image_url(&clean_board, tim, ext);
+                    let _ = client
+                        .download_and_save_original(
+                            &clean_board,
+                            thread_no,
+                            &remote_url,
+                            &filename,
+                            &storage_dir,
+                        )
+                        .await;
+                }
+            }
+        }
+    }
+
+    Ok(PreparedScreenshotInput {
+        storage_dir,
+        settings,
+        board: clean_board,
+        thread_no,
+        thread,
+        posts,
+        mode,
+        expand_images,
+        width,
+        output,
+        clipboard,
     })
 }
 
@@ -628,6 +888,38 @@ mod tests {
         let report2 = run_cli_rescan(rebuild_args).expect("rebuild should succeed");
         assert_eq!(report2.threads_found, 1);
         assert_eq!(report2.threads_inserted, 1);
+    }
+
+    #[test]
+    fn test_parse_cli_screenshot_command_and_flags() {
+        let args = vec![
+            "rschan",
+            "screenshot",
+            "/g/5000",
+            "--posts",
+            "5000,5002",
+            "--mode",
+            "images",
+            "--expand-images",
+            "--width",
+            "1200",
+            "-o",
+            "/tmp/out.png",
+            "--clipboard",
+        ];
+        let parsed = CliArgs::parse(args).expect("screenshot CLI args should parse");
+        assert_eq!(
+            parsed.command,
+            Some(CliCommand::Screenshot {
+                target: "/g/5000".to_string(),
+                posts: vec![5000, 5002],
+                mode: crate::model::session::ThreadViewMode::ImagesOnly,
+                expand_images: true,
+                width: 1200,
+                output: Some(PathBuf::from("/tmp/out.png")),
+                clipboard: true,
+            })
+        );
     }
 }
 

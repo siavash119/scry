@@ -17,9 +17,11 @@ pub struct GalleryCard<'a, Message> {
     palette: &'a AppPalette,
     font_scale: f32,
     is_focused: bool,
+    is_selected: bool,
     card_id: Id,
     source_badge: Option<Element<'a, Message>>,
     on_focus: Option<Message>,
+    on_toggle_select: Option<Message>,
     on_open_media: Option<Message>,
     on_right_click: Option<Message>,
 }
@@ -41,9 +43,11 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
             palette,
             font_scale: 1.0,
             is_focused: false,
+            is_selected: false,
             card_id,
             source_badge: None,
             on_focus: None,
+            on_toggle_select: None,
             on_open_media: None,
             on_right_click: None,
         }
@@ -56,6 +60,16 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
 
     pub fn focused(mut self, focused: bool) -> Self {
         self.is_focused = focused;
+        self
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.is_selected = selected;
+        self
+    }
+
+    pub fn on_toggle_select(mut self, msg: Message) -> Self {
+        self.on_toggle_select = Some(msg);
         self
     }
 
@@ -90,6 +104,27 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
             .size((11.0 * scale).round())
             .color(if self.is_focused { p.accent } else { p.text_secondary });
 
+        let select_btn_opt: Option<Element<'a, Message>> = self.on_toggle_select.map(|msg| {
+            let is_sel = self.is_selected;
+            button(
+                text(if is_sel { "✓" } else { "☐" })
+                    .size(10)
+                    .color(if is_sel { p.text_primary } else { p.text_muted }),
+            )
+            .padding([0, 3])
+            .style(move |_t, _s| button::Style {
+                background: if is_sel { Some(p.accent.into()) } else { None },
+                border: iced::Border {
+                    color: if is_sel { p.accent } else { iced::Color::TRANSPARENT },
+                    width: 1.0,
+                    radius: 2.0.into(),
+                },
+                ..Default::default()
+            })
+            .on_press(msg)
+            .boxed()
+        });
+
         let header_row = if let Some(badge) = self.source_badge {
             let post_no_widget: Element<'a, Message> = if let Some(date) = post.now.as_deref().filter(|d| !d.is_empty()) {
                 iced::widget::tooltip(
@@ -112,14 +147,13 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
                 post_num_label.boxed()
             };
 
-            row![
-                badge,
-                Space::new().width(Length::Fill),
-                post_no_widget,
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center)
-            .width(Length::Fill)
+            let mut r = row![].spacing(4).align_y(Alignment::Center).width(Length::Fill);
+            if let Some(sel) = select_btn_opt {
+                r = r.push(sel);
+            }
+            r.push(badge)
+                .push(Space::new().width(Length::Fill).boxed())
+                .push(post_no_widget)
         } else {
             let author_str = post.clean_name();
             let author_label = text(author_str)
@@ -128,13 +162,13 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
                 .wrapping(Wrapping::None)
                 .ellipsis(Ellipsis::End);
 
-            row![
-                post_num_label,
-                Space::new().width(Length::Fill),
-                author_label,
-            ]
-            .align_y(Alignment::Center)
-            .width(Length::Fill)
+            let mut r = row![].spacing(4).align_y(Alignment::Center).width(Length::Fill);
+            if let Some(sel) = select_btn_opt {
+                r = r.push(sel);
+            }
+            r.push(post_num_label.boxed())
+                .push(Space::new().width(Length::Fill).boxed())
+                .push(author_label.boxed())
         };
 
         // 2. Thumbnail

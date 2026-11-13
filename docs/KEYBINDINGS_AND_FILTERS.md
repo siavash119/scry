@@ -25,7 +25,7 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 
 ---
 
-## 2. Complete Registry of `AppCommand` Actions (60 Commands)
+## 2. Complete Registry of `AppCommand` Actions (62 Commands)
 
 ### Post & Grid Navigation
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
@@ -74,6 +74,9 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | `submit_post` | `SubmitPost` | `["Ctrl+Enter", "Ctrl+s"]` | Submits the active Quick Reply or New Thread draft (fires even when a text input is focused) |
 | `delete_selected_post` | `DeleteSelectedPost` | `["D", "Shift+d", "Delete"]` | Opens the inline post/file deletion confirmation bar (`mode=usrdel`) on the focused `(You)` post, or deletes the focused archived thread in Archive View |
 | `toggle_post_you` | `TogglePostYou` | `["Y", "Shift+y"]` | Toggles `(You)` ownership tracking on the focused post and persists it in `archive.db` (`user_posts` table) |
+| `toggle_post_selection` | `TogglePostSelection` | `["Alt+s"]` (plus `s` in Thread/Container) | Marks or unmarks the currently focused root post in `TabSession::selected_posts` for multi-post screenshot capture |
+| `screenshot_selected_posts` | `ScreenshotSelectedPosts` | `["S", "Shift+s"]` | Renders a PNG screenshot of `TabSession::selected_posts` (if non-empty) or the currently focused root post card (including inline-expanded media and nested replies) |
+| `screenshot_thread` | `ScreenshotThread` | `["Ctrl+Shift+s"]` | Renders a full-height PNG screenshot of all visible posts in the active `Thread` or `Container` view (respecting active view mode and filters) |
 
 ### View Modes, Refresh & Pagination
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |

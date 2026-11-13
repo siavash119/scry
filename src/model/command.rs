@@ -86,6 +86,9 @@ pub enum AppCommand {
     TogglePostYou,
     NavigateNextYouReply,
     NavigatePrevYouReply,
+    TogglePostSelection,
+    ScreenshotSelectedPosts,
+    ScreenshotThread,
 }
 
 impl AppCommand {
@@ -167,6 +170,9 @@ impl AppCommand {
             AppCommand::TogglePostYou,
             AppCommand::NavigateNextYouReply,
             AppCommand::NavigatePrevYouReply,
+            AppCommand::TogglePostSelection,
+            AppCommand::ScreenshotSelectedPosts,
+            AppCommand::ScreenshotThread,
         ]
     }
 
@@ -248,6 +254,9 @@ impl AppCommand {
             AppCommand::TogglePostYou => "toggle_post_you",
             AppCommand::NavigateNextYouReply => "navigate_next_you_reply",
             AppCommand::NavigatePrevYouReply => "navigate_prev_you_reply",
+            AppCommand::TogglePostSelection => "toggle_post_selection",
+            AppCommand::ScreenshotSelectedPosts => "screenshot_selected_posts",
+            AppCommand::ScreenshotThread => "screenshot_thread",
         }
     }
 
@@ -329,6 +338,9 @@ impl AppCommand {
             "toggle_post_you" => Some(AppCommand::TogglePostYou),
             "navigate_next_you_reply" => Some(AppCommand::NavigateNextYouReply),
             "navigate_prev_you_reply" => Some(AppCommand::NavigatePrevYouReply),
+            "toggle_post_selection" => Some(AppCommand::TogglePostSelection),
+            "screenshot_selected_posts" => Some(AppCommand::ScreenshotSelectedPosts),
+            "screenshot_thread" => Some(AppCommand::ScreenshotThread),
             _ => None,
         }
     }
@@ -593,6 +605,18 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert(
         "navigate_prev_you_reply".to_string(),
         vec!["[".to_string()],
+    );
+    m.insert(
+        "toggle_post_selection".to_string(),
+        vec!["Alt+s".to_string()],
+    );
+    m.insert(
+        "screenshot_selected_posts".to_string(),
+        vec!["S".to_string(), "Shift+s".to_string()],
+    );
+    m.insert(
+        "screenshot_thread".to_string(),
+        vec!["Ctrl+Shift+s".to_string()],
     );
     m
 }
@@ -1867,5 +1891,30 @@ mod tests {
             resolve_key_press(&Key::Named(Named::Enter), &Code::Enter, &empty, cap_done_ctx, &cfg),
             KeyPressAction::CaptchaSubmit
         );
+    }
+
+    #[test]
+    fn test_screenshot_commands_and_default_chords() {
+        let cfg = default_keybinds();
+        let alt = Modifiers::ALT;
+        let shift = Modifiers::SHIFT;
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+
+        assert_eq!(
+            parse_key_command_with_config(&Key::Character("s".into()), &Code::KeyS, &alt, false, &cfg),
+            Some(AppCommand::TogglePostSelection)
+        );
+        assert_eq!(
+            parse_key_command_with_config(&Key::Character("S".into()), &Code::KeyS, &shift, false, &cfg),
+            Some(AppCommand::ScreenshotSelectedPosts)
+        );
+        assert_eq!(
+            parse_key_command_with_config(&Key::Character("S".into()), &Code::KeyS, &ctrl_shift, false, &cfg),
+            Some(AppCommand::ScreenshotThread)
+        );
+
+        let settings = crate::model::settings::AppSettings::default();
+        assert!(settings.screenshot_save_to_archive);
+        assert!(settings.screenshot_copy_to_clipboard);
     }
 }

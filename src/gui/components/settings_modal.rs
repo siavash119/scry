@@ -65,6 +65,8 @@ pub enum SettingsMessage {
     ResetSessionPathToDefault,
     ToggleAutoArchive,
     ToggleAutoUpdate,
+    ToggleScreenshotSaveToArchive,
+    ToggleScreenshotCopyToClipboard,
     AutoUpdateIntervalInputChanged(String),
     IncreaseAutoUpdateInterval,
     DecreaseAutoUpdateInterval,
@@ -310,6 +312,9 @@ impl SettingsModal {
         ("toggle_post_you", "Toggle (You) on Selected Post"),
         ("navigate_next_you_reply", "Jump to Next (You) Post / Reply"),
         ("navigate_prev_you_reply", "Jump to Prev (You) Post / Reply"),
+        ("toggle_post_selection", "Mark / Unmark Post for Screenshot"),
+        ("screenshot_selected_posts", "Screenshot Focused / Selected Post(s)"),
+        ("screenshot_thread", "Screenshot Entire Thread / Container"),
         ("close_overlay", "Close Overlay / Modal"),
     ];
 
@@ -1000,9 +1005,52 @@ impl SettingsModal {
         .spacing(8)
         .align_y(iced::Alignment::Center);
 
+        let screenshot_save_btn = button(
+            text(if settings.screenshot_save_to_archive {
+                "✓ Save Screenshots to Archive Folder"
+            } else {
+                "○ Save Screenshots to Archive Folder"
+            })
+            .size(12),
+        )
+        .padding([4, 8])
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.bg_card.into()),
+            text_color: p.text_primary,
+            border: iced::Border {
+                color: p.border_color,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(SettingsMessage::ToggleScreenshotSaveToArchive);
+
+        let screenshot_clip_btn = button(
+            text(if settings.screenshot_copy_to_clipboard {
+                "✓ Copy Screenshots to Clipboard"
+            } else {
+                "○ Copy Screenshots to Clipboard"
+            })
+            .size(12),
+        )
+        .padding([4, 8])
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.bg_card.into()),
+            text_color: p.text_primary,
+            border: iced::Border {
+                color: p.border_color,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(SettingsMessage::ToggleScreenshotCopyToClipboard);
+
         let prefs_col = column![
             prefs_header,
             row![archive_btn, update_btn].spacing(6),
+            row![screenshot_save_btn, screenshot_clip_btn].spacing(6),
             interval_row,
             font_row,
             op_max_h_row,

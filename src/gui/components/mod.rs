@@ -118,6 +118,10 @@ pub enum PostStreamMessage {
     QuotePost(u64),
     TogglePostYou(u64),
     OpenDeletePost(u64),
+    ToggleSelectPost(u64),
+    ClearSelectedPosts,
+    ScreenshotSelectedPosts,
+    ScreenshotThread,
     QuickReply(crate::gui::components::quick_reply::QuickReplyMessage),
 }
 

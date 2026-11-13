@@ -572,6 +572,51 @@ impl IcedApp {
                 )
             }
             PostStreamMessage::QuickReply(qr_msg) => self.handle_quick_reply_message(qr_msg),
+            PostStreamMessage::ToggleSelectPost(post_no) => {
+                if let Some(id) = active_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.toggle_post_selection(post_no);
+                }
+                Task::none()
+            }
+            PostStreamMessage::ClearSelectedPosts => {
+                if let Some(id) = active_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.clear_post_selection();
+                }
+                Task::none()
+            }
+            PostStreamMessage::ScreenshotSelectedPosts => {
+                self.trigger_active_screenshot(crate::gui::app::state::ScreenshotScope::SelectedOrFocused)
+            }
+            PostStreamMessage::ScreenshotThread => {
+                self.trigger_active_screenshot(crate::gui::app::state::ScreenshotScope::EntireThread)
+            }
         }
+    }
+
+    pub(crate) fn trigger_active_screenshot(
+        &mut self,
+        scope: crate::gui::app::state::ScreenshotScope,
+    ) -> Task<Message> {
+        let Some(active_id) = self.tab_tree.active_tab_id else {
+            return Task::none();
+        };
+        match crate::gui::screenshot::capture_tab_screenshot(self, active_id, scope) {
+            Ok(rendered) => {
+                if self.settings.screenshot_copy_to_clipboard
+                    && let Some(content) = rendered.to_clipboard_content()
+                {
+                    self.last_clipboard_content = Some(content.clone());
+                    return iced::clipboard::write(content).discard();
+                }
+            }
+            Err(err) => {
+                if let Some(state) = self.tab_states.get_mut(&active_id) {
+                    state.screenshot_status = Some(format!("⚠ {}", err));
+                }
+            }
+        }
+        Task::none()
     }
 }

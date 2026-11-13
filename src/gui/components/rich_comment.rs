@@ -430,6 +430,7 @@ pub fn compute_collapsible_comment_metrics(
 ///   expand button directly beneath it.
 /// - When expanded (`is_expanded == true`), renders the full comment height and places the
 ///   collapse button beneath it.
+///
 /// When the comment fits within `max_height`, the toggle button is hidden with zero bounds.
 pub struct CollapsibleComment<'a, Message> {
     id: Option<iced::widget::Id>,
@@ -747,6 +748,7 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
 /// Renders a selectable static OP comment wrapped in [`CollapsibleComment`] so comments exceeding
 /// `ctx.op_comment_max_height * scale` are clipped with overflow hidden by default and can be
 /// expanded/collapsed via a toggle button or keyboard command.
+#[allow(clippy::too_many_arguments)]
 pub fn render_collapsible_op_comment<'a, Message: 'a + Clone>(
     ctx: ViewContext<'a, '_>,
     raw_com: &str,

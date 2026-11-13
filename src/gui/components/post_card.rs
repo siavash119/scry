@@ -302,6 +302,8 @@ pub struct PostCard<'a, Message> {
     show_deleted_badge: bool,
     is_you: bool,
     quotes_you: bool,
+    is_selected: bool,
+    on_toggle_select: Option<Message>,
     on_number_click: Option<Message>,
     on_toggle_you: Option<Message>,
     on_delete_request: Option<Message>,
@@ -339,6 +341,8 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             show_deleted_badge: false,
             is_you: false,
             quotes_you: false,
+            is_selected: false,
+            on_toggle_select: None,
             on_number_click: None,
             on_toggle_you: None,
             on_delete_request: None,
@@ -454,6 +458,16 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
         self
     }
 
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.is_selected = selected;
+        self
+    }
+
+    pub fn on_toggle_select(mut self, msg: Message) -> Self {
+        self.on_toggle_select = Some(msg);
+        self
+    }
+
     pub fn on_number_click(mut self, msg: Message) -> Self {
         self.on_number_click = Some(msg);
         self
@@ -488,6 +502,31 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
 
         for item in self.leading_header_items {
             header_row = header_row.push(item);
+        }
+
+        if let Some(select_msg) = self.on_toggle_select {
+            let is_sel = self.is_selected;
+            let sel_btn = button(
+                text(if is_sel { "✓" } else { "☐" })
+                    .size(11)
+                    .color(if is_sel { p.text_primary } else { p.text_muted }),
+            )
+            .padding([1, 4])
+            .style(move |_t, _s| button::Style {
+                background: if is_sel {
+                    Some(p.accent.into())
+                } else {
+                    None
+                },
+                border: iced::Border {
+                    color: if is_sel { p.accent } else { iced::Color::TRANSPARENT },
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                ..Default::default()
+            })
+            .on_press(select_msg);
+            header_row = header_row.push(sel_btn.boxed());
         }
 
         let num_color = self.number_color_override.unwrap_or(if self.is_focused {

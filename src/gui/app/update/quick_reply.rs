@@ -819,7 +819,7 @@ impl IcedApp {
                         } else {
                             post_tasks.push(self.manual_refresh_active_tab());
                         }
-                        return Task::batch(post_tasks);
+                        Task::batch(post_tasks)
                     }
                     Err(err) => {
                         let state = self.tab_states.entry(tab_id).or_default();
