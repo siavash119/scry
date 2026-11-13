@@ -3026,15 +3026,56 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         result: Ok(thread),
     });
 
+    // Helper that exercises the async screenshot pipeline:
+    // 1. Triggers the command on the UI thread and verifies the immediate non-blocking in-progress status.
+    // 2. Snapshots the job via `prepare_tab_screenshot_job`, runs `job.execute()`, and delivers `Message::ScreenshotCompleted`.
+    let run_async_screenshot =
+        |app: &mut rschan::gui::app::IcedApp,
+         tab_id: rschan::model::tab::TabId,
+         cmd: AppCommand,
+         scope: rschan::gui::app::state::ScreenshotScope| {
+            let job = rschan::gui::screenshot::prepare_tab_screenshot_job(app, tab_id, scope)
+                .expect("should prepare screenshot job");
+            let _ = app.update(Message::CommandTriggered(cmd));
+            assert_eq!(
+                app.tab_states[&tab_id].screenshot_status.as_deref(),
+                Some("⏳ Capturing screenshot..."),
+                "Triggering screenshot must immediately set non-blocking in-progress status"
+            );
+            assert!(
+                app.tab_states[&tab_id].screenshot_status_set_at.is_none(),
+                "In-progress status must not start expiration timer before completion"
+            );
+            let filename = job.plan.filename.clone();
+            let copy_to_clipboard = job.copy_to_clipboard;
+            let result = job.execute();
+            let _ = app.update(Message::ScreenshotCompleted {
+                tab_id,
+                filename,
+                copy_to_clipboard,
+                result,
+            });
+        };
+
     // 1. Default HardPath mode: Focused post screenshot saves to configured `screenshots_directory`
     let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostNesting));
-    let _ = app.update(Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts));
+    run_async_screenshot(
+        &mut app,
+        t_id,
+        AppCommand::ScreenshotSelectedPosts,
+        rschan::gui::app::state::ScreenshotScope::SelectedOrFocused,
+    );
 
     let single_path = hard_screenshots_dir.join("g_5000_p5000.png");
     assert!(
         single_path.exists(),
         "Focused post screenshot PNG should be saved in hard_screenshots_dir by default"
     );
+    assert_eq!(
+        app.tab_states[&t_id].screenshot_status.as_deref(),
+        Some("📸 Saved & Copied (g_5000_p5000.png)")
+    );
+    assert!(app.tab_states[&t_id].screenshot_status_set_at.is_some());
     let single_bytes = std::fs::read(&single_path).unwrap();
     assert!(single_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     let decoded_single = image::load_from_memory(&single_bytes).unwrap();
@@ -3059,7 +3100,12 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     let _ = app.update(Message::PostStream(PostStreamMessage::ToggleSelectPost(5002)));
     assert!(app.tab_states[&t_id].is_post_selected(5002));
 
-    let _ = app.update(Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts));
+    run_async_screenshot(
+        &mut app,
+        t_id,
+        AppCommand::ScreenshotSelectedPosts,
+        rschan::gui::app::state::ScreenshotScope::SelectedOrFocused,
+    );
     let multi_path = thread_screenshots_dir.join("g_5000_selected_5000-5002.png");
     assert!(
         multi_path.exists(),
@@ -3073,7 +3119,12 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
 
     // 3. Entire thread screenshot in Gallery mode (RelativeToData -> {thread_folder}/screenshots/)
     let _ = app.update(Message::CommandTriggered(AppCommand::ToggleGallery));
-    let _ = app.update(Message::CommandTriggered(AppCommand::ScreenshotThread));
+    run_async_screenshot(
+        &mut app,
+        t_id,
+        AppCommand::ScreenshotThread,
+        rschan::gui::app::state::ScreenshotScope::EntireThread,
+    );
     let gallery_path = thread_screenshots_dir.join("g_5000_gallery.png");
     assert!(
         gallery_path.exists(),
@@ -3118,7 +3169,12 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
             },
         ]),
     });
-    let _ = app.update(Message::CommandTriggered(AppCommand::ScreenshotThread));
+    run_async_screenshot(
+        &mut app,
+        c_id,
+        AppCommand::ScreenshotThread,
+        rschan::gui::app::state::ScreenshotScope::EntireThread,
+    );
     let container_path = archives_dir
         .join("screenshots")
         .join("container_rust_go_all.png");

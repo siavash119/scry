@@ -323,6 +323,49 @@ impl IcedApp {
                     }
                 Task::none()
             }
+            Message::ScreenshotCompleted {
+                tab_id,
+                filename,
+                copy_to_clipboard,
+                result,
+            } => {
+                let expire_task = Task::perform(
+                    async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                        tab_id
+                    },
+                    Message::ExpireScreenshotStatus,
+                );
+                match result {
+                    Ok(rendered) => {
+                        if let Some(state) = self.tab_states.get_mut(&tab_id) {
+                            let status = match (rendered.saved_path.is_some(), copy_to_clipboard) {
+                                (true, true) => Some(format!("📸 Saved & Copied ({})", filename)),
+                                (true, false) => Some(format!("📸 Saved {}", filename)),
+                                (false, true) => Some("📸 Copied to clipboard".to_string()),
+                                (false, false) => None,
+                            };
+                            state.set_screenshot_status(status);
+                        }
+                        if copy_to_clipboard
+                            && let Some(content) = rendered.to_clipboard_content()
+                        {
+                            self.last_clipboard_content = Some(content.clone());
+                            return Task::batch([
+                                iced::clipboard::write(content).discard(),
+                                expire_task,
+                            ]);
+                        }
+                        expire_task
+                    }
+                    Err(err) => {
+                        if let Some(state) = self.tab_states.get_mut(&tab_id) {
+                            state.set_screenshot_status(Some(format!("⚠ {}", err)));
+                        }
+                        expire_task
+                    }
+                }
+            }
             Message::ExpireScreenshotStatus(tab_id) => {
                 if let Some(state) = self.tab_states.get_mut(&tab_id) {
                     state.expire_screenshot_status_if_older_than(

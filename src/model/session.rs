@@ -686,6 +686,12 @@ impl<C> TabSession<C> {
         self.screenshot_status = status;
     }
 
+    /// Sets an in-progress screenshot status banner without starting the expiration timer.
+    pub fn set_screenshot_in_progress_status(&mut self, status: String) {
+        self.screenshot_status_set_at = None;
+        self.screenshot_status = Some(status);
+    }
+
     /// Clears `screenshot_status` if it has been visible for at least `max_age`.
     pub fn expire_screenshot_status_if_older_than(
         &mut self,

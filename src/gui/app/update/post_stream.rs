@@ -590,28 +590,39 @@ impl IcedApp {
         let Some(active_id) = self.tab_tree.active_tab_id else {
             return Task::none();
         };
-        let expire_task = Task::perform(
-            async move {
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                active_id
-            },
-            Message::ExpireScreenshotStatus,
-        );
-        match crate::gui::screenshot::capture_tab_screenshot(self, active_id, scope) {
-            Ok(rendered) => {
-                if self.settings.screenshot_copy_to_clipboard
-                    && let Some(content) = rendered.to_clipboard_content()
-                {
-                    self.last_clipboard_content = Some(content.clone());
-                    return Task::batch([iced::clipboard::write(content).discard(), expire_task]);
+        match crate::gui::screenshot::prepare_tab_screenshot_job(self, active_id, scope) {
+            Ok(job) => {
+                let tab_id = job.tab_id;
+                let filename = job.plan.filename.clone();
+                let copy_to_clipboard = job.copy_to_clipboard;
+                if let Some(state) = self.tab_states.get_mut(&tab_id) {
+                    state.set_screenshot_in_progress_status("⏳ Capturing screenshot...".to_string());
                 }
-                expire_task
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || job.execute())
+                            .await
+                            .map_err(|e| format!("Screenshot worker failed: {}", e))?
+                    },
+                    move |result| Message::ScreenshotCompleted {
+                        tab_id,
+                        filename,
+                        copy_to_clipboard,
+                        result,
+                    },
+                )
             }
             Err(err) => {
                 if let Some(state) = self.tab_states.get_mut(&active_id) {
                     state.set_screenshot_status(Some(format!("⚠ {}", err)));
                 }
-                expire_task
+                Task::perform(
+                    async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                        active_id
+                    },
+                    Message::ExpireScreenshotStatus,
+                )
             }
         }
     }
