@@ -44,8 +44,8 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 ### Viewport Scrolling
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
 | :--- | :--- | :--- | :--- |
-| `scroll_selected_to_top` | `ScrollSelectedToTop` | `["t"]` | Aligns top edge of currently selected post, OP section, nested/preview reply, or card with top of viewport across Thread, Container, Board Index, Catalog, and Archive views |
-| `scroll_selected_to_bottom` | `ScrollSelectedToBottom` | `["b"]` | Aligns bottom edge of currently selected post, OP section, nested/preview reply, or card with bottom of viewport across Thread, Container, Board Index, Catalog, and Archive views |
+| `scroll_selected_to_top` | `ScrollSelectedToTop` | `["t"]` | Aligns top edge of currently selected post card, thread card, or nested/preview reply with top of viewport across Thread, Container, Board Index, Catalog, and Archive views |
+| `scroll_selected_to_bottom` | `ScrollSelectedToBottom` | `["b"]` | Aligns bottom edge of currently selected post card (including expanded nested replies), thread card (including preview replies), or nested/preview reply with bottom of viewport across Thread, Container, Board Index, Catalog, and Archive views |
 | `scroll_view_up` | `ScrollViewUp` | `["ArrowUp"]` | Scrolls active view up by `60px` without changing post selection |
 | `scroll_view_down` | `ScrollViewDown` | `["ArrowDown"]` | Scrolls active view down by `60px` without changing post selection |
 | `scroll_view_page_up` | `ScrollViewPageUp` | `["Ctrl+u", "PageUp"]` | Scrolls active view up by `0.8 * viewport_height` |
@@ -119,7 +119,7 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | `focus_url_input` | `FocusUrlInput` | `["Ctrl+l"]` | Unhides sidebar (if hidden) and focuses top URL input |
 | `open_settings` | `OpenSettings` | `["Ctrl+,"]` | Opens Settings Modal |
 | `open_archive` | `OpenArchive` | `["Ctrl+Shift+a"]` | Opens Local Archive Explorer tab |
-| `archive_cycle_board` | `ArchiveCycleBoard` | `["B", "Shift+b"]` | Toggles/cycles board filter dropdown in Archive View |
+| `archive_cycle_board` | `ArchiveCycleBoard` | `["B", "Shift+b"]` | In Board Index, Thread, and Container views: aligns the bottom edge of just the focused post body (excluding preview replies or child nested replies) with the bottom of the viewport; in Archive View: toggles/cycles the board filter dropdown |
 | `archive_rescan` | `ArchiveRescan` | `["Alt+r"]` | Triggers incremental archive directory rescan in Archive View |
 | `archive_toggle_full_media` | `ArchiveToggleFullMedia` | `["F", "Shift+f"]` | Toggles `Full Media Only` filter in Archive View |
 | `increase_font_size` | `IncreaseFontSize` | `["Ctrl+=", "Ctrl++"]` | Increases `post_font_scale` by `0.1` (up to `3.0`) |

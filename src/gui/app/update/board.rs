@@ -96,13 +96,21 @@ impl IcedApp {
             }
             BoardMessage::Scrolled(viewport) => {
                 if let Some(id) = self.tab_tree.active_tab_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    state.scroll_y = viewport.absolute_offset().y;
-                    state.viewport_y = viewport.bounds.y;
-                    state.viewport_height = viewport.bounds.height;
-                    state.viewport_width = viewport.bounds.width;
-                    state.content_height = viewport.content.height;
-                    state.ensure_comment_contents_for_scroll();
+                    let active_kind = self.tab_tree.get_active_tab().map(|t| t.kind.clone());
+                    let (realign_nav, view_mode) = {
+                        let state = self.tab_states.entry(id).or_default();
+                        state.scroll_y = viewport.absolute_offset().y;
+                        state.viewport_y = viewport.bounds.y;
+                        state.viewport_height = viewport.bounds.height;
+                        state.viewport_width = viewport.bounds.width;
+                        state.content_height = viewport.content.height;
+                        let inserted = state.ensure_comment_contents_for_scroll();
+                        let nav = state.pending_scroll_realign.take().filter(|_| inserted);
+                        (nav, state.view_mode)
+                    };
+                    if let (Some(kind), Some(nav)) = (active_kind, realign_nav) {
+                        return self.scroll_to_nav_target(&kind, view_mode, nav);
+                    }
                 }
                 Task::none()
             }

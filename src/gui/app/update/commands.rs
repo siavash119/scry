@@ -624,12 +624,25 @@ impl IcedApp {
             }
             AppCommand::ArchiveCycleBoard => {
                 if let Some(id) = active_id
-                    && let Some(tab) = self.tab_tree.get_active_tab()
-                    && let TabKind::Archive { board_code } = &tab.kind
+                    && let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone())
                 {
-                    let current = board_code.as_ref().map(|b| b.trim_start_matches('/').to_string());
-                    let state = self.tab_states.entry(id).or_default();
-                    state.toggle_archive_board_picker(current.as_deref());
+                    if let TabKind::Archive { board_code } = &tab_kind {
+                        let current =
+                            board_code.as_ref().map(|b| b.trim_start_matches('/').to_string());
+                        let state = self.tab_states.entry(id).or_default();
+                        state.toggle_archive_board_picker(current.as_deref());
+                    } else {
+                        let (nav, view_mode) = {
+                            let state = self.tab_states.entry(id).or_default();
+                            let nav = state.selected_post_body_scroll_target(
+                                &tab_kind,
+                                &self.compiled_filters,
+                                false,
+                            );
+                            (nav, state.view_mode)
+                        };
+                        return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
+                    }
                 }
             }
             AppCommand::ArchiveRescan => {

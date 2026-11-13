@@ -19,6 +19,10 @@ pub fn container_post_card_id(post_no: u64) -> Id {
     Id::from(format!("container_post_card_{}", post_no))
 }
 
+pub fn container_post_body_card_id(post_no: u64) -> Id {
+    Id::from(format!("container_post_body_card_{}", post_no))
+}
+
 pub fn container_gallery_post_card_id(post_no: u64) -> Id {
     Id::from(format!("container_gallery_post_card_{}", post_no))
 }
@@ -131,7 +135,7 @@ impl ContainerMergedView {
                 .on_scroll(|s| PostStreamMessage::Scrolled(s.viewport))
                 .boxed()
         } else {
-            let mut post_list = column![].spacing(8).padding(12);
+            let mut post_list = column![].spacing(12).padding(12);
 
             if merged_posts.is_empty() {
                 post_list = post_list.push(
@@ -241,6 +245,7 @@ impl ContainerMergedView {
 
                     let mut card = PostCard::new(post, ctx.storage_dir, idx, palette)
                         .id(container_post_card_id(post.no))
+                        .body_id(container_post_body_card_id(post.no))
                         .focused(is_root_focused)
                         .matched(is_matched)
                         .is_you(is_you)

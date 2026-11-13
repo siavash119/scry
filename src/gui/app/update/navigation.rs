@@ -9,10 +9,12 @@ use crate::gui::components::archive_view::{archive_thread_card_id, ARCHIVE_SCROL
 use crate::gui::components::board_view::{board_op_card_id, thread_card_id, BOARD_SCROLLABLE_ID};
 use crate::gui::components::catalog_view::{catalog_thread_card_id, CATALOG_SCROLLABLE_ID};
 use crate::gui::components::container_merged_view::{
-    container_gallery_post_card_id, container_post_card_id, CONTAINER_SCROLLABLE_ID,
+    container_gallery_post_card_id, container_post_body_card_id, container_post_card_id,
+    CONTAINER_SCROLLABLE_ID,
 };
 use crate::gui::components::thread_view::{
-    gallery_post_card_id, post_card_id, post_path_card_id, ThreadViewMode, THREAD_SCROLLABLE_ID,
+    gallery_post_card_id, post_body_card_id, post_body_path_card_id, post_card_id,
+    post_path_card_id, ThreadViewMode, THREAD_SCROLLABLE_ID,
 };
 use crate::gui::operation::find_bounds;
 use crate::model::api::{parse_catalog, parse_index_page, CatalogExt};
@@ -65,6 +67,39 @@ impl IcedApp {
         }
     }
 
+    pub(crate) fn card_body_id_for_kind(
+        tab_kind: &TabKind,
+        view_mode: ThreadViewMode,
+        item_no: u64,
+        nested_path: Option<&[u64]>,
+    ) -> Option<Id> {
+        if let Some(path) = nested_path
+            && path.len() > 1
+        {
+            return Some(if matches!(tab_kind, TabKind::Board { .. }) {
+                post_path_card_id(path)
+            } else {
+                post_body_path_card_id(path)
+            });
+        }
+        match tab_kind {
+            TabKind::Thread { .. } => Some(if view_mode == ThreadViewMode::Gallery {
+                gallery_post_card_id(item_no)
+            } else {
+                post_body_card_id(item_no)
+            }),
+            TabKind::Container => Some(if view_mode == ThreadViewMode::Gallery {
+                container_gallery_post_card_id(item_no)
+            } else {
+                container_post_body_card_id(item_no)
+            }),
+            TabKind::Board { .. } => Some(board_op_card_id(item_no)),
+            TabKind::Catalog { .. } => Some(catalog_thread_card_id(item_no)),
+            TabKind::Archive { .. } => Some(archive_thread_card_id(item_no)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn scroll_to_nav_target(
         &mut self,
         tab_kind: &TabKind,
@@ -99,6 +134,11 @@ impl IcedApp {
                     ..
                 }
                 | NavTarget::AlignCard {
+                    item_no,
+                    nested_path,
+                    ..
+                }
+                | NavTarget::AlignPostBody {
                     item_no,
                     nested_path,
                     ..
@@ -173,6 +213,33 @@ impl IcedApp {
                 align_top,
             } => {
                 let Some(target_id) = Self::card_id_for_kind(
+                    tab_kind,
+                    view_mode,
+                    item_no,
+                    nested_path.as_deref(),
+                ) else {
+                    return Task::none();
+                };
+                iced::advanced::widget::operate(find_bounds(target_id)).map(move |placement| {
+                    if align_top {
+                        Message::ScrollSelectedToTopResolved {
+                            placement,
+                            scroller_id: scroller_id.clone(),
+                        }
+                    } else {
+                        Message::ScrollSelectedToBottomResolved {
+                            placement,
+                            scroller_id: scroller_id.clone(),
+                        }
+                    }
+                })
+            }
+            NavTarget::AlignPostBody {
+                item_no,
+                nested_path,
+                align_top,
+            } => {
+                let Some(target_id) = Self::card_body_id_for_kind(
                     tab_kind,
                     view_mode,
                     item_no,
