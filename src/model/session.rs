@@ -528,6 +528,144 @@ pub struct ContainerUnreadProgress {
     pub max_seen_per_thread: HashMap<(String, u64), u64>,
 }
 
+/// Abstraction over a read-only comment buffer hydrated from cleaned plain text.
+/// Implemented for `()` and `String` in the pure domain layer, and for
+/// the rich text editor buffer in the GUI layer.
+pub trait CommentContent {
+    fn from_plain_text(text: &str) -> Self;
+}
+
+impl CommentContent for () {
+    fn from_plain_text(_text: &str) -> Self {}
+}
+
+impl CommentContent for String {
+    fn from_plain_text(text: &str) -> Self {
+        text.to_string()
+    }
+}
+
+/// Uniform borrowed view of a post and its board/thread origin inside a `PostStream`
+/// (`Thread` or `Container`).
+#[derive(Debug, Clone, Copy)]
+pub struct StreamPostRef<'a> {
+    pub index: usize,
+    pub post: &'a Post,
+    pub board_code: &'a str,
+    pub thread_no: u64,
+}
+
+/// Unified `PostStream` adapter over a single `Thread` or a chronological `MergedPostItem` slice.
+#[derive(Debug, Clone, Copy)]
+pub enum PostStream<'a> {
+    SingleThread {
+        board_code: &'a str,
+        thread_no: u64,
+        thread: &'a Thread,
+    },
+    MergedContainer(&'a [MergedPostItem]),
+}
+
+impl<'a> PostStream<'a> {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::SingleThread { thread, .. } => thread.posts.len(),
+            Self::MergedContainer(items) => items.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn get(&self, index: usize) -> Option<StreamPostRef<'a>> {
+        match self {
+            Self::SingleThread {
+                board_code,
+                thread_no,
+                thread,
+            } => thread.posts.get(index).map(|post| StreamPostRef {
+                index,
+                post,
+                board_code,
+                thread_no: *thread_no,
+            }),
+            Self::MergedContainer(items) => items.get(index).map(|item| StreamPostRef {
+                index,
+                post: &item.post,
+                board_code: &item.board_code,
+                thread_no: item.thread_no,
+            }),
+        }
+    }
+
+    pub fn find_by_no(&self, post_no: u64) -> Option<StreamPostRef<'a>> {
+        self.iter().find(|item| item.post.no == post_no)
+    }
+
+    pub fn position_by_no(&self, post_no: u64) -> Option<usize> {
+        self.find_by_no(post_no).map(|item| item.index)
+    }
+
+    pub fn iter(self) -> impl DoubleEndedIterator<Item = StreamPostRef<'a>> + 'a {
+        let len = self.len();
+        (0..len).filter_map(move |idx| self.get(idx))
+    }
+
+    /// Collects all direct replies to `target_no` and local posts quoted by `target_no`
+    /// that exist in this `PostStream` and are not already in `exclude_path`, sorted ascending.
+    pub fn replies_and_quotes_for(&self, target_no: u64, exclude_path: &[u64]) -> Vec<u64> {
+        let Some(target_item) = self.find_by_no(target_no) else {
+            return Vec::new();
+        };
+        let mut targets = Vec::new();
+        match self {
+            Self::SingleThread { thread, .. } => {
+                for reply_no in thread.replies_to(target_no) {
+                    if !exclude_path.contains(&reply_no)
+                        && thread.find_post(reply_no).is_some()
+                        && !targets.contains(&reply_no)
+                    {
+                        targets.push(reply_no);
+                    }
+                }
+                for quote in target_item.post.extract_quote_targets() {
+                    if let QuoteTarget::Local(q_no) = quote
+                        && !exclude_path.contains(&q_no)
+                        && thread.find_post(q_no).is_some()
+                        && !targets.contains(&q_no)
+                    {
+                        targets.push(q_no);
+                    }
+                }
+            }
+            Self::MergedContainer(items) => {
+                for other in *items {
+                    for quote in other.post.extract_quote_targets() {
+                        if let QuoteTarget::Local(q_no) = quote
+                            && q_no == target_no
+                            && !exclude_path.contains(&other.post.no)
+                            && !targets.contains(&other.post.no)
+                        {
+                            targets.push(other.post.no);
+                        }
+                    }
+                }
+                for quote in target_item.post.extract_quote_targets() {
+                    if let QuoteTarget::Local(q_no) = quote
+                        && !exclude_path.contains(&q_no)
+                        && !targets.contains(&q_no)
+                    {
+                        targets.push(q_no);
+                    }
+                }
+            }
+        }
+        targets.sort_unstable();
+        targets
+    }
+}
+
 /// Recursively collects all active nested post paths under `root_post_no` in visual pre-order depth-first traversal.
 pub fn collect_nested_paths_in_order(
     root_post_no: u64,
@@ -679,7 +817,42 @@ impl<C> Default for TabSession<C> {
     }
 }
 
-impl<C> TabSession<C> {
+impl<C: CommentContent> TabSession<C> {
+    /// Returns a unified `PostStream` view when `tab_kind` is `TabKind::Thread` or `TabKind::Container`.
+    pub fn post_stream<'a>(&'a self, tab_kind: &'a TabKind) -> Option<PostStream<'a>> {
+        match tab_kind {
+            TabKind::Thread {
+                board_code,
+                thread_no,
+                ..
+            } => self.thread_data.as_ref().map(|thread| PostStream::SingleThread {
+                board_code,
+                thread_no: *thread_no,
+                thread,
+            }),
+            TabKind::Container => (!self.merged_posts.is_empty())
+                .then_some(PostStream::MergedContainer(&self.merged_posts)),
+            _ => None,
+        }
+    }
+
+    /// Returns a unified `PostStream` view using `default_board` when `thread_data` is loaded,
+    /// or `merged_posts` when a container stream is loaded.
+    pub fn post_stream_with_board<'a>(&'a self, default_board: &'a str) -> Option<PostStream<'a>> {
+        if let Some(ref thread) = self.thread_data {
+            let thread_no = thread.op().map(|p| p.no).unwrap_or(0);
+            Some(PostStream::SingleThread {
+                board_code: default_board,
+                thread_no,
+                thread,
+            })
+        } else if !self.merged_posts.is_empty() {
+            Some(PostStream::MergedContainer(&self.merged_posts))
+        } else {
+            None
+        }
+    }
+
     /// Sets or clears the transient screenshot status banner and records its timestamp.
     pub fn set_screenshot_status(&mut self, status: Option<String>) {
         self.screenshot_status_set_at = status.as_ref().map(|_| std::time::Instant::now());
@@ -925,20 +1098,11 @@ impl<C> TabSession<C> {
         tab_kind: &TabKind,
         post_no: u64,
     ) -> Option<(Post, u64, String)> {
+        if let Some(stream) = self.post_stream(tab_kind) {
+            let item = stream.find_by_no(post_no)?;
+            return Some((item.post.clone(), item.thread_no, item.board_code.to_string()));
+        }
         match tab_kind {
-            TabKind::Thread {
-                board_code,
-                thread_no,
-                ..
-            } => {
-                let thread = self.thread_data.as_ref()?;
-                let post = thread.find_post(post_no)?.clone();
-                Some((post, *thread_no, board_code.clone()))
-            }
-            TabKind::Container => {
-                let item = self.merged_posts.iter().find(|i| i.post.no == post_no)?;
-                Some((item.post.clone(), item.thread_no, item.board_code.clone()))
-            }
             TabKind::Board { board_code, .. } => {
                 let index = self.board_data.as_ref()?;
                 index.threads.iter().find_map(|t| {
@@ -991,50 +1155,24 @@ impl<C> TabSession<C> {
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> Option<(Post, u64, String)> {
+        if let Some(stream) = self.post_stream(tab_kind) {
+            let item = if let Some(ref nested_path) = self.focused_nested_path
+                && let Some(&target_no) = nested_path.last()
+            {
+                stream.find_by_no(target_no)?
+            } else {
+                stream
+                    .get(self.focused_idx)
+                    .filter(|i| self.is_post_visible_in_tab(i.post, i.board_code, filters))
+                    .or_else(|| {
+                        stream
+                            .iter()
+                            .find(|i| self.is_post_visible_in_tab(i.post, i.board_code, filters))
+                    })?
+            };
+            return Some((item.post.clone(), item.thread_no, item.board_code.to_string()));
+        }
         match tab_kind {
-            TabKind::Thread {
-                board_code,
-                thread_no,
-                ..
-            } => {
-                let thread = self.thread_data.as_ref()?;
-                let post = if let Some(ref nested_path) = self.focused_nested_path
-                    && let Some(&target_no) = nested_path.last()
-                {
-                    thread.find_post(target_no)?
-                } else {
-                    thread
-                        .posts
-                        .get(self.focused_idx)
-                        .filter(|p| self.is_post_visible_in_tab(p, board_code, filters))
-                        .or_else(|| {
-                            thread
-                                .posts
-                                .iter()
-                                .find(|p| self.is_post_visible_in_tab(p, board_code, filters))
-                        })?
-                };
-                Some((post.clone(), *thread_no, board_code.clone()))
-            }
-            TabKind::Container => {
-                let item = if let Some(ref nested_path) = self.focused_nested_path
-                    && let Some(&target_no) = nested_path.last()
-                {
-                    self.merged_posts.iter().find(|i| i.post.no == target_no)?
-                } else {
-                    self.merged_posts
-                        .get(self.focused_idx)
-                        .filter(|i| {
-                            self.is_post_visible_in_tab(&i.post, &i.board_code, filters)
-                        })
-                        .or_else(|| {
-                            self.merged_posts.iter().find(|i| {
-                                self.is_post_visible_in_tab(&i.post, &i.board_code, filters)
-                            })
-                        })?
-                };
-                Some((item.post.clone(), item.thread_no, item.board_code.clone()))
-            }
             TabKind::Board { board_code, .. } => {
                 let index = self.board_data.as_ref()?;
                 let thread = index
@@ -1387,30 +1525,12 @@ impl<C> TabSession<C> {
         filters: &[FilterRule],
         scope: ScreenshotScope,
     ) -> Option<ScreenshotPlan> {
-        let visible_items: Vec<(u64, String, u64)> = match tab_kind {
-            TabKind::Thread {
-                board_code,
-                thread_no,
-                ..
-            } => {
-                let thread = self.thread_data.as_ref()?;
-                thread
-                    .posts
-                    .iter()
-                    .filter(|p| self.is_post_visible_in_tab(p, board_code, filters))
-                    .map(|p| (p.no, board_code.clone(), *thread_no))
-                    .collect()
-            }
-            TabKind::Container => self
-                .merged_posts
-                .iter()
-                .filter(|item| {
-                    self.is_post_visible_in_tab(&item.post, &item.board_code, filters)
-                })
-                .map(|item| (item.post.no, item.board_code.clone(), item.thread_no))
-                .collect(),
-            _ => return None,
-        };
+        let stream = self.post_stream(tab_kind)?;
+        let visible_items: Vec<(u64, String, u64)> = stream
+            .iter()
+            .filter(|item| self.is_post_visible_in_tab(item.post, item.board_code, filters))
+            .map(|item| (item.post.no, item.board_code.to_string(), item.thread_no))
+            .collect();
 
         if visible_items.is_empty() {
             return None;
@@ -1508,6 +1628,87 @@ impl<C> TabSession<C> {
         })
     }
 
+    /// Creates a lightweight snapshot of this `TabSession` with an empty `comment_contents` map
+    /// of type `C2`, suitable for sending across threads or re-hydrating offscreen.
+    pub fn snapshot_with_empty_comments<C2: CommentContent>(&self) -> TabSession<C2> {
+        TabSession {
+            view_mode: self.view_mode,
+            thread_data: self.thread_data.clone(),
+            merged_posts: self.merged_posts.clone(),
+            expanded_media: self.expanded_media.clone(),
+            expanded_comments: self.expanded_comments.clone(),
+            nested_quotes: self.nested_quotes.clone(),
+            you_posts: self.you_posts.clone(),
+            selected_posts: self.selected_posts.clone(),
+            search_filter: self.search_filter.clone(),
+            viewport_width: self.viewport_width,
+            viewport_height: self.viewport_height,
+            focused_nested_path: None,
+            ..Default::default()
+        }
+    }
+
+    /// Constructs a `TabSession`, `TabKind::Thread`, and resolved `ScreenshotPlan` from CLI screenshot arguments.
+    pub fn from_cli_screenshot_request(
+        board: &str,
+        thread_no: u64,
+        thread: Thread,
+        posts: &[u64],
+        mode: ThreadViewMode,
+        expand_images: bool,
+        width: f32,
+    ) -> Result<(Self, TabKind, ScreenshotPlan), String> {
+        let mut session = Self {
+            view_mode: mode,
+            viewport_width: width,
+            viewport_height: 900.0,
+            ..Default::default()
+        };
+        let tab_kind = TabKind::Thread {
+            board_code: board.to_string(),
+            thread_no,
+            title: String::new(),
+            site: "4chan".to_string(),
+        };
+
+        if expand_images {
+            for p in &thread.posts {
+                if p.has_file() && !p.is_video() {
+                    session.expanded_media.push(vec![p.no]);
+                }
+            }
+        }
+
+        session.thread_data = Some(thread);
+
+        let scope = if !posts.is_empty() {
+            for &no in posts {
+                session.selected_posts.insert(no);
+            }
+            ScreenshotScope::SelectedOrFocused
+        } else {
+            ScreenshotScope::EntireThread
+        };
+
+        let plan = session
+            .resolve_screenshot_request(&tab_kind, "", &[], scope)
+            .ok_or_else(|| "No matching posts found in thread for screenshot".to_string())?;
+
+        Ok((session, tab_kind, plan))
+    }
+
+    /// Returns the posts included in `plan` (and any nested quoted posts under them) that have media attachments.
+    pub fn required_media_posts(&self, tab_kind: &TabKind, plan: &ScreenshotPlan) -> Vec<Post> {
+        let Some(stream) = self.post_stream(tab_kind) else {
+            return Vec::new();
+        };
+        stream
+            .iter()
+            .filter(|item| plan.post_nos.contains(&item.post.no) && item.post.has_file())
+            .map(|item| item.post.clone())
+            .collect()
+    }
+
     /// Annotates local quotes referencing `(You)` posts in `clean` comment text.
     pub fn annotate_clean_com(&self, clean: String) -> String {
         if self.you_posts.is_empty() {
@@ -1574,8 +1775,8 @@ impl<C> TabSession<C> {
     /// Collects the initial window of `(path, annotated_comment)` pairs to hydrate when a tab loads or switches.
     pub fn collect_initial_comment_texts(&self) -> Vec<(NestedReplyPath, String)> {
         let mut out = Vec::new();
-        if let Some(thread) = &self.thread_data {
-            let total = thread.posts.len();
+        if let Some(stream) = self.post_stream_with_board("") {
+            let total = stream.len();
             let (start, end) = if total <= 150 {
                 (0, total)
             } else {
@@ -1583,16 +1784,18 @@ impl<C> TabSession<C> {
                 let e = (self.focused_idx + 35).min(total);
                 (s, e)
             };
-            for post in &thread.posts[start..end] {
-                if let Some(clean) = post.clean_com() {
-                    out.push((vec![post.no], self.annotate_clean_com(clean)));
+            for idx in start..end {
+                if let Some(item) = stream.get(idx)
+                    && let Some(clean) = item.post.clean_com()
+                {
+                    out.push((vec![item.post.no], self.annotate_clean_com(clean)));
                 }
             }
             for (parent_path, quoted_no) in &self.nested_quotes {
                 let mut child_path = parent_path.clone();
                 child_path.push(*quoted_no);
-                if let Some(post) = thread.find_post(*quoted_no)
-                    && let Some(clean) = post.clean_com()
+                if let Some(item) = stream.find_by_no(*quoted_no)
+                    && let Some(clean) = item.post.clean_com()
                 {
                     out.push((child_path, self.annotate_clean_com(clean)));
                 }
@@ -1610,30 +1813,6 @@ impl<C> TabSession<C> {
                         out.push((vec![reply.no], self.annotate_clean_com(clean)));
                     }
                 }
-            }
-        }
-        if !self.merged_posts.is_empty() {
-            let total = self.merged_posts.len();
-            let (start, end) = if total <= 150 {
-                (0, total)
-            } else {
-                let s = self.focused_idx.saturating_sub(10);
-                let e = (self.focused_idx + 35).min(total);
-                (s, e)
-            };
-            for item in &self.merged_posts[start..end] {
-                if let Some(clean) = item.post.clean_com() {
-                    out.push((vec![item.post.no], self.annotate_clean_com(clean)));
-                }
-            }
-        }
-        for (parent_path, quoted_no) in &self.nested_quotes {
-            let mut child_path = parent_path.clone();
-            child_path.push(*quoted_no);
-            if let Some(item) = self.merged_posts.iter().find(|i| i.post.no == *quoted_no)
-                && let Some(clean) = item.post.clean_com()
-            {
-                out.push((child_path, self.annotate_clean_com(clean)));
             }
         }
         if let Some(catalog) = &self.catalog_data {
@@ -1675,29 +1854,18 @@ impl<C> TabSession<C> {
     /// Collects `(path, annotated_comment)` pairs in a window around `idx` that are not yet in `comment_contents`.
     pub fn collect_comment_texts_around_index(&self, idx: usize) -> Vec<(NestedReplyPath, String)> {
         let mut out = Vec::new();
-        if let Some(thread) = &self.thread_data {
-            let total = thread.posts.len();
+        if let Some(stream) = self.post_stream_with_board("") {
+            let total = stream.len();
             let s = idx.saturating_sub(25);
             let e = (idx + 35).min(total);
-            for post in &thread.posts[s..e] {
-                let key = vec![post.no];
-                if !self.comment_contents.contains_key(&key)
-                    && let Some(clean) = post.clean_com()
-                {
-                    out.push((key, self.annotate_clean_com(clean)));
-                }
-            }
-        }
-        if !self.merged_posts.is_empty() {
-            let total = self.merged_posts.len();
-            let s = idx.saturating_sub(25);
-            let e = (idx + 35).min(total);
-            for item in &self.merged_posts[s..e] {
-                let key = vec![item.post.no];
-                if !self.comment_contents.contains_key(&key)
-                    && let Some(clean) = item.post.clean_com()
-                {
-                    out.push((key, self.annotate_clean_com(clean)));
+            for i in s..e {
+                if let Some(item) = stream.get(i) {
+                    let key = vec![item.post.no];
+                    if !self.comment_contents.contains_key(&key)
+                        && let Some(clean) = item.post.clean_com()
+                    {
+                        out.push((key, self.annotate_clean_com(clean)));
+                    }
                 }
             }
         }
@@ -1754,33 +1922,21 @@ impl<C> TabSession<C> {
         }
         let mut out = Vec::new();
         let ratio = (self.scroll_y / self.content_height).clamp(0.0, 1.0);
-        if let Some(thread) = &self.thread_data {
-            let total = thread.posts.len();
+        if let Some(stream) = self.post_stream_with_board("") {
+            let total = stream.len();
             if total > 150 {
                 let center = ((total as f32) * ratio) as usize;
                 let s = center.saturating_sub(20);
                 let e = (center + 35).min(total);
-                for post in &thread.posts[s..e] {
-                    let key = vec![post.no];
-                    if !self.comment_contents.contains_key(&key)
-                        && let Some(clean) = post.clean_com()
-                    {
-                        out.push((key, self.annotate_clean_com(clean)));
+                for i in s..e {
+                    if let Some(item) = stream.get(i) {
+                        let key = vec![item.post.no];
+                        if !self.comment_contents.contains_key(&key)
+                            && let Some(clean) = item.post.clean_com()
+                        {
+                            out.push((key, self.annotate_clean_com(clean)));
+                        }
                     }
-                }
-            }
-        }
-        if self.merged_posts.len() > 150 {
-            let total = self.merged_posts.len();
-            let center = ((total as f32) * ratio) as usize;
-            let s = center.saturating_sub(20);
-            let e = (center + 35).min(total);
-            for item in &self.merged_posts[s..e] {
-                let key = vec![item.post.no];
-                if !self.comment_contents.contains_key(&key)
-                    && let Some(clean) = item.post.clean_com()
-                {
-                    out.push((key, self.annotate_clean_com(clean)));
                 }
             }
         }
@@ -1811,11 +1967,10 @@ impl<C> TabSession<C> {
         post_no: u64,
     ) {
         if let Some(&top_no) = path.first() {
-            if let Some(thread) = &self.thread_data
-                && let Some(idx) = thread.posts.iter().position(|p| p.no == top_no)
+            if let Some(idx) = self
+                .post_stream_with_board("")
+                .and_then(|stream| stream.position_by_no(top_no))
             {
-                self.focused_idx = idx;
-            } else if let Some(idx) = self.merged_posts.iter().position(|i| i.post.no == top_no) {
                 self.focused_idx = idx;
             } else if let Some(index) = &self.board_data {
                 if let Some((idx, is_reply, op_no)) =
@@ -1855,6 +2010,9 @@ impl<C> TabSession<C> {
                 self.focused_nested_path = None;
             }
         }
+        self.ensure_comment_for_nested_path(path.clone(), post_no);
+        self.ensure_comment_content_for_post_no(post_no);
+        self.ensure_comment_content_at(self.focused_idx);
     }
 
     /// Returns `true` if the OP post comment for `post_no` has been expanded beyond the default max height.
@@ -1871,6 +2029,7 @@ impl<C> TabSession<C> {
         } else {
             self.expanded_comments.push(post_no);
             self.pending_expand_check_path = Some(vec![post_no]);
+            self.ensure_comment_content_for_post_no(post_no);
             true
         }
     }
@@ -1959,6 +2118,7 @@ impl<C> TabSession<C> {
             if let Some(no) = focus_no {
                 self.pending_expand_check_path = Some(vec![no]);
             }
+            self.ensure_comment_contents();
             true
         }
     }
@@ -1985,7 +2145,10 @@ impl<C> TabSession<C> {
             self.pending_collapse_check_path = Some(path);
             false
         } else {
+            let mut child_path = path.clone();
+            child_path.push(quoted_no);
             self.nested_quotes.push(pair);
+            self.ensure_comment_for_nested_path(child_path, quoted_no);
             self.pending_expand_check_path = Some(path);
             true
         }
@@ -2057,72 +2220,50 @@ impl<C> TabSession<C> {
     /// Toggles inline expansion for all non-video image/GIF posts in the active `Thread`, `Container`, or `Archive`.
     /// Returns the list of `(Post, thread_no, board_code)` that need original downloads.
     pub fn toggle_all_inline_media(&mut self, tab_kind: &TabKind) -> Vec<(Post, u64, String)> {
+        if let Some(stream) = self.post_stream(tab_kind) {
+            let all_images: Vec<u64> = stream
+                .iter()
+                .filter(|item| item.post.has_file() && !item.post.is_video())
+                .map(|item| item.post.no)
+                .collect();
+            let all_already_expanded = !all_images.is_empty()
+                && all_images
+                    .iter()
+                    .all(|no| self.expanded_media.contains(&vec![*no]));
+            let focused_post_no = stream
+                .get(self.focused_idx)
+                .or_else(|| stream.get(0))
+                .map(|item| item.post.no);
+            let downloads: Vec<(Post, u64, String)> = if all_already_expanded {
+                Vec::new()
+            } else {
+                stream
+                    .iter()
+                    .filter(|item| item.post.has_file())
+                    .map(|item| {
+                        (
+                            item.post.clone(),
+                            item.thread_no,
+                            item.board_code.to_string(),
+                        )
+                    })
+                    .collect()
+            };
+
+            if matches!(tab_kind, TabKind::Thread { .. })
+                && let Some(p_no) = focused_post_no
+            {
+                self.pending_media_check_path = Some(vec![p_no]);
+            }
+
+            if all_already_expanded {
+                self.expanded_media.clear();
+            } else {
+                self.expanded_media = all_images.into_iter().map(|no| vec![no]).collect();
+            }
+            return downloads;
+        }
         match tab_kind {
-            TabKind::Thread {
-                board_code,
-                thread_no,
-                ..
-            } => {
-                let Some(ref thread) = self.thread_data else {
-                    return Vec::new();
-                };
-                let all_images: Vec<u64> = thread
-                    .posts
-                    .iter()
-                    .filter(|p| p.has_file() && !p.is_video())
-                    .map(|p| p.no)
-                    .collect();
-                let all_already_expanded = !all_images.is_empty()
-                    && all_images
-                        .iter()
-                        .all(|no| self.expanded_media.contains(&vec![*no]));
-                let focused_post_no = thread
-                    .posts
-                    .get(self.focused_idx)
-                    .or_else(|| thread.posts.first())
-                    .map(|p| p.no);
-
-                if let Some(p_no) = focused_post_no {
-                    self.pending_media_check_path = Some(vec![p_no]);
-                }
-
-                if all_already_expanded {
-                    self.expanded_media.clear();
-                    Vec::new()
-                } else {
-                    self.expanded_media = all_images.into_iter().map(|no| vec![no]).collect();
-                    thread
-                        .posts
-                        .iter()
-                        .filter(|p| p.has_file())
-                        .map(|p| (p.clone(), *thread_no, board_code.clone()))
-                        .collect()
-                }
-            }
-            TabKind::Container => {
-                let all_images: Vec<u64> = self
-                    .merged_posts
-                    .iter()
-                    .filter(|i| i.post.has_file() && !i.post.is_video())
-                    .map(|i| i.post.no)
-                    .collect();
-                let all_already_expanded = !all_images.is_empty()
-                    && all_images
-                        .iter()
-                        .all(|no| self.expanded_media.contains(&vec![*no]));
-
-                if all_already_expanded {
-                    self.expanded_media.clear();
-                    Vec::new()
-                } else {
-                    self.expanded_media = all_images.into_iter().map(|no| vec![no]).collect();
-                    self.merged_posts
-                        .iter()
-                        .filter(|i| i.post.has_file() && !i.post.is_video())
-                        .map(|i| (i.post.clone(), i.thread_no, i.board_code.clone()))
-                        .collect()
-                }
-            }
             TabKind::Archive { .. } => {
                 let Some(ref threads) = self.archive_threads else {
                     return Vec::new();
@@ -2160,62 +2301,39 @@ impl<C> TabSession<C> {
         let is_toggling_filtered_mode = mode != ThreadViewMode::All;
         self.view_mode = mode;
 
-        if let Some(ref thread) = self.thread_data
-            && !thread.posts.is_empty()
-        {
-            if is_toggling_filtered_mode
-                && !self.is_post_visible_with_mode(
-                    &thread.posts.get(self.focused_idx).cloned().unwrap_or_default(),
-                    board_code,
-                    mode,
-                    filters,
-                )
-                && let Some(first_vis) = (self.focused_idx..thread.posts.len())
-                    .chain(0..self.focused_idx)
-                    .find(|&i| {
-                        self.is_post_visible_with_mode(
-                            &thread.posts[i],
-                            board_code,
-                            mode,
-                            filters,
-                        )
-                    })
-            {
-                self.focused_idx = first_vis;
+        let resolved = self.post_stream_with_board(board_code).and_then(|stream| {
+            if stream.is_empty() {
+                return None;
             }
-            let post_no = thread.posts[self.focused_idx.min(thread.posts.len() - 1)].no;
-            self.pending_scroll_target = Some(post_no);
-        } else if !self.merged_posts.is_empty() {
-            if is_toggling_filtered_mode
-                && !self.is_post_visible_with_mode(
-                    &self
-                        .merged_posts
-                        .get(self.focused_idx)
-                        .map(|i| &i.post)
-                        .cloned()
-                        .unwrap_or_default(),
-                    self.merged_posts
-                        .get(self.focused_idx)
-                        .map(|i| i.board_code.as_str())
-                        .unwrap_or(""),
-                    mode,
-                    filters,
-                )
-                && let Some(first_vis) = (self.focused_idx..self.merged_posts.len())
-                    .chain(0..self.focused_idx)
-                    .find(|&i| {
-                        self.is_post_visible_with_mode(
-                            &self.merged_posts[i].post,
-                            &self.merged_posts[i].board_code,
-                            mode,
-                            filters,
-                        )
-                    })
-            {
-                self.focused_idx = first_vis;
+            let mut next_idx = self.focused_idx;
+            if is_toggling_filtered_mode {
+                let cur_vis = stream.get(self.focused_idx).is_some_and(|item| {
+                    self.is_post_visible_with_mode(item.post, item.board_code, mode, filters)
+                });
+                if !cur_vis
+                    && let Some(first_vis) = (self.focused_idx..stream.len())
+                        .chain(0..self.focused_idx)
+                        .find(|&i| {
+                            stream.get(i).is_some_and(|item| {
+                                self.is_post_visible_with_mode(
+                                    item.post,
+                                    item.board_code,
+                                    mode,
+                                    filters,
+                                )
+                            })
+                        })
+                {
+                    next_idx = first_vis;
+                }
             }
-            let post_no =
-                self.merged_posts[self.focused_idx.min(self.merged_posts.len() - 1)].post.no;
+            let clamped = next_idx.min(stream.len() - 1);
+            let post_no = stream.get(clamped)?.post.no;
+            Some((next_idx, post_no))
+        });
+
+        if let Some((next_idx, post_no)) = resolved {
+            self.focused_idx = next_idx;
             self.pending_scroll_target = Some(post_no);
         }
     }
@@ -2228,50 +2346,44 @@ impl<C> TabSession<C> {
         filters: &[FilterRule],
     ) {
         self.search_filter = query;
-        if let Some(ref thread) = self.thread_data
-            && !self.is_post_visible_in_tab(
-                &thread.posts.get(self.focused_idx).cloned().unwrap_or_default(),
-                board_code,
-                filters,
-            )
-            && let Some(first_vis) = (self.focused_idx..thread.posts.len())
-                .chain(0..self.focused_idx)
-                .find(|&i| self.is_post_visible_in_tab(&thread.posts[i], board_code, filters))
-        {
+        let next_vis = self.post_stream_with_board(board_code).and_then(|stream| {
+            let cur_vis = stream.get(self.focused_idx).is_some_and(|item| {
+                self.is_post_visible_in_tab(item.post, item.board_code, filters)
+            });
+            if cur_vis {
+                None
+            } else {
+                (self.focused_idx..stream.len())
+                    .chain(0..self.focused_idx)
+                    .find(|&i| {
+                        stream.get(i).is_some_and(|item| {
+                            self.is_post_visible_in_tab(item.post, item.board_code, filters)
+                        })
+                    })
+            }
+        });
+        if let Some(first_vis) = next_vis {
             self.focused_idx = first_vis;
         }
     }
 
     /// Records the current cursor position into `jump_list` and focuses `target_post_no` if found in the active stream.
     pub fn jump_to_local_post(&mut self, target_post_no: u64) -> Option<usize> {
-        if let Some(ref thread) = self.thread_data {
-            let idx = thread.posts.iter().position(|p| p.no == target_post_no)?;
-            if let Some(cur_p) = thread.posts.get(self.focused_idx) {
-                self.jump_list.record_jump(JumpPosition {
-                    post_no: cur_p.no,
-                    nested_path: self.focused_nested_path.clone(),
-                });
-            }
-            self.focused_idx = idx;
-            self.focused_nested_path = None;
-            return Some(idx);
+        let (idx, cur_no) = self.post_stream_with_board("").and_then(|stream| {
+            let idx = stream.position_by_no(target_post_no)?;
+            let cur_no = stream.get(self.focused_idx).map(|item| item.post.no);
+            Some((idx, cur_no))
+        })?;
+        if let Some(post_no) = cur_no {
+            self.jump_list.record_jump(JumpPosition {
+                post_no,
+                nested_path: self.focused_nested_path.clone(),
+            });
         }
-        if !self.merged_posts.is_empty() {
-            let idx = self
-                .merged_posts
-                .iter()
-                .position(|i| i.post.no == target_post_no)?;
-            if let Some(cur_item) = self.merged_posts.get(self.focused_idx) {
-                self.jump_list.record_jump(JumpPosition {
-                    post_no: cur_item.post.no,
-                    nested_path: self.focused_nested_path.clone(),
-                });
-            }
-            self.focused_idx = idx;
-            self.focused_nested_path = None;
-            return Some(idx);
-        }
-        None
+        self.focused_idx = idx;
+        self.focused_nested_path = None;
+        self.ensure_comment_content_at(idx);
+        Some(idx)
     }
 
     /// Returns the filtered and sorted catalog threads matching the active `catalog_sort` and search/rules.
@@ -2331,16 +2443,18 @@ impl<C> TabSession<C> {
             None => return Vec::new(),
         };
 
-        if let Some(thread) = &self.thread_data {
-            (0..thread.posts.len())
-                .filter(|&i| {
-                    let p = &thread.posts[i];
-                    self.is_post_visible_in_tab(p, board_code, filters)
+        if let Some(stream) = self.post_stream_with_board(board_code) {
+            stream
+                .iter()
+                .filter(|item| {
+                    let p = item.post;
+                    self.is_post_visible_in_tab(p, item.board_code, filters)
                         && (re.is_match(&p.clean_com().unwrap_or_default())
                             || re.is_match(&p.clean_sub().unwrap_or_default())
                             || re.is_match(&p.clean_name())
                             || re.is_match(&p.no.to_string()))
                 })
+                .map(|item| item.index)
                 .collect()
         } else if let Some(index) = &self.board_data {
             (0..index.threads.len())
@@ -2363,26 +2477,6 @@ impl<C> TabSession<C> {
                             || re.is_match(&r.clean_name())
                             || re.is_match(&r.no.to_string())
                     })
-                })
-                .collect()
-        } else if !self.merged_posts.is_empty() {
-            (0..self.merged_posts.len())
-                .filter(|&i| {
-                    let item = &self.merged_posts[i];
-                    let p = &item.post;
-                    let b = &item.board_code;
-                    let sub = p.clean_sub().unwrap_or_default();
-                    let com = p.clean_com().unwrap_or_default();
-                    let name = p.clean_name();
-                    let no_str = p.no.to_string();
-                    let matches =
-                        matches_filter(&self.search_filter, &[&sub, &com, &name, &no_str]);
-                    matches
-                        && self.is_post_visible_in_tab(p, b, filters)
-                        && (re.is_match(&com)
-                            || re.is_match(&sub)
-                            || re.is_match(&name)
-                            || re.is_match(&no_str))
                 })
                 .collect()
         } else if let Some(archives) = &self.archive_threads {
@@ -2432,52 +2526,103 @@ impl<C> TabSession<C> {
         }
     }
 
+    /// Hydrates `comment_contents` for the target card and surrounding window of `nav`.
+    pub fn hydrate_nav_target(&mut self, tab_kind: &TabKind, nav: &NavTarget) {
+        match nav {
+            NavTarget::None => {}
+            NavTarget::SnapStart => {
+                self.ensure_comment_content_at(0);
+            }
+            NavTarget::SnapEnd => {
+                self.ensure_comment_content_at(self.focused_idx);
+            }
+            NavTarget::FocusCard {
+                item_no,
+                nested_path,
+                ..
+            }
+            | NavTarget::AlignCard {
+                item_no,
+                nested_path,
+                ..
+            }
+            | NavTarget::AlignPostBody {
+                item_no,
+                nested_path,
+                ..
+            } => {
+                if matches!(tab_kind, TabKind::Catalog { .. }) {
+                    self.ensure_comment_content_for_post_no(*item_no);
+                } else {
+                    self.ensure_comment_content_at(self.focused_idx);
+                    self.ensure_comment_content_for_post_no(*item_no);
+                }
+                if let Some(path) = nested_path {
+                    let target_no = path.last().copied().unwrap_or(*item_no);
+                    self.ensure_comment_for_nested_path(path.clone(), target_no);
+                    self.ensure_comment_content_for_post_no(target_no);
+                }
+            }
+        }
+    }
+
     /// Advances focus to the next visible item in the active `PostStream` or `Catalog` (`j`).
     pub fn navigate_next(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
+        let nav = self.navigate_next_inner(tab_kind, filters);
+        self.hydrate_nav_target(tab_kind, &nav);
+        nav
+    }
+
+    fn navigate_next_inner(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
         if self.archive_board_picker_open {
             let total = 1 + self.archive_boards.len();
             self.archive_board_picker_idx = (self.archive_board_picker_idx + 1) % total;
             return NavTarget::None;
         }
-        match tab_kind {
-            TabKind::Thread { board_code, .. } => {
-                if let Some(thread) = &self.thread_data
-                    && !thread.posts.is_empty()
-                {
-                    let cur_i = self.focused_idx.min(thread.posts.len() - 1);
-                    let start_idx =
-                        if self.is_post_visible_in_tab(&thread.posts[cur_i], board_code, filters) {
-                            self.focused_idx + 1
-                        } else {
-                            self.focused_idx
-                        };
-                    let next_idx = (start_idx..thread.posts.len()).find(|&i| {
-                        self.is_post_visible_in_tab(&thread.posts[i], board_code, filters)
-                    });
+        if let Some(stream) = self.post_stream(tab_kind)
+            && !stream.is_empty()
+        {
+            let total_posts = stream.len();
+            let cur_i = self.focused_idx.min(total_posts - 1);
+            let start_idx = if stream
+                .get(cur_i)
+                .is_some_and(|item| self.is_post_visible_in_tab(item.post, item.board_code, filters))
+            {
+                self.focused_idx + 1
+            } else {
+                self.focused_idx
+            };
+            let next_hit = (start_idx..total_posts).find_map(|i| {
+                let item = stream.get(i)?;
+                self.is_post_visible_in_tab(item.post, item.board_code, filters)
+                    .then_some((i, item.post.no))
+            });
 
-                    if let Some(idx) = next_idx {
-                        let post_no = thread.posts[idx].no;
-                        let total_posts = thread.posts.len();
-                        self.focused_idx = idx;
-                        self.focused_nested_path = None;
-                        let first_unread = total_posts.saturating_sub(self.unread_count);
-                        if idx >= first_unread {
-                            let remaining = total_posts.saturating_sub(idx + 1);
-                            self.unread_count = self.unread_count.min(remaining);
-                            self.recalculate_unread_you_count();
-                        }
-                        return NavTarget::FocusCard {
-                            item_no: post_no,
-                            nested_path: None,
-                            is_down: true,
-                        };
-                    } else {
-                        self.unread_count = 0;
-                        self.unread_you_count = 0;
-                        return NavTarget::SnapEnd;
+            if let Some((idx, post_no)) = next_hit {
+                self.focused_idx = idx;
+                self.focused_nested_path = None;
+                if matches!(tab_kind, TabKind::Thread { .. }) {
+                    let first_unread = total_posts.saturating_sub(self.unread_count);
+                    if idx >= first_unread {
+                        let remaining = total_posts.saturating_sub(idx + 1);
+                        self.unread_count = self.unread_count.min(remaining);
+                        self.recalculate_unread_you_count();
                     }
                 }
+                return NavTarget::FocusCard {
+                    item_no: post_no,
+                    nested_path: None,
+                    is_down: true,
+                };
+            } else {
+                if matches!(tab_kind, TabKind::Thread { .. }) {
+                    self.unread_count = 0;
+                    self.unread_you_count = 0;
+                }
+                return NavTarget::SnapEnd;
             }
+        }
+        match tab_kind {
             TabKind::Board { board_code, .. } => {
                 if let Some(index) = &self.board_data
                     && !index.threads.is_empty()
@@ -2511,35 +2656,6 @@ impl<C> TabSession<C> {
                     } else {
                         return NavTarget::SnapEnd;
                     }
-                }
-            }
-            TabKind::Container if !self.merged_posts.is_empty() => {
-                let cur_i = self.focused_idx.min(self.merged_posts.len() - 1);
-                let start_idx = if self.is_post_visible_in_tab(
-                    &self.merged_posts[cur_i].post,
-                    &self.merged_posts[cur_i].board_code,
-                    filters,
-                ) {
-                    self.focused_idx + 1
-                } else {
-                    self.focused_idx
-                };
-                let next_idx = (start_idx..self.merged_posts.len()).find(|&i| {
-                    let item = &self.merged_posts[i];
-                    self.is_post_visible_in_tab(&item.post, &item.board_code, filters)
-                });
-
-                if let Some(idx) = next_idx {
-                    self.focused_idx = idx;
-                    self.focused_nested_path = None;
-                    let post_no = self.merged_posts[idx].post.no;
-                    return NavTarget::FocusCard {
-                        item_no: post_no,
-                        nested_path: None,
-                        is_down: true,
-                    };
-                } else {
-                    return NavTarget::SnapEnd;
                 }
             }
             TabKind::Catalog { board_code, .. } => {
@@ -2587,6 +2703,12 @@ impl<C> TabSession<C> {
 
     /// Moves focus to the previous visible item in the active `PostStream` or `Catalog` (`k`).
     pub fn navigate_prev(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
+        let nav = self.navigate_prev_inner(tab_kind, filters);
+        self.hydrate_nav_target(tab_kind, &nav);
+        nav
+    }
+
+    fn navigate_prev_inner(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
         if self.archive_board_picker_open {
             let total = 1 + self.archive_boards.len();
             self.archive_board_picker_idx = self
@@ -2595,27 +2717,30 @@ impl<C> TabSession<C> {
                 .unwrap_or(total.saturating_sub(1));
             return NavTarget::None;
         }
-        match tab_kind {
-            TabKind::Thread { board_code, .. } => {
-                if let Some(thread) = &self.thread_data
-                    && !thread.posts.is_empty()
-                    && self.focused_idx > 0
-                    && let Some(idx) = (0..self.focused_idx).rfind(|&i| {
-                        self.is_post_visible_in_tab(&thread.posts[i], board_code, filters)
-                    })
-                {
-                    let post_no = thread.posts[idx].no;
-                    self.focused_idx = idx;
-                    self.focused_nested_path = None;
-                    return NavTarget::FocusCard {
-                        item_no: post_no,
-                        nested_path: None,
-                        is_down: false,
-                    };
+        if matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
+            let prev_hit = self.post_stream(tab_kind).and_then(|stream| {
+                if stream.is_empty() || self.focused_idx == 0 {
+                    return None;
                 }
-                self.scroll_y = 0.0;
-                return NavTarget::SnapStart;
+                (0..self.focused_idx).rev().find_map(|i| {
+                    let item = stream.get(i)?;
+                    self.is_post_visible_in_tab(item.post, item.board_code, filters)
+                        .then_some((i, item.post.no))
+                })
+            });
+            if let Some((idx, post_no)) = prev_hit {
+                self.focused_idx = idx;
+                self.focused_nested_path = None;
+                return NavTarget::FocusCard {
+                    item_no: post_no,
+                    nested_path: None,
+                    is_down: false,
+                };
             }
+            self.scroll_y = 0.0;
+            return NavTarget::SnapStart;
+        }
+        match tab_kind {
             TabKind::Board { board_code, .. } => {
                 if let Some(index) = &self.board_data
                     && !index.threads.is_empty()
@@ -2634,26 +2759,6 @@ impl<C> TabSession<C> {
                         };
                     }
                     return NavTarget::None;
-                }
-                self.scroll_y = 0.0;
-                return NavTarget::SnapStart;
-            }
-            TabKind::Container => {
-                if !self.merged_posts.is_empty()
-                    && self.focused_idx > 0
-                    && let Some(idx) = (0..self.focused_idx).rfind(|&i| {
-                        let item = &self.merged_posts[i];
-                        self.is_post_visible_in_tab(&item.post, &item.board_code, filters)
-                    })
-                {
-                    self.focused_idx = idx;
-                    self.focused_nested_path = None;
-                    let post_no = self.merged_posts[idx].post.no;
-                    return NavTarget::FocusCard {
-                        item_no: post_no,
-                        nested_path: None,
-                        is_down: false,
-                    };
                 }
                 self.scroll_y = 0.0;
                 return NavTarget::SnapStart;
@@ -2703,18 +2808,27 @@ impl<C> TabSession<C> {
 
     /// Jumps focus to the first visible item and snaps to the top of the view (`g`).
     pub fn navigate_top(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
+        let nav = self.navigate_top_inner(tab_kind, filters);
+        self.hydrate_nav_target(tab_kind, &nav);
+        nav
+    }
+
+    fn navigate_top_inner(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
         self.scroll_y = 0.0;
-        match tab_kind {
-            TabKind::Thread { board_code, .. } => {
-                if let Some(thread) = &self.thread_data
-                    && let Some(first_idx) = (0..thread.posts.len()).find(|&i| {
-                        self.is_post_visible_in_tab(&thread.posts[i], board_code, filters)
-                    })
-                {
-                    self.focused_idx = first_idx;
-                }
-                NavTarget::SnapStart
+        if matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
+            if let Some(first_idx) = self.post_stream(tab_kind).and_then(|stream| {
+                stream
+                    .iter()
+                    .find(|item| self.is_post_visible_in_tab(item.post, item.board_code, filters))
+                    .map(|item| item.index)
+            }) {
+                self.focused_idx = first_idx;
+            } else if matches!(tab_kind, TabKind::Container) {
+                self.focused_idx = 0;
             }
+            return NavTarget::SnapStart;
+        }
+        match tab_kind {
             TabKind::Board { board_code, .. } => {
                 self.focused_nested_path = None;
                 if let Some(index) = &self.board_data
@@ -2724,15 +2838,6 @@ impl<C> TabSession<C> {
                 {
                     self.focused_idx = first_idx;
                 }
-                NavTarget::SnapStart
-            }
-            TabKind::Container => {
-                self.focused_idx = (0..self.merged_posts.len())
-                    .find(|&i| {
-                        let item = &self.merged_posts[i];
-                        self.is_post_visible_in_tab(&item.post, &item.board_code, filters)
-                    })
-                    .unwrap_or(0);
                 NavTarget::SnapStart
             }
             TabKind::Catalog { .. } => {
@@ -2756,19 +2861,35 @@ impl<C> TabSession<C> {
 
     /// Jumps focus to the last visible item and snaps to the bottom of the view (`G`).
     pub fn navigate_bottom(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
-        match tab_kind {
-            TabKind::Thread { board_code, .. } => {
-                if let Some(thread) = &self.thread_data {
-                    if let Some(last_idx) = (0..thread.posts.len()).rfind(|&i| {
-                        self.is_post_visible_in_tab(&thread.posts[i], board_code, filters)
-                    }) {
-                        self.focused_idx = last_idx;
-                    }
+        let nav = self.navigate_bottom_inner(tab_kind, filters);
+        self.hydrate_nav_target(tab_kind, &nav);
+        nav
+    }
+
+    fn navigate_bottom_inner(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
+        if matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
+            if let Some(stream) = self.post_stream(tab_kind) {
+                let last_idx = stream
+                    .iter()
+                    .rev()
+                    .find(|item| self.is_post_visible_in_tab(item.post, item.board_code, filters))
+                    .map(|item| item.index);
+                if let Some(idx) = last_idx {
+                    self.focused_idx = idx;
+                } else if matches!(tab_kind, TabKind::Container) && !stream.is_empty() {
+                    self.focused_idx = stream.len() - 1;
+                }
+                if matches!(tab_kind, TabKind::Thread { .. }) {
                     self.unread_count = 0;
                     self.unread_you_count = 0;
-                    return NavTarget::SnapEnd;
                 }
+                return NavTarget::SnapEnd;
             }
+            if matches!(tab_kind, TabKind::Container) {
+                return NavTarget::SnapEnd;
+            }
+        }
+        match tab_kind {
             TabKind::Board { board_code, .. } => {
                 self.focused_nested_path = None;
                 if let Some(index) = &self.board_data {
@@ -2779,17 +2900,6 @@ impl<C> TabSession<C> {
                     }
                     return NavTarget::SnapEnd;
                 }
-            }
-            TabKind::Container => {
-                if !self.merged_posts.is_empty() {
-                    self.focused_idx = (0..self.merged_posts.len())
-                        .rfind(|&i| {
-                            let item = &self.merged_posts[i];
-                            self.is_post_visible_in_tab(&item.post, &item.board_code, filters)
-                        })
-                        .unwrap_or_else(|| self.merged_posts.len().saturating_sub(1));
-                }
-                return NavTarget::SnapEnd;
             }
             TabKind::Catalog { board_code, .. } => {
                 let visible_len = self.visible_catalog_threads(board_code, filters).len();
@@ -2820,35 +2930,32 @@ impl<C> TabSession<C> {
         filters: &[FilterRule],
         align_top: bool,
     ) -> NavTarget {
-        match tab_kind {
-            TabKind::Thread { board_code, .. } => {
-                if let Some(thread) = &self.thread_data {
-                    let post = thread
-                        .posts
-                        .get(self.focused_idx)
-                        .filter(|p| self.is_post_visible_in_tab(p, board_code, filters))
-                        .or_else(|| {
-                            if align_top {
-                                thread
-                                    .posts
-                                    .iter()
-                                    .find(|p| self.is_post_visible_in_tab(p, board_code, filters))
-                            } else {
-                                thread
-                                    .posts
-                                    .iter()
-                                    .rfind(|p| self.is_post_visible_in_tab(p, board_code, filters))
-                            }
-                        });
-                    if let Some(p) = post {
-                        return NavTarget::AlignCard {
-                            item_no: p.no,
-                            nested_path: self.focused_nested_path.clone(),
-                            align_top,
-                        };
+        if let Some(stream) = self.post_stream(tab_kind) {
+            let item = stream
+                .get(self.focused_idx)
+                .filter(|i| self.is_post_visible_in_tab(i.post, i.board_code, filters))
+                .or_else(|| {
+                    if align_top {
+                        stream
+                            .iter()
+                            .find(|i| self.is_post_visible_in_tab(i.post, i.board_code, filters))
+                    } else {
+                        stream
+                            .iter()
+                            .rev()
+                            .find(|i| self.is_post_visible_in_tab(i.post, i.board_code, filters))
                     }
-                }
+                });
+            if let Some(hit) = item {
+                return NavTarget::AlignCard {
+                    item_no: hit.post.no,
+                    nested_path: self.focused_nested_path.clone(),
+                    align_top,
+                };
             }
+            return NavTarget::None;
+        }
+        match tab_kind {
             TabKind::Board { board_code, .. } => {
                 if let Some(index) = &self.board_data {
                     let thread = index
@@ -2873,30 +2980,6 @@ impl<C> TabSession<C> {
                             align_top,
                         };
                     }
-                }
-            }
-            TabKind::Container => {
-                let item = self
-                    .merged_posts
-                    .get(self.focused_idx)
-                    .filter(|i| self.is_post_visible_in_tab(&i.post, &i.board_code, filters))
-                    .or_else(|| {
-                        if align_top {
-                            self.merged_posts.iter().find(|i| {
-                                self.is_post_visible_in_tab(&i.post, &i.board_code, filters)
-                            })
-                        } else {
-                            self.merged_posts.iter().rfind(|i| {
-                                self.is_post_visible_in_tab(&i.post, &i.board_code, filters)
-                            })
-                        }
-                    });
-                if let Some(item) = item {
-                    return NavTarget::AlignCard {
-                        item_no: item.post.no,
-                        nested_path: self.focused_nested_path.clone(),
-                        align_top,
-                    };
                 }
             }
             TabKind::Catalog { board_code, .. } => {
@@ -2971,299 +3054,124 @@ impl<C> TabSession<C> {
     /// Toggles inline expansion of all direct replies and quoted posts under the currently focused root post (`c`).
     /// Returns `true` if newly nested replies were added, `false` if collapsed or no-op.
     pub fn toggle_root_post_nesting(&mut self, tab_kind: &TabKind) -> bool {
-        match tab_kind {
-            TabKind::Thread { .. } => {
-                let Some(thread) = &self.thread_data else {
-                    return false;
-                };
-                let Some(post) = thread.posts.get(self.focused_idx) else {
-                    return false;
-                };
-                let post_no = post.no;
-                let has_nested = self
-                    .nested_quotes
-                    .iter()
-                    .any(|(p, _)| p.first() == Some(&post_no));
+        let Some((post_no, targets)) = self.post_stream(tab_kind).and_then(|stream| {
+            let post_no = stream.get(self.focused_idx)?.post.no;
+            let targets = stream.replies_and_quotes_for(post_no, &[post_no]);
+            Some((post_no, targets))
+        }) else {
+            return false;
+        };
 
-                if has_nested {
-                    self.nested_quotes.retain(|(p, _)| p.first() != Some(&post_no));
-                    self.expanded_media
-                        .retain(|p| p == &vec![post_no] || p.first() != Some(&post_no));
-                    self.comment_contents
-                        .retain(|p, _| p == &vec![post_no] || p.first() != Some(&post_no));
-                    self.focused_nested_path = None;
-                    self.pending_collapse_check_path = Some(vec![post_no]);
-                    false
-                } else {
-                    let mut targets = Vec::new();
-                    for reply_no in thread.replies_to(post_no) {
-                        if reply_no != post_no
-                            && thread.find_post(reply_no).is_some()
-                            && !targets.contains(&reply_no)
-                        {
-                            targets.push(reply_no);
-                        }
-                    }
-                    for target in post.extract_quote_targets() {
-                        if let QuoteTarget::Local(q_no) = target
-                            && q_no != post_no
-                            && thread.find_post(q_no).is_some()
-                            && !targets.contains(&q_no)
-                        {
-                            targets.push(q_no);
-                        }
-                    }
-                    targets.sort_unstable();
-                    let added = !targets.is_empty();
-                    for target_no in targets {
-                        self.nested_quotes.push((vec![post_no], target_no));
-                    }
-                    if added {
-                        self.pending_expand_check_path = Some(vec![post_no]);
-                    }
-                    added
-                }
-            }
-            TabKind::Container => {
-                let Some(item) = self.merged_posts.get(self.focused_idx) else {
-                    return false;
-                };
-                let post_no = item.post.no;
-                let has_nested = self
-                    .nested_quotes
-                    .iter()
-                    .any(|(p, _)| p.first() == Some(&post_no));
+        let has_nested = self
+            .nested_quotes
+            .iter()
+            .any(|(p, _)| p.first() == Some(&post_no));
 
-                if has_nested {
-                    self.nested_quotes.retain(|(p, _)| p.first() != Some(&post_no));
-                    self.expanded_media
-                        .retain(|p| p == &vec![post_no] || p.first() != Some(&post_no));
-                    self.comment_contents
-                        .retain(|p, _| p == &vec![post_no] || p.first() != Some(&post_no));
-                    self.focused_nested_path = None;
-                    self.pending_collapse_check_path = Some(vec![post_no]);
-                    false
-                } else {
-                    let mut targets = Vec::new();
-                    for other in &self.merged_posts {
-                        for target in other.post.extract_quote_targets() {
-                            if let QuoteTarget::Local(q_no) = target
-                                && q_no == post_no
-                                && other.post.no != post_no
-                                && !targets.contains(&other.post.no)
-                            {
-                                targets.push(other.post.no);
-                            }
-                        }
-                    }
-                    for target in item.post.extract_quote_targets() {
-                        if let QuoteTarget::Local(q_no) = target
-                            && q_no != post_no
-                            && !targets.contains(&q_no)
-                        {
-                            targets.push(q_no);
-                        }
-                    }
-                    targets.sort_unstable();
-                    let added = !targets.is_empty();
-                    for target_no in targets {
-                        self.nested_quotes.push((vec![post_no], target_no));
-                    }
-                    if added {
-                        self.pending_expand_check_path = Some(vec![post_no]);
-                    }
-                    added
-                }
+        if has_nested {
+            self.nested_quotes.retain(|(p, _)| p.first() != Some(&post_no));
+            self.expanded_media
+                .retain(|p| p == &vec![post_no] || p.first() != Some(&post_no));
+            self.comment_contents
+                .retain(|p, _| p == &vec![post_no] || p.first() != Some(&post_no));
+            self.focused_nested_path = None;
+            self.pending_collapse_check_path = Some(vec![post_no]);
+            false
+        } else {
+            let added = !targets.is_empty();
+            for target_no in targets {
+                self.nested_quotes.push((vec![post_no], target_no));
+                self.ensure_comment_for_nested_path(vec![post_no, target_no], target_no);
             }
-            _ => false,
+            if added {
+                self.pending_expand_check_path = Some(vec![post_no]);
+            }
+            added
         }
     }
 
     /// Toggles inline expansion of sub-replies and quoted posts under the currently focused `NestedReplyPath` (`C`).
     /// Returns `true` if newly nested replies were added, `false` if collapsed or no-op.
     pub fn toggle_sub_post_nesting(&mut self, tab_kind: &TabKind) -> bool {
-        match tab_kind {
-            TabKind::Thread { .. } => {
-                let Some(thread) = &self.thread_data else {
-                    return false;
-                };
-                let Some(r_no) = thread.posts.get(self.focused_idx).map(|p| p.no) else {
-                    return false;
-                };
-                let target_path = self
-                    .focused_nested_path
-                    .clone()
-                    .unwrap_or_else(|| vec![r_no]);
-                let Some(&target_no) = target_path.last() else {
-                    return false;
-                };
-                let has_sub = self.nested_quotes.iter().any(|(p, _)| p == &target_path);
+        let Some((target_path, targets)) = self.post_stream(tab_kind).and_then(|stream| {
+            let r_no = stream.get(self.focused_idx)?.post.no;
+            let target_path = self
+                .focused_nested_path
+                .clone()
+                .unwrap_or_else(|| vec![r_no]);
+            let &target_no = target_path.last()?;
+            let targets = stream
+                .find_by_no(target_no)
+                .map(|_| stream.replies_and_quotes_for(target_no, &target_path));
+            Some((target_path, targets))
+        }) else {
+            return false;
+        };
 
-                if has_sub {
-                    self.nested_quotes
-                        .retain(|(p, _)| !p.starts_with(&target_path));
-                    self.expanded_media
-                        .retain(|p| !p.starts_with(&target_path) || p == &target_path);
-                    self.comment_contents
-                        .retain(|p, _| !p.starts_with(&target_path) || p == &target_path);
-                    if self
-                        .focused_nested_path
-                        .as_ref()
-                        .is_some_and(|fp| fp.starts_with(&target_path) && fp != &target_path)
-                    {
-                        self.focused_nested_path =
-                            (target_path.len() > 1).then(|| target_path.clone());
-                    }
-                    self.pending_collapse_check_path = Some(target_path);
-                    false
-                } else if let Some(post) = thread.find_post(target_no) {
-                    let mut targets = Vec::new();
-                    for reply_no in thread.replies_to(target_no) {
-                        if !target_path.contains(&reply_no)
-                            && thread.find_post(reply_no).is_some()
-                            && !targets.contains(&reply_no)
-                        {
-                            targets.push(reply_no);
-                        }
-                    }
-                    for target in post.extract_quote_targets() {
-                        if let QuoteTarget::Local(q_no) = target
-                            && !target_path.contains(&q_no)
-                            && thread.find_post(q_no).is_some()
-                            && !targets.contains(&q_no)
-                        {
-                            targets.push(q_no);
-                        }
-                    }
-                    targets.sort_unstable();
-                    let added = !targets.is_empty();
-                    for target_item in targets {
-                        self.nested_quotes.push((target_path.clone(), target_item));
-                    }
-                    if added {
-                        self.pending_expand_check_path = Some(target_path);
-                    }
-                    added
-                } else {
-                    false
-                }
-            }
-            TabKind::Container => {
-                let Some(r_no) = self.merged_posts.get(self.focused_idx).map(|i| i.post.no) else {
-                    return false;
-                };
-                let target_path = self
-                    .focused_nested_path
-                    .clone()
-                    .unwrap_or_else(|| vec![r_no]);
-                let Some(&target_no) = target_path.last() else {
-                    return false;
-                };
-                let has_sub = self.nested_quotes.iter().any(|(p, _)| p == &target_path);
+        let has_sub = self.nested_quotes.iter().any(|(p, _)| p == &target_path);
 
-                if has_sub {
-                    self.nested_quotes
-                        .retain(|(p, _)| !p.starts_with(&target_path));
-                    self.expanded_media
-                        .retain(|p| !p.starts_with(&target_path) || p == &target_path);
-                    self.comment_contents
-                        .retain(|p, _| !p.starts_with(&target_path) || p == &target_path);
-                    if self
-                        .focused_nested_path
-                        .as_ref()
-                        .is_some_and(|fp| fp.starts_with(&target_path) && fp != &target_path)
-                    {
-                        self.focused_nested_path =
-                            (target_path.len() > 1).then(|| target_path.clone());
-                    }
-                    self.pending_collapse_check_path = Some(target_path);
-                    false
-                } else if let Some(item) = self.merged_posts.iter().find(|i| i.post.no == target_no)
-                {
-                    let mut targets = Vec::new();
-                    for other in &self.merged_posts {
-                        for target in other.post.extract_quote_targets() {
-                            if let QuoteTarget::Local(q_no) = target
-                                && q_no == target_no
-                                && !target_path.contains(&other.post.no)
-                                && !targets.contains(&other.post.no)
-                            {
-                                targets.push(other.post.no);
-                            }
-                        }
-                    }
-                    for target in item.post.extract_quote_targets() {
-                        if let QuoteTarget::Local(q_no) = target
-                            && !target_path.contains(&q_no)
-                            && !targets.contains(&q_no)
-                        {
-                            targets.push(q_no);
-                        }
-                    }
-                    targets.sort_unstable();
-                    let added = !targets.is_empty();
-                    for target_item in targets {
-                        self.nested_quotes.push((target_path.clone(), target_item));
-                    }
-                    if added {
-                        self.pending_expand_check_path = Some(target_path);
-                    }
-                    added
-                } else {
-                    false
-                }
+        if has_sub {
+            self.nested_quotes
+                .retain(|(p, _)| !p.starts_with(&target_path));
+            self.expanded_media
+                .retain(|p| !p.starts_with(&target_path) || p == &target_path);
+            self.comment_contents
+                .retain(|p, _| !p.starts_with(&target_path) || p == &target_path);
+            if self
+                .focused_nested_path
+                .as_ref()
+                .is_some_and(|fp| fp.starts_with(&target_path) && fp != &target_path)
+            {
+                self.focused_nested_path = (target_path.len() > 1).then(|| target_path.clone());
             }
-            _ => false,
+            self.pending_collapse_check_path = Some(target_path);
+            false
+        } else if let Some(targets) = targets {
+            let added = !targets.is_empty();
+            for target_item in targets {
+                let mut child_path = target_path.clone();
+                child_path.push(target_item);
+                self.nested_quotes.push((target_path.clone(), target_item));
+                self.ensure_comment_for_nested_path(child_path, target_item);
+            }
+            if added {
+                self.pending_expand_check_path = Some(target_path);
+            }
+            added
+        } else {
+            false
         }
     }
 
     /// Steps focus forward (`J`) or backward (`K`) through the inline `NestedReplyPath` tree
     /// (in `Thread` and `Container` views) or board preview replies (in `Board` view) under the current root post.
     pub fn navigate_nested(&mut self, tab_kind: &TabKind, is_forward: bool) -> NavTarget {
-        let (root_post_no, nested_paths) = match tab_kind {
-            TabKind::Thread { .. } => {
-                let Some(root_no) = self
-                    .thread_data
-                    .as_ref()
-                    .and_then(|t| t.posts.get(self.focused_idx))
-                    .map(|p| p.no)
-                else {
-                    return NavTarget::None;
-                };
-                (
-                    root_no,
-                    collect_nested_paths_in_order(root_no, &self.nested_quotes),
-                )
-            }
-            TabKind::Container => {
-                let Some(root_no) = self.merged_posts.get(self.focused_idx).map(|i| i.post.no)
-                else {
-                    return NavTarget::None;
-                };
-                (
-                    root_no,
-                    collect_nested_paths_in_order(root_no, &self.nested_quotes),
-                )
-            }
-            TabKind::Board { .. } => {
-                let Some(thread) = self
-                    .board_data
-                    .as_ref()
-                    .and_then(|b| b.threads.get(self.focused_idx))
-                else {
-                    return NavTarget::None;
-                };
-                let Some(root_no) = thread.op().map(|op| op.no) else {
-                    return NavTarget::None;
-                };
-                let paths = thread
-                    .replies()
-                    .iter()
-                    .map(|r| vec![root_no, r.no])
-                    .collect();
-                (root_no, paths)
-            }
-            _ => return NavTarget::None,
+        let (root_post_no, nested_paths) = if let Some(stream) = self.post_stream(tab_kind) {
+            let Some(root_no) = stream.get(self.focused_idx).map(|item| item.post.no) else {
+                return NavTarget::None;
+            };
+            (
+                root_no,
+                collect_nested_paths_in_order(root_no, &self.nested_quotes),
+            )
+        } else if let TabKind::Board { .. } = tab_kind {
+            let Some(thread) = self
+                .board_data
+                .as_ref()
+                .and_then(|b| b.threads.get(self.focused_idx))
+            else {
+                return NavTarget::None;
+            };
+            let Some(root_no) = thread.op().map(|op| op.no) else {
+                return NavTarget::None;
+            };
+            let paths = thread
+                .replies()
+                .iter()
+                .map(|r| vec![root_no, r.no])
+                .collect();
+            (root_no, paths)
+        } else {
+            return NavTarget::None;
         };
 
         if nested_paths.is_empty() {
@@ -3308,15 +3216,28 @@ impl<C> TabSession<C> {
         } else {
             target_path
         };
-        NavTarget::FocusCard {
+        let nav = NavTarget::FocusCard {
             item_no: root_post_no,
             nested_path: scroll_nested_path,
             is_down: is_forward,
-        }
+        };
+        self.hydrate_nav_target(tab_kind, &nav);
+        nav
     }
 
     /// Steps focus to the next (`n`) or previous (`N`) in-page search match across all 5 `TabKind` views.
     pub fn step_search_match(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        is_forward: bool,
+    ) -> NavTarget {
+        let nav = self.step_search_match_inner(tab_kind, filters, is_forward);
+        self.hydrate_nav_target(tab_kind, &nav);
+        nav
+    }
+
+    fn step_search_match_inner(
         &mut self,
         tab_kind: &TabKind,
         filters: &[FilterRule],
@@ -3350,25 +3271,16 @@ impl<C> TabSession<C> {
 
         self.focused_idx = target_idx;
 
+        if let Some(stream) = self.post_stream(tab_kind)
+            && let Some(item) = stream.get(target_idx)
+        {
+            return NavTarget::FocusCard {
+                item_no: item.post.no,
+                nested_path: None,
+                is_down: is_forward,
+            };
+        }
         match tab_kind {
-            TabKind::Thread { .. } => {
-                if let Some(p) = self.thread_data.as_ref().and_then(|t| t.posts.get(target_idx)) {
-                    return NavTarget::FocusCard {
-                        item_no: p.no,
-                        nested_path: None,
-                        is_down: is_forward,
-                    };
-                }
-            }
-            TabKind::Container => {
-                if let Some(item) = self.merged_posts.get(target_idx) {
-                    return NavTarget::FocusCard {
-                        item_no: item.post.no,
-                        nested_path: None,
-                        is_down: is_forward,
-                    };
-                }
-            }
             TabKind::Board { .. } => {
                 if let Some(op) = self
                     .board_data
@@ -3413,6 +3325,31 @@ impl<C> TabSession<C> {
 
     /// Ensures `focused_idx` points to a visible item rather than one hidden by user filters or view mode.
     pub fn ensure_focused_visible(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) {
+        if let Some(next_opt) = self.post_stream(tab_kind).and_then(|stream| {
+            if stream.is_empty() {
+                return None;
+            }
+            let is_current_visible = stream
+                .get(self.focused_idx)
+                .is_some_and(|item| self.is_post_visible_in_tab(item.post, item.board_code, filters));
+            let next_idx = if is_current_visible {
+                None
+            } else {
+                Some(
+                    stream
+                        .iter()
+                        .find(|item| self.is_post_visible_in_tab(item.post, item.board_code, filters))
+                        .map(|item| item.index)
+                        .unwrap_or(0),
+                )
+            };
+            Some(next_idx)
+        }) {
+            if let Some(idx) = next_opt {
+                self.focused_idx = idx;
+            }
+            return;
+        }
         match tab_kind {
             TabKind::Board { board_code, .. } => {
                 if let Some(index) = &self.board_data
@@ -3436,39 +3373,6 @@ impl<C> TabSession<C> {
                             })
                             .unwrap_or(0);
                     }
-                }
-            }
-            TabKind::Thread { board_code, .. } => {
-                if let Some(thread) = &self.thread_data
-                    && !thread.posts.is_empty()
-                {
-                    let is_current_visible = thread
-                        .posts
-                        .get(self.focused_idx)
-                        .is_some_and(|p| self.is_post_visible_in_tab(p, board_code, filters));
-                    if !is_current_visible {
-                        self.focused_idx = (0..thread.posts.len())
-                            .find(|&i| {
-                                self.is_post_visible_in_tab(&thread.posts[i], board_code, filters)
-                            })
-                            .unwrap_or(0);
-                    }
-                }
-            }
-            TabKind::Container if !self.merged_posts.is_empty() => {
-                let is_current_visible = self
-                    .merged_posts
-                    .get(self.focused_idx)
-                    .is_some_and(|item| {
-                        self.is_post_visible_in_tab(&item.post, &item.board_code, filters)
-                    });
-                if !is_current_visible {
-                    self.focused_idx = (0..self.merged_posts.len())
-                        .find(|&i| {
-                            let item = &self.merged_posts[i];
-                            self.is_post_visible_in_tab(&item.post, &item.board_code, filters)
-                        })
-                        .unwrap_or(0);
                 }
             }
             TabKind::Catalog { board_code, .. } => {
@@ -3500,34 +3404,17 @@ impl<C> TabSession<C> {
         if self.you_posts.is_empty() {
             return Vec::new();
         }
-        match tab_kind {
-            TabKind::Thread { board_code, .. } => {
-                let Some(thread) = &self.thread_data else {
-                    return Vec::new();
-                };
-                thread
-                    .posts
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| {
-                        (self.is_you_post(p.no) || self.quotes_you_post(p))
-                            && self.is_post_visible_in_tab(p, board_code, filters)
-                    })
-                    .map(|(idx, _)| idx)
-                    .collect()
-            }
-            TabKind::Container => self
-                .merged_posts
-                .iter()
-                .enumerate()
-                .filter(|(_, i)| {
-                    (self.is_you_post(i.post.no) || self.quotes_you_post(&i.post))
-                        && self.is_post_visible_in_tab(&i.post, &i.board_code, filters)
-                })
-                .map(|(idx, _)| idx)
-                .collect(),
-            _ => Vec::new(),
-        }
+        let Some(stream) = self.post_stream(tab_kind) else {
+            return Vec::new();
+        };
+        stream
+            .iter()
+            .filter(|item| {
+                (self.is_you_post(item.post.no) || self.quotes_you_post(item.post))
+                    && self.is_post_visible_in_tab(item.post, item.board_code, filters)
+            })
+            .map(|item| item.index)
+            .collect()
     }
 
     /// Jumps to the next (`forward == true`) or previous (`forward == false`) visible `(You)` post or reply quoting `(You)`,
@@ -3557,23 +3444,12 @@ impl<C> TabSession<C> {
                 .unwrap_or(*indices.last().unwrap())
         };
 
-        let origin_no = match tab_kind {
-            TabKind::Thread { .. } => self
-                .thread_data
-                .as_ref()
-                .and_then(|t| t.posts.get(self.focused_idx))
-                .map(|p| p.no),
-            TabKind::Container => self.merged_posts.get(self.focused_idx).map(|i| i.post.no),
-            _ => None,
-        };
-        let target_no = match tab_kind {
-            TabKind::Thread { .. } => self
-                .thread_data
-                .as_ref()
-                .and_then(|t| t.posts.get(target_idx))
-                .map(|p| p.no),
-            TabKind::Container => self.merged_posts.get(target_idx).map(|i| i.post.no),
-            _ => None,
+        let (origin_no, target_no) = match self.post_stream(tab_kind) {
+            Some(stream) => (
+                stream.get(self.focused_idx).map(|i| i.post.no),
+                stream.get(target_idx).map(|i| i.post.no),
+            ),
+            None => (None, None),
         };
 
         let Some(item_no) = target_no else {
@@ -3590,11 +3466,13 @@ impl<C> TabSession<C> {
         }
         self.focused_idx = target_idx;
         self.focused_nested_path = None;
-        NavTarget::AlignCard {
+        let nav = NavTarget::AlignCard {
             item_no,
             nested_path: None,
             align_top: true,
-        }
+        };
+        self.hydrate_nav_target(tab_kind, &nav);
+        nav
     }
 
     /// Jumps focus to the first unread post in the active thread (`total_posts - unread_count`),
@@ -3639,35 +3517,26 @@ impl<C> TabSession<C> {
                 self.unread_count = self.unread_count.min(remaining);
                 self.recalculate_unread_you_count();
             }
-            return NavTarget::AlignCard {
+            let nav = NavTarget::AlignCard {
                 item_no,
                 nested_path: None,
                 align_top: true,
             };
+            self.hydrate_nav_target(tab_kind, &nav);
+            return nav;
         }
         NavTarget::None
     }
 
     /// Steps backward in `jump_list` (`Ctrl+o`) and applies the target position to the active stream.
     pub fn jump_backward_in_tab(&mut self, tab_kind: &TabKind) -> NavTarget {
-        let cur_pos = match tab_kind {
-            TabKind::Thread { .. } => self
-                .thread_data
-                .as_ref()
-                .and_then(|t| t.posts.get(self.focused_idx))
-                .map(|p| JumpPosition {
-                    post_no: p.no,
-                    nested_path: self.focused_nested_path.clone(),
-                }),
-            TabKind::Container => self
-                .merged_posts
-                .get(self.focused_idx)
-                .map(|i| JumpPosition {
-                    post_no: i.post.no,
-                    nested_path: self.focused_nested_path.clone(),
-                }),
-            _ => None,
-        };
+        let cur_pos = self
+            .post_stream(tab_kind)
+            .and_then(|stream| stream.get(self.focused_idx))
+            .map(|item| JumpPosition {
+                post_no: item.post.no,
+                nested_path: self.focused_nested_path.clone(),
+            });
 
         if let Some(cur) = cur_pos
             && let Some(target) = self.jump_list.jump_backward(cur)
@@ -3687,36 +3556,19 @@ impl<C> TabSession<C> {
 
     /// Applies a `JumpPosition` to `focused_idx` and `focused_nested_path`, returning the `NavTarget` to align.
     pub fn apply_jump_position(&mut self, tab_kind: &TabKind, pos: JumpPosition) -> NavTarget {
-        match tab_kind {
-            TabKind::Thread { .. } => {
-                if let Some(thread) = &self.thread_data
-                    && let Some(idx) = thread.posts.iter().position(|p| p.no == pos.post_no)
-                {
-                    self.focused_idx = idx;
-                    self.focused_nested_path = pos.nested_path.clone();
-                    return NavTarget::AlignCard {
-                        item_no: pos.post_no,
-                        nested_path: pos.nested_path,
-                        align_top: true,
-                    };
-                }
-            }
-            TabKind::Container => {
-                if let Some(idx) = self
-                    .merged_posts
-                    .iter()
-                    .position(|i| i.post.no == pos.post_no)
-                {
-                    self.focused_idx = idx;
-                    self.focused_nested_path = pos.nested_path.clone();
-                    return NavTarget::AlignCard {
-                        item_no: pos.post_no,
-                        nested_path: pos.nested_path,
-                        align_top: true,
-                    };
-                }
-            }
-            _ => {}
+        if let Some(idx) = self
+            .post_stream(tab_kind)
+            .and_then(|stream| stream.position_by_no(pos.post_no))
+        {
+            self.focused_idx = idx;
+            self.focused_nested_path = pos.nested_path.clone();
+            let nav = NavTarget::AlignCard {
+                item_no: pos.post_no,
+                nested_path: pos.nested_path,
+                align_top: true,
+            };
+            self.hydrate_nav_target(tab_kind, &nav);
+            return nav;
         }
         NavTarget::None
     }
@@ -3744,6 +3596,7 @@ impl<C> TabSession<C> {
         {
             self.focused_idx = idx;
             self.thread_data = Some(remote_thread);
+            self.ensure_comment_contents();
             return (is_dead, self.unread_count, Some(target_post), false);
         }
 
@@ -3776,6 +3629,7 @@ impl<C> TabSession<C> {
         }
         self.thread_data = Some(remote_thread);
         self.recalculate_unread_you_count();
+        self.ensure_comment_contents();
 
         (is_dead, self.unread_count, None, is_initial_load)
     }
@@ -3877,6 +3731,70 @@ impl<C> TabSession<C> {
             self.unread_count = 0;
         }
         self.unread_count
+    }
+
+    /// Clears and re-hydrates the initial window of comment buffers.
+    pub fn rebuild_comment_contents(&mut self) {
+        self.comment_contents.clear();
+        self.ensure_comment_contents();
+    }
+
+    /// Hydrates a single nested reply comment buffer at `child_path` for `quoted_no`.
+    pub fn ensure_comment_for_nested_path(&mut self, child_path: NestedReplyPath, quoted_no: u64) {
+        if !self.comment_contents.contains_key(&child_path) {
+            let text = self.clean_comment_for_post(None, quoted_no);
+            if !text.is_empty() {
+                self.comment_contents
+                    .insert(child_path, C::from_plain_text(&text));
+            }
+        }
+    }
+
+    /// Hydrates the initial window of comment buffers for the active tab.
+    pub fn ensure_comment_contents(&mut self) {
+        for (path, text) in self.collect_initial_comment_texts() {
+            self.comment_contents
+                .entry(path)
+                .or_insert_with(|| C::from_plain_text(&text));
+        }
+    }
+
+    /// Hydrates comment buffers on-demand in a window around `idx`.
+    pub fn ensure_comment_content_at(&mut self, idx: usize) {
+        for (path, text) in self.collect_comment_texts_around_index(idx) {
+            self.comment_contents
+                .insert(path, C::from_plain_text(&text));
+        }
+    }
+
+    /// Hydrates comment buffers on-demand around the active scroll viewport offset.
+    /// Returns `true` if any new comment entries were inserted.
+    pub fn ensure_comment_contents_for_scroll(&mut self) -> bool {
+        let items = self.collect_comment_texts_for_scroll();
+        let inserted = !items.is_empty();
+        for (path, text) in items {
+            self.comment_contents
+                .insert(path, C::from_plain_text(&text));
+        }
+        inserted
+    }
+
+    /// Hydrates the comment buffer on-demand for a specific `post_no`.
+    pub fn ensure_comment_content_for_post_no(&mut self, post_no: u64) {
+        self.ensure_comment_for_nested_path(vec![post_no], post_no);
+    }
+
+    /// Hydrates comment buffers for an arbitrary slice of post numbers and all active nested quotes.
+    pub fn ensure_comment_contents_for_posts(&mut self, post_nos: &[u64]) {
+        for &no in post_nos {
+            self.ensure_comment_content_for_post_no(no);
+        }
+        let nested: Vec<(NestedReplyPath, u64)> = self.nested_quotes.clone();
+        for (parent_path, quoted_no) in nested {
+            let mut child_path = parent_path;
+            child_path.push(quoted_no);
+            self.ensure_comment_for_nested_path(child_path, quoted_no);
+        }
     }
 }
 
@@ -4473,5 +4391,55 @@ mod tests {
             ThreadViewMode::All,
             "Clearing post selection while in SelectedOnly mode should return to All mode"
         );
+    }
+
+    #[test]
+    fn test_post_stream_and_comment_content_self_hydration() {
+        let mut session = TabSession::<String>::default();
+        let kind = TabKind::thread("g", 100, "", "4chan");
+        session.apply_loaded_thread(sample_thread(), true, 0);
+
+        // apply_loaded_thread automatically hydrates initial comment window
+        assert_eq!(
+            session.comment_contents.get(&vec![100]).map(String::as_str),
+            Some("OP Comment")
+        );
+
+        // Clearing comments and navigating next automatically re-hydrates around the target
+        session.comment_contents.clear();
+        session.navigate_next(&kind, &[]);
+        assert_eq!(session.focused_idx, 1);
+        assert_eq!(
+            session.comment_contents.get(&vec![101]).map(String::as_str),
+            Some(">>100 Text-only reply")
+        );
+
+        // Expanding root post nesting on #100 automatically hydrates nested reply paths
+        session.focused_idx = 0;
+        session.comment_contents.clear();
+        assert!(session.toggle_root_post_nesting(&kind));
+        assert_eq!(
+            session
+                .comment_contents
+                .get(&vec![100, 101])
+                .map(String::as_str),
+            Some(">>100 Text-only reply")
+        );
+
+        // CLI screenshot request builder and required_media_posts
+        let (cli_session, cli_kind, plan) = TabSession::<()>::from_cli_screenshot_request(
+            "g",
+            100,
+            sample_thread(),
+            &[100, 101],
+            ThreadViewMode::All,
+            true,
+            800.0,
+        )
+        .expect("CLI screenshot request should resolve");
+        assert_eq!(plan.post_nos, vec![100, 101]);
+        let media_posts = cli_session.required_media_posts(&cli_kind, &plan);
+        assert_eq!(media_posts.len(), 1);
+        assert_eq!(media_posts[0].no, 100);
     }
 }

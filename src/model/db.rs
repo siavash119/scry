@@ -784,58 +784,7 @@ fn create_thread_record(
 /// Recursively scans `storage_dir` to find all directories containing `thread.json`.
 /// Extracts `(board_code, thread_dir)` based on the path structure relative to `storage_dir`.
 pub fn find_archived_thread_folders(storage_dir: &Path) -> Vec<(String, PathBuf)> {
-    let mut thread_dirs = Vec::new();
-    find_threads_recursive(storage_dir, storage_dir, 0, &mut thread_dirs);
-    thread_dirs.sort_by(|a, b| a.1.cmp(&b.1));
-    thread_dirs
-}
-
-fn find_threads_recursive(
-    current_dir: &Path,
-    storage_root: &Path,
-    depth: usize,
-    results: &mut Vec<(String, PathBuf)>,
-) {
-    if depth > 6 {
-        return;
-    }
-
-    let entries = match std::fs::read_dir(current_dir) {
-        Ok(e) => e,
-        Err(_) => return,
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-
-        // Skip non-board utility directories like "flags" or "screenshots"
-        if depth == 0
-            && (name_str.starts_with('.') || name_str == "flags" || name_str == "screenshots")
-        {
-            continue;
-        }
-
-        if path.join("thread.json").exists() {
-            // Determine board from relative path's first component
-            let board = match path.strip_prefix(storage_root) {
-                Ok(rel) => rel
-                    .components()
-                    .next()
-                    .map(|c| c.as_os_str().to_string_lossy().to_string())
-                    .unwrap_or_else(|| "unknown".to_string()),
-                Err(_) => "unknown".to_string(),
-            };
-            results.push((board, path));
-        } else {
-            find_threads_recursive(&path, storage_root, depth + 1, results);
-        }
-    }
+    ArchiveStore::new(storage_dir).find_archived_thread_folders()
 }
 
 fn row_to_thread_record(row: &rusqlite::Row<'_>) -> SqlResult<ArchivedThreadRecord> {

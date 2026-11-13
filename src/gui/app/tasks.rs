@@ -203,13 +203,11 @@ pub fn fetch_archive_threads(
     Task::perform(
         async move {
             tokio::task::spawn_blocking(move || {
-                let store = ArchiveStore::new(&storage_dir);
-                let db = store.open_db().map_err(|e| e.to_string())?;
-                let threads = db
-                    .list_threads(board_code.as_deref(), Some(1000), None)
-                    .map_err(|e| e.to_string())?;
-                let boards = db.list_boards().unwrap_or_default();
-                Ok((threads, boards))
+                ArchiveStore::new(&storage_dir).list_indexed_threads(
+                    board_code.as_deref(),
+                    Some(1000),
+                    None,
+                )
             })
             .await
             .map_err(|e| e.to_string())?
@@ -227,16 +225,8 @@ pub fn rescan_archive_task(
     Task::perform(
         async move {
             tokio::task::spawn_blocking(move || {
-                let store = ArchiveStore::new(&storage_dir);
-                let mut db = store.open_db().map_err(|e| e.to_string())?;
-                let report = db
-                    .rescan_archive(&storage_dir, clean_rebuild)
-                    .map_err(|e| e.to_string())?;
-                let threads = db
-                    .list_threads(board_code.as_deref(), Some(1000), None)
-                    .map_err(|e| e.to_string())?;
-                let boards = db.list_boards().unwrap_or_default();
-                Ok((report, threads, boards))
+                ArchiveStore::new(&storage_dir)
+                    .rescan_and_list_indexed_threads(board_code.as_deref(), clean_rebuild)
             })
             .await
             .map_err(|e| e.to_string())?

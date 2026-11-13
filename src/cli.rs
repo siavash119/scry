@@ -283,10 +283,7 @@ pub fn run_cli_rescan(args: CliArgs) -> Result<crate::model::db::ScanReport, Str
     };
 
     let storage_dir = args.directory.unwrap_or(settings.storage_directory);
-    let mut db = crate::model::db::ArchiveDatabase::open_or_create(&storage_dir)
-        .map_err(|e| format!("Failed to open or create archive database in {}: {}", storage_dir.display(), e))?;
-
-    db.rescan_archive(&storage_dir, rebuild)
+    crate::model::archive_store::ArchiveStore::new(&storage_dir).rescan_archive(rebuild)
 }
 
 /// Executes the CLI download command for the specified target.
@@ -462,11 +459,8 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
         );
     }
 
-    // 7. Update local SQLite archive database with fully archived status
-    if let Ok(db) = crate::model::db::ArchiveDatabase::open_or_create(&storage_dir)
-        && let Ok(raw_json) = std::fs::read_to_string(thread_dir.join("thread.json")) {
-            let _ = db.upsert_thread_from_json(&clean_board, thread_no, &raw_json, &thread_dir, &storage_dir);
-        }
+    // 7. Synchronize local SQLite archive database with fully archived status
+    store.sync_thread_in_db(&clean_board, thread_no);
 
     Ok(DownloadSummary {
         board: clean_board,
@@ -549,46 +543,49 @@ pub async fn prepare_cli_screenshot(args: CliArgs) -> Result<PreparedScreenshotI
 
     let op_time = thread.op().map(|op| op.time).unwrap_or(0);
     let thread_dir = store.resolve_thread_dir(&clean_board, op_time, thread_no);
-    let thumb_dir = thread_dir.join("thumbnails");
-    let _ = std::fs::create_dir_all(&thumb_dir);
 
-    for post in &thread.posts {
-        if !posts.is_empty() && !posts.contains(&post.no) {
-            continue;
+    let (session, tab_kind, plan) = crate::model::session::TabSession::<()>::from_cli_screenshot_request(
+        &clean_board,
+        thread_no,
+        thread.clone(),
+        &posts,
+        mode,
+        expand_images,
+        width as f32,
+    )?;
+
+    for post in session.required_media_posts(&tab_kind, &plan) {
+        let tim = post.tim.unwrap_or(post.no);
+        let thumb_filename = format!("{}s.jpg", tim);
+        let thumb_dest = store.thread_thumbnail_save_path(&clean_board, thread_no, &post);
+        if !ArchiveStore::is_real_media_file(&thumb_dest) {
+            let thumb_url = client.site.thumbnail_url(&clean_board, tim);
+            let _ = client
+                .download_and_save_thumbnail(
+                    &clean_board,
+                    thread_no,
+                    &thumb_url,
+                    &thumb_filename,
+                    &storage_dir,
+                )
+                .await;
         }
-        if post.has_file() {
-            let tim = post.tim.unwrap_or(post.no);
-            let thumb_filename = format!("{}s.jpg", tim);
-            let thumb_dest = thumb_dir.join(&thumb_filename);
-            if !ArchiveStore::is_real_media_file(&thumb_dest) {
-                let thumb_url = client.site.thumbnail_url(&clean_board, tim);
+
+        if expand_images && !post.is_video() {
+            let filename = ArchiveStore::post_original_filename(&post);
+            let orig_dest = thread_dir.join(&filename);
+            if !ArchiveStore::is_real_media_file(&orig_dest) {
+                let ext = post.ext.as_deref().unwrap_or(".jpg");
+                let remote_url = client.site.image_url(&clean_board, tim, ext);
                 let _ = client
-                    .download_and_save_thumbnail(
+                    .download_and_save_original(
                         &clean_board,
                         thread_no,
-                        &thumb_url,
-                        &thumb_filename,
+                        &remote_url,
+                        &filename,
                         &storage_dir,
                     )
                     .await;
-            }
-
-            if expand_images && !post.is_video() {
-                let filename = ArchiveStore::post_original_filename(post);
-                let orig_dest = thread_dir.join(&filename);
-                if !ArchiveStore::is_real_media_file(&orig_dest) {
-                    let ext = post.ext.as_deref().unwrap_or(".jpg");
-                    let remote_url = client.site.image_url(&clean_board, tim, ext);
-                    let _ = client
-                        .download_and_save_original(
-                            &clean_board,
-                            thread_no,
-                            &remote_url,
-                            &filename,
-                            &storage_dir,
-                        )
-                        .await;
-                }
             }
         }
     }

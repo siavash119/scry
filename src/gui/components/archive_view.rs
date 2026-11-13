@@ -1,16 +1,14 @@
-use std::path::{Path, PathBuf};
 use std::time::Duration;
-use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text, Column, Row, Space};
-use iced::{Alignment, ContentFit, Element, Length, Widget};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Column, Row, Space};
+use iced::{Alignment, Element, Length, Widget};
 
 use crate::gui::app::state::matches_filter;
+use crate::gui::components::post_card::build_thread_post_media;
 use crate::gui::components::rich_comment::render_collapsible_op_comment;
 use crate::gui::components::toolbar::{
     toolbar_button, toolbar_button_style, toolbar_toggle_button_style, Toolbar,
 };
 use crate::gui::components::ViewContext;
-use crate::gui::media::{calculate_expanded_image_size, calculate_thumbnail_size};
-use crate::model::archive_store::ArchiveStore;
 use crate::model::db::ArchivedThreadRecord;
 
 pub const ARCHIVE_SCROLLABLE_ID: &str = "archive_scrollable";
@@ -52,11 +50,6 @@ impl ArchiveView {
         let palette = ctx.palette;
         let p = *palette;
         let font_scale = ctx.font_scale;
-        let storage_dir = ctx.storage_dir;
-        let gif_cache = ctx.gif_cache;
-        let elapsed = ctx.elapsed;
-        let viewport_width = ctx.viewport_width;
-        let viewport_height = ctx.viewport_height;
         let highlight_matches = ctx.highlight_matches;
         let threads = ctx.tab_state.archive_threads.as_deref();
         let all_boards = &ctx.tab_state.archive_boards;
@@ -399,130 +392,18 @@ impl ArchiveView {
 
                         header_row = header_row.push(open_btn.boxed()).push(delete_btn.boxed());
 
-                        // Thumbnail / Media Element
+                        // Thumbnail / Media Element via unified post_card builder
                         let is_expanded = expanded_media.contains(&vec![thread_no]);
                         let post = record.to_op_post();
-                        let is_video = post.is_video();
-                        let is_gif = post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".gif")).unwrap_or(false);
-
-                        let available_w = (viewport_width - 80.0).max(200.0);
-                        let available_h = (viewport_height - 140.0).max(200.0);
-
-                        let media_widget: Option<Element<'a, ArchiveMessage>> = if is_video {
-                            let (t_w, t_h) = calculate_thumbnail_size(record.op_media_w, record.op_media_h, record.op_media_w, record.op_media_h, 150.0);
-                            let thumb_path = resolve_thumbnail_path(storage_dir, record);
-                            let thumb_content: Element<'a, ArchiveMessage> = if let Some(path) = thumb_path {
-                                image(path.to_string_lossy().to_string())
-                                    .width(t_w)
-                                    .height(t_h)
-                                    .content_fit(ContentFit::Contain)
-                                    .boxed()
-                            } else {
-                                container(text("▶ Video").size(12).color(p.text_muted))
-                                    .width(t_w)
-                                    .height(t_h)
-                                    .center_x(t_w)
-                                    .center_y(t_h)
-                                    .boxed()
-                            };
-
-                            let thumb_btn = button(thumb_content)
-                                .on_press(ArchiveMessage::ToggleExpandMedia(thread_no))
-                                .padding(0)
-                                .style(|_theme, _status| iced::widget::button::Style {
-                                    background: None,
-                                    border: iced::Border::default(),
-                                    ..Default::default()
-                                });
-
-                            let video_tag = container(
-                                text(if post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".mp4")).unwrap_or(false) {
-                                    "▶ MP4"
-                                } else {
-                                    "▶ WEBM"
-                                })
-                                .size(11)
-                                .color(p.text_primary),
-                            )
-                            .padding([2, 6])
-                            .style(move |_theme| iced::widget::container::Style {
-                                background: Some(p.accent.into()),
-                                border: iced::Border {
-                                    radius: 3.0.into(),
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            });
-
-                            Some(column![thumb_btn, video_tag].spacing(4).boxed())
-                        } else if is_expanded {
-                            let (img_w, img_h) = calculate_expanded_image_size(record.op_media_w, record.op_media_h, available_w, available_h);
-                            let media_path = resolve_original_or_thumb_path(storage_dir, record);
-
-                            if is_gif {
-                                if let Some(anim) = media_path.as_ref().and_then(|p| gif_cache.get(p)) {
-                                    let handle = anim.frame_at(elapsed);
-                                    let gif_img = image(handle.clone())
-                                        .width(img_w)
-                                        .height(img_h)
-                                        .content_fit(ContentFit::Contain);
-
-                                    Some(button(gif_img)
-                                        .on_press(ArchiveMessage::ToggleExpandMedia(thread_no))
-                                        .padding(0)
-                                        .style(|_theme, _status| iced::widget::button::Style::default())
-                                        .boxed())
-                                } else if let Some(path) = media_path {
-                                    let full_img = image(path.to_string_lossy().to_string())
-                                        .width(img_w)
-                                        .height(img_h)
-                                        .content_fit(ContentFit::Contain);
-
-                                    Some(button(full_img)
-                                        .on_press(ArchiveMessage::ToggleExpandMedia(thread_no))
-                                        .padding(0)
-                                        .style(|_theme, _status| iced::widget::button::Style::default())
-                                        .boxed())
-                                } else {
-                                    None
-                                }
-                            } else if let Some(path) = media_path {
-                                let full_img = image(path.to_string_lossy().to_string())
-                                    .width(img_w)
-                                    .height(img_h)
-                                    .content_fit(ContentFit::Contain);
-
-                                Some(button(full_img)
-                                    .on_press(ArchiveMessage::ToggleExpandMedia(thread_no))
-                                    .padding(0)
-                                    .style(|_theme, _status| iced::widget::button::Style::default())
-                                    .boxed())
-                            } else {
-                                None
-                            }
-                        } else {
-                            let thumb_path = resolve_thumbnail_path(storage_dir, record);
-                            if let Some(path) = thumb_path {
-                                let (t_w, t_h) = calculate_thumbnail_size(None, None, record.op_media_w, record.op_media_h, 150.0);
-                                let img = image(path.to_string_lossy().to_string())
-                                    .width(t_w)
-                                    .height(t_h)
-                                    .content_fit(ContentFit::Contain);
-
-                                let thumb_btn = button(img)
-                                    .on_press(ArchiveMessage::ToggleExpandMedia(thread_no))
-                                    .padding(0)
-                                    .style(|_theme, _status| iced::widget::button::Style {
-                                        background: None,
-                                        border: iced::Border::default(),
-                                        ..Default::default()
-                                    });
-
-                                Some(thumb_btn.boxed())
-                            } else {
-                                None
-                            }
-                        };
+                        let (_file_info, media_widget, _should_push_down) = build_thread_post_media(
+                            ctx.with_thumbnail_size(150.0),
+                            &record.board,
+                            thread_no,
+                            &post,
+                            &[thread_no],
+                            ArchiveMessage::ToggleExpandMedia(thread_no),
+                            None,
+                        );
 
                         // Card Body: Subject, Comment & Footer Stats
                         let mut body_content: Column<Element<'a, ArchiveMessage>> = column![].spacing(6).width(Length::Fill);
@@ -729,42 +610,6 @@ impl ArchiveView {
 
         iced::widget::Stack::with_children(layers).boxed()
     }
-}
-
-fn resolve_thumbnail_path(storage_dir: &Path, record: &ArchivedThreadRecord) -> Option<PathBuf> {
-    let folder = storage_dir.join(&record.folder_path);
-    if let Some(tim) = record.op_media_tim {
-        let t1 = folder.join("thumbnails").join(format!("{}s.jpg", tim));
-        if t1.exists() {
-            return Some(t1);
-        }
-        let t2 = folder.join("thumbnails").join(format!("{}.jpg", tim));
-        if t2.exists() {
-            return Some(t2);
-        }
-        let t3 = folder.join("thumbnails").join(format!("{}s.png", tim));
-        if t3.exists() {
-            return Some(t3);
-        }
-        if let Some(ref ext) = record.op_media_ext {
-            let m = folder.join(format!("{}{}", tim, ext));
-            if m.exists() && (ext == ".jpg" || ext == ".png" || ext == ".gif") {
-                return Some(m);
-            }
-        }
-    }
-    None
-}
-
-fn resolve_original_or_thumb_path(storage_dir: &Path, record: &ArchivedThreadRecord) -> Option<PathBuf> {
-    let folder = storage_dir.join(&record.folder_path);
-    if let (Some(tim), Some(ext)) = (record.op_media_tim, &record.op_media_ext) {
-        let orig = folder.join(format!("{}{}", tim, ext));
-        if ArchiveStore::is_real_media_file(&orig) {
-            return Some(orig);
-        }
-    }
-    resolve_thumbnail_path(storage_dir, record)
 }
 
 fn format_unix_timestamp(ts: u64) -> String {

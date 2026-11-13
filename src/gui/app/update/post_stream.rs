@@ -61,7 +61,6 @@ impl IcedApp {
                     let state = self.tab_states.entry(tab_id).or_default();
                     let (_is_dead, _unread, target_post, is_initial_load) =
                         state.apply_loaded_thread(remote_thread, is_active, node_unread);
-                    state.ensure_comment_contents();
                     (target_post, is_initial_load)
                 };
 
@@ -243,17 +242,7 @@ impl IcedApp {
                 if let Some(id) = active_id {
                     let state = self.tab_states.entry(id).or_default();
                     if let Some(&post_no) = path.last() {
-                        if !state.comment_contents.contains_key(&path)
-                            && let Some(ref kind) = active_kind
-                            && let Some((post, _, _)) = state.post_with_context_by_no(kind, post_no)
-                            && let Some(clean) = post.clean_com()
-                        {
-                            let annotated = state.annotate_clean_com(clean);
-                            state.comment_contents.insert(
-                                path.clone(),
-                                iced::widget::text_editor::Content::with_text(&annotated),
-                            );
-                        }
+                        state.ensure_comment_for_nested_path(path.clone(), post_no);
                         state.ensure_comment_content_for_post_no(post_no);
                     }
                     state.focused_nested_path = Some(path);
@@ -426,9 +415,7 @@ impl IcedApp {
                 QuoteTarget::Local(quoted_no) => {
                     if let Some(id) = active_id {
                         let state = self.tab_states.entry(id).or_default();
-                        if state.toggle_quote_at_path(path, quoted_no) {
-                            state.ensure_comment_contents();
-                        }
+                        state.toggle_quote_at_path(path, quoted_no);
                     }
                     Task::none()
                 }
@@ -448,8 +435,7 @@ impl IcedApp {
                     if let Some(id) = active_id {
                         let nav_opt = {
                             let state = self.tab_states.entry(id).or_default();
-                            state.jump_to_local_post(quoted_no).map(|idx| {
-                                state.ensure_comment_content_at(idx);
+                            state.jump_to_local_post(quoted_no).map(|_| {
                                 (
                                     crate::model::session::NavTarget::FocusCard {
                                         item_no: quoted_no,

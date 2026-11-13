@@ -37,7 +37,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
     ctx: ViewContext<'a, '_>,
     board_code: &'a str,
     thread_no: u64,
-    post: &'a Post,
+    post: &Post,
     current_path: &[u64],
     on_toggle_media: Message,
     on_open_external: Option<Message>,
