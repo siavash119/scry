@@ -39,7 +39,7 @@ A scrollable sequence of post cards (Thread, Merged Container, Board Index previ
 _Avoid_: PostList, FeedView
 
 **SettingsModal**:
-The six-tab configuration overlay (General, Auth & Posting, Storage, Theme, Keybinds, and Filters) holding transient editor buffers before changes are persisted to user settings.
+The six-category configuration overlay (General, Auth & Posting, Storage, Theme, Keybinds, and Filters) applying preference, theme, keybind, filter, and posting-default edits immediately while staging filesystem path changes and authentication workflows.
 _Avoid_: PreferencesDialog, ConfigWindow, OptionsPopup
 
 ### Archiving, Persistence & Auth

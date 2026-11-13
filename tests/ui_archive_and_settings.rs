@@ -1050,6 +1050,8 @@ fn test_settings_filter_tab_and_category_dropdown_navigation() {
     // Verify modal view renders without panic across all settings tabs
     for tab in [
         rschan::gui::app::SettingsTab::General,
+        rschan::gui::app::SettingsTab::Auth,
+        rschan::gui::app::SettingsTab::Storage,
         rschan::gui::app::SettingsTab::Theme,
         rschan::gui::app::SettingsTab::Keybinds,
         rschan::gui::app::SettingsTab::Filters,
@@ -1057,6 +1059,53 @@ fn test_settings_filter_tab_and_category_dropdown_navigation() {
         let _ = app.update(Message::Settings(SettingsMessage::TabSelected(tab)));
         let _ = app.view();
     }
+
+    // 4. Clear filter category and verify active rules are removed
+    let _ = app.update(Message::Settings(SettingsMessage::ClearFilterCategory(
+        "subject".to_string(),
+    )));
+    assert_eq!(app.compiled_filters.len(), 0);
+    assert_eq!(
+        app.settings_modal
+            .status_for_tab(rschan::gui::app::SettingsTab::Filters),
+        Some("✓ Cleared filter rules for 'subject'")
+    );
+
+    // 5. Verify Keybinds search filter and single-action reset
+    let _ = app.update(Message::Settings(SettingsMessage::TabSelected(
+        rschan::gui::app::SettingsTab::Keybinds,
+    )));
+    let _ = app.update(Message::Settings(SettingsMessage::KeybindSearchChanged(
+        "screenshot".to_string(),
+    )));
+    assert_eq!(app.settings_modal.keybind_search_input, "screenshot");
+    let _ = app.view();
+
+    let _ = app.update(Message::Settings(SettingsMessage::UpdateActionKeybinds {
+        action: "screenshot_thread".to_string(),
+        keys_str: "Alt+Shift+s".to_string(),
+    }));
+    assert_eq!(
+        app.settings.keybinds.get("screenshot_thread"),
+        Some(&vec!["Alt+Shift+s".to_string()])
+    );
+    let _ = app.update(Message::Settings(SettingsMessage::ResetSingleActionKeybind(
+        "screenshot_thread".to_string(),
+    )));
+    assert_eq!(
+        app.settings.keybinds.get("screenshot_thread"),
+        Some(&vec!["Ctrl+Shift+s".to_string()])
+    );
+
+    // 6. Verify Posting Defaults auto-save immediately on input change
+    let _ = app.update(Message::Settings(SettingsMessage::DefaultNameChanged(
+        "TripUser#pass".to_string(),
+    )));
+    assert_eq!(app.settings.default_post_name, "TripUser#pass");
+    let _ = app.update(Message::Settings(SettingsMessage::DeletionPasswordChanged(
+        "secret123".to_string(),
+    )));
+    assert_eq!(app.settings.deletion_password, "secret123");
 }
 
 #[test]
