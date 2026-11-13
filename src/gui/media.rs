@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use iced::Length;
 
 use crate::model::api::client::spawn_background_media_download;
+use crate::model::api::endpoint::ChanSite;
 use crate::model::api::post::Post;
 use crate::model::archive_store::ArchiveStore;
 
@@ -45,8 +46,9 @@ pub fn get_existing_thread_media(
     post: &Post,
 ) -> (Option<PathBuf>, String) {
     let clean_board = ArchiveStore::clean_board(board);
-    let fname = ArchiveStore::post_original_filename(post);
-    let remote_url = format!("https://i.4cdn.org/{}/{}", clean_board, fname);
+    let tim = post.tim.unwrap_or(post.no);
+    let ext = post.ext.as_deref().unwrap_or(".jpg");
+    let remote_url = ChanSite::four_chan().image_url(&clean_board, tim, ext);
     let existing = ArchiveStore::new(storage_dir).get_existing_thread_media(&clean_board, thread_no, post);
     (existing, remote_url)
 }
@@ -60,7 +62,9 @@ pub fn resolve_thread_media(
 ) -> (Option<PathBuf>, String) {
     let clean_board = ArchiveStore::clean_board(board);
     let fname = ArchiveStore::post_original_filename(post);
-    let remote_url = format!("https://i.4cdn.org/{}/{}", clean_board, fname);
+    let tim = post.tim.unwrap_or(post.no);
+    let ext = post.ext.as_deref().unwrap_or(".jpg");
+    let remote_url = ChanSite::four_chan().image_url(&clean_board, tim, ext);
     let store = ArchiveStore::new(storage_dir);
 
     if let Some(existing) = store.get_existing_thread_media(&clean_board, thread_no, post) {

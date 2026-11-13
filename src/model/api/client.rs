@@ -1145,7 +1145,8 @@ pub fn spawn_background_media_download(board: &str, filename: &str, file_path: &
     let filename = filename.to_string();
 
     std::thread::spawn(move || {
-        let url = format!("https://i.4cdn.org/{}/{}", board, filename);
+        let site = ChanSite::four_chan();
+        let url = format!("{}/{}/{}", site.image_base.trim_end_matches('/'), board, filename);
         let client = match reqwest::blocking::Client::builder()
             .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 rschan/0.1.0")
             .timeout(std::time::Duration::from_secs(8))

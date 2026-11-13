@@ -25,7 +25,7 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 
 ---
 
-## 2. Complete Registry of `AppCommand` Actions (62 Commands)
+## 2. Complete Registry of `AppCommand` Actions
 
 ### Post & Grid Navigation
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |

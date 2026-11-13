@@ -171,7 +171,7 @@ Encapsulated in `SettingsModalState` and `Message::Settings(SettingsMessage)`, o
 2. **`🔐 Auth & Posting`:** Email Verification cookie import, 4chan Pass authentication (`Token` + `PIN` login against `https://sys.4chan.org/auth`), raw `Cookie:` / Firefox DevTools Request Headers JSON import & `Clear Cookies` button, active cookie list display, and default `User-Agent`, `Name`, and `Deletion Password` settings.
 3. **`💾 Storage`:** Storage directory input, Config file path input, Session file path input, `Save & Apply` / `Reset Default` buttons, and `Open in File Manager` button.
 4. **`🎨 Theme`:** Preset selector (`Dark`, `Light`, `Custom`), base preset reset buttons, and 19 live hex color inputs (`CustomColors::set_field`) with color swatch previews.
-5. **`⌨ Keybinds`:** Scrollable list of all 60 `AppCommand` actions (`SettingsModal::ACTION_ITEMS`) with comma-separated multi-chord text inputs, conflict resolution (`AppSettings::update_action_keybinds`), and `↺ Reset Keybindings to Default`.
+5. **`⌨ Keybinds`:** Scrollable list of all `AppCommand` actions (`SettingsModal::ACTION_ITEMS`) with comma-separated multi-chord text inputs, conflict resolution (`AppSettings::update_action_keybinds`), and `↺ Reset Keybindings to Default`.
 6. **`🔍 Filters`:** Category dropdown (`pick_list` for all 14 `FilterField` categories), syntax reference box, multiline `text_editor` for 4chan X filter rules, and `↺ Reset Category`.
 
 ### 6.3 Floating & Detachable Quick Reply / New Thread Composer (`QuickReplyPanel`, `src/gui/components/quick_reply.rs`, keys `q` / `Q` / `a`)
@@ -182,3 +182,28 @@ Encapsulated in `SettingsModalState` and `Message::Settings(SettingsMessage)`, o
   - Submitted posts are automatically recorded in `archive.db` (`user_posts` table) and can be toggled manually on any post via `Y` or clicking the `(You)` header badge.
   - `(You)` posts display a green `(You)` pill and `accent_green` border; replies quoting a `(You)` post display an orange `↩ (You)` badge, `accent_orange` border, `>>123456 (You)` inline quote labels, and highlighted `(You)` unread counters in the Thread Toolbar and Sidebar Tab Tree.
   - Pressing `D` / `Delete` or clicking `🗑` in a post header opens an inline deletion confirmation bar (`Delete #post_no?`, focused deletion password input, `🗑 Delete Post` (`Enter`), `🖼 File Only` (`Alt+Enter`), and `Cancel` (`Escape`)). Remotely deleted posts are preserved locally with `deleted = Some(1)` (or `filedeleted = Some(1)`). In `ArchiveView`, pressing `D` / `Delete` deletes the focused archived thread.
+
+---
+
+## 7. `iced` (`0.15-dev` `master`) Advanced Layout & Offscreen Rendering Conventions
+
+When implementing custom layout measurement or headless offscreen rendering (`src/gui/screenshot.rs`, `tests/common/mod.rs`) against the pinned `iced` revision:
+
+- **Palette Resolution:** Access the active `AppPalette` via `app.active_palette` on `ChanApp` or `settings.resolve_palette()` on `AppSettings` (`bg_base`, `bg_surface`, `bg_card`, etc.).
+- **Widget Trait & Layout Pass:** `Element` implements `iced::advanced::Widget` directly (`use iced::advanced::{Layout, Widget};`):
+  ```rust
+  let mut tree = iced::advanced::widget::Tree::empty();
+  tree.diff(&mut root);
+  root.layout(&mut tree, &renderer, &limits);
+  let layout_size = tree.size;
+  root.draw(
+      &tree,
+      &mut renderer,
+      &iced::Theme::Dark,
+      &iced::advanced::renderer::Style { text_color: palette.text_primary },
+      Layout::new(layout_size),
+      iced::mouse::Cursor::Unavailable,
+      &viewport,
+  );
+  ```
+- **Headless CPU (`tiny-skia`) Screenshot Renderer:** Construct the offscreen renderer via `<iced::Renderer as iced::advanced::renderer::Headless>::new(settings, Some("tiny-skia"))`, pre-decode referenced `image::Handle::Path` assets into `Handle::Rgba` (`hydrate_media_cache_for_posts`) so `tiny-skia` draws them synchronously in a single frame, and capture RGBA bytes with `renderer.screenshot(size, scale_factor, background_color)`.

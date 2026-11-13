@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use crate::gui::theme::{color_to_hex, hex_to_color, AppPalette, DARK_PALETTE, LIGHT_PALETTE};
+use crate::model::api::endpoint::ChanSite;
 use crate::model::command::default_keybinds;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -29,60 +29,31 @@ pub struct CustomColors {
 
 impl Default for CustomColors {
     fn default() -> Self {
-        Self::from_palette(&DARK_PALETTE)
+        Self {
+            bg_base: "#101216".to_string(),
+            bg_surface: "#171922".to_string(),
+            bg_card: "#1f222e".to_string(),
+            bg_card_alt: "#1a1c27".to_string(),
+            bg_card_hover: "#272a39".to_string(),
+            bg_input: "#13141c".to_string(),
+            bg_input_alt: "#171923".to_string(),
+            border_color: "#2b2f40".to_string(),
+            border_subtle: "#212534".to_string(),
+            accent: "#4c72d6".to_string(),
+            accent_hover: "#5d83e7".to_string(),
+            accent_green: "#5ea832".to_string(),
+            accent_orange: "#df7b28".to_string(),
+            danger: "#cf4343".to_string(),
+            danger_hover: "#e05353".to_string(),
+            text_primary: "#f0f2f5".to_string(),
+            text_secondary: "#9aa1b5".to_string(),
+            text_muted: "#676d82".to_string(),
+            match_highlight: "#eaa526".to_string(),
+        }
     }
 }
 
 impl CustomColors {
-    pub fn from_palette(p: &AppPalette) -> Self {
-        Self {
-            bg_base: color_to_hex(p.bg_base),
-            bg_surface: color_to_hex(p.bg_surface),
-            bg_card: color_to_hex(p.bg_card),
-            bg_card_alt: color_to_hex(p.bg_card_alt),
-            bg_card_hover: color_to_hex(p.bg_card_hover),
-            bg_input: color_to_hex(p.bg_input),
-            bg_input_alt: color_to_hex(p.bg_input_alt),
-            border_color: color_to_hex(p.border_color),
-            border_subtle: color_to_hex(p.border_subtle),
-            accent: color_to_hex(p.accent),
-            accent_hover: color_to_hex(p.accent_hover),
-            accent_green: color_to_hex(p.accent_green),
-            accent_orange: color_to_hex(p.accent_orange),
-            danger: color_to_hex(p.danger),
-            danger_hover: color_to_hex(p.danger_hover),
-            text_primary: color_to_hex(p.text_primary),
-            text_secondary: color_to_hex(p.text_secondary),
-            text_muted: color_to_hex(p.text_muted),
-            match_highlight: color_to_hex(p.match_highlight),
-        }
-    }
-
-    pub fn to_palette(&self) -> AppPalette {
-        let def = DARK_PALETTE;
-        AppPalette {
-            bg_base: hex_to_color(&self.bg_base).unwrap_or(def.bg_base),
-            bg_surface: hex_to_color(&self.bg_surface).unwrap_or(def.bg_surface),
-            bg_card: hex_to_color(&self.bg_card).unwrap_or(def.bg_card),
-            bg_card_alt: hex_to_color(&self.bg_card_alt).unwrap_or(def.bg_card_alt),
-            bg_card_hover: hex_to_color(&self.bg_card_hover).unwrap_or(def.bg_card_hover),
-            bg_input: hex_to_color(&self.bg_input).unwrap_or(def.bg_input),
-            bg_input_alt: hex_to_color(&self.bg_input_alt).unwrap_or(def.bg_input_alt),
-            border_color: hex_to_color(&self.border_color).unwrap_or(def.border_color),
-            border_subtle: hex_to_color(&self.border_subtle).unwrap_or(def.border_subtle),
-            accent: hex_to_color(&self.accent).unwrap_or(def.accent),
-            accent_hover: hex_to_color(&self.accent_hover).unwrap_or(def.accent_hover),
-            accent_green: hex_to_color(&self.accent_green).unwrap_or(def.accent_green),
-            accent_orange: hex_to_color(&self.accent_orange).unwrap_or(def.accent_orange),
-            danger: hex_to_color(&self.danger).unwrap_or(def.danger),
-            danger_hover: hex_to_color(&self.danger_hover).unwrap_or(def.danger_hover),
-            text_primary: hex_to_color(&self.text_primary).unwrap_or(def.text_primary),
-            text_secondary: hex_to_color(&self.text_secondary).unwrap_or(def.text_secondary),
-            text_muted: hex_to_color(&self.text_muted).unwrap_or(def.text_muted),
-            match_highlight: hex_to_color(&self.match_highlight).unwrap_or(def.match_highlight),
-        }
-    }
-
     /// Updates a named color token field on `CustomColors`, returning `true` if the field name is valid.
     pub fn set_field(&mut self, field: &str, value: String) -> bool {
         match field {
@@ -218,7 +189,7 @@ impl Default for AppSettings {
         let storage_directory = dirs_storage_dir();
         Self {
             storage_directory,
-            api_base_url: "https://a.4cdn.org".to_string(),
+            api_base_url: ChanSite::four_chan().api_base,
             theme: "dark".to_string(),
             custom_colors: None,
             auto_archive: true,
@@ -272,15 +243,6 @@ impl AppSettings {
     /// Returns the effective OP post comment max height in pixels (`0.0` if unlimited, or `[60.0, 2000.0]`).
     pub fn effective_op_comment_max_height(&self) -> f32 {
         Self::clamp_op_comment_max_height(self.op_comment_max_height)
-    }
-
-    /// Resolves the current theme name and custom colors into an active `AppPalette`.
-    pub fn resolve_palette(&self) -> AppPalette {
-        match self.theme.to_lowercase().as_str() {
-            "light" => LIGHT_PALETTE,
-            "custom" => self.custom_colors.as_ref().map(|c| c.to_palette()).unwrap_or(DARK_PALETTE),
-            _ => DARK_PALETTE,
-        }
     }
 }
 
