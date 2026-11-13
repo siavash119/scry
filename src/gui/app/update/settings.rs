@@ -186,11 +186,7 @@ impl IcedApp {
             SettingsMessage::ScreenshotStorageModeSelected(mode) => {
                 self.settings.screenshot_storage_mode = mode;
                 let _ = self.settings.save();
-                let target_tab = if self.settings_modal.active_tab == SettingsTab::General {
-                    SettingsTab::General
-                } else {
-                    SettingsTab::Storage
-                };
+                let target_tab = self.settings_modal.active_tab;
                 self.settings_modal.set_status(
                     target_tab,
                     match mode {
@@ -217,8 +213,9 @@ impl IcedApp {
                     let _ = std::fs::create_dir_all(&new_dir);
                     self.settings.screenshots_directory = new_dir.clone();
                     let _ = self.settings.save();
+                    let target_tab = self.settings_modal.active_tab;
                     self.settings_modal.set_status(
-                        SettingsTab::Storage,
+                        target_tab,
                         format!("✓ Screenshots Path Saved: {}", new_dir.display()),
                     );
                 }
@@ -230,8 +227,9 @@ impl IcedApp {
                 let _ = std::fs::create_dir_all(&default_dir);
                 self.settings.screenshots_directory = default_dir.clone();
                 let _ = self.settings.save();
+                let target_tab = self.settings_modal.active_tab;
                 self.settings_modal.set_status(
-                    SettingsTab::Storage,
+                    target_tab,
                     format!("✓ Screenshots Path Reset to Default: {}", default_dir.display()),
                 );
                 Task::none()
@@ -334,6 +332,10 @@ impl IcedApp {
                 let _ = self.settings.save();
                 Task::none()
             }
+            SettingsMessage::KeybindSearchChanged(val) => {
+                self.settings_modal.keybind_search_input = val;
+                Task::none()
+            }
             SettingsMessage::ResetKeybindsToDefault => {
                 self.settings.keybinds = crate::model::command::default_keybinds();
                 self.settings_modal.sync_keybind_inputs(&self.settings);
@@ -341,6 +343,22 @@ impl IcedApp {
                 self.settings_modal.set_status(
                     SettingsTab::Keybinds,
                     "✓ Keybindings reset to defaults",
+                );
+                Task::none()
+            }
+            SettingsMessage::ResetSingleActionKeybind(action) => {
+                let defaults = crate::model::command::default_keybinds();
+                let default_chords_str = defaults
+                    .get(&action)
+                    .map(|v| v.join(", "))
+                    .unwrap_or_default();
+                self.settings
+                    .update_action_keybinds(&action, &default_chords_str);
+                self.settings_modal.sync_keybind_inputs(&self.settings);
+                let _ = self.settings.save();
+                self.settings_modal.set_status(
+                    SettingsTab::Keybinds,
+                    format!("✓ Reset '{}' to default", action),
                 );
                 Task::none()
             }
@@ -389,6 +407,24 @@ impl IcedApp {
                 for tab_id in tab_ids {
                     self.ensure_focused_item_visible(tab_id);
                 }
+                Task::none()
+            }
+            SettingsMessage::ClearFilterCategory(category) => {
+                self.settings_modal.filter_inputs.insert(
+                    category.clone(),
+                    iced::widget::text_editor::Content::new(),
+                );
+                self.settings.post_filters.remove(&category);
+                self.compiled_filters = self.settings.compile_filters();
+                let _ = self.settings.save();
+                let tab_ids: Vec<_> = self.tab_tree.nodes.keys().copied().collect();
+                for tab_id in tab_ids {
+                    self.ensure_focused_item_visible(tab_id);
+                }
+                self.settings_modal.set_status(
+                    SettingsTab::Filters,
+                    format!("✓ Cleared filter rules for '{}'", category),
+                );
                 Task::none()
             }
             SettingsMessage::SavePostFilters => Task::none(),
@@ -515,15 +551,24 @@ impl IcedApp {
                 Task::none()
             }
             SettingsMessage::UserAgentChanged(val) => {
-                self.settings_modal.user_agent_input = val;
+                self.settings_modal.user_agent_input = val.clone();
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    self.settings.user_agent = trimmed.to_string();
+                    let _ = self.settings.save();
+                }
                 Task::none()
             }
             SettingsMessage::DefaultNameChanged(val) => {
-                self.settings_modal.default_name_input = val;
+                self.settings_modal.default_name_input = val.clone();
+                self.settings.default_post_name = val.trim().to_string();
+                let _ = self.settings.save();
                 Task::none()
             }
             SettingsMessage::DeletionPasswordChanged(val) => {
-                self.settings_modal.deletion_password_input = val;
+                self.settings_modal.deletion_password_input = val.clone();
+                self.settings.deletion_password = val.trim().to_string();
+                let _ = self.settings.save();
                 Task::none()
             }
             SettingsMessage::SavePostingDefaults => {
