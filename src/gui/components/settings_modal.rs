@@ -587,27 +587,6 @@ impl SettingsModal {
             nav_col = nav_col.push(nav_btn.boxed());
         }
 
-        nav_col = nav_col.push(Space::new().height(Length::Fill).boxed());
-        nav_col = nav_col.push(
-            container(
-                text("Switch tabs:\nCtrl+Tab / Alt+1..6")
-                    .size(10)
-                    .color(p.text_muted),
-            )
-            .padding([6, 8])
-            .width(Length::Fill)
-            .style(move |_theme| iced::widget::container::Style {
-                background: Some(p.bg_input.into()),
-                border: iced::Border {
-                    color: p.border_subtle,
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                ..Default::default()
-            })
-            .boxed(),
-        );
-
         // Active Tab Detail Content
         let tab_body: Element<'a, SettingsMessage> = match state.active_tab {
             SettingsTab::General => Self::view_general_tab(state, settings, &p),

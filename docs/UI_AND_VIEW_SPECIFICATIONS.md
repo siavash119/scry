@@ -185,10 +185,12 @@ Encapsulated in `SettingsModalState` and `Message::Settings(SettingsMessage)`, r
 
 ---
 
-## 7. `iced` (`0.15-dev` `master`) Advanced Layout & Offscreen Rendering Conventions
+## 7. `iced` (`0.15-dev` `master`) Widget, Layout & Offscreen Rendering Conventions
 
-When implementing custom layout measurement or headless offscreen rendering (`src/gui/screenshot.rs`, `tests/common/mod.rs`) against the pinned `iced` revision:
+When building or modifying GUI views (`src/gui/`) or headless offscreen rendering (`src/gui/screenshot.rs`, `tests/common/mod.rs`) against the pinned `iced` `0.15-dev` revision:
 
+- **Type-Erased `Element` Conversion (`.boxed()`, NOT `.into()`):** Widgets in `iced 0.15-dev` do **not** implement `Into<Element>`. Import `use iced::Widget;` and call `.boxed()` to convert any widget (`Container`, `Column`, `Row`, `Button`, `Text`, `Space`) into `Element<'a, Message>`. Likewise, `Column::new()` and `Row::new()` are generic over their child widget type `W` by default; when pushing heterogeneous widgets in a loop or conditional, call `.push(child.boxed())`.
+- **`text_input` Value Ownership:** `text_input(placeholder, value)` takes `value` via `IntoFragment<'a>` rather than `&str`. When constructing `text_input` inside a loop over borrowed locals, pass an owned `String` (`val.clone()`) so the returned `Element<'a, _>` does not borrow a stack-local variable.
 - **Palette Resolution:** Access the active `AppPalette` via `app.active_palette` on `ChanApp` or `settings.resolve_palette()` on `AppSettings` (`bg_base`, `bg_surface`, `bg_card`, etc.).
 - **Widget Trait & Layout Pass:** `Element` implements `iced::advanced::Widget` directly (`use iced::advanced::{Layout, Widget};`):
   ```rust
