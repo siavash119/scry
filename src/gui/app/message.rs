@@ -70,6 +70,12 @@ pub enum Message {
     },
     ModifiersChanged(iced::keyboard::Modifiers),
     TabBlinkTick,
+    ScreenshotCompleted {
+        tab_id: TabId,
+        filename: String,
+        copy_to_clipboard: bool,
+        result: Result<crate::gui::screenshot::RenderedScreenshot, String>,
+    },
     ExpireScreenshotStatus(TabId),
     CommandTriggered(AppCommand),
     Sidebar(SidebarMessage),

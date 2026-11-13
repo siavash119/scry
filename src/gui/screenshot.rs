@@ -117,78 +117,71 @@ pub fn resolve_screenshot_output_path(
     settings.resolve_screenshot_output_path(plan, fallback_op_time)
 }
 
-/// Captures a PNG screenshot for `tab_id` according to `scope`, saving to the archive directory
-/// and/or returning the rendered image for clipboard copy based on `app.settings`.
-pub fn capture_tab_screenshot(
-    app: &mut IcedApp,
-    tab_id: TabId,
-    scope: ScreenshotScope,
-) -> Result<RenderedScreenshot, String> {
-    let (tab_kind, tab_title) = app
-        .tab_tree
-        .get_node(tab_id)
-        .map(|n| (n.kind.clone(), n.title.clone()))
-        .ok_or_else(|| "Active tab not found".to_string())?;
+/// Point-in-time snapshot of a tab's state and rendering settings for offscreen screenshot capture.
+/// Constructed on the UI thread without blocking and executed on a background worker thread.
+#[derive(Debug, Clone)]
+pub struct ScreenshotRenderJob {
+    pub tab_id: TabId,
+    pub tab_kind: TabKind,
+    pub plan: ScreenshotPlan,
+    pub thread_data: Option<crate::model::api::Thread>,
+    pub merged_posts: Vec<crate::model::session::MergedPostItem>,
+    pub expanded_media: Vec<Vec<u64>>,
+    pub expanded_comments: Vec<u64>,
+    pub nested_quotes: Vec<(Vec<u64>, u64)>,
+    pub you_posts: HashMap<u64, String>,
+    pub selected_posts: std::collections::BTreeSet<u64>,
+    pub search_filter: String,
+    pub compiled_filters: Vec<crate::model::filter::FilterRule>,
+    pub storage_dir: PathBuf,
+    pub render_width: f32,
+    pub render_height: f32,
+    pub font_scale: f32,
+    pub op_comment_max_height: f32,
+    pub palette: AppPalette,
+    pub save_dest: Option<PathBuf>,
+    pub copy_to_clipboard: bool,
+}
 
-    let palette = app.active_palette;
-    let plan = {
-        let state = app.tab_states.entry(tab_id).or_default();
-        let plan = state
-            .resolve_screenshot_request(&tab_kind, &tab_title, &app.compiled_filters, scope)
-            .ok_or_else(|| "No visible posts to screenshot".to_string())?;
-        state.ensure_comment_contents_for_posts(&plan.post_nos);
-        plan
-    };
-
-    let fallback_op_time = app
-        .tab_states
-        .get(&tab_id)
-        .and_then(|s| {
-            s.thread_data
-                .as_ref()
-                .and_then(|t| t.op().map(|p| p.time))
-                .or_else(|| s.merged_posts.first().map(|i| i.post.time))
-        })
-        .unwrap_or(0);
-
-    let saved_nested_focus = app
-        .tab_states
-        .get_mut(&tab_id)
-        .and_then(|s| s.focused_nested_path.take());
-
-    let render_result = {
-        let state = app
-            .tab_states
-            .get(&tab_id)
-            .ok_or_else(|| "Tab session missing".to_string())?;
-        let render_width = if state.viewport_width > 240.0 {
-            state.viewport_width
-        } else {
-            960.0
+impl ScreenshotRenderJob {
+    /// Hydrates comment contents, builds the offscreen widget tree, rasterizes via `tiny-skia`,
+    /// encodes the PNG, and atomically writes to `save_dest` if configured.
+    pub fn execute(self) -> Result<RenderedScreenshot, String> {
+        let mut session = TabSession {
+            view_mode: self.plan.view_mode,
+            thread_data: self.thread_data,
+            merged_posts: self.merged_posts,
+            expanded_media: self.expanded_media,
+            expanded_comments: self.expanded_comments,
+            nested_quotes: self.nested_quotes,
+            you_posts: self.you_posts,
+            selected_posts: self.selected_posts,
+            search_filter: self.search_filter,
+            viewport_width: self.render_width,
+            viewport_height: self.render_height,
+            focused_nested_path: None,
+            ..Default::default()
         };
-        let render_height = if state.viewport_height > 200.0 {
-            state.viewport_height
-        } else {
-            900.0
-        };
+        session.ensure_comment_contents_for_posts(&self.plan.post_nos);
 
+        let gif_cache = HashMap::new();
         let ctx = ViewContext {
-            tab_state: state,
-            storage_dir: &app.settings.storage_directory,
-            gif_cache: &app.gif_cache,
+            tab_state: &session,
+            storage_dir: &self.storage_dir,
+            gif_cache: &gif_cache,
             elapsed: Duration::ZERO,
-            viewport_width: render_width,
-            viewport_height: render_height,
+            viewport_width: self.render_width,
+            viewport_height: self.render_height,
             max_thumbnail_size: 200.0,
             highlight_matches: None,
-            font_scale: app.settings.post_font_scale,
-            op_comment_max_height: app.settings.op_comment_max_height,
-            palette: &palette,
-            filters: &app.compiled_filters,
+            font_scale: self.font_scale,
+            op_comment_max_height: self.op_comment_max_height,
+            palette: &self.palette,
+            filters: &self.compiled_filters,
             is_refreshing: false,
         };
 
-        let element = match &tab_kind {
+        let element = match &self.tab_kind {
             TabKind::Thread {
                 board_code,
                 thread_no,
@@ -196,51 +189,136 @@ pub fn capture_tab_screenshot(
             } => ThreadView::render_screenshot_element(
                 board_code,
                 *thread_no,
-                &plan.post_nos,
+                &self.plan.post_nos,
                 ctx,
             ),
             TabKind::Container => {
-                ContainerMergedView::render_screenshot_element(&plan.post_nos, ctx)
+                ContainerMergedView::render_screenshot_element(&self.plan.post_nos, ctx)
             }
-            _ => return Err("Screenshots are only supported in Thread and Container views".to_string()),
+            _ => {
+                return Err(
+                    "Screenshots are only supported in Thread and Container views".to_string(),
+                )
+            }
         };
 
-        render_element_to_png(element, render_width, &palette)
+        let (width, height, rgba, png_bytes) =
+            render_element_to_png(element, self.render_width, &self.palette)?;
+
+        let mut saved_path = None;
+        if let Some(dest) = self.save_dest {
+            ArchiveStore::write_atomic(&dest, &png_bytes)?;
+            saved_path = Some(dest);
+        }
+
+        Ok(RenderedScreenshot {
+            width,
+            height,
+            rgba,
+            png_bytes,
+            saved_path,
+        })
+    }
+}
+
+/// Captures a lightweight point-in-time [`ScreenshotRenderJob`] snapshot from `app` for `tab_id`
+/// without performing any layout, rasterization, PNG compression, or disk I/O on the UI thread.
+pub fn prepare_tab_screenshot_job(
+    app: &mut IcedApp,
+    tab_id: TabId,
+    scope: ScreenshotScope,
+) -> Result<ScreenshotRenderJob, String> {
+    let (tab_kind, tab_title) = app
+        .tab_tree
+        .get_node(tab_id)
+        .map(|n| (n.kind.clone(), n.title.clone()))
+        .ok_or_else(|| "Active tab not found".to_string())?;
+
+    if !matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
+        return Err("Screenshots are only supported in Thread and Container views".to_string());
+    }
+
+    let palette = app.active_palette;
+    let state = app.tab_states.entry(tab_id).or_default();
+    let plan = state
+        .resolve_screenshot_request(&tab_kind, &tab_title, &app.compiled_filters, scope)
+        .ok_or_else(|| "No visible posts to screenshot".to_string())?;
+
+    let fallback_op_time = state
+        .thread_data
+        .as_ref()
+        .and_then(|t| t.op().map(|p| p.time))
+        .or_else(|| state.merged_posts.first().map(|i| i.post.time))
+        .unwrap_or(0);
+
+    let render_width = if state.viewport_width > 240.0 {
+        state.viewport_width
+    } else {
+        960.0
+    };
+    let render_height = if state.viewport_height > 200.0 {
+        state.viewport_height
+    } else {
+        900.0
     };
 
+    let save_dest = if app.settings.screenshot_save_to_archive {
+        Some(resolve_screenshot_output_path(
+            &app.settings,
+            &plan,
+            fallback_op_time,
+        ))
+    } else {
+        None
+    };
+
+    Ok(ScreenshotRenderJob {
+        tab_id,
+        tab_kind,
+        plan,
+        thread_data: state.thread_data.clone(),
+        merged_posts: state.merged_posts.clone(),
+        expanded_media: state.expanded_media.clone(),
+        expanded_comments: state.expanded_comments.clone(),
+        nested_quotes: state.nested_quotes.clone(),
+        you_posts: state.you_posts.clone(),
+        selected_posts: state.selected_posts.clone(),
+        search_filter: state.search_filter.clone(),
+        compiled_filters: app.compiled_filters.clone(),
+        storage_dir: app.settings.storage_directory.clone(),
+        render_width,
+        render_height,
+        font_scale: app.settings.post_font_scale,
+        op_comment_max_height: app.settings.op_comment_max_height,
+        palette,
+        save_dest,
+        copy_to_clipboard: app.settings.screenshot_copy_to_clipboard,
+    })
+}
+
+/// Captures a PNG screenshot for `tab_id` according to `scope`, saving to the configured directory
+/// and/or returning the rendered image for clipboard copy based on `app.settings`.
+pub fn capture_tab_screenshot(
+    app: &mut IcedApp,
+    tab_id: TabId,
+    scope: ScreenshotScope,
+) -> Result<RenderedScreenshot, String> {
+    let job = prepare_tab_screenshot_job(app, tab_id, scope)?;
+    let filename = job.plan.filename.clone();
+    let copy_to_clipboard = job.copy_to_clipboard;
+    let rendered = job.execute()?;
+
     if let Some(state) = app.tab_states.get_mut(&tab_id) {
-        state.focused_nested_path = saved_nested_focus;
-    }
-
-    let (width, height, rgba, png_bytes) = render_result?;
-
-    let mut saved_path = None;
-    if app.settings.screenshot_save_to_archive {
-        let dest = resolve_screenshot_output_path(&app.settings, &plan, fallback_op_time);
-        ArchiveStore::write_atomic(&dest, &png_bytes)?;
-        saved_path = Some(dest);
-    }
-
-    if let Some(state) = app.tab_states.get_mut(&tab_id) {
-        let status = match (
-            saved_path.is_some(),
-            app.settings.screenshot_copy_to_clipboard,
-        ) {
-            (true, true) => Some(format!("📸 Saved & Copied ({})", plan.filename)),
-            (true, false) => Some(format!("📸 Saved {}", plan.filename)),
+        let status = match (rendered.saved_path.is_some(), copy_to_clipboard) {
+            (true, true) => Some(format!("📸 Saved & Copied ({})", filename)),
+            (true, false) => Some(format!("📸 Saved {}", filename)),
             (false, true) => Some("📸 Copied to clipboard".to_string()),
             (false, false) => None,
         };
         state.set_screenshot_status(status);
     }
 
-    Ok(RenderedScreenshot {
-        width,
-        height,
-        rgba,
-        png_bytes,
-        saved_path,
-    })
+    Ok(rendered)
 }
 
 /// Renders a standalone [`Thread`] screenshot offscreen from [`crate::cli::PreparedScreenshotInput`].
