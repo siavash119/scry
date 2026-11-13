@@ -110,8 +110,9 @@ impl CliArgs {
                 "all" | "all-posts" => Ok(ThreadViewMode::All),
                 "images" | "images-only" | "images_only" => Ok(ThreadViewMode::ImagesOnly),
                 "gallery" => Ok(ThreadViewMode::Gallery),
+                "selected" | "selected-only" | "selected_only" => Ok(ThreadViewMode::SelectedOnly),
                 other => Err(format!(
-                    "Invalid --mode '{}'. Expected 'all', 'images', or 'gallery'",
+                    "Invalid --mode '{}'. Expected 'all', 'images', 'gallery', or 'selected'",
                     other
                 )),
             }

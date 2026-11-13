@@ -4,7 +4,7 @@ use iced::Task;
 use crate::gui::app::message::Message;
 use crate::gui::app::IcedApp;
 use crate::gui::components::settings_modal::SettingsMessage;
-use crate::model::settings::{AppSettings, CustomColors};
+use crate::model::settings::{AppSettings, CustomColors, ScreenshotStorageMode};
 
 impl IcedApp {
     pub(crate) fn open_settings(&mut self) -> Task<Message> {
@@ -170,6 +170,58 @@ impl IcedApp {
                 self.settings.screenshot_copy_to_clipboard =
                     !self.settings.screenshot_copy_to_clipboard;
                 let _ = self.settings.save();
+                Task::none()
+            }
+            SettingsMessage::ScreenshotStorageModeSelected(mode) => {
+                self.settings.screenshot_storage_mode = mode;
+                let _ = self.settings.save();
+                self.settings_modal.status_message = Some(match mode {
+                    ScreenshotStorageMode::HardPath => format!(
+                        "✓ Screenshot location set to Hard Path: {}",
+                        self.settings.screenshots_directory.display()
+                    ),
+                    ScreenshotStorageMode::RelativeToData => format!(
+                        "✓ Screenshot location set to Relative to Data ({}/screenshots/ & {{thread}}/screenshots/)",
+                        self.settings.storage_directory.display()
+                    ),
+                });
+                Task::none()
+            }
+            SettingsMessage::ScreenshotsInputChanged(val) => {
+                self.settings_modal.screenshots_input = val;
+                Task::none()
+            }
+            SettingsMessage::SaveScreenshotsDirectory => {
+                let trimmed = self.settings_modal.screenshots_input.trim();
+                if !trimmed.is_empty() {
+                    let new_dir = PathBuf::from(trimmed);
+                    let _ = std::fs::create_dir_all(&new_dir);
+                    self.settings.screenshots_directory = new_dir.clone();
+                    let _ = self.settings.save();
+                    self.settings_modal.status_message =
+                        Some(format!("✓ Screenshots Path Saved: {}", new_dir.display()));
+                }
+                Task::none()
+            }
+            SettingsMessage::ResetScreenshotsDirectoryToDefault => {
+                let default_dir = AppSettings::default_screenshots_dir();
+                self.settings_modal.screenshots_input = default_dir.to_string_lossy().to_string();
+                let _ = std::fs::create_dir_all(&default_dir);
+                self.settings.screenshots_directory = default_dir.clone();
+                let _ = self.settings.save();
+                self.settings_modal.status_message = Some(format!(
+                    "✓ Screenshots Path Reset to Default: {}",
+                    default_dir.display()
+                ));
+                Task::none()
+            }
+            SettingsMessage::OpenScreenshotsDirectoryInFileManager => {
+                let _ = std::fs::create_dir_all(&self.settings.screenshots_directory);
+                if !crate::model::settings::is_test_env() {
+                    let _ = crate::gui::video::open_native_player(
+                        &self.settings.screenshots_directory.to_string_lossy(),
+                    );
+                }
                 Task::none()
             }
             SettingsMessage::AutoUpdateIntervalInputChanged(val) => {

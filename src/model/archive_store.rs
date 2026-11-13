@@ -142,6 +142,30 @@ impl ArchiveStore {
         self.thread_dir(board, op_time, thread_no).join("thumbnails")
     }
 
+    /// Returns the dedicated subfolder for screenshots inside a thread archive folder:
+    /// `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/screenshots/`.
+    pub fn thread_screenshots_dir(&self, board: &str, op_time: u64, thread_no: u64) -> PathBuf {
+        self.thread_dir(board, op_time, thread_no).join("screenshots")
+    }
+
+    /// Resolves an existing thread directory (or computes its canonical path from `fallback_time`)
+    /// and returns its `screenshots/` subfolder: `{thread_folder}/screenshots/`.
+    pub fn resolve_thread_screenshots_dir(
+        &self,
+        board: &str,
+        fallback_time: u64,
+        thread_no: u64,
+    ) -> PathBuf {
+        self.resolve_thread_dir(board, fallback_time, thread_no)
+            .join("screenshots")
+    }
+
+    /// Returns the archive-root screenshots folder for mixed-thread containers:
+    /// `{storage_dir}/screenshots/`.
+    pub fn screenshots_dir(&self) -> PathBuf {
+        self.storage_dir.join("screenshots")
+    }
+
     /// Finds the existing thread archive directory for a thread by scanning `{board}/{YYYY-MM}/{thread_no}` subfolders.
     pub fn find_thread_dir(&self, board: &str, thread_no: u64) -> Option<PathBuf> {
         let clean = Self::clean_board(board);
@@ -449,7 +473,7 @@ impl ArchiveStore {
                 continue;
             }
             let board_name = b_entry.file_name().to_string_lossy().to_string();
-            if board_name == "flags" || board_name.starts_with('.') {
+            if board_name == "flags" || board_name == "screenshots" || board_name.starts_with('.') {
                 continue;
             }
 

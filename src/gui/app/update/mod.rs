@@ -323,6 +323,15 @@ impl IcedApp {
                     }
                 Task::none()
             }
+            Message::ExpireScreenshotStatus(tab_id) => {
+                if let Some(state) = self.tab_states.get_mut(&tab_id) {
+                    state.expire_screenshot_status_if_older_than(
+                        std::time::Instant::now(),
+                        std::time::Duration::from_millis(2800),
+                    );
+                }
+                Task::none()
+            }
             Message::CommandTriggered(cmd) => self.handle_command(cmd),
             Message::Sidebar(sidebar_msg) => self.handle_sidebar_message(sidebar_msg),
             Message::TabSelected(tab_id) => {

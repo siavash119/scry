@@ -93,8 +93,17 @@ impl ArchiveView {
 
         let board_btn = button(
             row![
-                text(selected_board_display.clone()).size(12),
-                text(if is_board_picker_open { " ▲" } else { " ▼" }).size(10).color(if is_board_picker_open { p.accent } else { p.text_secondary }),
+                text(selected_board_display.clone())
+                    .size(12)
+                    .wrapping(iced::widget::text::Wrapping::None),
+                text(if is_board_picker_open { " ▲" } else { " ▼" })
+                    .size(10)
+                    .wrapping(iced::widget::text::Wrapping::None)
+                    .color(if is_board_picker_open {
+                        p.accent
+                    } else {
+                        p.text_secondary
+                    }),
             ]
             .align_y(Alignment::Center),
         )
@@ -103,13 +112,27 @@ impl ArchiveView {
         .on_press(ArchiveMessage::ToggleBoardPicker);
 
         let full_media_btn = button(
-            text(if full_media_only { "✓ 💾 Full Media" } else { "💾 Full Media" }).size(12),
+            text(if full_media_only {
+                "✓ 💾 Full Media"
+            } else {
+                "💾 Full Media"
+            })
+            .size(12)
+            .wrapping(iced::widget::text::Wrapping::None),
         )
         .padding([4, 8])
         .style(move |_theme, status| toolbar_toggle_button_style(&p, full_media_only, status))
         .on_press(ArchiveMessage::ToggleFullMediaOnly);
 
-        let rescan_btn = button(text(if is_scanning { "⏳ Scanning..." } else { "🔄 Rescan Archive" }).size(12))
+        let rescan_btn = button(
+            text(if is_scanning {
+                "⏳ Scanning..."
+            } else {
+                "🔄 Rescan Archive"
+            })
+            .size(12)
+            .wrapping(iced::widget::text::Wrapping::None),
+        )
             .padding([4, 8])
             .style(move |_theme, status| {
                 if is_scanning {
@@ -321,22 +344,34 @@ impl ArchiveView {
 
                         // Action Buttons: Open & Delete
                         let open_btn = mouse_area(
-                            button(text("Open Thread →").size(12))
-                                .padding([4, 10])
-                                .style(move |_theme, _status| iced::widget::button::Style {
-                                    background: Some(p.accent.into()),
-                                    text_color: p.text_primary,
+                            button(
+                                text("Open Thread →")
+                                    .size(12)
+                                    .wrapping(iced::widget::text::Wrapping::None),
+                            )
+                            .padding([4, 8])
+                            .style(move |_theme, status| {
+                                let is_hovered =
+                                    matches!(status, iced::widget::button::Status::Hovered);
+                                iced::widget::button::Style {
+                                    background: Some(
+                                        if is_hovered { p.bg_card_hover } else { p.bg_input }
+                                            .into(),
+                                    ),
+                                    text_color: if is_hovered { p.accent } else { p.text_primary },
                                     border: iced::Border {
+                                        color: if is_hovered { p.accent } else { p.border_color },
+                                        width: 1.0,
                                         radius: 4.0.into(),
-                                        ..Default::default()
                                     },
                                     ..Default::default()
-                                })
-                                .on_press(ArchiveMessage::OpenThread {
-                                    board_code: board_code.clone(),
-                                    thread_no,
-                                    title: open_title.clone(),
-                                })
+                                }
+                            })
+                            .on_press(ArchiveMessage::OpenThread {
+                                board_code: board_code.clone(),
+                                thread_no,
+                                title: open_title.clone(),
+                            }),
                         )
                         .on_middle_press(ArchiveMessage::OpenThreadBackground {
                             board_code: board_code.clone(),

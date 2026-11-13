@@ -35,6 +35,7 @@ pub enum AppCommand {
     OpenFileExplorer,
     ToggleImagesOnly,
     ToggleGallery,
+    ToggleSelectedOnly,
     ToggleCatalog,
     RefreshView,
     RefreshAllThreads,
@@ -119,6 +120,7 @@ impl AppCommand {
             AppCommand::OpenFileExplorer,
             AppCommand::ToggleImagesOnly,
             AppCommand::ToggleGallery,
+            AppCommand::ToggleSelectedOnly,
             AppCommand::ToggleCatalog,
             AppCommand::RefreshView,
             AppCommand::RefreshAllThreads,
@@ -203,6 +205,7 @@ impl AppCommand {
             AppCommand::OpenFileExplorer => "open_file_explorer",
             AppCommand::ToggleImagesOnly => "toggle_images_only",
             AppCommand::ToggleGallery => "toggle_gallery",
+            AppCommand::ToggleSelectedOnly => "toggle_selected_only",
             AppCommand::ToggleCatalog => "toggle_catalog",
             AppCommand::RefreshView => "refresh_view",
             AppCommand::RefreshAllThreads => "refresh_all_threads",
@@ -287,6 +290,7 @@ impl AppCommand {
             "open_file_explorer" => Some(AppCommand::OpenFileExplorer),
             "toggle_images_only" => Some(AppCommand::ToggleImagesOnly),
             "toggle_gallery" => Some(AppCommand::ToggleGallery),
+            "toggle_selected_only" => Some(AppCommand::ToggleSelectedOnly),
             "toggle_catalog" => Some(AppCommand::ToggleCatalog),
             "refresh_view" => Some(AppCommand::RefreshView),
             "refresh_all_threads" => Some(AppCommand::RefreshAllThreads),
@@ -522,6 +526,7 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("open_file_explorer".to_string(), vec!["Ctrl+e".to_string()]);
     m.insert("toggle_images_only".to_string(), vec!["i".to_string()]);
     m.insert("toggle_gallery".to_string(), vec!["v".to_string()]);
+    m.insert("toggle_selected_only".to_string(), vec!["Alt+v".to_string()]);
     m.insert(
         "toggle_catalog".to_string(),
         vec!["V".to_string(), "Shift+v".to_string()],

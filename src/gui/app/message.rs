@@ -70,6 +70,7 @@ pub enum Message {
     },
     ModifiersChanged(iced::keyboard::Modifiers),
     TabBlinkTick,
+    ExpireScreenshotStatus(TabId),
     CommandTriggered(AppCommand),
     Sidebar(SidebarMessage),
     Board(BoardMessage),

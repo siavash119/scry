@@ -10,6 +10,7 @@ pub fn create_test_app() -> IcedApp {
     let test_config_path = temp_dir.join("settings.json");
     let test_session_path = temp_dir.join("session.json");
     let test_storage_dir = temp_dir.join("archives");
+    let test_screenshots_dir = temp_dir.join("screenshots");
     let test_cookie_path = temp_dir.join("cookies.json");
 
     let mut tree = TabTree::new();
@@ -24,6 +25,7 @@ pub fn create_test_app() -> IcedApp {
     let (mut app, _) = IcedApp::new_with_tree(tree);
     app.settings = AppSettings {
         storage_directory: test_storage_dir,
+        screenshots_directory: test_screenshots_dir,
         config_path: Some(test_config_path),
         session_path: Some(test_session_path),
         ..Default::default()

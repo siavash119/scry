@@ -298,6 +298,7 @@ pub enum ThreadViewMode {
     All,
     ImagesOnly,
     Gallery,
+    SelectedOnly,
 }
 
 impl ThreadViewMode {
@@ -306,6 +307,7 @@ impl ThreadViewMode {
             ThreadViewMode::All => "all",
             ThreadViewMode::ImagesOnly => "images",
             ThreadViewMode::Gallery => "gallery",
+            ThreadViewMode::SelectedOnly => "selected",
         }
     }
 }
@@ -618,6 +620,7 @@ pub struct TabSession<C = ()> {
     pub is_auto_updating: bool,
     pub selected_posts: std::collections::BTreeSet<u64>,
     pub screenshot_status: Option<String>,
+    pub screenshot_status_set_at: Option<std::time::Instant>,
 }
 
 impl<C> Default for TabSession<C> {
@@ -671,11 +674,38 @@ impl<C> Default for TabSession<C> {
             is_auto_updating: false,
             selected_posts: std::collections::BTreeSet::new(),
             screenshot_status: None,
+            screenshot_status_set_at: None,
         }
     }
 }
 
 impl<C> TabSession<C> {
+    /// Sets or clears the transient screenshot status banner and records its timestamp.
+    pub fn set_screenshot_status(&mut self, status: Option<String>) {
+        self.screenshot_status_set_at = status.as_ref().map(|_| std::time::Instant::now());
+        self.screenshot_status = status;
+    }
+
+    /// Clears `screenshot_status` if it has been visible for at least `max_age`.
+    pub fn expire_screenshot_status_if_older_than(
+        &mut self,
+        now: std::time::Instant,
+        max_age: std::time::Duration,
+    ) -> bool {
+        if self.screenshot_status.is_some()
+            && self
+                .screenshot_status_set_at
+                .map(|t| now.saturating_duration_since(t) >= max_age)
+                .unwrap_or(true)
+        {
+            self.screenshot_status = None;
+            self.screenshot_status_set_at = None;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Returns true if this tab has been marked dead (404 Not Found), archived, or closed.
     pub fn is_dead(&self) -> bool {
         self.is_dead || self.thread_data.as_ref().map(|t| t.is_dead()).unwrap_or(false)
@@ -922,6 +952,31 @@ impl<C> TabSession<C> {
         }
     }
 
+    /// Returns `true` if `post` is visible under the specified `mode`, taking `self.selected_posts`,
+    /// `self.search_filter`, and `filters` into account.
+    pub fn is_post_visible_with_mode(
+        &self,
+        post: &Post,
+        board_code: &str,
+        mode: ThreadViewMode,
+        filters: &[FilterRule],
+    ) -> bool {
+        if mode == ThreadViewMode::SelectedOnly && !self.selected_posts.contains(&post.no) {
+            return false;
+        }
+        is_post_visible(post, board_code, mode, &self.search_filter, filters)
+    }
+
+    /// Returns `true` if `post` is visible in this tab's active `view_mode`.
+    pub fn is_post_visible_in_tab(
+        &self,
+        post: &Post,
+        board_code: &str,
+        filters: &[FilterRule],
+    ) -> bool {
+        self.is_post_visible_with_mode(post, board_code, self.view_mode, filters)
+    }
+
     /// Resolves the currently focused post (preferring `focused_nested_path` when inside an inline
     /// nested reply, otherwise `focused_idx` with fallback to the first visible post) along with its
     /// `(thread_no, board_code)` context across all 5 `TabKind` views.
@@ -945,25 +1000,12 @@ impl<C> TabSession<C> {
                     thread
                         .posts
                         .get(self.focused_idx)
-                        .filter(|p| {
-                            is_post_visible(
-                                p,
-                                board_code,
-                                self.view_mode,
-                                &self.search_filter,
-                                filters,
-                            )
-                        })
+                        .filter(|p| self.is_post_visible_in_tab(p, board_code, filters))
                         .or_else(|| {
-                            thread.posts.iter().find(|p| {
-                                is_post_visible(
-                                    p,
-                                    board_code,
-                                    self.view_mode,
-                                    &self.search_filter,
-                                    filters,
-                                )
-                            })
+                            thread
+                                .posts
+                                .iter()
+                                .find(|p| self.is_post_visible_in_tab(p, board_code, filters))
                         })?
                 };
                 Some((post.clone(), *thread_no, board_code.clone()))
@@ -977,23 +1019,11 @@ impl<C> TabSession<C> {
                     self.merged_posts
                         .get(self.focused_idx)
                         .filter(|i| {
-                            is_post_visible(
-                                &i.post,
-                                &i.board_code,
-                                self.view_mode,
-                                &self.search_filter,
-                                filters,
-                            )
+                            self.is_post_visible_in_tab(&i.post, &i.board_code, filters)
                         })
                         .or_else(|| {
                             self.merged_posts.iter().find(|i| {
-                                is_post_visible(
-                                    &i.post,
-                                    &i.board_code,
-                                    self.view_mode,
-                                    &self.search_filter,
-                                    filters,
-                                )
+                                self.is_post_visible_in_tab(&i.post, &i.board_code, filters)
                             })
                         })?
                 };
@@ -1290,7 +1320,7 @@ impl<C> TabSession<C> {
         } else if !self.search_filter.is_empty() {
             self.search_filter.clear();
         } else if !self.selected_posts.is_empty() {
-            self.selected_posts.clear();
+            self.clear_post_selection();
         } else if !self.expanded_media.is_empty() {
             if let Some((post, _, _)) = self.focused_post_with_context(tab_kind, filters) {
                 self.pending_media_check_path = Some(vec![post.no]);
@@ -1318,6 +1348,9 @@ impl<C> TabSession<C> {
     /// Clears all marked posts in `selected_posts` (`PostSelection`).
     pub fn clear_post_selection(&mut self) {
         self.selected_posts.clear();
+        if self.view_mode == ThreadViewMode::SelectedOnly {
+            self.view_mode = ThreadViewMode::All;
+        }
     }
 
     /// Toggles `PostSelection` for the currently focused root post in `Thread` or `Container` views.
@@ -1358,9 +1391,7 @@ impl<C> TabSession<C> {
                 thread
                     .posts
                     .iter()
-                    .filter(|p| {
-                        is_post_visible(p, board_code, self.view_mode, &self.search_filter, filters)
-                    })
+                    .filter(|p| self.is_post_visible_in_tab(p, board_code, filters))
                     .map(|p| (p.no, board_code.clone(), *thread_no))
                     .collect()
             }
@@ -1368,13 +1399,7 @@ impl<C> TabSession<C> {
                 .merged_posts
                 .iter()
                 .filter(|item| {
-                    is_post_visible(
-                        &item.post,
-                        &item.board_code,
-                        self.view_mode,
-                        &self.search_filter,
-                        filters,
-                    )
+                    self.is_post_visible_in_tab(&item.post, &item.board_code, filters)
                 })
                 .map(|item| (item.post.no, item.board_code.clone(), item.thread_no))
                 .collect(),
@@ -1992,13 +2017,7 @@ impl<C> TabSession<C> {
         if require_visible_if_root
             && path.len() == 1
             && matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container)
-            && !is_post_visible(
-                &post,
-                &board_code,
-                self.view_mode,
-                &self.search_filter,
-                filters,
-            )
+            && !self.is_post_visible_in_tab(&post, &board_code, filters)
         {
             return MediaToggleOutcome::None;
         }
@@ -2121,7 +2140,7 @@ impl<C> TabSession<C> {
         }
     }
 
-    /// Updates `view_mode`, advances `focused_idx` to the next visible post if toggling into a media-only
+    /// Updates `view_mode`, advances `focused_idx` to the next visible post if toggling into a filtered
     /// mode while focused on a hidden post, and sets `pending_scroll_target`.
     pub fn apply_view_mode(
         &mut self,
@@ -2129,29 +2148,26 @@ impl<C> TabSession<C> {
         board_code: &str,
         filters: &[FilterRule],
     ) {
-        let is_toggling_media_mode =
-            mode == ThreadViewMode::ImagesOnly || mode == ThreadViewMode::Gallery;
+        let is_toggling_filtered_mode = mode != ThreadViewMode::All;
         self.view_mode = mode;
 
         if let Some(ref thread) = self.thread_data
             && !thread.posts.is_empty()
         {
-            if is_toggling_media_mode
-                && !is_post_visible(
+            if is_toggling_filtered_mode
+                && !self.is_post_visible_with_mode(
                     &thread.posts.get(self.focused_idx).cloned().unwrap_or_default(),
                     board_code,
                     mode,
-                    &self.search_filter,
                     filters,
                 )
                 && let Some(first_vis) = (self.focused_idx..thread.posts.len())
                     .chain(0..self.focused_idx)
                     .find(|&i| {
-                        is_post_visible(
+                        self.is_post_visible_with_mode(
                             &thread.posts[i],
                             board_code,
                             mode,
-                            &self.search_filter,
                             filters,
                         )
                     })
@@ -2161,8 +2177,8 @@ impl<C> TabSession<C> {
             let post_no = thread.posts[self.focused_idx.min(thread.posts.len() - 1)].no;
             self.pending_scroll_target = Some(post_no);
         } else if !self.merged_posts.is_empty() {
-            if is_toggling_media_mode
-                && !is_post_visible(
+            if is_toggling_filtered_mode
+                && !self.is_post_visible_with_mode(
                     &self
                         .merged_posts
                         .get(self.focused_idx)
@@ -2174,17 +2190,15 @@ impl<C> TabSession<C> {
                         .map(|i| i.board_code.as_str())
                         .unwrap_or(""),
                     mode,
-                    &self.search_filter,
                     filters,
                 )
                 && let Some(first_vis) = (self.focused_idx..self.merged_posts.len())
                     .chain(0..self.focused_idx)
                     .find(|&i| {
-                        is_post_visible(
+                        self.is_post_visible_with_mode(
                             &self.merged_posts[i].post,
                             &self.merged_posts[i].board_code,
                             mode,
-                            &self.search_filter,
                             filters,
                         )
                     })
@@ -2206,24 +2220,14 @@ impl<C> TabSession<C> {
     ) {
         self.search_filter = query;
         if let Some(ref thread) = self.thread_data
-            && !is_post_visible(
+            && !self.is_post_visible_in_tab(
                 &thread.posts.get(self.focused_idx).cloned().unwrap_or_default(),
                 board_code,
-                self.view_mode,
-                &self.search_filter,
                 filters,
             )
             && let Some(first_vis) = (self.focused_idx..thread.posts.len())
                 .chain(0..self.focused_idx)
-                .find(|&i| {
-                    is_post_visible(
-                        &thread.posts[i],
-                        board_code,
-                        self.view_mode,
-                        &self.search_filter,
-                        filters,
-                    )
-                })
+                .find(|&i| self.is_post_visible_in_tab(&thread.posts[i], board_code, filters))
         {
             self.focused_idx = first_vis;
         }
@@ -2322,7 +2326,7 @@ impl<C> TabSession<C> {
             (0..thread.posts.len())
                 .filter(|&i| {
                     let p = &thread.posts[i];
-                    is_post_visible(p, board_code, self.view_mode, &self.search_filter, filters)
+                    self.is_post_visible_in_tab(p, board_code, filters)
                         && (re.is_match(&p.clean_com().unwrap_or_default())
                             || re.is_match(&p.clean_sub().unwrap_or_default())
                             || re.is_match(&p.clean_name())
@@ -2365,7 +2369,7 @@ impl<C> TabSession<C> {
                     let matches =
                         matches_filter(&self.search_filter, &[&sub, &com, &name, &no_str]);
                     matches
-                        && is_post_visible(p, b, self.view_mode, &self.search_filter, filters)
+                        && self.is_post_visible_in_tab(p, b, filters)
                         && (re.is_match(&com)
                             || re.is_match(&sub)
                             || re.is_match(&name)
@@ -2432,25 +2436,14 @@ impl<C> TabSession<C> {
                     && !thread.posts.is_empty()
                 {
                     let cur_i = self.focused_idx.min(thread.posts.len() - 1);
-                    let start_idx = if is_post_visible(
-                        &thread.posts[cur_i],
-                        board_code,
-                        self.view_mode,
-                        &self.search_filter,
-                        filters,
-                    ) {
-                        self.focused_idx + 1
-                    } else {
-                        self.focused_idx
-                    };
+                    let start_idx =
+                        if self.is_post_visible_in_tab(&thread.posts[cur_i], board_code, filters) {
+                            self.focused_idx + 1
+                        } else {
+                            self.focused_idx
+                        };
                     let next_idx = (start_idx..thread.posts.len()).find(|&i| {
-                        is_post_visible(
-                            &thread.posts[i],
-                            board_code,
-                            self.view_mode,
-                            &self.search_filter,
-                            filters,
-                        )
+                        self.is_post_visible_in_tab(&thread.posts[i], board_code, filters)
                     });
 
                     if let Some(idx) = next_idx {
@@ -2513,11 +2506,9 @@ impl<C> TabSession<C> {
             }
             TabKind::Container if !self.merged_posts.is_empty() => {
                 let cur_i = self.focused_idx.min(self.merged_posts.len() - 1);
-                let start_idx = if is_post_visible(
+                let start_idx = if self.is_post_visible_in_tab(
                     &self.merged_posts[cur_i].post,
                     &self.merged_posts[cur_i].board_code,
-                    self.view_mode,
-                    &self.search_filter,
                     filters,
                 ) {
                     self.focused_idx + 1
@@ -2526,13 +2517,7 @@ impl<C> TabSession<C> {
                 };
                 let next_idx = (start_idx..self.merged_posts.len()).find(|&i| {
                     let item = &self.merged_posts[i];
-                    is_post_visible(
-                        &item.post,
-                        &item.board_code,
-                        self.view_mode,
-                        &self.search_filter,
-                        filters,
-                    )
+                    self.is_post_visible_in_tab(&item.post, &item.board_code, filters)
                 });
 
                 if let Some(idx) = next_idx {
@@ -2607,13 +2592,7 @@ impl<C> TabSession<C> {
                     && !thread.posts.is_empty()
                     && self.focused_idx > 0
                     && let Some(idx) = (0..self.focused_idx).rfind(|&i| {
-                        is_post_visible(
-                            &thread.posts[i],
-                            board_code,
-                            self.view_mode,
-                            &self.search_filter,
-                            filters,
-                        )
+                        self.is_post_visible_in_tab(&thread.posts[i], board_code, filters)
                     })
                 {
                     let post_no = thread.posts[idx].no;
@@ -2655,13 +2634,7 @@ impl<C> TabSession<C> {
                     && self.focused_idx > 0
                     && let Some(idx) = (0..self.focused_idx).rfind(|&i| {
                         let item = &self.merged_posts[i];
-                        is_post_visible(
-                            &item.post,
-                            &item.board_code,
-                            self.view_mode,
-                            &self.search_filter,
-                            filters,
-                        )
+                        self.is_post_visible_in_tab(&item.post, &item.board_code, filters)
                     })
                 {
                     self.focused_idx = idx;
@@ -2726,13 +2699,7 @@ impl<C> TabSession<C> {
             TabKind::Thread { board_code, .. } => {
                 if let Some(thread) = &self.thread_data
                     && let Some(first_idx) = (0..thread.posts.len()).find(|&i| {
-                        is_post_visible(
-                            &thread.posts[i],
-                            board_code,
-                            self.view_mode,
-                            &self.search_filter,
-                            filters,
-                        )
+                        self.is_post_visible_in_tab(&thread.posts[i], board_code, filters)
                     })
                 {
                     self.focused_idx = first_idx;
@@ -2754,13 +2721,7 @@ impl<C> TabSession<C> {
                 self.focused_idx = (0..self.merged_posts.len())
                     .find(|&i| {
                         let item = &self.merged_posts[i];
-                        is_post_visible(
-                            &item.post,
-                            &item.board_code,
-                            self.view_mode,
-                            &self.search_filter,
-                            filters,
-                        )
+                        self.is_post_visible_in_tab(&item.post, &item.board_code, filters)
                     })
                     .unwrap_or(0);
                 NavTarget::SnapStart
@@ -2790,13 +2751,7 @@ impl<C> TabSession<C> {
             TabKind::Thread { board_code, .. } => {
                 if let Some(thread) = &self.thread_data {
                     if let Some(last_idx) = (0..thread.posts.len()).rfind(|&i| {
-                        is_post_visible(
-                            &thread.posts[i],
-                            board_code,
-                            self.view_mode,
-                            &self.search_filter,
-                            filters,
-                        )
+                        self.is_post_visible_in_tab(&thread.posts[i], board_code, filters)
                     }) {
                         self.focused_idx = last_idx;
                     }
@@ -2821,13 +2776,7 @@ impl<C> TabSession<C> {
                     self.focused_idx = (0..self.merged_posts.len())
                         .rfind(|&i| {
                             let item = &self.merged_posts[i];
-                            is_post_visible(
-                                &item.post,
-                                &item.board_code,
-                                self.view_mode,
-                                &self.search_filter,
-                                filters,
-                            )
+                            self.is_post_visible_in_tab(&item.post, &item.board_code, filters)
                         })
                         .unwrap_or_else(|| self.merged_posts.len().saturating_sub(1));
                 }
@@ -2868,30 +2817,18 @@ impl<C> TabSession<C> {
                     let post = thread
                         .posts
                         .get(self.focused_idx)
-                        .filter(|p| {
-                            is_post_visible(p, board_code, self.view_mode, &self.search_filter, filters)
-                        })
+                        .filter(|p| self.is_post_visible_in_tab(p, board_code, filters))
                         .or_else(|| {
                             if align_top {
-                                thread.posts.iter().find(|p| {
-                                    is_post_visible(
-                                        p,
-                                        board_code,
-                                        self.view_mode,
-                                        &self.search_filter,
-                                        filters,
-                                    )
-                                })
+                                thread
+                                    .posts
+                                    .iter()
+                                    .find(|p| self.is_post_visible_in_tab(p, board_code, filters))
                             } else {
-                                thread.posts.iter().rfind(|p| {
-                                    is_post_visible(
-                                        p,
-                                        board_code,
-                                        self.view_mode,
-                                        &self.search_filter,
-                                        filters,
-                                    )
-                                })
+                                thread
+                                    .posts
+                                    .iter()
+                                    .rfind(|p| self.is_post_visible_in_tab(p, board_code, filters))
                             }
                         });
                     if let Some(p) = post {
@@ -2933,35 +2870,15 @@ impl<C> TabSession<C> {
                 let item = self
                     .merged_posts
                     .get(self.focused_idx)
-                    .filter(|i| {
-                        is_post_visible(
-                            &i.post,
-                            &i.board_code,
-                            self.view_mode,
-                            &self.search_filter,
-                            filters,
-                        )
-                    })
+                    .filter(|i| self.is_post_visible_in_tab(&i.post, &i.board_code, filters))
                     .or_else(|| {
                         if align_top {
                             self.merged_posts.iter().find(|i| {
-                                is_post_visible(
-                                    &i.post,
-                                    &i.board_code,
-                                    self.view_mode,
-                                    &self.search_filter,
-                                    filters,
-                                )
+                                self.is_post_visible_in_tab(&i.post, &i.board_code, filters)
                             })
                         } else {
                             self.merged_posts.iter().rfind(|i| {
-                                is_post_visible(
-                                    &i.post,
-                                    &i.board_code,
-                                    self.view_mode,
-                                    &self.search_filter,
-                                    filters,
-                                )
+                                self.is_post_visible_in_tab(&i.post, &i.board_code, filters)
                             })
                         }
                     });
@@ -3516,19 +3433,14 @@ impl<C> TabSession<C> {
                 if let Some(thread) = &self.thread_data
                     && !thread.posts.is_empty()
                 {
-                    let is_current_visible = thread.posts.get(self.focused_idx).is_some_and(|p| {
-                        is_post_visible(p, board_code, self.view_mode, &self.search_filter, filters)
-                    });
+                    let is_current_visible = thread
+                        .posts
+                        .get(self.focused_idx)
+                        .is_some_and(|p| self.is_post_visible_in_tab(p, board_code, filters));
                     if !is_current_visible {
                         self.focused_idx = (0..thread.posts.len())
                             .find(|&i| {
-                                is_post_visible(
-                                    &thread.posts[i],
-                                    board_code,
-                                    self.view_mode,
-                                    &self.search_filter,
-                                    filters,
-                                )
+                                self.is_post_visible_in_tab(&thread.posts[i], board_code, filters)
                             })
                             .unwrap_or(0);
                     }
@@ -3539,25 +3451,13 @@ impl<C> TabSession<C> {
                     .merged_posts
                     .get(self.focused_idx)
                     .is_some_and(|item| {
-                        is_post_visible(
-                            &item.post,
-                            &item.board_code,
-                            self.view_mode,
-                            &self.search_filter,
-                            filters,
-                        )
+                        self.is_post_visible_in_tab(&item.post, &item.board_code, filters)
                     });
                 if !is_current_visible {
                     self.focused_idx = (0..self.merged_posts.len())
                         .find(|&i| {
                             let item = &self.merged_posts[i];
-                            is_post_visible(
-                                &item.post,
-                                &item.board_code,
-                                self.view_mode,
-                                &self.search_filter,
-                                filters,
-                            )
+                            self.is_post_visible_in_tab(&item.post, &item.board_code, filters)
                         })
                         .unwrap_or(0);
                 }
@@ -3602,7 +3502,7 @@ impl<C> TabSession<C> {
                     .enumerate()
                     .filter(|(_, p)| {
                         (self.is_you_post(p.no) || self.quotes_you_post(p))
-                            && is_post_visible(p, board_code, self.view_mode, &self.search_filter, filters)
+                            && self.is_post_visible_in_tab(p, board_code, filters)
                     })
                     .map(|(idx, _)| idx)
                     .collect()
@@ -3613,13 +3513,7 @@ impl<C> TabSession<C> {
                 .enumerate()
                 .filter(|(_, i)| {
                     (self.is_you_post(i.post.no) || self.quotes_you_post(&i.post))
-                        && is_post_visible(
-                            &i.post,
-                            &i.board_code,
-                            self.view_mode,
-                            &self.search_filter,
-                            filters,
-                        )
+                        && self.is_post_visible_in_tab(&i.post, &i.board_code, filters)
                 })
                 .map(|(idx, _)| idx)
                 .collect(),
@@ -4453,5 +4347,66 @@ mod tests {
         session.clear_active_overlays(&thread_kind, &[], false);
         assert!(session.selected_posts.is_empty());
         assert_eq!(session.expanded_media.len(), 1);
+
+        // 6. Screenshot status pill auto-expires only after max_age
+        session.set_screenshot_status(Some("📸 Saved screenshot_100_all.png".to_string()));
+        let set_at = session.screenshot_status_set_at.expect("timestamp recorded");
+        assert!(!session.expire_screenshot_status_if_older_than(
+            set_at + std::time::Duration::from_secs(1),
+            std::time::Duration::from_millis(2800),
+        ));
+        assert!(session.screenshot_status.is_some());
+        assert!(session.expire_screenshot_status_if_older_than(
+            set_at + std::time::Duration::from_secs(3),
+            std::time::Duration::from_millis(2800),
+        ));
+        assert!(session.screenshot_status.is_none());
+        assert!(session.screenshot_status_set_at.is_none());
+    }
+
+    #[test]
+    fn test_selected_only_view_mode_visibility_and_navigation() {
+        let mut session = TabSession::<()> {
+            thread_data: Some(Thread {
+                posts: vec![
+                    Post {
+                        no: 100,
+                        com: Some("First".into()),
+                        ..Default::default()
+                    },
+                    Post {
+                        no: 101,
+                        com: Some("Second".into()),
+                        ..Default::default()
+                    },
+                    Post {
+                        no: 102,
+                        com: Some("Third".into()),
+                        ..Default::default()
+                    },
+                ],
+            }),
+            focused_idx: 1, // #101 is not selected
+            ..Default::default()
+        };
+        session.toggle_post_selection(100);
+        session.toggle_post_selection(102);
+
+        session.apply_view_mode(ThreadViewMode::SelectedOnly, "g", &[]);
+        assert_eq!(session.view_mode, ThreadViewMode::SelectedOnly);
+        assert_eq!(session.focused_idx, 2); // advanced from #101 to #102
+
+        let tab_kind = TabKind::thread("g", 100, "", "4chan");
+        session.navigate_prev(&tab_kind, &[]);
+        assert_eq!(session.focused_idx, 0); // skipped #101 to #100
+        session.navigate_next(&tab_kind, &[]);
+        assert_eq!(session.focused_idx, 2); // skipped #101 to #102
+
+        session.clear_post_selection();
+        assert_eq!(
+            session.view_mode,
+            ThreadViewMode::All,
+            "Clearing post selection while in SelectedOnly mode should return to All mode"
+        );
     }
 }

@@ -2,7 +2,23 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use crate::model::api::endpoint::ChanSite;
+use crate::model::archive_store::ArchiveStore;
 use crate::model::command::default_keybinds;
+use crate::model::session::ScreenshotPlan;
+
+/// Configures where rendered screenshots are saved on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenshotStorageMode {
+    /// Save all screenshots into the dedicated hard path (`AppSettings::screenshots_directory`,
+    /// defaulting to `{data_folder}/rschan/screenshots/`).
+    #[default]
+    HardPath,
+    /// Save screenshots into a `screenshots/` folder relative to the source data:
+    /// - Single thread: `{thread_folder}/screenshots/`
+    /// - Mixed threads (container): `{archives_folder}/screenshots/`
+    RelativeToData,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CustomColors {
@@ -119,6 +135,10 @@ pub struct AppSettings {
     pub screenshot_save_to_archive: bool,
     #[serde(default = "default_true")]
     pub screenshot_copy_to_clipboard: bool,
+    #[serde(default = "default_screenshots_dir")]
+    pub screenshots_directory: PathBuf,
+    #[serde(default)]
+    pub screenshot_storage_mode: ScreenshotStorageMode,
     #[serde(default)]
     pub config_path: Option<PathBuf>,
     #[serde(default)]
@@ -127,6 +147,10 @@ pub struct AppSettings {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_screenshots_dir() -> PathBuf {
+    dirs_screenshots_dir()
 }
 
 pub const DEFAULT_AUTO_UPDATE_INTERVAL_SECS: u64 = 30;
@@ -208,6 +232,8 @@ impl Default for AppSettings {
             quick_reply_height: default_quick_reply_height(),
             screenshot_save_to_archive: true,
             screenshot_copy_to_clipboard: true,
+            screenshots_directory: dirs_screenshots_dir(),
+            screenshot_storage_mode: ScreenshotStorageMode::HardPath,
             config_path: None,
             session_path: None,
         }
@@ -423,6 +449,9 @@ impl AppSettings {
         if settings.user_agent.trim().is_empty() {
             settings.user_agent = default_user_agent();
         }
+        if settings.screenshots_directory.as_os_str().is_empty() {
+            settings.screenshots_directory = Self::default_screenshots_dir();
+        }
         Some(settings)
     }
 
@@ -432,9 +461,40 @@ impl AppSettings {
         Self::load_from(&path).unwrap_or_default()
     }
 
-    /// Returns the default storage directory: `dirs::data_dir()/rschan/`.
+    /// Returns the default storage directory: `dirs::data_dir()/rschan/archives/`.
     pub fn default_storage_dir() -> PathBuf {
         dirs_storage_dir()
+    }
+
+    /// Returns the default dedicated screenshots directory: `dirs::data_dir()/rschan/screenshots/`.
+    pub fn default_screenshots_dir() -> PathBuf {
+        dirs_screenshots_dir()
+    }
+
+    /// Resolves the canonical destination path for saving a [`ScreenshotPlan`] according to
+    /// `self.screenshot_storage_mode`:
+    /// - [`ScreenshotStorageMode::HardPath`] — `{screenshots_directory}/{filename}`
+    /// - [`ScreenshotStorageMode::RelativeToData`] —
+    ///   - Single thread: `{thread_folder}/screenshots/{filename}`
+    ///   - Mixed threads (container): `{archives_folder}/screenshots/{filename}`
+    pub fn resolve_screenshot_output_path(
+        &self,
+        plan: &ScreenshotPlan,
+        fallback_op_time: u64,
+    ) -> PathBuf {
+        match self.screenshot_storage_mode {
+            ScreenshotStorageMode::HardPath => self.screenshots_directory.join(&plan.filename),
+            ScreenshotStorageMode::RelativeToData => {
+                let store = ArchiveStore::new(&self.storage_directory);
+                if let Some((ref board_code, thread_no)) = plan.single_thread {
+                    store
+                        .resolve_thread_screenshots_dir(board_code, fallback_op_time, thread_no)
+                        .join(&plan.filename)
+                } else {
+                    store.screenshots_dir().join(&plan.filename)
+                }
+            }
+        }
     }
 
     /// Compiles all configured filter rules into a unified list.
@@ -492,6 +552,25 @@ fn dirs_storage_dir() -> PathBuf {
         home.join(".local").join("share").join("rschan").join("archives")
     } else {
         PathBuf::from("rschan").join("archives")
+    }
+}
+
+fn dirs_screenshots_dir() -> PathBuf {
+    if let Ok(custom) = std::env::var("RSCHAN_SCREENSHOTS_PATH")
+        .or_else(|_| std::env::var("RSCHAN_SCREENSHOT_PATH"))
+        && !custom.trim().is_empty()
+    {
+        return PathBuf::from(custom);
+    }
+    if is_test_env() && std::env::var("RSCHAN_ALLOW_REAL_CONFIG_IN_TEST").is_err() {
+        return test_process_temp_dir().join("screenshots");
+    }
+    if let Some(data) = dirs::data_dir() {
+        data.join("rschan").join("screenshots")
+    } else if let Some(home) = dirs::home_dir() {
+        home.join(".local").join("share").join("rschan").join("screenshots")
+    } else {
+        PathBuf::from("rschan").join("screenshots")
     }
 }
 
@@ -595,5 +674,69 @@ mod tests {
         );
         // 'j' was stripped from navigate_next due to conflict resolution
         assert_eq!(settings.keybinds.get("navigate_next"), Some(&Vec::<String>::new()));
+    }
+
+    #[test]
+    fn test_screenshot_storage_mode_and_output_path_resolution() {
+        use crate::model::session::ThreadViewMode;
+
+        let sandbox = TestSandbox::new("screenshot_settings");
+        let archives_dir = sandbox.join("archives");
+        let hard_screenshots_dir = sandbox.join("screenshots");
+
+        let default_shots = AppSettings::default_screenshots_dir();
+        assert!(default_shots.ends_with(std::path::Path::new("rschan").join("screenshots")));
+
+        let mut settings = AppSettings {
+            storage_directory: archives_dir.clone(),
+            screenshots_directory: hard_screenshots_dir.clone(),
+            ..Default::default()
+        };
+        assert_eq!(settings.screenshot_storage_mode, ScreenshotStorageMode::HardPath);
+
+        let single_plan = ScreenshotPlan {
+            post_nos: vec![100, 101],
+            single_thread: Some(("g".to_string(), 100)),
+            filename: "screenshot_100_all.png".to_string(),
+            view_mode: ThreadViewMode::All,
+        };
+        let mixed_plan = ScreenshotPlan {
+            post_nos: vec![100, 200],
+            single_thread: None,
+            filename: "container_tech_all.png".to_string(),
+            view_mode: ThreadViewMode::All,
+        };
+
+        // 1. Default HardPath mode: both single-thread and mixed-thread save to screenshots_directory
+        assert_eq!(
+            settings.resolve_screenshot_output_path(&single_plan, 1700000000),
+            hard_screenshots_dir.join("screenshot_100_all.png")
+        );
+        assert_eq!(
+            settings.resolve_screenshot_output_path(&mixed_plan, 1700000000),
+            hard_screenshots_dir.join("container_tech_all.png")
+        );
+
+        // 2. RelativeToData mode: single-thread -> {thread_folder}/screenshots/, mixed -> {archives_folder}/screenshots/
+        settings.screenshot_storage_mode = ScreenshotStorageMode::RelativeToData;
+        let store = ArchiveStore::new(&archives_dir);
+        let expected_thread_shot = store
+            .thread_screenshots_dir("g", 1700000000, 100)
+            .join("screenshot_100_all.png");
+        assert_eq!(
+            settings.resolve_screenshot_output_path(&single_plan, 1700000000),
+            expected_thread_shot
+        );
+        assert!(expected_thread_shot.ends_with("g/2023-11/100/screenshots/screenshot_100_all.png"));
+
+        let expected_mixed_shot = store.screenshots_dir().join("container_tech_all.png");
+        assert_eq!(
+            settings.resolve_screenshot_output_path(&mixed_plan, 1700000000),
+            expected_mixed_shot
+        );
+        assert_eq!(
+            expected_mixed_shot,
+            archives_dir.join("screenshots").join("container_tech_all.png")
+        );
     }
 }

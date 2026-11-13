@@ -73,6 +73,22 @@ impl ContainerMergedView {
         );
 
         let selected_count = ctx.tab_state.selected_posts.len();
+        let selected_mode_label = if selected_count > 0 {
+            format!("✓ Selected ({})", selected_count)
+        } else {
+            "✓ Selected".to_string()
+        };
+        let selected_mode_target = if view_mode == ThreadViewMode::SelectedOnly {
+            ThreadViewMode::All
+        } else {
+            ThreadViewMode::SelectedOnly
+        };
+        let selected_btn = toolbar_toggle_button(
+            selected_mode_label,
+            view_mode == ThreadViewMode::SelectedOnly,
+            palette,
+            PostStreamMessage::ViewModeChanged(selected_mode_target),
+        );
         let shot_post_label = if selected_count > 0 {
             format!("📸 Selected ({})", selected_count)
         } else {
@@ -130,6 +146,7 @@ impl ContainerMergedView {
             .push_right(all_btn)
             .push_right(images_btn)
             .push_right(gallery_btn)
+            .push_right(selected_btn)
             .search("Filter", search_filter, PostStreamMessage::FilterChanged)
             .refresh(ctx.is_refreshing, PostStreamMessage::Refresh)
             .view();
@@ -147,11 +164,9 @@ impl ContainerMergedView {
                 if !item.post.has_file() {
                     continue;
                 }
-                if !crate::gui::app::state::is_post_visible(
+                if !ctx.tab_state.is_post_visible_in_tab(
                     &item.post,
                     &item.board_code,
-                    view_mode,
-                    search_filter,
                     ctx.filters,
                 ) {
                     continue;
@@ -186,19 +201,32 @@ impl ContainerMergedView {
                     .boxed(),
                 );
             } else {
+                let mut rendered_count = 0usize;
                 for (idx, item) in merged_posts.iter().enumerate() {
-                    if !crate::gui::app::state::is_post_visible(
+                    if !ctx.tab_state.is_post_visible_in_tab(
                         &item.post,
                         &item.board_code,
-                        view_mode,
-                        search_filter,
                         ctx.filters,
                     ) {
                         continue;
                     }
 
+                    rendered_count += 1;
                     let card = Self::view_single_container_post(item, idx, &replies_map, false, ctx);
                     post_list = post_list.push(card);
+                }
+
+                if rendered_count == 0 && view_mode == ThreadViewMode::SelectedOnly {
+                    post_list = post_list.push(
+                        container(
+                            text("No selected posts to display. Click ☐ on a post header or press 'Alt+s' to select posts.")
+                                .size(14)
+                                .color(p.text_muted),
+                        )
+                        .padding(24)
+                        .center_x(Length::Fill)
+                        .boxed(),
+                    );
                 }
             }
 

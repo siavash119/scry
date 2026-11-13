@@ -1806,6 +1806,43 @@ fn test_user_settings_storage_directory_workflow() {
     assert_eq!(app.settings.storage_directory, default_dir);
     assert!(app.settings_modal.status_message.as_ref().unwrap().contains("✓ Reset to Default"));
 
+    // 6e. Test custom screenshots directory & mode workflow
+    let custom_shots_sandbox = rschan::model::settings::TestSandbox::lazy("custom_shots");
+    let custom_shots_dir = custom_shots_sandbox.path().to_path_buf();
+    let custom_shots_str = custom_shots_dir.to_string_lossy().to_string();
+    let _ = app.update(Message::Settings(SettingsMessage::ScreenshotsInputChanged(
+        custom_shots_str.clone(),
+    )));
+    assert_eq!(app.settings_modal.screenshots_input, custom_shots_str);
+    let _ = app.update(Message::Settings(SettingsMessage::SaveScreenshotsDirectory));
+    assert_eq!(app.settings.screenshots_directory, custom_shots_dir);
+    assert!(app
+        .settings_modal
+        .status_message
+        .as_ref()
+        .unwrap()
+        .contains("✓ Screenshots Path Saved"));
+    assert!(
+        std::fs::metadata(&custom_shots_dir).is_ok(),
+        "Screenshots directory must be created on disk"
+    );
+    let _ = app.update(Message::Settings(
+        SettingsMessage::ScreenshotStorageModeSelected(
+            rschan::model::settings::ScreenshotStorageMode::RelativeToData,
+        ),
+    ));
+    assert_eq!(
+        app.settings.screenshot_storage_mode,
+        rschan::model::settings::ScreenshotStorageMode::RelativeToData
+    );
+    let _ = app.update(Message::Settings(
+        SettingsMessage::ResetScreenshotsDirectoryToDefault,
+    ));
+    assert_eq!(
+        app.settings.screenshots_directory,
+        AppSettings::default_screenshots_dir()
+    );
+
     // 7. Toggle preferences
     let orig_archive = app.settings.auto_archive;
     let _ = app.update(Message::Settings(SettingsMessage::ToggleAutoArchive));

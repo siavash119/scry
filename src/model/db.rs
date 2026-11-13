@@ -814,8 +814,10 @@ fn find_threads_recursive(
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
 
-        // Skip non-board utility directories like "flags"
-        if depth == 0 && (name_str.starts_with('.') || name_str == "flags") {
+        // Skip non-board utility directories like "flags" or "screenshots"
+        if depth == 0
+            && (name_str.starts_with('.') || name_str == "flags" || name_str == "screenshots")
+        {
             continue;
         }
 
