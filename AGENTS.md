@@ -8,9 +8,9 @@
 
 The project's complete, framework-agnostic specifications are modularized in `docs/` so that any LLM agent can understand, maintain, or **rebuild the entire application from scratch in any GUI framework** (e.g., Iced, egui, gpui, Slint, GTK4, Qt, Dioxus):
 
-- **[`docs/ARCHITECTURE_AND_DATA_MODELS.md`](docs/ARCHITECTURE_AND_DATA_MODELS.md):** Pure-Rust domain layer (`model/`), multi-site endpoint routing (`ChanSite`), JSON schemas (`Post`, `Thread`, `CatalogThread`), HTML sanitization & tokenization, local archive folder layout, SQLite `archive.db` schema, `TabTree` algorithms, and CLI commands (`download`, `rescan`, `rebuild-db`).
+- **[`docs/ARCHITECTURE_AND_DATA_MODELS.md`](docs/ARCHITECTURE_AND_DATA_MODELS.md):** Pure-Rust domain layer (`model/`), multi-site endpoint routing (`ChanSite`), JSON schemas (`Post`, `Thread`, `CatalogThread`), HTML sanitization & tokenization, local archive folder layout, SQLite `archive.db` schema, `TabTree` algorithms, and CLI commands (`download`, `screenshot`, `rescan`, `rebuild-db`).
 - **[`docs/UI_AND_VIEW_SPECIFICATIONS.md`](docs/UI_AND_VIEW_SPECIFICATIONS.md):** Framework-independent UI layout, 19-token `AppPalette` (Dark, Light, Custom), unified `Toolbar` button system, Tree Style Tab Sidebar, Board Index, Catalog Grid, Thread View (All / Images Only / Gallery), Merged Container View, Local Archive Explorer, and Settings Modal.
-- **[`docs/KEYBINDINGS_AND_FILTERS.md`](docs/KEYBINDINGS_AND_FILTERS.md):** Complete registry of all 59 `AppCommand` actions, default Vim chords, `KeybindChord` parser, Jump List (`Ctrl+o`/`Ctrl+i`), recursive reply nesting (`c`/`C`, `J`/`K`), and the 14-field 4chan X regex/string filter engine.
+- **[`docs/KEYBINDINGS_AND_FILTERS.md`](docs/KEYBINDINGS_AND_FILTERS.md):** Complete registry of all 62 `AppCommand` actions, default Vim chords, `KeybindChord` parser, Jump List (`Ctrl+o`/`Ctrl+i`), recursive reply nesting (`c`/`C`, `J`/`K`), and the 14-field 4chan X regex/string filter engine.
 - **[`docs/REBUILD_PLAN_AND_MILESTONES.md`](docs/REBUILD_PLAN_AND_MILESTONES.md):** Step-by-step milestone blueprint and verification checklist for building or porting `rschan` in any GUI library.
 
 ---
@@ -58,14 +58,14 @@ rschan/
 ├── src/
 │   ├── main.rs                       # Entrypoint (routes CLI args or launches GUI)
 │   ├── lib.rs                        # Library exports
-│   ├── cli.rs                        # Headless CLI (download, rescan, rebuild-db)
+│   ├── cli.rs                        # Headless CLI (download, screenshot, rescan, rebuild-db)
 │   ├── model/                        # Pure domain layer (zero GUI dependencies)
 │   │   ├── api/                      # 4chan/multi-site HTTP client, posting/captcha/auth, TransportBackend seam, parsers, HTML tokenizer
 │   │   ├── archive_store.rs          # Canonical local archive filesystem & SQLite coordinator (ArchiveStore)
 │   │   ├── cookie_store.rs           # Persistent cookie store (cookies.json, 4chan Pass & Set-Cookie ingestion)
 │   │   ├── db.rs                     # SQLite archive database (rusqlite, WAL mode, threads & user_posts tables)
 │   │   ├── session.rs                # Framework-independent per-tab session state & transitions (TabSession<C>, PostDraft)
-│   │   ├── command.rs                # 59 AppCommands & configurable KeybindChord engine
+│   │   ├── command.rs                # 62 AppCommands & configurable KeybindChord engine
 │   │   ├── filter.rs                 # 4chan X regex & string post filtering engine
 │   │   ├── settings.rs               # AppSettings, CustomColors (19 tokens), persistence
 │   │   └── tab.rs                    # Hierarchical TabTree, drag-drop, session storage
@@ -75,6 +75,7 @@ rschan/
 │       ├── gif.rs                    # Animated GIF frame decoder & timing cache
 │       ├── video.rs                  # Native OS video player launcher
 │       ├── operation.rs              # Viewport & card bounds querying
+│       ├── screenshot.rs             # Offscreen CPU (tiny-skia) PNG screenshot renderer for Thread, Container & CLI
 │       ├── app/                      # Root application state, tasks, view, update dispatch
 │       │   └── update/post_stream.rs # Unified PostStreamMessage handler for Thread & Container views
 │       └── components/               # Modular UI views & widgets (ViewContext & PostStreamMessage)
@@ -109,7 +110,7 @@ rschan/
   - Precomputed O(1) reply backlink map (`HashMap<u64, Vec<u64>>`), selectable read-only comment text (`SelectCommentEditor` + `ChanHighlighter`) with hit-tested clickable quotes/URLs and full Vim keybinding pass-through, infinite recursive inline quote nesting (`>>123456` left-click or `c`/`C`), right-click jump with Jump List history (`Ctrl+o`/`Ctrl+i`), wide-image text pushdown (`> 55%` card width), and 3 view modes (`All Posts`, `📷 Images`, `🖼 Gallery`).
 - **Vim Keybinding Defaults (`model::command`):**
   - Navigation: `j`/`k` (next/prev post), `J`/`K` (next/prev nested reply), `g`/`G` (top/bottom), `t`/`b` (align selected top/bottom), `Ctrl+d`/`Ctrl+u` (page down/up), `Ctrl+o`/`Ctrl+i` (jump back/forward), `H`/`L` (prev/next board page), `]`/`[` (next/prev `(You)` reply).
-  - Actions: `o`/`Enter` (open/expand), `Alt+o` (open in background), `e`/`E` (expand inline/all), `O` (open external/visit root), `y` (copy post text), `p` (copy post original media), `q` (quote selected post), `Q`/`a` (toggle quick reply), `Ctrl+Enter`/`Ctrl+s` (submit post), `D`/`Delete` (delete selected post or archived thread), `Y` (toggle `(You)` on selected post), `c`/`C` (nest root/sub replies), `i` (images only), `v` (gallery), `V` (toggle board index / catalog), `s` (cycle catalog sort), `r` (refresh active view), `R` (refresh all threads), `u` (per-thread auto-update).
+  - Actions: `o`/`Enter` (open/expand), `Alt+o` (open in background), `e`/`E` (expand inline/all), `O` (open external/visit root), `y` (copy post text), `p` (copy post original media), `q` (quote selected post), `Q`/`a` (toggle quick reply), `Ctrl+Enter`/`Ctrl+s` (submit post), `D`/`Delete` (delete selected post or archived thread), `Y` (toggle `(You)` on selected post), `Alt+s` or `s` in Thread/Container (toggle post selection for screenshot), `S` (screenshot selected/focused post), `Ctrl+Shift+s` (screenshot entire thread/container), `c`/`C` (nest root/sub replies), `i` (images only), `v` (gallery), `V` (toggle board index / catalog), `s` (cycle catalog sort), `r` (refresh active view), `R` (refresh all threads), `u` (per-thread auto-update).
   - Tabs & Overlays: `Ctrl+Tab`/`Ctrl+PageDown` and `Ctrl+Shift+Tab`/`Ctrl+PageUp` (next/prev tab), `Ctrl+t` (new tab), `Ctrl+Shift+t` (new container), `Ctrl+w`/`x` (close), `Ctrl+b` (sidebar), `h`/`l` (collapse/expand tab branch), `Alt+h`/`Alt+j`/`Alt+k`/`Alt+l` (tree nav), `Alt+H`/`Alt+J`/`Alt+K`/`Alt+L` or `Ctrl+[`/`Ctrl+]` (tree outdent/move down/move up/indent), `/` (search), `n`/`N` (next/prev match), `f`/`Ctrl+f` (filter input), `Ctrl+l` (URL bar), `Ctrl+,` (settings), `Escape` (close overlay).
 
 ---
@@ -125,6 +126,7 @@ cargo test
 
 # Headless CLI commands
 cargo run -- download https://boards.4chan.org/g/thread/110203754
+cargo run -- screenshot /g/110203754 --posts 110203754 --mode all --width 960
 cargo run -- rescan
 cargo run -- rebuild-db
 ```

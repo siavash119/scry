@@ -47,6 +47,52 @@ fn main() -> iced::Result {
                                 }
                             }
                         }
+                        rschan::cli::CliCommand::Screenshot {
+                            target,
+                            posts,
+                            mode,
+                            expand_images,
+                            width,
+                            output,
+                            clipboard,
+                        } => {
+                            let rt = tokio::runtime::Builder::new_multi_thread()
+                                .enable_all()
+                                .build()
+                                .expect("Failed to initialize async runtime for CLI");
+                            let shot_args = rschan::cli::CliArgs {
+                                command: Some(rschan::cli::CliCommand::Screenshot {
+                                    target,
+                                    posts,
+                                    mode,
+                                    expand_images,
+                                    width,
+                                    output,
+                                    clipboard,
+                                }),
+                                config_file: cli_args.config_file,
+                                directory: cli_args.directory,
+                            };
+                            match rt.block_on(rschan::gui::screenshot::execute_cli_screenshot(
+                                shot_args,
+                            )) {
+                                Ok(summary) => {
+                                    println!(
+                                        "Screenshot saved: {} ({}x{} px, {} posts)",
+                                        summary.output_path.display(),
+                                        summary.width,
+                                        summary.height,
+                                        summary.post_count
+                                    );
+                                    return Ok(());
+                                }
+                                Err(e) => {
+                                    tracing::error!(error = %e, "screenshot failed");
+                                    eprintln!("Error: {}", e);
+                                    std::process::exit(1);
+                                }
+                            }
+                        }
                         rschan::cli::CliCommand::Rescan { rebuild } => {
                             let rescan_args = rschan::cli::CliArgs {
                                 command: Some(rschan::cli::CliCommand::Rescan { rebuild }),

@@ -131,10 +131,8 @@ impl PostDraft {
             *slot = Some(item_idx);
         }
         let mut solution = String::new();
-        for sel in &self.captcha_task_selections {
-            if let Some(idx) = sel {
-                solution.push_str(&idx.to_string());
-            }
+        for idx in self.captcha_task_selections.iter().flatten() {
+            solution.push_str(&idx.to_string());
         }
         self.captcha_response = solution;
 
@@ -302,6 +300,54 @@ pub enum ThreadViewMode {
     Gallery,
 }
 
+impl ThreadViewMode {
+    pub fn slug(self) -> &'static str {
+        match self {
+            ThreadViewMode::All => "all",
+            ThreadViewMode::ImagesOnly => "images",
+            ThreadViewMode::Gallery => "gallery",
+        }
+    }
+}
+
+/// Capture scope for a `PostScreenshot`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenshotScope {
+    /// Captures all marked posts in `selected_posts`, or falls back to the single focused post.
+    SelectedOrFocused,
+    /// Captures all visible posts in the active `Thread` or `Container` stream.
+    EntireThread,
+}
+
+/// Resolved plan for rendering and saving a `PostScreenshot`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenshotPlan {
+    pub post_nos: Vec<u64>,
+    pub single_thread: Option<(String, u64)>,
+    pub filename: String,
+    pub view_mode: ThreadViewMode,
+}
+
+fn sanitize_filename_slug(raw: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_underscore = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_underscore = false;
+        } else if !prev_underscore && !slug.is_empty() {
+            slug.push('_');
+            prev_underscore = true;
+        }
+    }
+    let trimmed = slug.trim_matches('_');
+    if trimmed.is_empty() {
+        "container".to_string()
+    } else {
+        trimmed.chars().take(32).collect()
+    }
+}
+
 /// Sort order for the catalog grid view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum CatalogSort {
@@ -442,6 +488,7 @@ pub enum PendingFrameRequest {
 }
 
 /// Domain outcome of activating (`Enter`/`o`) the currently focused item in a tab.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum SelectionAction {
     None,
@@ -455,6 +502,7 @@ pub enum SelectionAction {
 }
 
 /// Domain outcome of activating (`O`) the external media viewer or origin thread jump on the focused item.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum ExternalAction {
     None,
@@ -568,6 +616,8 @@ pub struct TabSession<C = ()> {
     pub auto_update_override: Option<bool>,
     pub last_refresh_at: std::time::Instant,
     pub is_auto_updating: bool,
+    pub selected_posts: std::collections::BTreeSet<u64>,
+    pub screenshot_status: Option<String>,
 }
 
 impl<C> Default for TabSession<C> {
@@ -619,6 +669,8 @@ impl<C> Default for TabSession<C> {
             auto_update_override: None,
             last_refresh_at: std::time::Instant::now(),
             is_auto_updating: false,
+            selected_posts: std::collections::BTreeSet::new(),
+            screenshot_status: None,
         }
     }
 }
@@ -1224,7 +1276,7 @@ impl<C> TabSession<C> {
     }
 
     /// Clears active per-tab overlays (`archive_board_picker_open`, `in_page_search_highlight`,
-    /// `search_filter`, or `expanded_media` in that priority order) on `Escape`.
+    /// `search_filter`, `selected_posts`, or `expanded_media` in that priority order) on `Escape`.
     pub fn clear_active_overlays(
         &mut self,
         tab_kind: &TabKind,
@@ -1232,18 +1284,194 @@ impl<C> TabSession<C> {
         was_search_open: bool,
     ) {
         self.archive_board_picker_open = false;
-        if was_search_open {
-            self.in_page_search_highlight = false;
-        } else if self.in_page_search_highlight {
+        self.screenshot_status = None;
+        if was_search_open || self.in_page_search_highlight {
             self.in_page_search_highlight = false;
         } else if !self.search_filter.is_empty() {
             self.search_filter.clear();
+        } else if !self.selected_posts.is_empty() {
+            self.selected_posts.clear();
         } else if !self.expanded_media.is_empty() {
             if let Some((post, _, _)) = self.focused_post_with_context(tab_kind, filters) {
                 self.pending_media_check_path = Some(vec![post.no]);
             }
             self.expanded_media.clear();
         }
+    }
+
+    /// Returns `true` if `post_no` is currently marked in `selected_posts` (`PostSelection`).
+    pub fn is_post_selected(&self, post_no: u64) -> bool {
+        self.selected_posts.contains(&post_no)
+    }
+
+    /// Toggles `post_no` in `selected_posts` (`PostSelection`), returning `true` if now selected.
+    pub fn toggle_post_selection(&mut self, post_no: u64) -> bool {
+        if self.selected_posts.contains(&post_no) {
+            self.selected_posts.remove(&post_no);
+            false
+        } else {
+            self.selected_posts.insert(post_no);
+            true
+        }
+    }
+
+    /// Clears all marked posts in `selected_posts` (`PostSelection`).
+    pub fn clear_post_selection(&mut self) {
+        self.selected_posts.clear();
+    }
+
+    /// Toggles `PostSelection` for the currently focused root post in `Thread` or `Container` views.
+    /// Returns `Some((post_no, is_now_selected))` when a post was toggled.
+    pub fn toggle_focused_post_selection(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+    ) -> Option<(u64, bool)> {
+        if !matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
+            return None;
+        }
+        let root_no = if let Some(first) = self.focused_nested_path.as_ref().and_then(|p| p.first()) {
+            *first
+        } else {
+            self.focused_post_with_context(tab_kind, filters)?.0.no
+        };
+        let selected = self.toggle_post_selection(root_no);
+        Some((root_no, selected))
+    }
+
+    /// Resolves the ordered list of post numbers, target thread metadata, and output filename
+    /// for a `PostScreenshot` in `Thread` or `Container` views.
+    pub fn resolve_screenshot_request(
+        &self,
+        tab_kind: &TabKind,
+        tab_title: &str,
+        filters: &[FilterRule],
+        scope: ScreenshotScope,
+    ) -> Option<ScreenshotPlan> {
+        let visible_items: Vec<(u64, String, u64)> = match tab_kind {
+            TabKind::Thread {
+                board_code,
+                thread_no,
+                ..
+            } => {
+                let thread = self.thread_data.as_ref()?;
+                thread
+                    .posts
+                    .iter()
+                    .filter(|p| {
+                        is_post_visible(p, board_code, self.view_mode, &self.search_filter, filters)
+                    })
+                    .map(|p| (p.no, board_code.clone(), *thread_no))
+                    .collect()
+            }
+            TabKind::Container => self
+                .merged_posts
+                .iter()
+                .filter(|item| {
+                    is_post_visible(
+                        &item.post,
+                        &item.board_code,
+                        self.view_mode,
+                        &self.search_filter,
+                        filters,
+                    )
+                })
+                .map(|item| (item.post.no, item.board_code.clone(), item.thread_no))
+                .collect(),
+            _ => return None,
+        };
+
+        if visible_items.is_empty() {
+            return None;
+        }
+
+        let captured: Vec<(u64, String, u64)> = match scope {
+            ScreenshotScope::EntireThread => visible_items,
+            ScreenshotScope::SelectedOrFocused => {
+                if !self.selected_posts.is_empty() {
+                    let selected: Vec<_> = visible_items
+                        .iter()
+                        .filter(|(no, _, _)| self.selected_posts.contains(no))
+                        .cloned()
+                        .collect();
+                    if !selected.is_empty() {
+                        selected
+                    } else {
+                        return None;
+                    }
+                } else {
+                    let root_no = if let Some(&first) =
+                        self.focused_nested_path.as_ref().and_then(|p| p.first())
+                    {
+                        first
+                    } else {
+                        self.focused_post_with_context(tab_kind, filters)?.0.no
+                    };
+                    visible_items
+                        .into_iter()
+                        .find(|(no, _, _)| *no == root_no)
+                        .map(|item| vec![item])?
+                }
+            }
+        };
+
+        let post_nos: Vec<u64> = captured.iter().map(|(no, _, _)| *no).collect();
+        let first_thread = (&captured[0].1, captured[0].2);
+        let all_same_thread = captured
+            .iter()
+            .all(|(_, b, t)| b == first_thread.0 && *t == first_thread.1);
+
+        let single_thread = match tab_kind {
+            TabKind::Thread {
+                board_code,
+                thread_no,
+                ..
+            } => Some((board_code.clone(), *thread_no)),
+            TabKind::Container => {
+                if all_same_thread {
+                    Some((first_thread.0.clone(), first_thread.1))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+
+        let filename = match (&single_thread, scope) {
+            (Some((_, thread_no)), ScreenshotScope::EntireThread) => {
+                format!("screenshot_{}_{}.png", thread_no, self.view_mode.slug())
+            }
+            (Some((_, thread_no)), ScreenshotScope::SelectedOrFocused) => {
+                if post_nos.len() == 1 {
+                    format!("screenshot_{}_p{}.png", thread_no, post_nos[0])
+                } else {
+                    format!(
+                        "screenshot_{}_selected_{}-{}.png",
+                        thread_no,
+                        post_nos.first().unwrap_or(&0),
+                        post_nos.last().unwrap_or(&0)
+                    )
+                }
+            }
+            (None, ScreenshotScope::EntireThread) => format!(
+                "container_{}_{}.png",
+                sanitize_filename_slug(tab_title),
+                self.view_mode.slug()
+            ),
+            (None, ScreenshotScope::SelectedOrFocused) => format!(
+                "container_{}_selected_{}-{}.png",
+                sanitize_filename_slug(tab_title),
+                post_nos.first().unwrap_or(&0),
+                post_nos.last().unwrap_or(&0)
+            ),
+        };
+
+        Some(ScreenshotPlan {
+            post_nos,
+            single_thread,
+            filename,
+            view_mode: self.view_mode,
+        })
     }
 
     /// Annotates local quotes referencing `(You)` posts in `clean` comment text.
@@ -4150,5 +4378,80 @@ mod tests {
 
         let initial = session.collect_initial_comment_texts();
         assert_eq!(initial.len(), 4);
+    }
+
+    #[test]
+    fn test_post_selection_and_screenshot_request_resolution() {
+        let mut session: TabSession<()> = TabSession {
+            thread_data: Some(sample_thread()),
+            focused_idx: 1, // Post #101
+            ..Default::default()
+        };
+        let thread_kind = TabKind::thread("g".to_string(), 100, "OP".to_string(), "4chan".to_string());
+
+        // 1. Focused post fallback when selected_posts is empty
+        let plan_focused = session
+            .resolve_screenshot_request(&thread_kind, "/g/ - OP", &[], ScreenshotScope::SelectedOrFocused)
+            .expect("should resolve focused post screenshot plan");
+        assert_eq!(plan_focused.post_nos, vec![101]);
+        assert_eq!(plan_focused.single_thread, Some(("g".to_string(), 100)));
+        assert_eq!(plan_focused.filename, "screenshot_100_p101.png");
+
+        // 2. Multi-post selection preserves visible stream order even if marked out-of-order
+        assert!(session.toggle_post_selection(103));
+        assert_eq!(session.toggle_focused_post_selection(&thread_kind, &[]), Some((101, true)));
+        assert!(session.is_post_selected(101));
+        assert!(session.is_post_selected(103));
+
+        let plan_selected = session
+            .resolve_screenshot_request(&thread_kind, "/g/ - OP", &[], ScreenshotScope::SelectedOrFocused)
+            .expect("should resolve multi-post screenshot plan");
+        assert_eq!(plan_selected.post_nos, vec![101, 103]);
+        assert_eq!(plan_selected.single_thread, Some(("g".to_string(), 100)));
+        assert_eq!(plan_selected.filename, "screenshot_100_selected_101-103.png");
+        // Selection remains intact after resolving screenshot
+        assert_eq!(session.selected_posts.len(), 2);
+
+        // 3. Entire thread in ImagesOnly mode only includes posts with files (#100, #102, #103; skips text-only #101)
+        session.view_mode = ThreadViewMode::ImagesOnly;
+        let plan_images_thread = session
+            .resolve_screenshot_request(&thread_kind, "/g/ - OP", &[], ScreenshotScope::EntireThread)
+            .expect("should resolve entire thread screenshot plan");
+        assert_eq!(plan_images_thread.post_nos, vec![100, 102, 103]);
+        assert_eq!(plan_images_thread.filename, "screenshot_100_images.png");
+
+        // 4. Multi-thread Container resolves single_thread = None when posts span multiple threads
+        let mut t2 = sample_thread();
+        for p in &mut t2.posts {
+            p.no += 1000;
+            if p.resto != 0 {
+                p.resto = 1100;
+            }
+        }
+        let merged = TabSession::<()>::build_merged_posts(vec![
+            ("g".to_string(), 100, sample_thread()),
+            ("v".to_string(), 1100, t2),
+        ]);
+        let container_session: TabSession<()> = TabSession {
+            merged_posts: merged,
+            view_mode: ThreadViewMode::Gallery,
+            ..Default::default()
+        };
+        let container_plan = container_session
+            .resolve_screenshot_request(
+                &TabKind::Container,
+                "Tech & Vidya",
+                &[],
+                ScreenshotScope::EntireThread,
+            )
+            .expect("should resolve container screenshot plan");
+        assert_eq!(container_plan.single_thread, None);
+        assert_eq!(container_plan.filename, "container_tech_vidya_gallery.png");
+
+        // 5. Escape (clear_active_overlays) clears selected_posts before expanded_media
+        session.expanded_media.push(vec![100]);
+        session.clear_active_overlays(&thread_kind, &[], false);
+        assert!(session.selected_posts.is_empty());
+        assert_eq!(session.expanded_media.len(), 1);
     }
 }

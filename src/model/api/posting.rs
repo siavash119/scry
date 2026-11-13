@@ -772,25 +772,25 @@ pub fn parse_pass_auth_response(
     body: &str,
     set_cookies: Vec<String>,
 ) -> Result<PassAuthOutcome, String> {
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
-        if let Some(status) = val.get("status").and_then(|v| v.as_str()) {
-            if status.eq_ignore_ascii_case("SUCCESS") {
-                let msg = val
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("4chan Pass authenticated!")
-                    .to_string();
-                return Ok(PassAuthOutcome {
-                    message: msg,
-                    set_cookies,
-                });
-            } else {
-                let err = val
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("4chan Pass authentication failed");
-                return Err(err.to_string());
-            }
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(body)
+        && let Some(status) = val.get("status").and_then(|v| v.as_str())
+    {
+        if status.eq_ignore_ascii_case("SUCCESS") {
+            let msg = val
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("4chan Pass authenticated!")
+                .to_string();
+            return Ok(PassAuthOutcome {
+                message: msg,
+                set_cookies,
+            });
+        } else {
+            let err = val
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("4chan Pass authentication failed");
+            return Err(err.to_string());
         }
     }
 

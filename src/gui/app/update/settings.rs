@@ -160,6 +160,18 @@ impl IcedApp {
                 let _ = self.settings.save();
                 Task::none()
             }
+            SettingsMessage::ToggleScreenshotSaveToArchive => {
+                self.settings.screenshot_save_to_archive =
+                    !self.settings.screenshot_save_to_archive;
+                let _ = self.settings.save();
+                Task::none()
+            }
+            SettingsMessage::ToggleScreenshotCopyToClipboard => {
+                self.settings.screenshot_copy_to_clipboard =
+                    !self.settings.screenshot_copy_to_clipboard;
+                let _ = self.settings.save();
+                Task::none()
+            }
             SettingsMessage::AutoUpdateIntervalInputChanged(val) => {
                 self.settings_modal.auto_update_interval_input = val.clone();
                 if let Ok(parsed) = val.trim().parse::<u64>() {

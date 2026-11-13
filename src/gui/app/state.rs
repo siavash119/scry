@@ -2,7 +2,7 @@ use crate::model::api::post::QuoteTarget;
 pub use crate::model::session::{
     is_catalog_thread_visible, is_post_visible, is_thread_visible, matches_filter, CatalogSort,
     ExternalAction, JumpList, JumpPosition, MediaToggleOutcome, MergedPostItem, NestedReplyPath,
-    PendingFrameRequest, SelectionAction, ThreadViewMode,
+    PendingFrameRequest, ScreenshotPlan, ScreenshotScope, SelectionAction, ThreadViewMode,
 };
 use crate::model::tab::TabKind;
 
@@ -59,6 +59,25 @@ impl crate::model::session::TabSession<iced::widget::text_editor::Content> {
             if !text.is_empty() {
                 self.comment_contents
                     .insert(key, iced::widget::text_editor::Content::with_text(&text));
+            }
+        }
+    }
+
+    /// Populates text_editor content for an arbitrary slice of post numbers and all active nested quotes.
+    pub fn ensure_comment_contents_for_posts(&mut self, post_nos: &[u64]) {
+        for &no in post_nos {
+            self.ensure_comment_content_for_post_no(no);
+        }
+        let nested: Vec<(NestedReplyPath, u64)> = self.nested_quotes.to_vec();
+        for (parent_path, quoted_no) in nested {
+            let mut child_path = parent_path;
+            child_path.push(quoted_no);
+            if !self.comment_contents.contains_key(&child_path) {
+                let text = self.clean_comment_for_post(None, quoted_no);
+                if !text.is_empty() {
+                    self.comment_contents
+                        .insert(child_path, iced::widget::text_editor::Content::with_text(&text));
+                }
             }
         }
     }

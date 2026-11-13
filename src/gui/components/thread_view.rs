@@ -220,8 +220,42 @@ impl ThreadView {
             PostStreamMessage::ToggleQuickReply,
         );
 
-        let toolbar_container = toolbar
+        let selected_count = ctx.tab_state.selected_posts.len();
+        let shot_post_label = if selected_count > 0 {
+            format!("📸 Selected ({})", selected_count)
+        } else {
+            "📸 Post".to_string()
+        };
+        let shot_post_btn = toolbar_button(
+            shot_post_label,
+            palette,
+            PostStreamMessage::ScreenshotSelectedPosts,
+        );
+        let shot_thread_btn = toolbar_button(
+            "📸 Thread",
+            palette,
+            PostStreamMessage::ScreenshotThread,
+        );
+
+        let mut toolbar = toolbar
             .push_left(reply_btn)
+            .push_left(shot_post_btn)
+            .push_left(shot_thread_btn);
+
+        if selected_count > 0 {
+            let clear_sel_btn = toolbar_button(
+                format!("✕ Clear ({})", selected_count),
+                palette,
+                PostStreamMessage::ClearSelectedPosts,
+            );
+            toolbar = toolbar.push_left(clear_sel_btn);
+        }
+
+        if let Some(ref status) = ctx.tab_state.screenshot_status {
+            toolbar = toolbar.push_pill(status.clone());
+        }
+
+        let toolbar_container = toolbar
             .push_right(all_btn)
             .push_right(images_btn)
             .push_right(gallery_btn)
@@ -246,7 +280,14 @@ impl ThreadView {
                     ) {
                         continue;
                     }
-                    let card = Self::view_gallery_card(board_code, thread_no, post, orig_idx, ctx);
+                    let card = Self::view_gallery_card(
+                        board_code,
+                        thread_no,
+                        post,
+                        orig_idx,
+                        false,
+                        ctx,
+                    );
                     cards.push(card);
                 }
             }
@@ -286,6 +327,7 @@ impl ThreadView {
                         post,
                         idx,
                         &replies_map,
+                        false,
                         ctx,
                     );
                     post_list = post_list.push(card);
@@ -328,19 +370,91 @@ impl ThreadView {
         )
     }
 
+    pub fn render_screenshot_element<'a>(
+        board_code: &'a str,
+        thread_no: u64,
+        post_nos: &[u64],
+        ctx: ViewContext<'a, '_>,
+    ) -> Element<'a, PostStreamMessage> {
+        let p = *ctx.palette;
+        let thread_data = ctx.tab_state.thread_data.as_ref();
+        let view_mode = ctx.tab_state.view_mode;
+
+        if view_mode == ThreadViewMode::Gallery {
+            let mut cards = Vec::new();
+            if let Some(thread) = thread_data {
+                for (orig_idx, post) in thread.posts.iter().enumerate() {
+                    if !post_nos.contains(&post.no) || !post.has_file() {
+                        continue;
+                    }
+                    cards.push(Self::view_gallery_card(
+                        board_code,
+                        thread_no,
+                        post,
+                        orig_idx,
+                        true,
+                        ctx,
+                    ));
+                }
+            }
+            let gallery_grid = row(cards).spacing(12).wrap();
+            container(gallery_grid)
+                .padding(16)
+                .width(Length::Fixed(ctx.viewport_width))
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_base.into()),
+                    ..Default::default()
+                })
+                .boxed()
+        } else {
+            let mut post_list = column![].spacing(12).padding(12).width(Length::Fixed(ctx.viewport_width));
+            if let Some(thread) = thread_data {
+                let mut replies_map: HashMap<u64, Vec<u64>> = HashMap::new();
+                for p in &thread.posts {
+                    for q in p.extract_reply_quotes() {
+                        replies_map.entry(q).or_default().push(p.no);
+                    }
+                }
+                for (idx, post) in thread.posts.iter().enumerate() {
+                    if !post_nos.contains(&post.no) {
+                        continue;
+                    }
+                    let card = Self::view_single_post(
+                        board_code,
+                        thread_no,
+                        post,
+                        idx,
+                        &replies_map,
+                        true,
+                        ctx,
+                    );
+                    post_list = post_list.push(card);
+                }
+            }
+            container(post_list)
+                .width(Length::Fixed(ctx.viewport_width))
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_base.into()),
+                    ..Default::default()
+                })
+                .boxed()
+        }
+    }
+
     fn view_single_post<'a>(
         board_code: &'a str,
         thread_no: u64,
         post: &'a Post,
         idx: usize,
         replies_map: &HashMap<u64, Vec<u64>>,
+        for_screenshot: bool,
         ctx: ViewContext<'a, '_>,
     ) -> Element<'a, PostStreamMessage> {
         let palette = ctx.palette;
         let p = *palette;
         let current_path = vec![post.no];
-        let is_focused = idx == ctx.tab_state.focused_idx;
-        let is_matched = ctx.highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
+        let is_focused = !for_screenshot && idx == ctx.tab_state.focused_idx;
+        let is_matched = !for_screenshot && ctx.highlight_matches.map(|m| m.contains(&idx)).unwrap_or(false);
 
         let (file_info_element, media_element, should_push_down) = build_thread_post_media(
             ctx.with_thumbnail_size(200.0),
@@ -387,24 +501,29 @@ impl ThreadView {
         let is_root_focused = is_focused && ctx.tab_state.focused_nested_path.is_none();
         let is_you = ctx.tab_state.is_you_post(post.no);
         let quotes_you = ctx.tab_state.quotes_you_post(post);
-        let delete_bar = ctx
-            .tab_state
-            .delete_confirm
-            .as_ref()
-            .filter(|d| d.post_no == post.no)
-            .map(|d| {
-                crate::gui::components::quick_reply::QuickReplyPanel::view_delete_confirmation(
-                    d, palette,
-                )
-                .map(PostStreamMessage::QuickReply)
-                .boxed()
-            });
+        let is_selected = !for_screenshot && ctx.tab_state.is_post_selected(post.no);
+        let delete_bar = if for_screenshot {
+            None
+        } else {
+            ctx.tab_state
+                .delete_confirm
+                .as_ref()
+                .filter(|d| d.post_no == post.no)
+                .map(|d| {
+                    crate::gui::components::quick_reply::QuickReplyPanel::view_delete_confirmation(
+                        d, palette,
+                    )
+                    .map(PostStreamMessage::QuickReply)
+                    .boxed()
+                })
+        };
 
         let mut post_card = PostCard::new(post, ctx.storage_dir, idx, palette)
             .id(post_card_id(post.no))
             .body_id(post_body_card_id(post.no))
             .focused(is_root_focused)
             .matched(is_matched)
+            .selected(is_selected)
             .is_you(is_you)
             .quotes_you(quotes_you)
             .font_scale(ctx.font_scale)
@@ -418,6 +537,10 @@ impl ThreadView {
             .on_toggle_you(PostStreamMessage::TogglePostYou(post.no))
             .on_delete_request(PostStreamMessage::OpenDeletePost(post.no))
             .on_press(PostStreamMessage::PostFocused(idx));
+
+        if !for_screenshot {
+            post_card = post_card.on_toggle_select(PostStreamMessage::ToggleSelectPost(post.no));
+        }
 
         for nested_el in nested_elements {
             post_card = post_card.push_extra_child(nested_el);
@@ -458,11 +581,13 @@ impl ThreadView {
         thread_no: u64,
         post: &'a Post,
         orig_idx: usize,
+        for_screenshot: bool,
         ctx: ViewContext<'a, '_>,
     ) -> Element<'a, PostStreamMessage> {
         let p_no = post.no;
-        let is_focused = orig_idx == ctx.tab_state.focused_idx;
-        crate::gui::components::gallery_card::GalleryCard::new(
+        let is_focused = !for_screenshot && orig_idx == ctx.tab_state.focused_idx;
+        let is_selected = !for_screenshot && ctx.tab_state.is_post_selected(p_no);
+        let mut card = crate::gui::components::gallery_card::GalleryCard::new(
             post,
             board_code,
             thread_no,
@@ -472,13 +597,17 @@ impl ThreadView {
         )
         .font_scale(ctx.font_scale)
         .focused(is_focused)
+        .selected(is_selected)
         .on_focus(PostStreamMessage::PostFocused(orig_idx))
         .on_open_media(PostStreamMessage::OpenMediaExternal(p_no))
         .on_right_click(PostStreamMessage::SelectPostAndSwitchView {
             post_no: p_no,
             mode: ThreadViewMode::All,
-        })
-        .view()
+        });
+        if !for_screenshot {
+            card = card.on_toggle_select(PostStreamMessage::ToggleSelectPost(p_no));
+        }
+        card.view()
     }
 }
 

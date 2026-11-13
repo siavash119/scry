@@ -460,6 +460,7 @@ struct QuickReplyBodyLayout<'a, Message> {
 }
 
 impl<'a, Message> QuickReplyBodyLayout<'a, Message> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         header: Element<'a, Message>,
         form_scrollable: Element<'a, Message>,
@@ -1181,6 +1182,7 @@ impl QuickReplyPanel {
 
     /// Renders the Quick Reply / New Thread composer either as an in-window floating overlay
     /// (`is_detached_window == false`) or filling a standalone native OS window (`is_detached_window == true`).
+    #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
         draft: &'a PostDraft,
         comment_editor: Option<&'a text_editor::Content>,

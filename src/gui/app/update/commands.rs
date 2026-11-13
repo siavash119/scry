@@ -717,7 +717,12 @@ impl IcedApp {
                     });
                     let state = self.tab_states.entry(id).or_default();
                     state.in_page_search_highlight = false;
+                    state.screenshot_status = None;
                     if !was_search_open {
+                        if !state.selected_posts.is_empty() {
+                            state.clear_post_selection();
+                            return Task::none();
+                        }
                         state.expanded_media.clear();
                         state.expanded_comments.clear();
                         if let Some(no) = focus_expanded_comment {
@@ -836,18 +841,34 @@ impl IcedApp {
                 return self.scroll_active_view(page_delta);
             }
             AppCommand::CycleCatalogSort => {
-                if let Some(id) = active_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    if let Some(tab) = self.tab_tree.get_active_tab()
-                        && let TabKind::Catalog { .. } = &tab.kind {
+                if let Some(id) = active_id
+                    && let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone())
+                {
+                    match tab_kind {
+                        TabKind::Catalog { .. } => {
+                            let state = self.tab_states.entry(id).or_default();
                             let next_sort = match state.catalog_sort {
-                                crate::gui::app::state::CatalogSort::BumpOrder => crate::gui::app::state::CatalogSort::Date,
-                                crate::gui::app::state::CatalogSort::Date => crate::gui::app::state::CatalogSort::Replies,
-                                crate::gui::app::state::CatalogSort::Replies => crate::gui::app::state::CatalogSort::Images,
-                                crate::gui::app::state::CatalogSort::Images => crate::gui::app::state::CatalogSort::BumpOrder,
+                                crate::gui::app::state::CatalogSort::BumpOrder => {
+                                    crate::gui::app::state::CatalogSort::Date
+                                }
+                                crate::gui::app::state::CatalogSort::Date => {
+                                    crate::gui::app::state::CatalogSort::Replies
+                                }
+                                crate::gui::app::state::CatalogSort::Replies => {
+                                    crate::gui::app::state::CatalogSort::Images
+                                }
+                                crate::gui::app::state::CatalogSort::Images => {
+                                    crate::gui::app::state::CatalogSort::BumpOrder
+                                }
                             };
                             return self.update(Message::CatalogSortChanged(next_sort));
                         }
+                        TabKind::Thread { .. } | TabKind::Container => {
+                            let state = self.tab_states.entry(id).or_default();
+                            state.toggle_focused_post_selection(&tab_kind, &self.compiled_filters);
+                        }
+                        _ => {}
+                    }
                 }
             }
             AppCommand::JumpBackward => {
@@ -1099,6 +1120,24 @@ impl IcedApp {
                     };
                     return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
                 }
+            }
+            AppCommand::TogglePostSelection => {
+                if let Some(id) = active_id
+                    && let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone())
+                {
+                    let state = self.tab_states.entry(id).or_default();
+                    state.toggle_focused_post_selection(&tab_kind, &self.compiled_filters);
+                }
+            }
+            AppCommand::ScreenshotSelectedPosts => {
+                return self.trigger_active_screenshot(
+                    crate::gui::app::state::ScreenshotScope::SelectedOrFocused,
+                );
+            }
+            AppCommand::ScreenshotThread => {
+                return self.trigger_active_screenshot(
+                    crate::gui::app::state::ScreenshotScope::EntireThread,
+                );
             }
         }
         Task::none()
