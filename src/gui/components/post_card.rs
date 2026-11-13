@@ -715,15 +715,59 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             body_col = body_col.push(right_col.boxed());
         }
 
-        let mut card_content = if let Some(b_id) = self.body_id {
-            column![container(body_col).id(b_id).width(Length::Fill).boxed()].spacing(6)
-        } else {
-            body_col
-        };
-
-        for child in self.extra_children {
-            card_content = card_content.push(child);
-        }
+        let (card_content, outer_padding): (Element<'a, Message>, iced::Padding) =
+            if let Some(b_id) = self.body_id {
+                if self.extra_children.is_empty() {
+                    let body_container = container(body_col)
+                        .id(b_id)
+                        .padding(self.padding)
+                        .width(Length::Fill)
+                        .boxed();
+                    (body_container, 0.0.into())
+                } else {
+                    let body_container = container(body_col)
+                        .id(b_id)
+                        .padding(iced::Padding {
+                            top: self.padding.top,
+                            right: 0.0,
+                            bottom: 0.0,
+                            left: 0.0,
+                        })
+                        .width(Length::Fill)
+                        .boxed();
+                    let mut extra_col = column![].spacing(6).width(Length::Fill);
+                    for child in self.extra_children {
+                        extra_col = extra_col.push(child);
+                    }
+                    let extra_container = container(extra_col)
+                        .padding(iced::Padding {
+                            top: 0.0,
+                            right: 0.0,
+                            bottom: self.padding.bottom,
+                            left: 0.0,
+                        })
+                        .width(Length::Fill)
+                        .boxed();
+                    (
+                        column![body_container, extra_container]
+                            .spacing(12)
+                            .width(Length::Fill)
+                            .boxed(),
+                        iced::Padding {
+                            top: 0.0,
+                            right: self.padding.right,
+                            bottom: 0.0,
+                            left: self.padding.left,
+                        },
+                    )
+                }
+            } else {
+                let mut col = body_col;
+                for child in self.extra_children {
+                    col = col.push(child);
+                }
+                (col.boxed(), self.padding)
+            };
 
         let bg = self.background_override.unwrap_or(if self.idx.is_multiple_of(2) {
             p.bg_card
@@ -737,7 +781,7 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
         let quotes_you = self.quotes_you;
 
         let mut container_widget = container(card_content)
-            .padding(self.padding)
+            .padding(outer_padding)
             .width(Length::Fill)
             .style(move |_theme| iced::widget::container::Style {
                 background: Some(bg.into()),

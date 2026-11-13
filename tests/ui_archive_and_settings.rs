@@ -2830,12 +2830,22 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     }
 
     let board_kind = app.tab_tree.get_active_tab().unwrap().kind.clone();
-    // When OP is focused on Board, t/b targets the OP post section (Some(vec![7001]))
+    // When OP is focused on Board:
+    // - t/b (`selected_scroll_target`) targets the entire thread card (`nested_path: None` -> `thread_card_id(7001)`)
+    // - B (`selected_post_body_scroll_target`) targets just the OP post body (`AlignPostBody` -> `board_op_card_id(7001)`)
     assert_eq!(
         app.tab_states[&board_tab_id].selected_scroll_target(&board_kind, &[], false),
         rschan::model::session::NavTarget::AlignCard {
             item_no: 7001,
-            nested_path: Some(vec![7001]),
+            nested_path: None,
+            align_top: false,
+        }
+    );
+    assert_eq!(
+        app.tab_states[&board_tab_id].selected_post_body_scroll_target(&board_kind, &[], false),
+        rschan::model::session::NavTarget::AlignPostBody {
+            item_no: 7001,
+            nested_path: None,
             align_top: false,
         }
     );
@@ -2880,4 +2890,36 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNext));
     assert_eq!(app.tab_states[&board_tab_id].focused_idx, 1);
     assert_eq!(app.tab_states[&board_tab_id].focused_nested_path, None);
+
+    // 6. Verify Archive board picker (`B`) preserves scroll/selection until a new board is selected
+    app.tab_tree.select_tab(arch_id);
+    app.is_refreshing = false;
+    {
+        let arch_state = app.tab_states.entry(arch_id).or_default();
+        arch_state.archive_boards = vec!["g".to_string(), "v".to_string()];
+        arch_state.focused_idx = 0;
+        arch_state.scroll_y = 420.0;
+    }
+
+    // Pressing `B` opens the board picker without changing threads, focused_idx, or scroll_y
+    let _ = app.update(Message::CommandTriggered(AppCommand::ArchiveCycleBoard));
+    assert!(app.tab_states[&arch_id].archive_board_picker_open);
+    assert!(app.tab_states[&arch_id].archive_threads.is_some());
+    assert_eq!(app.tab_states[&arch_id].scroll_y, 420.0);
+
+    // Selecting the already-active board ("g") closes the picker without refreshing or scrolling
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenSelected));
+    assert!(!app.tab_states[&arch_id].archive_board_picker_open);
+    assert!(app.tab_states[&arch_id].archive_threads.is_some());
+    assert_eq!(app.tab_states[&arch_id].scroll_y, 420.0);
+    assert!(!app.is_refreshing);
+
+    // Selecting a new board ("v") refreshes and resets scroll_y to 0.0
+    let _ = app.update(Message::CommandTriggered(AppCommand::ArchiveCycleBoard));
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNext));
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenSelected));
+    assert!(!app.tab_states[&arch_id].archive_board_picker_open);
+    assert!(app.tab_states[&arch_id].archive_threads.is_none());
+    assert_eq!(app.tab_states[&arch_id].scroll_y, 0.0);
+    assert!(app.is_refreshing);
 }

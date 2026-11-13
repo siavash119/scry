@@ -297,7 +297,7 @@ impl SettingsModal {
         ("focus_filter_input", "Focus Filter Posts Input"),
         ("open_settings", "Open Settings"),
         ("open_archive", "Open Local Archive"),
-        ("archive_cycle_board", "Archive: Select / Cycle Board"),
+        ("archive_cycle_board", "Scroll Post Body to Bottom / Archive: Cycle Board"),
         ("archive_rescan", "Archive: Rescan Local Archive"),
         ("archive_toggle_full_media", "Archive: Toggle Full Media Filter"),
         ("quote_selected_post", "Quote Selected Post into Reply"),

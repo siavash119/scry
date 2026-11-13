@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use iced::widget::{button, column, container, image, mouse_area, row, scrollable, stack, text, Column, Row, Space};
+use iced::widget::{button, column, container, image, mouse_area, row, scrollable, text, Column, Row, Space};
 use iced::{Alignment, ContentFit, Element, Length, Widget};
 
 use crate::gui::app::state::matches_filter;
@@ -163,7 +163,7 @@ impl ArchiveView {
         let toolbar_container = toolbar.view();
 
         // 2. Thread List / Cards
-        let mut thread_list = column![].spacing(8).padding(12);
+        let mut thread_list = column![].spacing(12).padding(12);
 
         match threads {
             None => {
@@ -612,6 +612,8 @@ impl ArchiveView {
             palette,
         );
 
+        let mut layers: Vec<Element<'a, ArchiveMessage>> = vec![page];
+
         if is_board_picker_open {
             let mut options_col = column![].spacing(2);
             for (idx, opt) in board_options.iter().enumerate() {
@@ -686,10 +688,11 @@ impl ArchiveView {
             .width(Length::Fill)
             .height(Length::Fill);
 
-            stack![page, backdrop.boxed(), floating_dropdown.boxed()].boxed()
-        } else {
-            page
+            layers.push(backdrop.boxed());
+            layers.push(floating_dropdown.boxed());
         }
+
+        iced::widget::Stack::with_children(layers).boxed()
     }
 }
 

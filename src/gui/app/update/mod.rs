@@ -687,8 +687,21 @@ impl IcedApp {
                     Some(selected.trim_start_matches('/').to_lowercase())
                 };
                 if let Some(id) = self.tab_tree.active_tab_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    state.archive_board_picker_open = false;
+                    let current_board = self.tab_tree.get_active_tab().and_then(|tab| {
+                        if let TabKind::Archive { board_code } = &tab.kind {
+                            board_code.as_ref().map(|b| b.trim_start_matches('/').to_lowercase())
+                        } else {
+                            None
+                        }
+                    });
+                    let already_loaded = {
+                        let state = self.tab_states.entry(id).or_default();
+                        state.archive_board_picker_open = false;
+                        current_board == board_code && state.archive_threads.is_some()
+                    };
+                    if already_loaded {
+                        return Task::none();
+                    }
                     if let Some(node) = self.tab_tree.nodes.get_mut(&id) {
                         node.kind = TabKind::Archive { board_code: board_code.clone() };
                         node.title = if let Some(ref b) = board_code {
@@ -698,9 +711,22 @@ impl IcedApp {
                         };
                     }
                     let state = self.tab_states.entry(id).or_default();
+                    state.focused_idx = 0;
+                    state.scroll_y = 0.0;
                     state.archive_threads = None;
                     self.is_refreshing = true;
-                    return crate::gui::app::tasks::fetch_archive_threads(id, board_code, self.settings.storage_directory.clone());
+                    return Task::batch([
+                        scroll_to(
+                            Id::new(crate::gui::components::archive_view::ARCHIVE_SCROLLABLE_ID),
+                            AbsoluteOffset { x: 0.0, y: 0.0 },
+                            iced::widget::operation::Animation::Instant,
+                        ),
+                        crate::gui::app::tasks::fetch_archive_threads(
+                            id,
+                            board_code,
+                            self.settings.storage_directory.clone(),
+                        ),
+                    ]);
                 }
                 Task::none()
             }
@@ -785,13 +811,21 @@ impl IcedApp {
             }
             ArchiveMessage::Scrolled(viewport) => {
                 if let Some(id) = self.tab_tree.active_tab_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    state.scroll_y = viewport.absolute_offset().y;
-                    state.viewport_y = viewport.bounds.y;
-                    state.viewport_height = viewport.bounds.height;
-                    state.viewport_width = viewport.bounds.width;
-                    state.content_height = viewport.content.height;
-                    state.ensure_comment_contents_for_scroll();
+                    let active_kind = self.tab_tree.get_active_tab().map(|t| t.kind.clone());
+                    let (realign_nav, view_mode) = {
+                        let state = self.tab_states.entry(id).or_default();
+                        state.scroll_y = viewport.absolute_offset().y;
+                        state.viewport_y = viewport.bounds.y;
+                        state.viewport_height = viewport.bounds.height;
+                        state.viewport_width = viewport.bounds.width;
+                        state.content_height = viewport.content.height;
+                        let inserted = state.ensure_comment_contents_for_scroll();
+                        let nav = state.pending_scroll_realign.take().filter(|_| inserted);
+                        (nav, state.view_mode)
+                    };
+                    if let (Some(kind), Some(nav)) = (active_kind, realign_nav) {
+                        return self.scroll_to_nav_target(&kind, view_mode, nav);
+                    }
                 }
                 Task::none()
             }

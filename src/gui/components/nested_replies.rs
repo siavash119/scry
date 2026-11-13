@@ -4,7 +4,7 @@ use iced::{Alignment, Element, Length, Widget};
 
 use crate::gui::components::post_card::build_thread_post_media;
 use crate::gui::components::rich_comment::{render_selectable_comment, QuoteAction};
-use crate::gui::components::thread_view::post_path_card_id;
+use crate::gui::components::thread_view::{post_body_path_card_id, post_path_card_id};
 use crate::gui::components::{PostStreamMessage, ViewContext};
 use crate::model::api::post::{Post, QuoteTarget};
 
@@ -215,9 +215,53 @@ pub fn render_nested_replies<'a>(
             // Recursively render deeper nested replies using child_path
             let deeper_children = render_nested_replies(&child_path, find_post, replies_map, ctx);
 
-            for child in deeper_children {
-                nested_card_col = nested_card_col.push(child);
-            }
+            let (nested_card_content, nested_outer_padding): (
+                Element<'a, PostStreamMessage>,
+                iced::Padding,
+            ) = if deeper_children.is_empty() {
+                let body_container = container(nested_card_col)
+                    .id(post_body_path_card_id(&child_path))
+                    .padding(8)
+                    .width(Length::Fill)
+                    .boxed();
+                (body_container, 0.0.into())
+            } else {
+                let body_container = container(nested_card_col)
+                    .id(post_body_path_card_id(&child_path))
+                    .padding(iced::Padding {
+                        top: 8.0,
+                        right: 0.0,
+                        bottom: 0.0,
+                        left: 0.0,
+                    })
+                    .width(Length::Fill)
+                    .boxed();
+                let mut deeper_col = column![].spacing(6).width(Length::Fill);
+                for child in deeper_children {
+                    deeper_col = deeper_col.push(child);
+                }
+                let deeper_container = container(deeper_col)
+                    .padding(iced::Padding {
+                        top: 0.0,
+                        right: 0.0,
+                        bottom: 8.0,
+                        left: 0.0,
+                    })
+                    .width(Length::Fill)
+                    .boxed();
+                (
+                    column![body_container, deeper_container]
+                        .spacing(12)
+                        .width(Length::Fill)
+                        .boxed(),
+                    iced::Padding {
+                        top: 0.0,
+                        right: 8.0,
+                        bottom: 0.0,
+                        left: 8.0,
+                    },
+                )
+            };
 
             let nested_bg = if child_idx % 2 == 0 {
                 p.bg_input
@@ -230,9 +274,9 @@ pub fn render_nested_replies<'a>(
             let border_color = if is_nested_focused { p.accent } else { p.border_color };
             let border_width = if is_nested_focused { 2.0 } else { 1.0 };
 
-            let nested_card = container(nested_card_col)
+            let nested_card = container(nested_card_content)
                 .id(post_path_card_id(&child_path))
-                .padding(8)
+                .padding(nested_outer_padding)
                 .width(Length::Fill)
                 .style(move |_theme| iced::widget::container::Style {
                     background: Some(nested_bg.into()),

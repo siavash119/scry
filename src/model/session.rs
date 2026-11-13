@@ -423,6 +423,11 @@ pub enum NavTarget {
         nested_path: Option<NestedReplyPath>,
         align_top: bool,
     },
+    AlignPostBody {
+        item_no: u64,
+        nested_path: Option<NestedReplyPath>,
+        align_top: bool,
+    },
     SnapStart,
     SnapEnd,
 }
@@ -1429,6 +1434,26 @@ impl<C> TabSession<C> {
                 let key = vec![item.post.no];
                 if !self.comment_contents.contains_key(&key)
                     && let Some(clean) = item.post.clean_com()
+                {
+                    out.push((key, self.annotate_clean_com(clean)));
+                }
+            }
+        }
+        if let Some(index) = &self.board_data
+            && let Some(thread) = index.threads.get(idx)
+        {
+            if let Some(op) = thread.op() {
+                let key = vec![op.no];
+                if !self.comment_contents.contains_key(&key)
+                    && let Some(clean) = op.clean_com()
+                {
+                    out.push((key, self.annotate_clean_com(clean)));
+                }
+            }
+            for reply in thread.replies() {
+                let key = vec![reply.no];
+                if !self.comment_contents.contains_key(&key)
+                    && let Some(clean) = reply.clean_com()
                 {
                     out.push((key, self.annotate_clean_com(clean)));
                 }
@@ -2670,10 +2695,7 @@ impl<C> TabSession<C> {
                     if let Some(op) = thread.and_then(|t| t.op()) {
                         return NavTarget::AlignCard {
                             item_no: op.no,
-                            nested_path: self
-                                .focused_nested_path
-                                .clone()
-                                .or_else(|| Some(vec![op.no])),
+                            nested_path: self.focused_nested_path.clone(),
                             align_top,
                         };
                     }
@@ -2768,6 +2790,28 @@ impl<C> TabSession<C> {
             _ => {}
         }
         NavTarget::None
+    }
+
+    /// Resolves the target post body (excluding preview replies on Board Index and child nested replies
+    /// on Thread/Container views) to align to the top or bottom (`B`) of the viewport.
+    pub fn selected_post_body_scroll_target(
+        &self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        align_top: bool,
+    ) -> NavTarget {
+        match self.selected_scroll_target(tab_kind, filters, align_top) {
+            NavTarget::AlignCard {
+                item_no,
+                nested_path,
+                align_top,
+            } => NavTarget::AlignPostBody {
+                item_no,
+                nested_path,
+                align_top,
+            },
+            other => other,
+        }
     }
 
     /// Toggles inline expansion of all direct replies and quoted posts under the currently focused root post (`c`).

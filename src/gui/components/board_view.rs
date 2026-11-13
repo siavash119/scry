@@ -119,7 +119,7 @@ impl BoardView {
             .refresh(ctx.is_refreshing, BoardMessage::Refresh)
             .view();
 
-        let mut thread_list = column![].spacing(8).padding(12);
+        let mut thread_list = column![].spacing(12).padding(12);
 
         if let Some(index) = index_page {
             for (idx, thread) in index.threads.iter().enumerate() {

@@ -37,6 +37,18 @@ pub fn post_card_id(post_no: u64) -> iced::widget::Id {
     post_path_card_id(&[post_no])
 }
 
+pub fn post_body_path_card_id(path: &[u64]) -> iced::widget::Id {
+    let s = format!(
+        "post_body_card_{}",
+        path.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("_")
+    );
+    iced::widget::Id::from(s)
+}
+
+pub fn post_body_card_id(post_no: u64) -> iced::widget::Id {
+    post_body_path_card_id(&[post_no])
+}
+
 /// Renders backlink buttons for posts that quoted the given post (e.g. `Replies: >>123456 >>789012`).
 pub fn render_reply_backlinks<'a>(
     replies: Vec<u64>,
@@ -390,6 +402,7 @@ impl ThreadView {
 
         let mut post_card = PostCard::new(post, ctx.storage_dir, idx, palette)
             .id(post_card_id(post.no))
+            .body_id(post_body_card_id(post.no))
             .focused(is_root_focused)
             .matched(is_matched)
             .is_you(is_you)
