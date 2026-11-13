@@ -113,6 +113,7 @@ pub struct SettingsModalState {
     pub config_input: String,
     pub session_input: String,
     pub status_message: Option<String>,
+    pub status_message_tab: Option<SettingsTab>,
     pub keybind_inputs: HashMap<String, String>,
     pub filter_inputs: HashMap<String, text_editor::Content>,
     pub default_editor_content: text_editor::Content,
@@ -165,6 +166,7 @@ impl SettingsModalState {
             config_input,
             session_input,
             status_message: None,
+            status_message_tab: None,
             keybind_inputs: HashMap::new(),
             filter_inputs,
             default_editor_content: text_editor::Content::new(),
@@ -217,7 +219,7 @@ impl SettingsModalState {
         self.auto_update_interval_input = settings.effective_auto_update_interval_secs().to_string();
         self.op_comment_max_height_input =
             (settings.effective_op_comment_max_height().round() as u32).to_string();
-        self.status_message = None;
+        self.clear_status();
         self.keybind_inputs.clear();
         for (action, chords) in &settings.keybinds {
             self.keybind_inputs.insert(action.clone(), chords.join(", "));
@@ -231,7 +233,25 @@ impl SettingsModalState {
 
     pub fn close(&mut self) {
         self.is_open = false;
+        self.clear_status();
+    }
+
+    pub fn set_status(&mut self, tab: SettingsTab, message: impl Into<String>) {
+        self.status_message = Some(message.into());
+        self.status_message_tab = Some(tab);
+    }
+
+    pub fn clear_status(&mut self) {
         self.status_message = None;
+        self.status_message_tab = None;
+    }
+
+    pub fn status_for_tab(&self, tab: SettingsTab) -> Option<&str> {
+        if self.status_message_tab == Some(tab) {
+            self.status_message.as_deref()
+        } else {
+            None
+        }
     }
 
     pub fn sync_keybind_inputs(&mut self, settings: &AppSettings) {
@@ -758,20 +778,10 @@ impl SettingsModal {
         ]
         .spacing(8);
 
-        if let Some(msg) = &state.status_message {
-            let status_badge = container(text(msg).size(12).color(p.accent_green))
-                .padding([4, 8])
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.bg_input.into()),
-                    border: iced::Border {
-                        color: p.accent_green,
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                });
+        if let Some(msg) = state.status_for_tab(SettingsTab::Storage) {
+            let status_badge = Self::view_status_badge(msg, &p);
             storage_col = storage_col.push(Space::new().height(Length::Fixed(4.0)).boxed());
-            storage_col = storage_col.push(status_badge.boxed());
+            storage_col = storage_col.push(status_badge);
         }
 
         // Section: Theme & Colors
@@ -1292,7 +1302,7 @@ impl SettingsModal {
             ScreenshotStorageMode::RelativeToData,
         ));
 
-        let prefs_col = column![
+        let mut prefs_col = column![
             prefs_header,
             row![archive_btn, update_btn].spacing(6),
             row![screenshot_save_btn, screenshot_clip_btn].spacing(6),
@@ -1302,6 +1312,10 @@ impl SettingsModal {
             op_max_h_row,
         ]
         .spacing(6);
+
+        if let Some(msg) = state.status_for_tab(SettingsTab::General) {
+            prefs_col = prefs_col.push(Self::view_status_badge(msg, &p));
+        }
 
         // Section: Keybindings
         let keybinds_header = text("KEYBINDINGS").size(11).color(p.accent);
@@ -1329,7 +1343,14 @@ impl SettingsModal {
         })
         .on_press(SettingsMessage::ResetKeybindsToDefault);
 
-        let mut keybinds_col = column![keybinds_header, keybinds_desc, reset_keys_btn].spacing(6);
+        let mut reset_keys_row = row![reset_keys_btn]
+            .spacing(8)
+            .align_y(iced::Alignment::Center);
+        if let Some(msg) = state.status_for_tab(SettingsTab::Keybinds) {
+            reset_keys_row = reset_keys_row.push(Self::view_status_badge(msg, &p));
+        }
+
+        let mut keybinds_col = column![keybinds_header, keybinds_desc, reset_keys_row].spacing(6);
 
         for &(action, label) in Self::ACTION_ITEMS {
             let current_keys = state
@@ -1669,19 +1690,8 @@ impl SettingsModal {
         ]
         .spacing(6);
 
-        if let Some(msg) = &state.status_message {
-            let status_badge = container(text(msg).size(12).color(p.accent_green))
-                .padding([4, 8])
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.bg_input.into()),
-                    border: iced::Border {
-                        color: p.accent_green,
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                });
-            auth_col = auth_col.push(status_badge.boxed());
+        if let Some(msg) = state.status_for_tab(SettingsTab::Auth) {
+            auth_col = auth_col.push(Self::view_status_badge(msg, &p));
         }
 
         // Settings Tabs Bar
@@ -1784,6 +1794,22 @@ impl SettingsModal {
             .center_y(Length::Fill)
             .style(|_theme| iced::widget::container::Style {
                 background: Some(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.75).into()),
+                ..Default::default()
+            })
+            .boxed()
+    }
+
+    fn view_status_badge<'a>(msg: &'a str, palette: &AppPalette) -> Element<'a, SettingsMessage> {
+        let p = *palette;
+        container(text(msg).size(12).color(p.accent_green))
+            .padding([4, 8])
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_input.into()),
+                border: iced::Border {
+                    color: p.accent_green,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
                 ..Default::default()
             })
             .boxed()
@@ -1910,5 +1936,21 @@ mod tests {
             AppCommand::all().len(),
             "SettingsModal::ACTION_ITEMS length must match AppCommand::all().len()"
         );
+    }
+
+    #[test]
+    fn test_settings_modal_status_message_is_scoped_to_owning_tab() {
+        let mut state = SettingsModalState::default();
+        state.set_status(SettingsTab::Keybinds, "✓ Keybindings reset to defaults");
+
+        assert_eq!(
+            state.status_for_tab(SettingsTab::Keybinds),
+            Some("✓ Keybindings reset to defaults")
+        );
+        assert_eq!(state.status_for_tab(SettingsTab::Auth), None);
+        assert_eq!(state.status_for_tab(SettingsTab::Storage), None);
+
+        state.clear_status();
+        assert_eq!(state.status_for_tab(SettingsTab::Keybinds), None);
     }
 }

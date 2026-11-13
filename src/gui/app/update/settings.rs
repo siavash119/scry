@@ -3,7 +3,7 @@ use iced::Task;
 
 use crate::gui::app::message::Message;
 use crate::gui::app::IcedApp;
-use crate::gui::components::settings_modal::SettingsMessage;
+use crate::gui::components::settings_modal::{SettingsMessage, SettingsTab};
 use crate::model::settings::{AppSettings, CustomColors, ScreenshotStorageMode};
 
 impl IcedApp {
@@ -21,6 +21,9 @@ impl IcedApp {
                 Task::none()
             }
             SettingsMessage::TabSelected(tab) => {
+                if self.settings_modal.active_tab != tab {
+                    self.settings_modal.clear_status();
+                }
                 self.settings_modal.active_tab = tab;
                 Task::none()
             }
@@ -67,8 +70,10 @@ impl IcedApp {
                     let _ = std::fs::create_dir_all(&new_dir);
                     self.settings.storage_directory = new_dir.clone();
                     let _ = self.settings.save();
-                    self.settings_modal.status_message =
-                        Some(format!("✓ Saved & Active: {}", new_dir.display()));
+                    self.settings_modal.set_status(
+                        SettingsTab::Storage,
+                        format!("✓ Saved & Active: {}", new_dir.display()),
+                    );
                 }
                 Task::none()
             }
@@ -78,8 +83,10 @@ impl IcedApp {
                 let _ = std::fs::create_dir_all(&default_dir);
                 self.settings.storage_directory = default_dir.clone();
                 let _ = self.settings.save();
-                self.settings_modal.status_message =
-                    Some(format!("✓ Reset to Default: {}", default_dir.display()));
+                self.settings_modal.set_status(
+                    SettingsTab::Storage,
+                    format!("✓ Reset to Default: {}", default_dir.display()),
+                );
                 Task::none()
             }
             SettingsMessage::OpenStorageDirectoryInFileManager => {
@@ -103,8 +110,10 @@ impl IcedApp {
                     let _ = self.settings.save_to(&new_path);
                     self.settings.config_path = Some(new_path.clone());
                     let _ = self.settings.save();
-                    self.settings_modal.status_message =
-                        Some(format!("✓ Config Path Saved: {}", new_path.display()));
+                    self.settings_modal.set_status(
+                        SettingsTab::Storage,
+                        format!("✓ Config Path Saved: {}", new_path.display()),
+                    );
                 }
                 Task::none()
             }
@@ -113,10 +122,10 @@ impl IcedApp {
                 self.settings_modal.config_input = default_path.to_string_lossy().to_string();
                 self.settings.config_path = None;
                 let _ = self.settings.save();
-                self.settings_modal.status_message = Some(format!(
-                    "✓ Config Path Reset to Default: {}",
-                    default_path.display()
-                ));
+                self.settings_modal.set_status(
+                    SettingsTab::Storage,
+                    format!("✓ Config Path Reset to Default: {}", default_path.display()),
+                );
                 Task::none()
             }
             SettingsMessage::SessionInputChanged(val) => {
@@ -133,8 +142,10 @@ impl IcedApp {
                     self.settings.session_path = Some(new_path.clone());
                     let _ = self.settings.save();
                     let _ = self.tab_tree.save_session_to(&new_path);
-                    self.settings_modal.status_message =
-                        Some(format!("✓ Session Path Saved: {}", new_path.display()));
+                    self.settings_modal.set_status(
+                        SettingsTab::Storage,
+                        format!("✓ Session Path Saved: {}", new_path.display()),
+                    );
                 }
                 Task::none()
             }
@@ -144,10 +155,10 @@ impl IcedApp {
                 self.settings.session_path = None;
                 let _ = self.settings.save();
                 let _ = self.tab_tree.save_session_to(&default_path);
-                self.settings_modal.status_message = Some(format!(
-                    "✓ Session Path Reset to Default: {}",
-                    default_path.display()
-                ));
+                self.settings_modal.set_status(
+                    SettingsTab::Storage,
+                    format!("✓ Session Path Reset to Default: {}", default_path.display()),
+                );
                 Task::none()
             }
             SettingsMessage::ToggleAutoArchive => {
@@ -175,16 +186,24 @@ impl IcedApp {
             SettingsMessage::ScreenshotStorageModeSelected(mode) => {
                 self.settings.screenshot_storage_mode = mode;
                 let _ = self.settings.save();
-                self.settings_modal.status_message = Some(match mode {
-                    ScreenshotStorageMode::HardPath => format!(
-                        "✓ Screenshot location set to Hard Path: {}",
-                        self.settings.screenshots_directory.display()
-                    ),
-                    ScreenshotStorageMode::RelativeToData => format!(
-                        "✓ Screenshot location set to Relative to Data ({}/screenshots/ & {{thread}}/screenshots/)",
-                        self.settings.storage_directory.display()
-                    ),
-                });
+                let target_tab = if self.settings_modal.active_tab == SettingsTab::General {
+                    SettingsTab::General
+                } else {
+                    SettingsTab::Storage
+                };
+                self.settings_modal.set_status(
+                    target_tab,
+                    match mode {
+                        ScreenshotStorageMode::HardPath => format!(
+                            "✓ Screenshot location set to Hard Path: {}",
+                            self.settings.screenshots_directory.display()
+                        ),
+                        ScreenshotStorageMode::RelativeToData => format!(
+                            "✓ Screenshot location set to Relative to Data ({}/screenshots/ & {{thread}}/screenshots/)",
+                            self.settings.storage_directory.display()
+                        ),
+                    },
+                );
                 Task::none()
             }
             SettingsMessage::ScreenshotsInputChanged(val) => {
@@ -198,8 +217,10 @@ impl IcedApp {
                     let _ = std::fs::create_dir_all(&new_dir);
                     self.settings.screenshots_directory = new_dir.clone();
                     let _ = self.settings.save();
-                    self.settings_modal.status_message =
-                        Some(format!("✓ Screenshots Path Saved: {}", new_dir.display()));
+                    self.settings_modal.set_status(
+                        SettingsTab::Storage,
+                        format!("✓ Screenshots Path Saved: {}", new_dir.display()),
+                    );
                 }
                 Task::none()
             }
@@ -209,10 +230,10 @@ impl IcedApp {
                 let _ = std::fs::create_dir_all(&default_dir);
                 self.settings.screenshots_directory = default_dir.clone();
                 let _ = self.settings.save();
-                self.settings_modal.status_message = Some(format!(
-                    "✓ Screenshots Path Reset to Default: {}",
-                    default_dir.display()
-                ));
+                self.settings_modal.set_status(
+                    SettingsTab::Storage,
+                    format!("✓ Screenshots Path Reset to Default: {}", default_dir.display()),
+                );
                 Task::none()
             }
             SettingsMessage::OpenScreenshotsDirectoryInFileManager => {
@@ -317,8 +338,10 @@ impl IcedApp {
                 self.settings.keybinds = crate::model::command::default_keybinds();
                 self.settings_modal.sync_keybind_inputs(&self.settings);
                 let _ = self.settings.save();
-                self.settings_modal.status_message =
-                    Some("✓ Keybindings reset to defaults".to_string());
+                self.settings_modal.set_status(
+                    SettingsTab::Keybinds,
+                    "✓ Keybindings reset to defaults",
+                );
                 Task::none()
             }
             SettingsMessage::UpdateActionKeybinds { action, keys_str } => {
@@ -381,12 +404,14 @@ impl IcedApp {
                 let token = self.settings_modal.pass_token_input.trim().to_string();
                 let pin = self.settings_modal.pass_pin_input.trim().to_string();
                 if token.is_empty() || pin.is_empty() {
-                    self.settings_modal.status_message =
-                        Some("Please enter both your 4chan Pass Token and PIN.".to_string());
+                    self.settings_modal.set_status(
+                        SettingsTab::Auth,
+                        "Please enter both your 4chan Pass Token and PIN.",
+                    );
                     return Task::none();
                 }
                 self.settings_modal.is_authenticating_pass = true;
-                self.settings_modal.status_message = None;
+                self.settings_modal.clear_status();
                 let cookie_header = self.cookie_store.cookie_header_value();
                 let ua = self.settings.user_agent.clone();
                 Task::perform(
@@ -410,12 +435,16 @@ impl IcedApp {
                         let _ = self.cookie_store.save();
                         self.settings_modal.sync_cookies(&self.cookie_store);
                         self.settings_modal.pass_pin_input.clear();
-                        self.settings_modal.status_message =
-                            Some(format!("✓ {}", outcome.message));
+                        self.settings_modal.set_status(
+                            SettingsTab::Auth,
+                            format!("✓ {}", outcome.message),
+                        );
                     }
                     Err(err) => {
-                        self.settings_modal.status_message =
-                            Some(format!("Pass login failed: {}", err));
+                        self.settings_modal.set_status(
+                            SettingsTab::Auth,
+                            format!("Pass login failed: {}", err),
+                        );
                     }
                 }
                 Task::none()
@@ -435,13 +464,18 @@ impl IcedApp {
                     self.settings.user_agent = ua.clone();
                     self.settings_modal.user_agent_input = ua;
                     let _ = self.settings.save();
-                    self.settings_modal.status_message = Some(format!(
-                        "✓ Imported {} cookie(s) & updated matching User-Agent",
-                        count
-                    ));
+                    self.settings_modal.set_status(
+                        SettingsTab::Auth,
+                        format!(
+                            "✓ Imported {} cookie(s) & updated matching User-Agent",
+                            count
+                        ),
+                    );
                 } else {
-                    self.settings_modal.status_message =
-                        Some(format!("✓ Imported {} cookie(s) into cookies.json", count));
+                    self.settings_modal.set_status(
+                        SettingsTab::Auth,
+                        format!("✓ Imported {} cookie(s) into cookies.json", count),
+                    );
                 }
                 Task::none()
             }
@@ -464,8 +498,9 @@ impl IcedApp {
                 if !crate::model::settings::is_test_env() {
                     let _ = crate::gui::video::open_native_player("https://sys.4chan.org/signin");
                 }
-                self.settings_modal.status_message = Some(
-                    "🌐 Opened https://sys.4chan.org/signin — verify your email in browser, then copy '4chan_pass' (or Request Headers) and click Paste.".to_string(),
+                self.settings_modal.set_status(
+                    SettingsTab::Auth,
+                    "🌐 Opened https://sys.4chan.org/signin — verify your email in browser, then copy '4chan_pass' (or Request Headers) and click Paste.",
                 );
                 Task::none()
             }
@@ -473,8 +508,10 @@ impl IcedApp {
                 self.cookie_store.clear();
                 let _ = self.cookie_store.save();
                 self.settings_modal.sync_cookies(&self.cookie_store);
-                self.settings_modal.status_message =
-                    Some("✓ Cleared all stored cookies".to_string());
+                self.settings_modal.set_status(
+                    SettingsTab::Auth,
+                    "✓ Cleared all stored cookies",
+                );
                 Task::none()
             }
             SettingsMessage::UserAgentChanged(val) => {
@@ -502,8 +539,10 @@ impl IcedApp {
                     .trim()
                     .to_string();
                 let _ = self.settings.save();
-                self.settings_modal.status_message =
-                    Some("✓ Saved posting defaults & User-Agent".to_string());
+                self.settings_modal.set_status(
+                    SettingsTab::Auth,
+                    "✓ Saved posting defaults & User-Agent",
+                );
                 Task::none()
             }
         }
