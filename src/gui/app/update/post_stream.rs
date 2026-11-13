@@ -576,6 +576,9 @@ impl IcedApp {
                 if let Some(id) = active_id {
                     let state = self.tab_states.entry(id).or_default();
                     state.toggle_post_selection(post_no);
+                    if let Some(ref kind) = active_kind {
+                        state.ensure_focused_visible(kind, &self.compiled_filters);
+                    }
                 }
                 Task::none()
             }
@@ -583,6 +586,9 @@ impl IcedApp {
                 if let Some(id) = active_id {
                     let state = self.tab_states.entry(id).or_default();
                     state.clear_post_selection();
+                    if let Some(ref kind) = active_kind {
+                        state.ensure_focused_visible(kind, &self.compiled_filters);
+                    }
                 }
                 Task::none()
             }
@@ -602,21 +608,29 @@ impl IcedApp {
         let Some(active_id) = self.tab_tree.active_tab_id else {
             return Task::none();
         };
+        let expire_task = Task::perform(
+            async move {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                active_id
+            },
+            Message::ExpireScreenshotStatus,
+        );
         match crate::gui::screenshot::capture_tab_screenshot(self, active_id, scope) {
             Ok(rendered) => {
                 if self.settings.screenshot_copy_to_clipboard
                     && let Some(content) = rendered.to_clipboard_content()
                 {
                     self.last_clipboard_content = Some(content.clone());
-                    return iced::clipboard::write(content).discard();
+                    return Task::batch([iced::clipboard::write(content).discard(), expire_task]);
                 }
+                expire_task
             }
             Err(err) => {
                 if let Some(state) = self.tab_states.get_mut(&active_id) {
-                    state.screenshot_status = Some(format!("⚠ {}", err));
+                    state.set_screenshot_status(Some(format!("⚠ {}", err)));
                 }
+                expire_task
             }
         }
-        Task::none()
     }
 }

@@ -471,6 +471,18 @@ impl IcedApp {
                     }
                 }
             }
+            AppCommand::ToggleSelectedOnly => {
+                if let Some(id) = active_id {
+                    let state = self.tab_states.entry(id).or_default();
+                    let new_mode = match state.view_mode {
+                        ThreadViewMode::SelectedOnly => ThreadViewMode::All,
+                        _ => ThreadViewMode::SelectedOnly,
+                    };
+                    if self.tab_tree.get_active_tab().is_some() {
+                        return self.update(Message::PostStream(PostStreamMessage::ViewModeChanged(new_mode)));
+                    }
+                }
+            }
             AppCommand::ToggleInlineExpand => {
                 if let Some(id) = active_id
                     && let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone())
@@ -866,6 +878,7 @@ impl IcedApp {
                         TabKind::Thread { .. } | TabKind::Container => {
                             let state = self.tab_states.entry(id).or_default();
                             state.toggle_focused_post_selection(&tab_kind, &self.compiled_filters);
+                            state.ensure_focused_visible(&tab_kind, &self.compiled_filters);
                         }
                         _ => {}
                     }
@@ -1127,6 +1140,7 @@ impl IcedApp {
                 {
                     let state = self.tab_states.entry(id).or_default();
                     state.toggle_focused_post_selection(&tab_kind, &self.compiled_filters);
+                    state.ensure_focused_visible(&tab_kind, &self.compiled_filters);
                 }
             }
             AppCommand::ScreenshotSelectedPosts => {

@@ -83,10 +83,14 @@ impl BoardView {
         let prev_btn: Element<'_, BoardMessage> = if page > 1 {
             toolbar_button("◀ Prev", palette, BoardMessage::PrevPage)
         } else {
-            button(text("◀ Prev").size(12))
-                .padding([4, 8])
-                .style(move |_theme, _status| toolbar_disabled_button_style(&p))
-                .boxed()
+            button(
+                text("◀ Prev")
+                    .size(12)
+                    .wrapping(iced::widget::text::Wrapping::None),
+            )
+            .padding([4, 8])
+            .style(move |_theme, _status| toolbar_disabled_button_style(&p))
+            .boxed()
         };
         let next_btn = toolbar_button("Next ▶", palette, BoardMessage::NextPage);
         let catalog_btn = toolbar_button(
@@ -139,21 +143,32 @@ impl BoardView {
                     let b_code = board_code.to_string();
 
                     let open_btn = mouse_area(
-                        button(text("Open Thread →"))
-                            .on_press(BoardMessage::OpenThread {
-                                board_code: b_code.clone(),
-                                thread_no,
-                                title: tab_title.clone(),
-                            })
-                            .style(move |_theme, _status| iced::widget::button::Style {
-                                background: Some(p.accent.into()),
-                                text_color: p.text_primary,
+                        button(
+                            text("Open Thread →")
+                                .size(12)
+                                .wrapping(iced::widget::text::Wrapping::None),
+                        )
+                        .padding([4, 8])
+                        .on_press(BoardMessage::OpenThread {
+                            board_code: b_code.clone(),
+                            thread_no,
+                            title: tab_title.clone(),
+                        })
+                        .style(move |_theme, status| {
+                            let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
+                            iced::widget::button::Style {
+                                background: Some(
+                                    if is_hovered { p.bg_card_hover } else { p.bg_input }.into(),
+                                ),
+                                text_color: if is_hovered { p.accent } else { p.text_primary },
                                 border: iced::Border {
+                                    color: if is_hovered { p.accent } else { p.border_color },
+                                    width: 1.0,
                                     radius: 4.0.into(),
-                                    ..Default::default()
                                 },
                                 ..Default::default()
-                            }),
+                            }
+                        }),
                     )
                     .on_middle_press(BoardMessage::OpenThreadBackground {
                         board_code: b_code.clone(),
@@ -253,8 +268,7 @@ impl BoardView {
                         .padding(12.0)
                         .background(p.bg_card)
                         .push_trailing_header(stats_badge)
-                        .push_trailing_header(Space::new().width(Length::Fill))
-                        .push_trailing_header(open_btn)
+                        .push_right_header(open_btn)
                         .file_info(file_info)
                         .media(media, should_push_down)
                         .comment(comment_element)

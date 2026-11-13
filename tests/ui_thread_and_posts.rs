@@ -2950,16 +2950,24 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
 
 #[test]
 fn test_post_and_thread_screenshots_across_modes_and_selection() {
+    use rschan::gui::components::settings_modal::SettingsMessage;
     use rschan::gui::components::PostStreamMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
     use rschan::model::archive_store::ArchiveStore;
     use rschan::model::command::AppCommand;
-    use rschan::model::settings::TestSandbox;
+    use rschan::model::settings::{ScreenshotStorageMode, TestSandbox};
 
     let sandbox = TestSandbox::new("screenshot_gui");
     let mut app = create_test_app();
-    app.settings.storage_directory = sandbox.to_path_buf();
+    let archives_dir = sandbox.join("archives");
+    let hard_screenshots_dir = sandbox.join("hard_screenshots");
+    app.settings.storage_directory = archives_dir.clone();
+    app.settings.screenshots_directory = hard_screenshots_dir.clone();
+    assert_eq!(
+        app.settings.screenshot_storage_mode,
+        ScreenshotStorageMode::HardPath
+    );
 
     let t_id = app.tab_tree.add_tab(
         None,
@@ -3009,21 +3017,24 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         ],
     };
 
-    let store = ArchiveStore::new(&sandbox);
+    let store = ArchiveStore::new(&archives_dir);
     store.save_thread("g", 5000, &thread).unwrap();
-    let thread_dir = store.resolve_thread_dir("g", 1700000000, 5000);
+    let thread_screenshots_dir = store.resolve_thread_screenshots_dir("g", 1700000000, 5000);
 
     let _ = app.update(Message::ThreadLoaded {
         tab_id: t_id,
         result: Ok(thread),
     });
 
-    // 1. Focused post screenshot (`ScreenshotSelectedPosts` when selection is empty) with nested reply
+    // 1. Default HardPath mode: Focused post screenshot saves to configured `screenshots_directory`
     let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostNesting));
     let _ = app.update(Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts));
 
-    let single_path = thread_dir.join("screenshot_5000_p5000.png");
-    assert!(single_path.exists(), "Focused post screenshot PNG should be saved in thread archive dir");
+    let single_path = hard_screenshots_dir.join("screenshot_5000_p5000.png");
+    assert!(
+        single_path.exists(),
+        "Focused post screenshot PNG should be saved in hard_screenshots_dir by default"
+    );
     let single_bytes = std::fs::read(&single_path).unwrap();
     assert!(single_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     let decoded_single = image::load_from_memory(&single_bytes).unwrap();
@@ -3033,26 +3044,41 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         Some(iced::clipboard::Content::Image(_))
     ));
 
-    // 2. Multi-post selection via 's' (`CycleCatalogSort` in Thread view) and `TogglePostSelection`
+    // 2. Switch to RelativeToData mode: Single-thread screenshots save to {thread_folder}/screenshots/
+    let _ = app.update(Message::Settings(
+        SettingsMessage::ScreenshotStorageModeSelected(ScreenshotStorageMode::RelativeToData),
+    ));
+    assert_eq!(
+        app.settings.screenshot_storage_mode,
+        ScreenshotStorageMode::RelativeToData
+    );
+
+    // Multi-post selection via 's' (`CycleCatalogSort` in Thread view) and `TogglePostSelection`
     let _ = app.update(Message::CommandTriggered(AppCommand::CycleCatalogSort)); // marks #5000
     assert!(app.tab_states[&t_id].is_post_selected(5000));
     let _ = app.update(Message::PostStream(PostStreamMessage::ToggleSelectPost(5002)));
     assert!(app.tab_states[&t_id].is_post_selected(5002));
 
     let _ = app.update(Message::CommandTriggered(AppCommand::ScreenshotSelectedPosts));
-    let multi_path = thread_dir.join("screenshot_5000_selected_5000-5002.png");
-    assert!(multi_path.exists(), "Multi-post screenshot PNG should be saved in thread archive dir");
+    let multi_path = thread_screenshots_dir.join("screenshot_5000_selected_5000-5002.png");
+    assert!(
+        multi_path.exists(),
+        "Multi-post screenshot PNG in RelativeToData mode should be saved in {{thread_folder}}/screenshots/"
+    );
     assert_eq!(
         app.tab_states[&t_id].selected_posts.len(),
         2,
         "Selected posts should remain selected after taking screenshot"
     );
 
-    // 3. Entire thread screenshot in Gallery mode
+    // 3. Entire thread screenshot in Gallery mode (RelativeToData -> {thread_folder}/screenshots/)
     let _ = app.update(Message::CommandTriggered(AppCommand::ToggleGallery));
     let _ = app.update(Message::CommandTriggered(AppCommand::ScreenshotThread));
-    let gallery_path = thread_dir.join("screenshot_5000_gallery.png");
-    assert!(gallery_path.exists(), "Gallery mode thread screenshot PNG should be saved");
+    let gallery_path = thread_screenshots_dir.join("screenshot_5000_gallery.png");
+    assert!(
+        gallery_path.exists(),
+        "Gallery mode thread screenshot PNG should be saved in {{thread_folder}}/screenshots/"
+    );
     let decoded_gallery = image::open(&gallery_path).unwrap();
     assert!(decoded_gallery.width() > 200 && decoded_gallery.height() > 100);
 
@@ -3064,7 +3090,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         rschan::gui::components::thread_view::ThreadViewMode::Gallery
     );
 
-    // 5. Multi-thread Container view screenshot saves to {storage_dir}/screenshots/
+    // 5. Multi-thread Container view screenshot in RelativeToData mode saves to {archives_folder}/screenshots/
     let c_id = app.tab_tree.add_container(None, "Rust & Go".to_string());
     app.tab_tree.select_tab(c_id);
     let _ = app.update(Message::MergedLoaded {
@@ -3093,13 +3119,182 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         ]),
     });
     let _ = app.update(Message::CommandTriggered(AppCommand::ScreenshotThread));
-    let container_path = sandbox
+    let container_path = archives_dir
         .join("screenshots")
         .join("container_rust_go_all.png");
     assert!(
         container_path.exists(),
-        "Multi-thread container screenshot should save under screenshots/ subfolder"
+        "Multi-thread container screenshot in RelativeToData mode should save under {{archives_folder}}/screenshots/"
     );
+}
+
+#[tokio::test]
+async fn test_selected_only_view_mode_and_header_element_positions() {
+    use iced::advanced::layout::{self, Layout};
+    use iced::advanced::renderer::{self, Headless};
+    use iced::advanced::widget::tree::Tree;
+    use iced::advanced::widget::Operation;
+    use iced::advanced::Widget;
+    use iced::Size;
+    use rschan::gui::components::post_card::PostCard;
+    use rschan::gui::components::thread_view::{post_card_id, ThreadViewMode};
+    use rschan::gui::components::PostStreamMessage;
+    use rschan::gui::operation::find_bounds;
+    use rschan::gui::theme::DARK_PALETTE;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::command::AppCommand;
+
+    let renderer = <iced::Renderer as Headless>::new(
+        renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("headless renderer");
+
+    let mut app = create_test_app();
+    app.sidebar_visible = false;
+
+    // 1. Thread view: select posts #5000 and #5002, switch to SelectedOnly mode, verify only selected posts render
+    let t_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - Selected View".to_string(),
+        TabKind::thread("g".to_string(), 5000, "Selected View".to_string(), "4chan".to_string()),
+    );
+    app.tab_tree.select_tab(t_id);
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: t_id,
+        result: Ok(Thread {
+            posts: vec![
+                Post {
+                    no: 5000,
+                    com: Some("Alpha selected".to_string()),
+                    ..Default::default()
+                },
+                Post {
+                    no: 5001,
+                    com: Some("Beta unselected".to_string()),
+                    ..Default::default()
+                },
+                Post {
+                    no: 5002,
+                    com: Some("Gamma selected".to_string()),
+                    ..Default::default()
+                },
+            ],
+        }),
+    });
+    let _ = app.update(Message::PostStream(PostStreamMessage::ToggleSelectPost(5000)));
+    let _ = app.update(Message::PostStream(PostStreamMessage::ToggleSelectPost(5002)));
+    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleSelectedOnly));
+    assert_eq!(app.tab_states[&t_id].view_mode, ThreadViewMode::SelectedOnly);
+
+    {
+        let mut elem = app.view();
+        let mut tree = Tree::empty();
+        tree.diff(&mut elem);
+        let limits = layout::Limits::new(Size::ZERO, Size::new(1100.0, 720.0));
+        elem.layout(&mut tree, &renderer, &limits);
+        let tree_size = tree.size;
+        let viewport = iced::Rectangle::with_size(Size::new(1100.0, 720.0));
+
+        let mut op_5000 = find_bounds(post_card_id(5000));
+        elem.operate(
+            &mut tree,
+            Layout::new(tree_size),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op_5000),
+        );
+        assert!(
+            matches!(op_5000.finish(), iced::advanced::widget::operation::Outcome::Some(Some(_))),
+            "Selected post #5000 must be rendered in SelectedOnly mode"
+        );
+
+        let mut op_5001 = find_bounds(post_card_id(5001));
+        elem.operate(
+            &mut tree,
+            Layout::new(tree_size),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op_5001),
+        );
+        assert!(
+            matches!(op_5001.finish(), iced::advanced::widget::operation::Outcome::Some(None)),
+            "Unselected post #5001 must NOT be rendered in SelectedOnly mode"
+        );
+
+        let mut op_5002 = find_bounds(post_card_id(5002));
+        elem.operate(
+            &mut tree,
+            Layout::new(tree_size),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op_5002),
+        );
+        assert!(
+            matches!(op_5002.finish(), iced::advanced::widget::operation::Outcome::Some(Some(_))),
+            "Selected post #5002 must be rendered in SelectedOnly mode"
+        );
+    }
+
+    // 2. Container post card: verify selection checkbox is child[0] (x=0) before leading header badge (child[1], x > 0)
+    {
+        let dummy_post = Post {
+            no: 5000,
+            time: 1700000000,
+            com: Some("Merged container post".to_string()),
+            ..Default::default()
+        };
+        let mut card_elem = PostCard::new(&dummy_post, std::path::Path::new("/tmp"), 0, &DARK_PALETTE)
+            .push_leading_header(iced::widget::text("/g/#5000").size(11))
+            .on_toggle_select("toggle")
+            .view();
+        let mut card_tree = Tree::empty();
+        card_tree.diff(&mut card_elem);
+        let limits = layout::Limits::new(Size::ZERO, Size::new(900.0, 400.0));
+        card_elem.layout(&mut card_tree, &renderer, &limits);
+        // card_tree -> body_col -> top_header_col -> wrapping header_row
+        let header_row_tree = &card_tree.children[0].children[0].children[0];
+        let checkbox_x = header_row_tree.children[0].translation.x;
+        let badge_x = header_row_tree.children[1].translation.x;
+        assert!(
+            checkbox_x < badge_x,
+            "Selection checkbox (x={}) must be placed before leading source badge (x={})",
+            checkbox_x,
+            badge_x
+        );
+    }
+
+    // 3. Board index card: verify push_right_header ('Open Thread →') is aligned on the right edge
+    {
+        let dummy_op = Post {
+            no: 7000,
+            sub: Some("Board Thread".to_string()),
+            com: Some("OP text".to_string()),
+            ..Default::default()
+        };
+        let mut op_elem: iced::Element<'_, &'static str> =
+            PostCard::new(&dummy_op, std::path::Path::new("/tmp"), 0, &DARK_PALETTE)
+                .push_trailing_header(iced::widget::text("💬 5  🖼 2").size(11))
+                .push_right_header(
+                    iced::widget::button(iced::widget::text("Open Thread →").size(12))
+                        .padding([4, 8]),
+                )
+                .view();
+        let mut op_tree = Tree::empty();
+        op_tree.diff(&mut op_elem);
+        let limits = layout::Limits::new(Size::ZERO, Size::new(900.0, 400.0));
+        op_elem.layout(&mut op_tree, &renderer, &limits);
+        // op_tree -> body_col -> top_header_col -> outer row [left_container (Fill), right_row]
+        let outer_header_row = &op_tree.children[0].children[0].children[0];
+        let right_group_x = outer_header_row.children[1].translation.x;
+        assert!(
+            right_group_x > 700.0,
+            "'Open Thread →' right header group should be aligned to the right of the 900px card, got x={}",
+            right_group_x
+        );
+    }
 }
 
 

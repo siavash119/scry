@@ -287,6 +287,7 @@ pub struct PostCard<'a, Message> {
     number_color_override: Option<iced::Color>,
     leading_header_items: Vec<Element<'a, Message>>,
     trailing_header_items: Vec<Element<'a, Message>>,
+    right_header_items: Vec<Element<'a, Message>>,
     file_info: Option<Element<'a, Message>>,
     media: Option<Element<'a, Message>>,
     should_push_down: bool,
@@ -326,6 +327,7 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             number_color_override: None,
             leading_header_items: Vec::new(),
             trailing_header_items: Vec::new(),
+            right_header_items: Vec::new(),
             file_info: None,
             media: None,
             should_push_down: false,
@@ -392,6 +394,11 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
 
     pub fn push_trailing_header(mut self, item: impl Widget<Message> + 'a) -> Self {
         self.trailing_header_items.push(item.boxed());
+        self
+    }
+
+    pub fn push_right_header(mut self, item: impl Widget<Message> + 'a) -> Self {
+        self.right_header_items.push(item.boxed());
         self
     }
 
@@ -500,10 +507,6 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
 
         let mut header_row: iced::widget::Row<Element<'a, Message>> = row![].spacing(8).align_y(Alignment::Center);
 
-        for item in self.leading_header_items {
-            header_row = header_row.push(item);
-        }
-
         if let Some(select_msg) = self.on_toggle_select {
             let is_sel = self.is_selected;
             let sel_btn = button(
@@ -527,6 +530,10 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             })
             .on_press(select_msg);
             header_row = header_row.push(sel_btn.boxed());
+        }
+
+        for item in self.leading_header_items {
+            header_row = header_row.push(item);
         }
 
         let num_color = self.number_color_override.unwrap_or(if self.is_focused {
@@ -681,11 +688,12 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             header_row = header_row.push(item);
         }
 
+        let mut right_header_items = self.right_header_items;
         if let Some(del_msg) = self.on_delete_request
             && !self.post.is_deleted()
             && self.is_you
         {
-            header_row = header_row.push(
+            right_header_items.push(
                 button(text("🗑").size(11).color(p.text_muted))
                     .padding([1, 4])
                     .style(move |_t, status| iced::widget::button::Style {
@@ -710,7 +718,23 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             );
         }
 
-        let mut top_header_col = column![header_row].spacing(2);
+        let top_header_row: Element<'a, Message> = if right_header_items.is_empty() {
+            header_row.wrap().boxed()
+        } else {
+            let right_row = row(right_header_items)
+                .spacing(8)
+                .align_y(Alignment::Center);
+            row![
+                container(header_row.wrap()).width(Length::Fill),
+                right_row
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .boxed()
+        };
+
+        let mut top_header_col = column![top_header_row].spacing(2);
 
         if let Some(del_bar) = self.delete_bar {
             top_header_col = top_header_col.push(del_bar);

@@ -6,7 +6,7 @@ use iced::widget::{
 use iced::{Element, Length};
 
 use crate::gui::theme::AppPalette;
-use crate::model::settings::{AppSettings, CustomColors};
+use crate::model::settings::{AppSettings, CustomColors, ScreenshotStorageMode};
 use crate::model::tab::TabTree;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -67,6 +67,11 @@ pub enum SettingsMessage {
     ToggleAutoUpdate,
     ToggleScreenshotSaveToArchive,
     ToggleScreenshotCopyToClipboard,
+    ScreenshotStorageModeSelected(ScreenshotStorageMode),
+    ScreenshotsInputChanged(String),
+    SaveScreenshotsDirectory,
+    ResetScreenshotsDirectoryToDefault,
+    OpenScreenshotsDirectoryInFileManager,
     AutoUpdateIntervalInputChanged(String),
     IncreaseAutoUpdateInterval,
     DecreaseAutoUpdateInterval,
@@ -104,6 +109,7 @@ pub struct SettingsModalState {
     pub active_tab: SettingsTab,
     pub active_filter_category: String,
     pub storage_input: String,
+    pub screenshots_input: String,
     pub config_input: String,
     pub session_input: String,
     pub status_message: Option<String>,
@@ -134,6 +140,7 @@ impl Default for SettingsModalState {
 impl SettingsModalState {
     pub fn new(settings: &AppSettings) -> Self {
         let storage_input = settings.storage_directory.to_string_lossy().to_string();
+        let screenshots_input = settings.screenshots_directory.to_string_lossy().to_string();
         let config_input = settings
             .config_path
             .as_ref()
@@ -154,6 +161,7 @@ impl SettingsModalState {
             active_tab: SettingsTab::General,
             active_filter_category: "comment".to_string(),
             storage_input,
+            screenshots_input,
             config_input,
             session_input,
             status_message: None,
@@ -192,6 +200,7 @@ impl SettingsModalState {
     pub fn open(&mut self, settings: &AppSettings) {
         self.is_open = true;
         self.storage_input = settings.storage_directory.to_string_lossy().to_string();
+        self.screenshots_input = settings.screenshots_directory.to_string_lossy().to_string();
         self.config_input = settings
             .config_path
             .as_ref()
@@ -255,6 +264,7 @@ impl SettingsModal {
         ("open_thread_background", "Open Thread in Background"),
         ("toggle_images_only", "Toggle Images Only Mode"),
         ("toggle_gallery", "Toggle Gallery Mode"),
+        ("toggle_selected_only", "Toggle Selected Posts Mode"),
         ("toggle_catalog", "Toggle Board Index / Catalog"),
         ("cycle_catalog_sort", "Cycle Catalog Sort Mode"),
         ("next_page", "Next Board Index Page"),
@@ -554,12 +564,184 @@ impl SettingsModal {
             .size(11)
             .color(p.text_muted);
 
+        // Section: Screenshots Storage Location
+        let screenshots_header = text("SCREENSHOTS STORAGE LOCATION")
+            .size(11)
+            .color(p.accent);
+        let screenshots_desc = text(
+            "1. Hard Path (Default): saves all screenshots into the dedicated folder below ({data_folder}/rschan/screenshots/).\n2. Relative to Data: saves single-thread screenshots in {thread_folder}/screenshots/ and mixed-thread container screenshots in {archives_folder}/screenshots/.",
+        )
+        .size(12)
+        .color(p.text_muted);
+
+        let is_shot_hard_path = settings.screenshot_storage_mode == ScreenshotStorageMode::HardPath;
+        let is_shot_relative =
+            settings.screenshot_storage_mode == ScreenshotStorageMode::RelativeToData;
+
+        let shot_hard_btn_storage = button(
+            text(if is_shot_hard_path {
+                "✓ 1. Hard Path (Default)"
+            } else {
+                "○ 1. Hard Path (Default)"
+            })
+            .size(12),
+        )
+        .padding([6, 12])
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: if is_shot_hard_path {
+                Some(p.accent.into())
+            } else {
+                Some(p.bg_card.into())
+            },
+            text_color: p.text_primary,
+            border: iced::Border {
+                color: if is_shot_hard_path {
+                    p.accent
+                } else {
+                    p.border_color
+                },
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(SettingsMessage::ScreenshotStorageModeSelected(
+            ScreenshotStorageMode::HardPath,
+        ));
+
+        let shot_relative_btn_storage = button(
+            text(if is_shot_relative {
+                "✓ 2. Relative to Data (Archive / Thread screenshots/)"
+            } else {
+                "○ 2. Relative to Data (Archive / Thread screenshots/)"
+            })
+            .size(12),
+        )
+        .padding([6, 12])
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: if is_shot_relative {
+                Some(p.accent.into())
+            } else {
+                Some(p.bg_card.into())
+            },
+            text_color: p.text_primary,
+            border: iced::Border {
+                color: if is_shot_relative {
+                    p.accent
+                } else {
+                    p.border_color
+                },
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(SettingsMessage::ScreenshotStorageModeSelected(
+            ScreenshotStorageMode::RelativeToData,
+        ));
+
+        let shot_mode_row_storage = row![shot_hard_btn_storage, shot_relative_btn_storage]
+            .spacing(6)
+            .align_y(iced::Alignment::Center);
+
+        let screenshots_input = text_input(
+            "Enter screenshots directory path...",
+            &state.screenshots_input,
+        )
+        .on_input(SettingsMessage::ScreenshotsInputChanged)
+        .on_submit(SettingsMessage::SaveScreenshotsDirectory)
+        .padding([6, 10])
+        .size(13)
+        .width(Length::Fill)
+        .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
+
+        let save_screenshots_btn = button(
+            row![text("💾").size(12), text("Save Screenshots Path").size(12)]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+        )
+        .padding([6, 12])
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.accent.into()),
+            text_color: p.text_primary,
+            border: iced::Border {
+                radius: 4.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .on_press(SettingsMessage::SaveScreenshotsDirectory);
+
+        let open_screenshots_btn = button(
+            row![text("📂").size(12), text("Open in File Manager").size(12)]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+        )
+        .padding([6, 10])
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.bg_card.into()),
+            text_color: p.text_primary,
+            border: iced::Border {
+                color: p.border_color,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(SettingsMessage::OpenScreenshotsDirectoryInFileManager);
+
+        let reset_screenshots_btn = button(
+            row![text("↺").size(12), text("Reset Default").size(12)]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+        )
+        .padding([6, 10])
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: Some(p.bg_card.into()),
+            text_color: p.text_muted,
+            border: iced::Border {
+                color: p.border_color,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(SettingsMessage::ResetScreenshotsDirectoryToDefault);
+
+        let screenshots_actions = row![
+            save_screenshots_btn,
+            open_screenshots_btn,
+            reset_screenshots_btn
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center);
+
+        let active_screenshots_info = text(match settings.screenshot_storage_mode {
+            ScreenshotStorageMode::HardPath => {
+                format!("Active (Hard Path): {}", settings.screenshots_directory.display())
+            }
+            ScreenshotStorageMode::RelativeToData => format!(
+                "Active (Relative to Data): {}/{{board}}/{{YYYY-MM}}/{{thread_no}}/screenshots/ (single thread) | {}/screenshots/ (mixed threads)",
+                settings.storage_directory.display(),
+                settings.storage_directory.display(),
+            ),
+        })
+        .size(11)
+        .color(p.text_muted);
+
         let mut storage_col = column![
             archive_header,
             archive_desc,
             archive_input,
             archive_actions,
             active_archive_info,
+            Space::new().height(Length::Fixed(12.0)),
+            screenshots_header,
+            screenshots_desc,
+            shot_mode_row_storage,
+            screenshots_input,
+            screenshots_actions,
+            active_screenshots_info,
             Space::new().height(Length::Fixed(12.0)),
             config_header,
             config_desc,
@@ -1007,9 +1189,9 @@ impl SettingsModal {
 
         let screenshot_save_btn = button(
             text(if settings.screenshot_save_to_archive {
-                "✓ Save Screenshots to Archive Folder"
+                "✓ Save Screenshots to Disk"
             } else {
-                "○ Save Screenshots to Archive Folder"
+                "○ Save Screenshots to Disk"
             })
             .size(12),
         )
@@ -1047,10 +1229,73 @@ impl SettingsModal {
         })
         .on_press(SettingsMessage::ToggleScreenshotCopyToClipboard);
 
+        let shot_hard_btn_general = button(
+            text(if is_shot_hard_path {
+                "✓ Location: Hard Path (Default)"
+            } else {
+                "○ Location: Hard Path (Default)"
+            })
+            .size(12),
+        )
+        .padding([4, 8])
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: if is_shot_hard_path {
+                Some(p.accent.into())
+            } else {
+                Some(p.bg_card.into())
+            },
+            text_color: p.text_primary,
+            border: iced::Border {
+                color: if is_shot_hard_path {
+                    p.accent
+                } else {
+                    p.border_color
+                },
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(SettingsMessage::ScreenshotStorageModeSelected(
+            ScreenshotStorageMode::HardPath,
+        ));
+
+        let shot_relative_btn_general = button(
+            text(if is_shot_relative {
+                "✓ Location: Relative to Data (Archive / Thread)"
+            } else {
+                "○ Location: Relative to Data (Archive / Thread)"
+            })
+            .size(12),
+        )
+        .padding([4, 8])
+        .style(move |_theme, _status| iced::widget::button::Style {
+            background: if is_shot_relative {
+                Some(p.accent.into())
+            } else {
+                Some(p.bg_card.into())
+            },
+            text_color: p.text_primary,
+            border: iced::Border {
+                color: if is_shot_relative {
+                    p.accent
+                } else {
+                    p.border_color
+                },
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(SettingsMessage::ScreenshotStorageModeSelected(
+            ScreenshotStorageMode::RelativeToData,
+        ));
+
         let prefs_col = column![
             prefs_header,
             row![archive_btn, update_btn].spacing(6),
             row![screenshot_save_btn, screenshot_clip_btn].spacing(6),
+            row![shot_hard_btn_general, shot_relative_btn_general].spacing(6),
             interval_row,
             font_row,
             op_max_h_row,

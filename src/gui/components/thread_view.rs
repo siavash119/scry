@@ -123,10 +123,14 @@ impl ThreadView {
         );
 
         let auto_btn = if is_dead {
-            button(text("⏱ Auto: OFF (Dead)").size(12))
-                .padding([4, 8])
-                .style(move |_theme, _status| toolbar_disabled_button_style(&p))
-                .boxed()
+            button(
+                text("⏱ Auto: OFF (Dead)")
+                    .size(12)
+                    .wrapping(iced::widget::text::Wrapping::None),
+            )
+            .padding([4, 8])
+            .style(move |_theme, _status| toolbar_disabled_button_style(&p))
+            .boxed()
         } else {
             let label = if auto_update {
                 format!("⏱ Auto ({}s): ON", auto_update_secs)
@@ -148,16 +152,21 @@ impl ThreadView {
             .push_pill(format!("{} images", total_images));
 
         if is_dead {
-            let dead_badge = container(text("404").size(11).color(p.text_primary))
-                .padding([3, 7])
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.danger.into()),
-                    border: iced::Border {
-                        radius: 4.0.into(),
-                        ..Default::default()
-                    },
+            let dead_badge = container(
+                text("404")
+                    .size(11)
+                    .wrapping(iced::widget::text::Wrapping::None)
+                    .color(p.text_primary),
+            )
+            .padding([3, 7])
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.danger.into()),
+                border: iced::Border {
+                    radius: 4.0.into(),
                     ..Default::default()
-                });
+                },
+                ..Default::default()
+            });
             toolbar = toolbar.push_left(dead_badge);
         }
 
@@ -176,6 +185,7 @@ impl ThreadView {
             let unread_badge = button(
                 text(badge_label)
                     .size(12)
+                    .wrapping(iced::widget::text::Wrapping::None)
                     .color(p.text_primary),
             )
             .padding([4, 8])
@@ -221,6 +231,22 @@ impl ThreadView {
         );
 
         let selected_count = ctx.tab_state.selected_posts.len();
+        let selected_mode_label = if selected_count > 0 {
+            format!("✓ Selected ({})", selected_count)
+        } else {
+            "✓ Selected".to_string()
+        };
+        let selected_mode_target = if view_mode == ThreadViewMode::SelectedOnly {
+            ThreadViewMode::All
+        } else {
+            ThreadViewMode::SelectedOnly
+        };
+        let selected_btn = toolbar_toggle_button(
+            selected_mode_label,
+            view_mode == ThreadViewMode::SelectedOnly,
+            palette,
+            PostStreamMessage::ViewModeChanged(selected_mode_target),
+        );
         let shot_post_label = if selected_count > 0 {
             format!("📸 Selected ({})", selected_count)
         } else {
@@ -259,6 +285,7 @@ impl ThreadView {
             .push_right(all_btn)
             .push_right(images_btn)
             .push_right(gallery_btn)
+            .push_right(selected_btn)
             .search("Filter", search_filter, PostStreamMessage::FilterChanged)
             .refresh(ctx.is_refreshing, PostStreamMessage::Refresh)
             .push_right(auto_btn)
@@ -271,13 +298,10 @@ impl ThreadView {
                     if !post.has_file() {
                         continue;
                     }
-                    if !crate::gui::app::state::is_post_visible(
-                        post,
-                        board_code,
-                        view_mode,
-                        search_filter,
-                        ctx.filters,
-                    ) {
+                    if !ctx
+                        .tab_state
+                        .is_post_visible_in_tab(post, board_code, ctx.filters)
+                    {
                         continue;
                     }
                     let card = Self::view_gallery_card(
@@ -310,17 +334,16 @@ impl ThreadView {
                     }
                 }
 
+                let mut rendered_count = 0usize;
                 for (idx, post) in thread.posts.iter().enumerate() {
-                    if !crate::gui::app::state::is_post_visible(
-                        post,
-                        board_code,
-                        view_mode,
-                        search_filter,
-                        ctx.filters,
-                    ) {
+                    if !ctx
+                        .tab_state
+                        .is_post_visible_in_tab(post, board_code, ctx.filters)
+                    {
                         continue;
                     }
 
+                    rendered_count += 1;
                     let card = Self::view_single_post(
                         board_code,
                         thread_no,
@@ -331,6 +354,19 @@ impl ThreadView {
                         ctx,
                     );
                     post_list = post_list.push(card);
+                }
+
+                if rendered_count == 0 && view_mode == ThreadViewMode::SelectedOnly {
+                    post_list = post_list.push(
+                        container(
+                            text("No selected posts to display. Click ☐ on a post header or press 'Alt+s' to select posts.")
+                                .size(14)
+                                .color(p.text_muted),
+                        )
+                        .padding(24)
+                        .center_x(Length::Fill)
+                        .boxed(),
+                    );
                 }
             } else {
                 let empty_msg = if is_dead {

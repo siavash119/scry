@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::Cursor;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use iced::advanced::layout::Limits;
@@ -108,20 +108,13 @@ pub fn render_element_to_png(
     Ok((phys_w, phys_h, rgba, png_bytes))
 }
 
-/// Resolves the canonical destination path for saving a [`ScreenshotPlan`] inside `storage_dir`.
+/// Resolves the canonical destination path for saving a [`ScreenshotPlan`] according to `settings`.
 pub fn resolve_screenshot_output_path(
-    storage_dir: &Path,
+    settings: &crate::model::settings::AppSettings,
     plan: &ScreenshotPlan,
     fallback_op_time: u64,
 ) -> PathBuf {
-    let store = ArchiveStore::new(storage_dir);
-    if let Some((ref board_code, thread_no)) = plan.single_thread {
-        store
-            .resolve_thread_dir(board_code, fallback_op_time, thread_no)
-            .join(&plan.filename)
-    } else {
-        store.root().join("screenshots").join(&plan.filename)
-    }
+    settings.resolve_screenshot_output_path(plan, fallback_op_time)
 }
 
 /// Captures a PNG screenshot for `tab_id` according to `scope`, saving to the archive directory
@@ -223,17 +216,13 @@ pub fn capture_tab_screenshot(
 
     let mut saved_path = None;
     if app.settings.screenshot_save_to_archive {
-        let dest = resolve_screenshot_output_path(
-            &app.settings.storage_directory,
-            &plan,
-            fallback_op_time,
-        );
+        let dest = resolve_screenshot_output_path(&app.settings, &plan, fallback_op_time);
         ArchiveStore::write_atomic(&dest, &png_bytes)?;
         saved_path = Some(dest);
     }
 
     if let Some(state) = app.tab_states.get_mut(&tab_id) {
-        state.screenshot_status = match (
+        let status = match (
             saved_path.is_some(),
             app.settings.screenshot_copy_to_clipboard,
         ) {
@@ -242,6 +231,7 @@ pub fn capture_tab_screenshot(
             (false, true) => Some("📸 Copied to clipboard".to_string()),
             (false, false) => None,
         };
+        state.set_screenshot_status(status);
     }
 
     Ok(RenderedScreenshot {
@@ -345,7 +335,7 @@ pub async fn execute_cli_screenshot(
     let (plan, rendered) = render_cli_thread_screenshot(&prep)?;
 
     let dest = prep.output.unwrap_or_else(|| {
-        resolve_screenshot_output_path(&prep.storage_dir, &plan, op_time)
+        resolve_screenshot_output_path(&prep.settings, &plan, op_time)
     });
     ArchiveStore::write_atomic(&dest, &rendered.png_bytes)?;
 
