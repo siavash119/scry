@@ -19,8 +19,13 @@ mod architecture_tests {
         }
     }
 
-    fn strip_cfg_test_module(source: &str) -> &str {
-        source.split("#[cfg(test)]").next().unwrap_or(source)
+    fn strip_cfg_test_module(source: &str) -> String {
+        let before_test = source.split("#[cfg(test)]").next().unwrap_or(source);
+        before_test
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     #[test]
@@ -71,6 +76,27 @@ mod architecture_tests {
                 "{} contains hardcoded 4cdn.org URL outside ChanSite endpoint builder",
                 file.display()
             );
+        }
+    }
+
+    #[test]
+    fn test_gui_components_do_not_embed_hardcoded_keybind_reminders_in_labels() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        collect_rs_files(&manifest_dir.join("src/gui/components"), &mut files);
+
+        for file in files {
+            let content = std::fs::read_to_string(&file)
+                .unwrap_or_else(|e| panic!("failed to read {}: {}", file.display(), e));
+            let non_test = strip_cfg_test_module(&content);
+            for banned in ["(Ctrl+", "(Alt+", "(Shift+", "[Ctrl+", "[Alt+"] {
+                assert!(
+                    !non_test.contains(banned),
+                    "{} embeds hardcoded keybind reminder '{}' in UI text",
+                    file.display(),
+                    banned
+                );
+            }
         }
     }
 }

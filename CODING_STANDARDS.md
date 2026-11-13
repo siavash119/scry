@@ -15,10 +15,11 @@
 - Construct remote API and media URLs exclusively through `ChanSite` (`site.thread_url`, `site.catalog_url`, `site.board_page_url`, `site.image_url`, `site.thumbnail_url`, `site.flag_url`).
 - Construct local archive paths exclusively through `ArchiveStore` (`thread_dir`, `thread_thumbnails_dir`, `thread_screenshots_dir`, `resolve_post_media`, `get_existing_thread_media`).
 
-## 4. Layout, Styling & Screenshot Fidelity
-- Never guess or hardcode estimated post heights, line counts, or text widths. Compute exact dimensions from layout bounds, media aspect ratios, and `AppPalette` tokens (`app.active_palette` / `settings.resolve_palette()`).
-- Every top-level view uses `Toolbar::new(palette)` with standardized button helpers (`toolbar_button`, `toolbar_toggle_button`, `toolbar_refresh_button`).
-- Never embed hardcoded keybinding labels in button text or tooltips; all `AppCommand` chords are user-configurable.
+## 4. Layout, Styling, Mouseless Operation & Screenshot Fidelity
+- Compute exact dimensions from layout bounds, media aspect ratios, and `AppPalette` tokens (`app.active_palette` / `settings.resolve_palette()`).
+- Every top-level view uses `Toolbar::new(palette)` with standardized button helpers (`toolbar_button`, `toolbar_toggle_button`, `toolbar_refresh_button`) and `.auto_scroll(true)` on content scrollables.
+- Preserve scroll offsets and tab tree expansion state across background updates and tab switches.
+- Keep every workflow, view transition, modal, and action completable via keyboard alone. Omit keybinding reminders from button labels and UI text (`AppCommand` chords are user-configurable).
 - When rendering post or gallery cards for offscreen screenshots (`for_screenshot: true`), suppress transient keyboard focus borders (`is_selected = false`) and interactive hover/delete chrome while preserving content state (inline-expanded images, expanded nested replies, `(You)` badges).
 
 ## 5. Offline-First & Non-Blocking I/O
