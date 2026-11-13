@@ -87,6 +87,7 @@ pub enum AppCommand {
     TogglePostYou,
     NavigateNextYouReply,
     NavigatePrevYouReply,
+    JumpToNewPosts,
     TogglePostSelection,
     ScreenshotSelectedPosts,
     ScreenshotThread,
@@ -172,6 +173,7 @@ impl AppCommand {
             AppCommand::TogglePostYou,
             AppCommand::NavigateNextYouReply,
             AppCommand::NavigatePrevYouReply,
+            AppCommand::JumpToNewPosts,
             AppCommand::TogglePostSelection,
             AppCommand::ScreenshotSelectedPosts,
             AppCommand::ScreenshotThread,
@@ -257,6 +259,7 @@ impl AppCommand {
             AppCommand::TogglePostYou => "toggle_post_you",
             AppCommand::NavigateNextYouReply => "navigate_next_you_reply",
             AppCommand::NavigatePrevYouReply => "navigate_prev_you_reply",
+            AppCommand::JumpToNewPosts => "jump_to_new_posts",
             AppCommand::TogglePostSelection => "toggle_post_selection",
             AppCommand::ScreenshotSelectedPosts => "screenshot_selected_posts",
             AppCommand::ScreenshotThread => "screenshot_thread",
@@ -342,6 +345,7 @@ impl AppCommand {
             "toggle_post_you" => Some(AppCommand::TogglePostYou),
             "navigate_next_you_reply" => Some(AppCommand::NavigateNextYouReply),
             "navigate_prev_you_reply" => Some(AppCommand::NavigatePrevYouReply),
+            "jump_to_new_posts" => Some(AppCommand::JumpToNewPosts),
             "toggle_post_selection" => Some(AppCommand::TogglePostSelection),
             "screenshot_selected_posts" => Some(AppCommand::ScreenshotSelectedPosts),
             "screenshot_thread" => Some(AppCommand::ScreenshotThread),
@@ -408,7 +412,7 @@ impl KeybindChord {
         let key_trim = key_part.trim();
         if key_trim.len() == 1 {
             let ch = key_trim.chars().next().unwrap();
-            if ch.is_ascii_uppercase() && !shift {
+            if (ch.is_ascii_uppercase() || ch == '}' || ch == '{') && !shift {
                 shift = true;
             }
         }
@@ -427,8 +431,8 @@ impl KeybindChord {
             "del" | "delete" => "delete",
             "tab" => "tab",
             "slash" => "/",
-            "]" | "bracketright" => "]",
-            "[" | "bracketleft" => "[",
+            "]" | "}" | "bracketright" => "]",
+            "[" | "{" | "bracketleft" => "[",
             other => other,
         };
 
@@ -612,6 +616,10 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
         vec!["[".to_string()],
     );
     m.insert(
+        "jump_to_new_posts".to_string(),
+        vec!["}".to_string(), "Shift+]".to_string(), "Alt+n".to_string()],
+    );
+    m.insert(
         "toggle_post_selection".to_string(),
         vec!["Alt+s".to_string()],
     );
@@ -699,8 +707,14 @@ pub fn extract_candidate_chords(key: &Key, code: &Code, modifiers: &Modifiers) -
             if c == "]" || c == "\u{1d}" {
                 candidates.push(KeybindChord { key: "]".to_string(), ctrl, shift, alt });
             }
+            if c == "}" {
+                candidates.push(KeybindChord { key: "]".to_string(), ctrl, shift: true, alt });
+            }
             if c == "[" || c == "\u{1b}" {
                 candidates.push(KeybindChord { key: "[".to_string(), ctrl, shift, alt });
+            }
+            if c == "{" {
+                candidates.push(KeybindChord { key: "[".to_string(), ctrl, shift: true, alt });
             }
         }
         Key::Named(Named::Escape) => {
