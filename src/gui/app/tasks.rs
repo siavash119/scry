@@ -21,8 +21,10 @@ pub async fn download_thread_post_original(
 
     let clean_board = ArchiveStore::clean_board(&board_code);
     let filename = ArchiveStore::post_original_filename(&post);
+    let tim = post.tim.unwrap_or(post.no);
+    let ext = post.ext.as_deref().unwrap_or(".jpg");
     let client = ChanClient::default();
-    let remote_url = format!("https://i.4cdn.org/{}/{}", clean_board, filename);
+    let remote_url = client.site.image_url(&clean_board, tim, ext);
     match client
         .download_and_save_original(&clean_board, thread_no, &remote_url, &filename, &storage_dir)
         .await
@@ -107,8 +109,10 @@ pub async fn download_and_open_video(
 
     let clean_board = ArchiveStore::clean_board(&board_code);
     let filename = ArchiveStore::post_original_filename(&post);
+    let tim = post.tim.unwrap_or(post.no);
+    let ext = post.ext.as_deref().unwrap_or(".jpg");
     let client = ChanClient::default();
-    let remote_url = format!("https://i.4cdn.org/{}/{}", clean_board, filename);
+    let remote_url = client.site.image_url(&clean_board, tim, ext);
     match client
         .download_and_save_original(&clean_board, thread_no, &remote_url, &filename, &storage_dir)
         .await

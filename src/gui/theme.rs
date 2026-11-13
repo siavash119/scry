@@ -1,5 +1,6 @@
 use iced::color;
 use iced::Color;
+use crate::model::settings::{AppSettings, CustomColors};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AppPalette {
@@ -99,6 +100,68 @@ pub fn color_to_hex(color: Color) -> String {
     let g = (color.g * 255.0).round() as u8;
     let b = (color.b * 255.0).round() as u8;
     format!("#{:02x}{:02x}{:02x}", r, g, b)
+}
+
+impl CustomColors {
+    pub fn from_palette(p: &AppPalette) -> Self {
+        Self {
+            bg_base: color_to_hex(p.bg_base),
+            bg_surface: color_to_hex(p.bg_surface),
+            bg_card: color_to_hex(p.bg_card),
+            bg_card_alt: color_to_hex(p.bg_card_alt),
+            bg_card_hover: color_to_hex(p.bg_card_hover),
+            bg_input: color_to_hex(p.bg_input),
+            bg_input_alt: color_to_hex(p.bg_input_alt),
+            border_color: color_to_hex(p.border_color),
+            border_subtle: color_to_hex(p.border_subtle),
+            accent: color_to_hex(p.accent),
+            accent_hover: color_to_hex(p.accent_hover),
+            accent_green: color_to_hex(p.accent_green),
+            accent_orange: color_to_hex(p.accent_orange),
+            danger: color_to_hex(p.danger),
+            danger_hover: color_to_hex(p.danger_hover),
+            text_primary: color_to_hex(p.text_primary),
+            text_secondary: color_to_hex(p.text_secondary),
+            text_muted: color_to_hex(p.text_muted),
+            match_highlight: color_to_hex(p.match_highlight),
+        }
+    }
+
+    pub fn to_palette(&self) -> AppPalette {
+        let def = DARK_PALETTE;
+        AppPalette {
+            bg_base: hex_to_color(&self.bg_base).unwrap_or(def.bg_base),
+            bg_surface: hex_to_color(&self.bg_surface).unwrap_or(def.bg_surface),
+            bg_card: hex_to_color(&self.bg_card).unwrap_or(def.bg_card),
+            bg_card_alt: hex_to_color(&self.bg_card_alt).unwrap_or(def.bg_card_alt),
+            bg_card_hover: hex_to_color(&self.bg_card_hover).unwrap_or(def.bg_card_hover),
+            bg_input: hex_to_color(&self.bg_input).unwrap_or(def.bg_input),
+            bg_input_alt: hex_to_color(&self.bg_input_alt).unwrap_or(def.bg_input_alt),
+            border_color: hex_to_color(&self.border_color).unwrap_or(def.border_color),
+            border_subtle: hex_to_color(&self.border_subtle).unwrap_or(def.border_subtle),
+            accent: hex_to_color(&self.accent).unwrap_or(def.accent),
+            accent_hover: hex_to_color(&self.accent_hover).unwrap_or(def.accent_hover),
+            accent_green: hex_to_color(&self.accent_green).unwrap_or(def.accent_green),
+            accent_orange: hex_to_color(&self.accent_orange).unwrap_or(def.accent_orange),
+            danger: hex_to_color(&self.danger).unwrap_or(def.danger),
+            danger_hover: hex_to_color(&self.danger_hover).unwrap_or(def.danger_hover),
+            text_primary: hex_to_color(&self.text_primary).unwrap_or(def.text_primary),
+            text_secondary: hex_to_color(&self.text_secondary).unwrap_or(def.text_secondary),
+            text_muted: hex_to_color(&self.text_muted).unwrap_or(def.text_muted),
+            match_highlight: hex_to_color(&self.match_highlight).unwrap_or(def.match_highlight),
+        }
+    }
+}
+
+impl AppSettings {
+    /// Resolves the current theme name and custom colors into an active `AppPalette`.
+    pub fn resolve_palette(&self) -> AppPalette {
+        match self.theme.to_lowercase().as_str() {
+            "light" => LIGHT_PALETTE,
+            "custom" => self.custom_colors.as_ref().map(|c| c.to_palette()).unwrap_or(DARK_PALETTE),
+            _ => DARK_PALETTE,
+        }
+    }
 }
 
 // Legacy constants for backwards compatibility during refactoring

@@ -386,7 +386,7 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
         for post in &media_posts {
             let tim = post.tim.unwrap_or(post.no);
             let thumb_filename = format!("{}s.jpg", tim);
-            let thumb_url = format!("https://i.4cdn.org/{}/{}", clean_board, thumb_filename);
+            let thumb_url = client.site.thumbnail_url(&clean_board, tim);
 
             match client
                 .download_and_save_thumbnail(&clean_board, thread_no, &thumb_url, &thumb_filename, &storage_dir)
@@ -416,7 +416,7 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
                 format!(".{}", ext)
             };
             let filename = format!("{}{}", tim, clean_ext);
-            let remote_url = format!("https://i.4cdn.org/{}/{}", clean_board, filename);
+            let remote_url = client.site.image_url(&clean_board, tim, &clean_ext);
             let dest = thread_dir.join(&filename);
 
             if ArchiveStore::is_real_media_file(&dest) {
