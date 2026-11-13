@@ -750,13 +750,18 @@ impl ChanClient {
                 if std::fs::copy(&board_thumb, &dest).is_ok()
                     && ArchiveStore::is_real_media_file(&dest)
                 {
+                    store.sync_thread_in_db(board, thread_no);
                     mark_media_updated();
                     return Ok(dest);
                 }
             }
         }
 
-        self.download_bytes_to_dest(media_url, &dest, 1).await
+        let res = self.download_bytes_to_dest(media_url, &dest, 1).await;
+        if res.is_ok() {
+            store.sync_thread_in_db(board, thread_no);
+        }
+        res
     }
 
     /// Downloads an original full-resolution image or video and saves it into the thread's archive folder.
@@ -800,7 +805,11 @@ impl ChanClient {
         }
         let _guard = DownloadGuard(dest.clone());
 
-        self.download_bytes_to_dest(media_url, &dest, 3).await
+        let res = self.download_bytes_to_dest(media_url, &dest, 3).await;
+        if res.is_ok() {
+            store.sync_thread_in_db(board, thread_no);
+        }
+        res
     }
 
     /// Downloads media (delegating to thumbnail or original based on filename).
@@ -1125,151 +1134,106 @@ impl ChanClient {
             }
         }
     }
-}
 
-/// Spawns a background thread to download an unarchived media file into local storage.
-pub fn spawn_background_media_download(board: &str, filename: &str, file_path: &Path) {
-    let path = file_path.to_path_buf();
-    {
-        let mut downloading = match DOWNLOADING_FILES.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if !downloading.insert(path.clone()) {
+    /// Non-blocking fire-and-forget media download routed through this client's `ChanSite` and `TransportBackend`.
+    pub fn spawn_media_download(&self, board: &str, filename: &str, file_path: &Path) {
+        if matches!(self.transport, TransportBackend::Fixture) {
             return;
         }
-        ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
-    }
-
-    let board = board.to_string();
-    let filename = filename.to_string();
-
-    std::thread::spawn(move || {
-        let site = ChanSite::four_chan();
-        let url = format!("{}/{}/{}", site.image_base.trim_end_matches('/'), board, filename);
-        let client = match reqwest::blocking::Client::builder()
-            .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 rschan/0.1.0")
-            .timeout(std::time::Duration::from_secs(8))
-            .build()
+        let path = file_path.to_path_buf();
         {
-            Ok(c) => c,
-            Err(_) => {
+            let mut downloading = match DOWNLOADING_FILES.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if !downloading.insert(path.clone()) {
+                return;
+            }
+            ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
+        }
+
+        let url = self.site.media_filename_url(board, filename);
+        let client = self.clone();
+
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = client.download_bytes_to_dest(&url, &path, 1).await;
                 if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
                     dl.remove(&path);
                 }
                 ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
-                return;
-            }
-        };
-
-        log_web_request("GET", &url);
-        let send_res = client
-            .get(&url)
-            .header("Referer", "https://boards.4channel.org/")
-            .header("Accept", "*/*")
-            .header("Accept-Language", "en-US,en;q=0.9")
-            .send();
-        match &send_res {
-            Ok(resp) => log_web_response("GET", &url, resp.status()),
-            Err(e) => log_web_error("GET", &url, e),
-        }
-
-        if let Ok(res) = send_res
-            && res.status().is_success()
-            && let Ok(bytes) = res.bytes()
-            && ArchiveStore::write_atomic(&path, &bytes).is_ok()
-        {
-            mark_media_updated();
-        }
-
-        if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
-            dl.remove(&path);
-        }
-        ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
-    });
-}
-
-/// Spawns a background thread to download an unarchived country flag into local storage.
-pub fn spawn_background_flag_download(code: &str, file_path: &Path) {
-    let path = file_path.to_path_buf();
-    {
-        let mut downloading = match DOWNLOADING_FILES.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if !downloading.insert(path.clone()) {
-            return;
-        }
-        ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
-    }
-
-    let code = code.to_string();
-
-    std::thread::spawn(move || {
-        let client = match reqwest::blocking::Client::builder()
-            .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36 rschan/0.1.0")
-            .timeout(std::time::Duration::from_secs(8))
-            .build()
-        {
-            Ok(c) => c,
-            Err(_) => {
-                if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
-                    dl.remove(&path);
-                }
-                ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
-                return;
-            }
-        };
-
-        let url1 = format!("https://s.4cdn.org/image/country/{}.gif", code.to_lowercase());
-        log_web_request("GET", &url1);
-        let res = client
-            .get(&url1)
-            .header("Referer", "https://boards.4channel.org/")
-            .header("Accept", "*/*")
-            .header("Accept-Language", "en-US,en;q=0.9")
-            .send();
-        match &res {
-            Ok(resp) => log_web_response("GET", &url1, resp.status()),
-            Err(e) => log_web_error("GET", &url1, e),
-        }
-
-        let bytes = if let Ok(ref r) = res
-            && r.status().is_success()
-        {
-            res.unwrap().bytes().ok()
+            });
         } else {
-            let url2 = format!(
-                "https://s.4cdn.org/image/country/troll/{}.gif",
-                code.to_lowercase()
-            );
-            log_web_request("GET", &url2);
-            let r2 = client
-                .get(&url2)
-                .header("Referer", "https://boards.4channel.org/")
-                .send();
-            match &r2 {
-                Ok(resp) => log_web_response("GET", &url2, resp.status()),
-                Err(e) => log_web_error("GET", &url2, e),
-            }
-            if let Ok(r2) = r2
-                && r2.status().is_success()
-            {
-                r2.bytes().ok()
-            } else {
-                None
-            }
-        };
+            std::thread::spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    let _ = rt.block_on(client.download_bytes_to_dest(&url, &path, 1));
+                }
+                if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
+                    dl.remove(&path);
+                }
+                ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+    }
 
-        if let Some(bytes) = bytes
-            && ArchiveStore::write_atomic(&path, &bytes).is_ok()
+    /// Non-blocking fire-and-forget country flag download routed through this client's `ChanSite` and `TransportBackend`.
+    pub fn spawn_flag_download(&self, code: &str, file_path: &Path) {
+        if matches!(self.transport, TransportBackend::Fixture) {
+            return;
+        }
+        let path = file_path.to_path_buf();
         {
-            mark_media_updated();
+            let mut downloading = match DOWNLOADING_FILES.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if !downloading.insert(path.clone()) {
+                return;
+            }
+            ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
         }
 
-        if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
-            dl.remove(&path);
+        let url1 = self.site.country_flag_url(code);
+        let url2 = self.site.troll_flag_url(code);
+        let client = self.clone();
+
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                if client.download_bytes_to_dest(&url1, &path, 1).await.is_err() {
+                    let _ = client.download_bytes_to_dest(&url2, &path, 1).await;
+                }
+                if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
+                    dl.remove(&path);
+                }
+                ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
+            });
+        } else {
+            std::thread::spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    && rt.block_on(client.download_bytes_to_dest(&url1, &path, 1)).is_err()
+                {
+                    let _ = rt.block_on(client.download_bytes_to_dest(&url2, &path, 1));
+                }
+                if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
+                    dl.remove(&path);
+                }
+                ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
+            });
         }
-        ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
-    });
+    }
+}
+
+/// Spawns a background download for an unarchived media file using the default `ChanClient`.
+pub fn spawn_background_media_download(board: &str, filename: &str, file_path: &Path) {
+    ChanClient::new(ChanSite::four_chan()).spawn_media_download(board, filename, file_path);
+}
+
+/// Spawns a background download for an unarchived country flag using the default `ChanClient`.
+pub fn spawn_background_flag_download(code: &str, file_path: &Path) {
+    ChanClient::new(ChanSite::four_chan()).spawn_flag_download(code, file_path);
 }

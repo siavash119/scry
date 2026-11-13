@@ -278,6 +278,10 @@ impl ArchiveStore {
         if Self::is_real_media_file(&primary_thumb) {
             return Some(primary_thumb);
         }
+        let alt_jpg_thumb = thumb_dir.join(format!("{}.jpg", tim));
+        if Self::is_real_media_file(&alt_jpg_thumb) {
+            return Some(alt_jpg_thumb);
+        }
         let png_thumb = thumb_dir.join(&png_name);
         if Self::is_real_media_file(&png_thumb) {
             return Some(png_thumb);
@@ -305,7 +309,36 @@ impl ArchiveStore {
             }
         }
 
+        if let Some(ref ext) = post.ext
+            && (ext.eq_ignore_ascii_case(".jpg")
+                || ext.eq_ignore_ascii_case(".png")
+                || ext.eq_ignore_ascii_case(".gif"))
+        {
+            let orig = thread_dir.join(Self::post_original_filename(post));
+            if Self::is_real_media_file(&orig) {
+                return Some(orig);
+            }
+        }
+
         None
+    }
+
+    /// Returns the canonical save path for a thread post's thumbnail (`{thread_dir}/thumbnails/{tim}s.jpg`).
+    pub fn thread_thumbnail_save_path(&self, board: &str, thread_no: u64, post: &Post) -> PathBuf {
+        let clean_board = Self::clean_board(board);
+        let tim = post.tim.unwrap_or(post.no);
+        self.resolve_thread_dir(&clean_board, post.time, thread_no)
+            .join("thumbnails")
+            .join(format!("{}s.jpg", tim))
+    }
+
+    /// Returns the canonical save path for a board-index post's thumbnail (`{board}/{YYYY-MM}/index/thumbnails/{tim}s.jpg`).
+    pub fn board_thumbnail_save_path(&self, board: &str, op_or_post: &Post) -> PathBuf {
+        let clean_board = Self::clean_board(board);
+        let tim = op_or_post.tim.unwrap_or(op_or_post.no);
+        let ym = Self::year_month_from_timestamp(op_or_post.time);
+        self.board_index_thumbnails_dir(&clean_board, &ym)
+            .join(format!("{}s.jpg", tim))
     }
 
     /// Promotes any already-downloaded board-index thumbnails into the thread's `thumbnails/` folder.
@@ -356,8 +389,9 @@ impl ArchiveStore {
         }
     }
 
-    /// Saves thread JSON into `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/thread.json`
-    /// and promotes any existing board-index thumbnails into the thread's `thumbnails/` folder.
+    /// Saves thread JSON into `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/thread.json`,
+    /// promotes any existing board-index thumbnails into the thread's `thumbnails/` folder,
+    /// and synchronizes the thread's record in SQLite `archive.db`.
     pub fn save_thread_json(&self, board: &str, thread_no: u64, content: &str) -> Option<PathBuf> {
         let clean_board = Self::clean_board(board);
         let parsed = serde_json::from_str::<Thread>(content).ok();
@@ -374,10 +408,143 @@ impl ArchiveStore {
                 if let Some(ref thread) = parsed {
                     self.promote_board_thumbnails_for_thread(&clean_board, thread);
                 }
+                self.sync_thread_dir_in_db(&clean_board, thread_no, &thread_dir, content);
                 return Some(json_path);
             }
         }
         None
+    }
+
+    /// Synchronizes an archived thread folder's `thread.json` and media status (`FullMediaArchive`)
+    /// into SQLite `archive.db`.
+    pub fn sync_thread_in_db(&self, board: &str, thread_no: u64) {
+        let clean_board = Self::clean_board(board);
+        let Some(thread_dir) = self.find_thread_dir(&clean_board, thread_no) else {
+            return;
+        };
+        let Ok(raw_json) = std::fs::read_to_string(thread_dir.join("thread.json")) else {
+            return;
+        };
+        self.sync_thread_dir_in_db(&clean_board, thread_no, &thread_dir, &raw_json);
+    }
+
+    fn sync_thread_dir_in_db(
+        &self,
+        clean_board: &str,
+        thread_no: u64,
+        thread_dir: &Path,
+        raw_json: &str,
+    ) {
+        if let Ok(db) = self.open_db() {
+            let _ = db.upsert_thread_from_json(
+                clean_board,
+                thread_no,
+                raw_json,
+                thread_dir,
+                &self.storage_dir,
+            );
+        }
+    }
+
+    /// Recursively scans `storage_dir` to find all archived thread directories containing `thread.json`,
+    /// returning `(board_code, thread_dir)` pairs sorted by path.
+    pub fn find_archived_thread_folders(&self) -> Vec<(String, PathBuf)> {
+        let mut thread_dirs = Vec::new();
+        Self::find_threads_recursive(&self.storage_dir, &self.storage_dir, 0, &mut thread_dirs);
+        thread_dirs.sort_by(|a, b| a.1.cmp(&b.1));
+        thread_dirs
+    }
+
+    fn find_threads_recursive(
+        current_dir: &Path,
+        storage_root: &Path,
+        depth: usize,
+        results: &mut Vec<(String, PathBuf)>,
+    ) {
+        if depth > 6 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(current_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if depth == 0
+                && (name_str.starts_with('.') || name_str == "flags" || name_str == "screenshots")
+            {
+                continue;
+            }
+            if path.join("thread.json").exists() {
+                let board = match path.strip_prefix(storage_root) {
+                    Ok(rel) => rel
+                        .components()
+                        .next()
+                        .map(|c| c.as_os_str().to_string_lossy().to_string())
+                        .unwrap_or_else(|| "unknown".to_string()),
+                    Err(_) => "unknown".to_string(),
+                };
+                results.push((board, path));
+            } else {
+                Self::find_threads_recursive(&path, storage_root, depth + 1, results);
+            }
+        }
+    }
+
+    /// Rescans the local archive directory and updates SQLite `archive.db`.
+    pub fn rescan_archive(
+        &self,
+        clean_rebuild: bool,
+    ) -> Result<crate::model::db::ScanReport, String> {
+        let mut db = self.open_db().map_err(|e| {
+            format!(
+                "Failed to open or create archive database in {}: {}",
+                self.storage_dir.display(),
+                e
+            )
+        })?;
+        db.rescan_archive(&self.storage_dir, clean_rebuild)
+    }
+
+    /// Lists indexed archived threads and distinct boards from SQLite `archive.db`.
+    pub fn list_indexed_threads(
+        &self,
+        board: Option<&str>,
+        limit: Option<usize>,
+        offset: Option<usize>,
+    ) -> Result<(Vec<crate::model::db::ArchivedThreadRecord>, Vec<String>), String> {
+        let db = self.open_db().map_err(|e| e.to_string())?;
+        let threads = db
+            .list_threads(board, limit, offset)
+            .map_err(|e| e.to_string())?;
+        let boards = db.list_boards().unwrap_or_default();
+        Ok((threads, boards))
+    }
+
+    /// Rescans the local archive directory and returns the scan report along with indexed threads and boards.
+    pub fn rescan_and_list_indexed_threads(
+        &self,
+        board: Option<&str>,
+        clean_rebuild: bool,
+    ) -> Result<
+        (
+            crate::model::db::ScanReport,
+            Vec<crate::model::db::ArchivedThreadRecord>,
+            Vec<String>,
+        ),
+        String,
+    > {
+        let mut db = self.open_db().map_err(|e| e.to_string())?;
+        let report = db.rescan_archive(&self.storage_dir, clean_rebuild)?;
+        let threads = db
+            .list_threads(board, Some(1000), None)
+            .map_err(|e| e.to_string())?;
+        let boards = db.list_boards().unwrap_or_default();
+        Ok((report, threads, boards))
     }
 
     /// Serializes `thread` and saves it to `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/thread.json`.
@@ -463,63 +630,30 @@ impl ArchiveStore {
     /// Scans the local storage directory and lists all locally archived threads under `{board}/{YYYY-MM}/{thread_no}`.
     pub fn list_archived_threads(&self) -> Vec<ArchivedThreadSummary> {
         let mut summaries = Vec::new();
-        let Ok(board_entries) = std::fs::read_dir(&self.storage_dir) else {
-            return summaries;
-        };
-
-        for b_entry in board_entries.flatten() {
-            let board_path = b_entry.path();
-            if !board_path.is_dir() {
-                continue;
-            }
-            let board_name = b_entry.file_name().to_string_lossy().to_string();
-            if board_name == "flags" || board_name == "screenshots" || board_name.starts_with('.') {
-                continue;
-            }
-
-            let Ok(ym_entries) = std::fs::read_dir(&board_path) else {
+        for (board_name, t_path) in self.find_archived_thread_folders() {
+            let Some(t_no_str) = t_path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-
-            for ym_entry in ym_entries.flatten() {
-                let ym_path = ym_entry.path();
-                if !ym_path.is_dir() {
-                    continue;
-                }
-
-                let Ok(thread_entries) = std::fs::read_dir(&ym_path) else {
-                    continue;
-                };
-
-                for t_entry in thread_entries.flatten() {
-                    let t_path = t_entry.path();
-                    if !t_path.is_dir() {
-                        continue;
-                    }
-                    let t_no_str = t_entry.file_name().to_string_lossy().to_string();
-                    let Ok(thread_no) = t_no_str.parse::<u64>() else {
-                        continue;
-                    };
-
-                    let thread_json = t_path.join("thread.json");
-                    if let Ok(content) = std::fs::read_to_string(&thread_json)
-                        && let Ok(thread) = parse_thread(&content)
-                    {
-                        let title = thread
-                            .op()
-                            .and_then(|op| op.clean_sub().or_else(|| op.clean_com()))
-                            .unwrap_or_else(|| format!("/{} - #{}", board_name, thread_no));
-                        let post_count = thread.posts.len();
-                        let image_count = thread.posts.iter().filter(|p| p.has_file()).count();
-                        summaries.push(ArchivedThreadSummary {
-                            board: board_name.clone(),
-                            thread_no,
-                            title,
-                            post_count,
-                            image_count,
-                        });
-                    }
-                }
+            let Ok(thread_no) = t_no_str.parse::<u64>() else {
+                continue;
+            };
+            let thread_json = t_path.join("thread.json");
+            if let Ok(content) = std::fs::read_to_string(&thread_json)
+                && let Ok(thread) = parse_thread(&content)
+            {
+                let title = thread
+                    .op()
+                    .and_then(|op| op.clean_sub().or_else(|| op.clean_com()))
+                    .unwrap_or_else(|| format!("/{} - #{}", board_name, thread_no));
+                let post_count = thread.posts.len();
+                let image_count = thread.posts.iter().filter(|p| p.has_file()).count();
+                summaries.push(ArchivedThreadSummary {
+                    board: board_name,
+                    thread_no,
+                    title,
+                    post_count,
+                    image_count,
+                });
             }
         }
 
@@ -587,5 +721,48 @@ impl ArchiveStore {
         ArchiveDatabase::open_or_create(&self.storage_dir)
             .and_then(|db| db.get_user_posts_for_board(board))
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::settings::TestSandbox;
+
+    #[test]
+    fn test_archive_store_auto_indexes_saved_threads_and_resolves_thumbnail_paths() {
+        let sandbox = TestSandbox::new("archive_store_auto_index");
+        let store = ArchiveStore::new(&sandbox);
+
+        let op_post = Post {
+            no: 5000,
+            time: 1700000000,
+            name: "Anonymous".to_string(),
+            sub: Some("Auto Indexed Thread".to_string()),
+            com: Some("Testing ArchiveStore auto-indexing invariant".to_string()),
+            tim: Some(1700000000123),
+            ext: Some(".jpg".to_string()),
+            ..Default::default()
+        };
+        let thread = Thread {
+            posts: vec![op_post.clone()],
+        };
+
+        store.save_thread("g", 5000, &thread).expect("save_thread succeeds");
+
+        let (records, boards) = store
+            .list_indexed_threads(Some("g"), None, None)
+            .expect("list_indexed_threads succeeds");
+        assert_eq!(boards, vec!["g".to_string()]);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].board, "g");
+        assert_eq!(records[0].thread_no, 5000);
+        assert_eq!(records[0].subject.as_deref(), Some("Auto Indexed Thread"));
+
+        let thumb_save = store.thread_thumbnail_save_path("g", 5000, &op_post);
+        assert!(thumb_save.ends_with("thumbnails/1700000000123s.jpg"));
+
+        let board_thumb_save = store.board_thumbnail_save_path("g", &op_post);
+        assert!(board_thumb_save.ends_with("thumbnails/1700000000123s.jpg"));
     }
 }

@@ -4,6 +4,7 @@ pub mod content;
 pub mod archive_view;
 pub mod board_view;
 pub mod catalog_view;
+pub mod post_stream_view;
 pub mod thread_view;
 pub mod container_merged_view;
 pub mod search_bar;

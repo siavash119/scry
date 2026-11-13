@@ -87,6 +87,16 @@ impl ChanSite {
         format!("{}/{}/{}s.jpg", self.image_base, board.trim_matches('/'), tim)
     }
 
+    /// URL for a media or thumbnail filename on a board: `/{board}/{filename}`
+    pub fn media_filename_url(&self, board: &str, filename: &str) -> String {
+        format!(
+            "{}/{}/{}",
+            self.image_base.trim_end_matches('/'),
+            board.trim_matches('/'),
+            filename
+        )
+    }
+
     /// URL for spoiler placeholder image.
     pub fn spoiler_url(&self, custom_spoiler: Option<u8>) -> String {
         if let Some(cs) = custom_spoiler && cs > 0 {
@@ -99,6 +109,15 @@ impl ChanSite {
     /// URL for country flag icon.
     pub fn country_flag_url(&self, country_code: &str) -> String {
         format!("{}/image/country/{}.gif", self.static_base, country_code.to_lowercase())
+    }
+
+    /// URL for troll/board-specific country flag icon.
+    pub fn troll_flag_url(&self, country_code: &str) -> String {
+        format!(
+            "{}/image/country/troll/{}.gif",
+            self.static_base,
+            country_code.to_lowercase()
+        )
     }
 
     /// URL for submitting a new thread or reply (`mode=regist`).

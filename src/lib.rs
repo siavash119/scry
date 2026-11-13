@@ -66,7 +66,8 @@ mod architecture_tests {
             let non_test = strip_cfg_test_module(&content);
             assert!(
                 !non_test.contains("https://i.4cdn.org")
-                    && !non_test.contains("https://a.4cdn.org"),
+                    && !non_test.contains("https://a.4cdn.org")
+                    && !non_test.contains("https://s.4cdn.org"),
                 "{} contains hardcoded 4cdn.org URL outside ChanSite endpoint builder",
                 file.display()
             );

@@ -114,13 +114,12 @@ impl IcedApp {
                 NavTarget::None => {}
                 NavTarget::SnapStart => {
                     let state = self.tab_states.entry(active_id).or_default();
-                    state.ensure_comment_content_at(0);
+                    state.hydrate_nav_target(tab_kind, &nav);
                     state.pending_scroll_realign = None;
                 }
                 NavTarget::SnapEnd => {
                     let state = self.tab_states.entry(active_id).or_default();
-                    let idx = state.focused_idx;
-                    state.ensure_comment_content_at(idx);
+                    state.hydrate_nav_target(tab_kind, &nav);
                     state.pending_scroll_realign = None;
                     if matches!(tab_kind, TabKind::Container) {
                         self.update_container_unread_counts(active_id);
@@ -128,42 +127,12 @@ impl IcedApp {
                         self.update_thread_unread_count(active_id);
                     }
                 }
-                NavTarget::FocusCard {
-                    item_no,
-                    nested_path,
-                    ..
-                }
-                | NavTarget::AlignCard {
-                    item_no,
-                    nested_path,
-                    ..
-                }
-                | NavTarget::AlignPostBody {
-                    item_no,
-                    nested_path,
-                    ..
-                } => {
+                NavTarget::FocusCard { .. }
+                | NavTarget::AlignCard { .. }
+                | NavTarget::AlignPostBody { .. } => {
                     {
                         let state = self.tab_states.entry(active_id).or_default();
-                        if matches!(tab_kind, TabKind::Catalog { .. }) {
-                            state.ensure_comment_content_for_post_no(*item_no);
-                        } else {
-                            let idx = state.focused_idx;
-                            state.ensure_comment_content_at(idx);
-                            state.ensure_comment_content_for_post_no(*item_no);
-                        }
-                        if let Some(path) = nested_path
-                            && !state.comment_contents.contains_key(path)
-                            && let Some((post, _, _)) =
-                                state.post_with_context_by_no(tab_kind, *item_no)
-                            && let Some(clean) = post.clean_com()
-                        {
-                            let annotated = state.annotate_clean_com(clean);
-                            state.comment_contents.insert(
-                                path.clone(),
-                                iced::widget::text_editor::Content::with_text(&annotated),
-                            );
-                        }
+                        state.hydrate_nav_target(tab_kind, &nav);
                         state.pending_scroll_realign = Some(nav.clone());
                     }
                     if matches!(tab_kind, TabKind::Container) {
@@ -273,14 +242,6 @@ impl IcedApp {
         };
         let state = self.tab_states.entry(active_id).or_default();
         let nav = state.step_search_match(&tab_kind, &self.compiled_filters, is_forward);
-        if let NavTarget::FocusCard { item_no, .. } = &nav {
-            if matches!(tab_kind, TabKind::Catalog { .. }) {
-                state.ensure_comment_content_for_post_no(*item_no);
-            } else {
-                let idx = state.focused_idx;
-                state.ensure_comment_content_at(idx);
-            }
-        }
         let view_mode = state.view_mode;
         self.scroll_to_nav_target(&tab_kind, view_mode, nav)
     }

@@ -7,12 +7,10 @@ use crate::gui::app::state::{ExternalAction, SelectionAction};
 use crate::gui::app::tasks::download_thread_post_original;
 use crate::gui::app::IcedApp;
 use crate::gui::components::board_view::BoardMessage;
-use crate::gui::components::container_merged_view::{container_post_card_id, CONTAINER_SCROLLABLE_ID};
 use crate::gui::components::search_bar::BOTTOM_SEARCH_INPUT_ID;
 use crate::gui::components::sidebar::{SIDEBAR_URL_INPUT_ID, TAB_RENAME_INPUT_ID};
-use crate::gui::components::thread_view::{post_card_id, ThreadViewMode, THREAD_SCROLLABLE_ID};
+use crate::gui::components::thread_view::ThreadViewMode;
 use crate::gui::components::PostStreamMessage;
-use crate::gui::operation::find_bounds;
 use crate::model::command::AppCommand;
 use crate::model::session::NavTarget;
 use crate::model::tab::TabKind;
@@ -133,14 +131,6 @@ impl IcedApp {
                     let (nav, view_mode) = {
                         let state = self.tab_states.entry(id).or_default();
                         let nav = state.navigate_next(&tab_kind, &self.compiled_filters);
-                        if let NavTarget::FocusCard { item_no, .. } = nav {
-                            if matches!(tab_kind, TabKind::Catalog { .. }) {
-                                state.ensure_comment_content_for_post_no(item_no);
-                            } else {
-                                let idx = state.focused_idx;
-                                state.ensure_comment_content_at(idx);
-                            }
-                        }
                         (nav, state.view_mode)
                     };
                     if matches!(tab_kind, TabKind::Thread { .. }) {
@@ -158,14 +148,6 @@ impl IcedApp {
                     let (nav, view_mode) = {
                         let state = self.tab_states.entry(id).or_default();
                         let nav = state.navigate_prev(&tab_kind, &self.compiled_filters);
-                        if let NavTarget::FocusCard { item_no, .. } = nav {
-                            if matches!(tab_kind, TabKind::Catalog { .. }) {
-                                state.ensure_comment_content_for_post_no(item_no);
-                            } else {
-                                let idx = state.focused_idx;
-                                state.ensure_comment_content_at(idx);
-                            }
-                        }
                         (nav, state.view_mode)
                     };
                     return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
@@ -306,137 +288,98 @@ impl IcedApp {
                 }
             }
             AppCommand::OpenImageExternal => {
-                if let Some(id) = active_id {
+                if let Some(id) = active_id
+                    && let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone())
+                {
                     let state = self.tab_states.entry(id).or_default();
                     if let Some(ref path) = state.focused_nested_path.clone() {
-                        let target_no = *path.last().unwrap();
-                        if let Some(tab) = self.tab_tree.get_active_tab() {
-                            match &tab.kind {
-                                TabKind::Thread { .. } => {
-                                    if let Some(thread) = &state.thread_data
-                                        && let Some(idx) = thread.posts.iter().position(|p| p.no == target_no) {
-                                            let cur_no = thread.posts[state.focused_idx].no;
-                                            state.jump_list.record_jump(crate::gui::app::state::JumpPosition {
-                                                post_no: cur_no,
-                                                nested_path: Some(path.clone()),
-                                            });
-                                            state.focused_idx = idx;
-                                            state.focused_nested_path = None;
-                                            let target_id = post_card_id(target_no);
-                                            return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                                Message::ScrollSelectedToTopResolved {
-                                                    placement,
-                                                    scroller_id: Id::new(THREAD_SCROLLABLE_ID),
-                                                }
-                                            });
-                                        }
-                                }
-                                TabKind::Container => {
-                                    if let Some(idx) = state.merged_posts.iter().position(|i| i.post.no == target_no) {
-                                        let cur_no = state.merged_posts[state.focused_idx].post.no;
-                                        state.jump_list.record_jump(crate::gui::app::state::JumpPosition {
-                                            post_no: cur_no,
-                                            nested_path: Some(path.clone()),
-                                        });
-                                        state.focused_idx = idx;
-                                        state.focused_nested_path = None;
-                                        let target_id = if state.view_mode == ThreadViewMode::Gallery {
-                                            crate::gui::components::container_merged_view::container_gallery_post_card_id(target_no)
-                                        } else {
-                                            container_post_card_id(target_no)
-                                        };
-                                        return iced::advanced::widget::operate(find_bounds(target_id)).map(|placement| {
-                                            Message::ScrollSelectedToTopResolved {
-                                                placement,
-                                                scroller_id: Id::new(CONTAINER_SCROLLABLE_ID),
-                                            }
-                                        });
-                                    }
-
-                                    let target_info = state.merged_posts.iter().find(|i| i.post.no == target_no)
-                                        .map(|item| (item.board_code.clone(), item.thread_no));
-                                    if let Some((b_code, t_no)) = target_info {
-                                        let cur_no = state.merged_posts[state.focused_idx].post.no;
-                                        state.jump_list.record_jump(crate::gui::app::state::JumpPosition {
-                                            post_no: cur_no,
-                                            nested_path: Some(path.clone()),
-                                        });
-                                        state.focused_nested_path = None;
-                                        return self.open_cross_thread_tab(b_code, t_no, Some(target_no));
-                                    }
-                                }
-                                _ => {}
-                            }
+                        if let Some(&target_no) = path.last()
+                            && state.jump_to_local_post(target_no).is_some()
+                        {
+                            let view_mode = state.view_mode;
+                            return self.scroll_to_nav_target(
+                                &tab_kind,
+                                view_mode,
+                                NavTarget::AlignCard {
+                                    item_no: target_no,
+                                    nested_path: None,
+                                    align_top: true,
+                                },
+                            );
                         }
                         return Task::none();
                     }
-                    if let Some(tab) = self.tab_tree.get_active_tab()
-                        && let TabKind::Container = &tab.kind {
-                            let target = state.merged_posts.get(state.focused_idx).map(|item| (item.board_code.clone(), item.thread_no, item.post.no));
-                            if let Some((b_code, t_no, p_no)) = target {
-                                return self.open_cross_thread_tab(b_code, t_no, Some(p_no));
-                            }
-                            return Task::none();
+                    if matches!(tab_kind, TabKind::Container) {
+                        let target = state
+                            .post_stream(&tab_kind)
+                            .and_then(|s| s.get(state.focused_idx))
+                            .map(|item| (item.board_code.to_string(), item.thread_no, item.post.no));
+                        if let Some((b_code, t_no, p_no)) = target {
+                            return self.open_cross_thread_tab(b_code, t_no, Some(p_no));
                         }
+                        return Task::none();
+                    }
                     if state.view_mode == ThreadViewMode::Gallery
-                        && let Some(thread) = &state.thread_data
-                            && let Some(post) = thread.posts.get(state.focused_idx) {
-                                let p_no = post.no;
-                                return self.update(Message::PostStream(PostStreamMessage::SelectPostAndSwitchView {
-                                    post_no: p_no,
-                                    mode: ThreadViewMode::All,
-                                }));
-                            }
-                    let storage_dir = self.settings.storage_directory.clone();
-                    if let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone()) {
-                        match state.activate_external_or_origin(&tab_kind, &self.compiled_filters) {
-                            ExternalAction::None => {}
-                            ExternalAction::VisitOriginThread {
-                                board_code,
-                                thread_no,
+                        && let Some(post_no) = state
+                            .post_stream(&tab_kind)
+                            .and_then(|s| s.get(state.focused_idx))
+                            .map(|item| item.post.no)
+                    {
+                        return self.update(Message::PostStream(
+                            PostStreamMessage::SelectPostAndSwitchView {
                                 post_no,
-                            } => {
-                                return self.open_cross_thread_tab(
-                                    board_code,
-                                    thread_no,
-                                    Some(post_no),
-                                );
-                            }
-                            ExternalAction::OpenMedia {
-                                post,
-                                thread_no,
+                                mode: ThreadViewMode::All,
+                            },
+                        ));
+                    }
+                    let storage_dir = self.settings.storage_directory.clone();
+                    match state.activate_external_or_origin(&tab_kind, &self.compiled_filters) {
+                        ExternalAction::None => {}
+                        ExternalAction::VisitOriginThread {
+                            board_code,
+                            thread_no,
+                            post_no,
+                        } => {
+                            return self.open_cross_thread_tab(
                                 board_code,
-                            } => {
-                                let store =
-                                    crate::model::archive_store::ArchiveStore::new(&storage_dir);
-                                if let Some(target) =
-                                    store.get_existing_thread_media(&board_code, thread_no, &post)
-                                {
-                                    let _ = crate::gui::video::open_native_player(
-                                        &target.to_string_lossy(),
-                                    );
-                                } else {
-                                    return Task::perform(
-                                        download_thread_post_original(
-                                            storage_dir,
-                                            board_code,
-                                            thread_no,
-                                            post,
-                                        ),
-                                        move |(p_no, result)| {
-                                            if let Ok(p) = &result {
-                                                let _ = crate::gui::video::open_native_player(
-                                                    &p.to_string_lossy(),
-                                                );
-                                            }
-                                            Message::OriginalMediaDownloaded {
-                                                tab_id: id,
-                                                post_no: p_no,
-                                                result,
-                                            }
-                                        },
-                                    );
-                                }
+                                thread_no,
+                                Some(post_no),
+                            );
+                        }
+                        ExternalAction::OpenMedia {
+                            post,
+                            thread_no,
+                            board_code,
+                        } => {
+                            let store =
+                                crate::model::archive_store::ArchiveStore::new(&storage_dir);
+                            if let Some(target) =
+                                store.get_existing_thread_media(&board_code, thread_no, &post)
+                            {
+                                let _ = crate::gui::video::open_native_player(
+                                    &target.to_string_lossy(),
+                                );
+                            } else {
+                                return Task::perform(
+                                    download_thread_post_original(
+                                        storage_dir,
+                                        board_code,
+                                        thread_no,
+                                        post,
+                                    ),
+                                    move |(p_no, result)| {
+                                        if let Ok(p) = &result {
+                                            let _ = crate::gui::video::open_native_player(
+                                                &p.to_string_lossy(),
+                                            );
+                                        }
+                                        Message::OriginalMediaDownloaded {
+                                            tab_id: id,
+                                            post_no: p_no,
+                                            result,
+                                        }
+                                    },
+                                );
                             }
                         }
                     }
@@ -768,13 +711,9 @@ impl IcedApp {
                     };
                     let state = self.tab_states.entry(id).or_default();
                     if matches!(tab_kind, TabKind::Board { .. } | TabKind::Archive { .. }) {
-                        if let Some(post_no) = state
-                            .toggle_focused_op_comment_expansion(&tab_kind, &self.compiled_filters)
-                        {
-                            state.ensure_comment_content_for_post_no(post_no);
-                        }
-                    } else if state.toggle_root_post_nesting(&tab_kind) {
-                        state.ensure_comment_contents();
+                        state.toggle_focused_op_comment_expansion(&tab_kind, &self.compiled_filters);
+                    } else {
+                        state.toggle_root_post_nesting(&tab_kind);
                     }
                 }
             }
@@ -787,9 +726,6 @@ impl IcedApp {
                     let (nav, view_mode) = {
                         let state = self.tab_states.entry(id).or_default();
                         let nav = state.navigate_nested(&tab_kind, true);
-                        if let Some(&reply_no) = state.focused_nested_path.as_ref().and_then(|p| p.last()) {
-                            state.ensure_comment_content_for_post_no(reply_no);
-                        }
                         (nav, state.view_mode)
                     };
                     return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
@@ -804,9 +740,6 @@ impl IcedApp {
                     let (nav, view_mode) = {
                         let state = self.tab_states.entry(id).or_default();
                         let nav = state.navigate_nested(&tab_kind, false);
-                        if let Some(&reply_no) = state.focused_nested_path.as_ref().and_then(|p| p.last()) {
-                            state.ensure_comment_content_for_post_no(reply_no);
-                        }
                         (nav, state.view_mode)
                     };
                     return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
@@ -820,11 +753,9 @@ impl IcedApp {
                     };
                     let state = self.tab_states.entry(id).or_default();
                     if matches!(tab_kind, TabKind::Board { .. } | TabKind::Archive { .. }) {
-                        if state.toggle_all_op_comment_expansion(&tab_kind, &self.compiled_filters) {
-                            state.ensure_comment_contents();
-                        }
-                    } else if state.toggle_sub_post_nesting(&tab_kind) {
-                        state.ensure_comment_contents();
+                        state.toggle_all_op_comment_expansion(&tab_kind, &self.compiled_filters);
+                    } else {
+                        state.toggle_sub_post_nesting(&tab_kind);
                     }
                 }
             }

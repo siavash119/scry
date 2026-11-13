@@ -28,10 +28,7 @@ pub fn resolve_thread_thumbnail(
     let clean_board = ArchiveStore::clean_board(board);
     let tim = post.tim.unwrap_or(post.no);
     let thumb_name = format!("{}s.jpg", tim);
-    let primary_thumb = store
-        .resolve_thread_dir(&clean_board, post.time, thread_no)
-        .join("thumbnails")
-        .join(&thumb_name);
+    let primary_thumb = store.thread_thumbnail_save_path(&clean_board, thread_no, post);
 
     spawn_background_media_download(&clean_board, &thumb_name, &primary_thumb);
     None
@@ -89,9 +86,8 @@ pub fn resolve_board_thumbnail(storage_dir: &Path, board: &str, op: &Post) -> Op
 
     let clean_board = ArchiveStore::clean_board(board);
     let tim = op.tim.unwrap_or(op.no);
-    let ym = ArchiveStore::year_month_from_timestamp(op.time);
     let fname = format!("{}s.jpg", tim);
-    let candidate = store.board_index_thumbnails_dir(&clean_board, &ym).join(&fname);
+    let candidate = store.board_thumbnail_save_path(&clean_board, op);
 
     spawn_background_media_download(&clean_board, &fname, &candidate);
     None
