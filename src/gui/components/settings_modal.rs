@@ -71,7 +71,6 @@ pub enum SettingsMessage {
     PassLoginCompleted(Result<crate::model::api::PassAuthOutcome, String>),
     RawCookieInputChanged(String),
     ImportRawCookies,
-    PasteHeadersFromClipboard,
     OpenEmailVerificationSignIn,
     ClearCookies,
     UserAgentChanged(String),
@@ -92,7 +91,37 @@ impl SettingsModal {
         settings: &'a AppSettings,
         palette: &AppPalette,
     ) -> Element<'a, SettingsMessage> {
+        Self::view_for_viewport(state, settings, palette, 860.0, 640.0, false)
+    }
+
+    pub fn view_for_viewport<'a>(
+        state: &'a SettingsModalState,
+        settings: &'a AppSettings,
+        palette: &AppPalette,
+        viewport_width: f32,
+        viewport_height: f32,
+        is_dedicated_window: bool,
+    ) -> Element<'a, SettingsMessage> {
         let p = *palette;
+
+        let effective_w = if is_dedicated_window {
+            viewport_width.max(460.0)
+        } else {
+            (viewport_width - 32.0).clamp(460.0, 960.0)
+        };
+        let effective_h = if is_dedicated_window {
+            viewport_height.max(360.0)
+        } else {
+            (viewport_height - 32.0).clamp(360.0, 760.0)
+        };
+
+        let use_compact_top_nav = effective_w < 680.0;
+        let nav_rail_width = 155.0;
+        let detail_width = if use_compact_top_nav {
+            (effective_w - 36.0).max(320.0)
+        } else {
+            (effective_w - nav_rail_width - 50.0).max(320.0)
+        };
 
         // Top Header Bar
         let title_row = row![
@@ -124,24 +153,201 @@ impl SettingsModal {
         ]
         .align_y(Alignment::Center);
 
-        // Left Category Navigation Rail
-        let active_tab = state.active_tab;
-        let mut nav_col = column![].spacing(4).width(Length::Fixed(170.0));
-        for tab in SettingsTab::ALL {
-            let is_active = active_tab == tab;
-            let nav_btn = button(
-                row![
-                    text(tab.label()).size(12).color(if is_active {
-                        p.text_primary
-                    } else {
-                        p.text_secondary
-                    }),
-                    Space::new().width(Length::Fill),
-                ]
-                .align_y(Alignment::Center),
+        // Active Tab Detail Content
+        let tab_body: Element<'a, SettingsMessage> = match state.active_tab {
+            SettingsTab::General => Self::view_general_tab(state, settings, detail_width, &p),
+            SettingsTab::Auth => Self::view_auth_tab(state, settings, detail_width, &p),
+            SettingsTab::Storage => Self::view_storage_tab(state, settings, &p),
+            SettingsTab::Theme => Self::view_theme_tab(settings, detail_width, &p),
+            SettingsTab::Keybinds => Self::view_keybinds_tab(state, settings, detail_width, &p),
+            SettingsTab::Filters => {
+                Self::view_filters_tab(state, settings, detail_width, effective_h, &p)
+            }
+        };
+
+        let scrollable_detail = scrollable(
+            container(tab_body)
+                .width(Length::Fill)
+                .padding(iced::Padding {
+                    top: 0.0,
+                    right: 12.0,
+                    bottom: 4.0,
+                    left: 0.0,
+                }),
+        )
+        .auto_scroll(true)
+        .height(Length::Fill);
+
+        let detail_pane = column![
+            text(state.active_tab.title())
+                .size(14)
+                .color(p.text_primary),
+            scrollable_detail,
+        ]
+        .spacing(10)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        let divider_h = || {
+            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(
+                move |_theme| iced::widget::container::Style {
+                    background: Some(p.border_color.into()),
+                    ..Default::default()
+                },
             )
+        };
+
+        let active_tab = state.active_tab;
+        let body_area: Element<'a, SettingsMessage> = if use_compact_top_nav {
+            let mut top_nav_row = row![].spacing(6).align_y(Alignment::Center);
+            for tab in SettingsTab::ALL {
+                let is_active = active_tab == tab;
+                let nav_btn = Self::nav_tab_button(tab, is_active, false, &p);
+                top_nav_row = top_nav_row.push(nav_btn);
+            }
+            column![
+                top_nav_row.wrap(),
+                divider_h(),
+                detail_pane,
+            ]
+            .spacing(10)
             .width(Length::Fill)
-            .padding([8, 12])
+            .height(Length::Fill)
+            .boxed()
+        } else {
+            let mut nav_col = column![].spacing(4).width(Length::Fixed(nav_rail_width));
+            for tab in SettingsTab::ALL {
+                let is_active = active_tab == tab;
+                let nav_btn = Self::nav_tab_button(tab, is_active, true, &p);
+                nav_col = nav_col.push(nav_btn);
+            }
+            row![
+                nav_col,
+                container(Space::new().width(Length::Fixed(1.0)).height(Length::Fill)).style(
+                    move |_theme| iced::widget::container::Style {
+                        background: Some(p.border_color.into()),
+                        ..Default::default()
+                    }
+                ),
+                detail_pane,
+            ]
+            .spacing(14)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed()
+        };
+
+        // Persistent Footer Bar with Scoped Status Message + Done Button
+        let status_element: Element<'a, SettingsMessage> =
+            if let Some(msg) = state.status_for_tab(state.active_tab) {
+                container(Self::view_status_badge(msg, &p))
+                    .width(Length::Fill)
+                    .boxed()
+            } else {
+                Space::new().width(Length::Fill).boxed()
+            };
+
+        let close_btn = button(text("Done").size(12).color(p.text_primary))
+            .padding([6, 18])
+            .style(move |_theme, status| {
+                let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
+                iced::widget::button::Style {
+                    background: Some(
+                        if is_hovered {
+                            p.accent_hover
+                        } else {
+                            p.accent
+                        }
+                        .into(),
+                    ),
+                    text_color: p.text_primary,
+                    border: iced::Border {
+                        radius: 4.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(SettingsMessage::Close);
+
+        let footer = row![status_element, close_btn]
+            .align_y(Alignment::Center)
+            .spacing(10);
+
+        let modal_content = column![
+            title_row,
+            divider_h(),
+            body_area,
+            divider_h(),
+            footer,
+        ]
+        .spacing(10)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        if is_dedicated_window {
+            container(modal_content)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(16)
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_surface.into()),
+                    ..Default::default()
+                })
+                .boxed()
+        } else {
+            let modal_card = container(modal_content)
+                .width(Length::Fixed(effective_w))
+                .height(Length::Fixed(effective_h))
+                .padding(16)
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_surface.into()),
+                    border: iced::Border {
+                        color: p.accent,
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    ..Default::default()
+                });
+
+            container(modal_card)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(|_theme| iced::widget::container::Style {
+                    background: Some(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.75).into()),
+                    ..Default::default()
+                })
+                .boxed()
+        }
+    }
+
+    fn nav_tab_button<'a>(
+        tab: SettingsTab,
+        is_active: bool,
+        full_width: bool,
+        p: &AppPalette,
+    ) -> Element<'a, SettingsMessage> {
+        let p = *p;
+        let label_color = if is_active {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
+        let content: Element<'a, SettingsMessage> = if full_width {
+            row![
+                text(tab.label()).size(12).color(label_color),
+                Space::new().width(Length::Fill),
+            ]
+            .align_y(Alignment::Center)
+            .boxed()
+        } else {
+            text(tab.label()).size(12).color(label_color).boxed()
+        };
+
+        let mut btn = button(content)
+            .padding(if full_width { [8, 12] } else { [6, 10] })
             .style(move |_theme, status| {
                 let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
                 iced::widget::button::Style {
@@ -173,135 +379,16 @@ impl SettingsModal {
             })
             .on_press(SettingsMessage::TabSelected(tab));
 
-            nav_col = nav_col.push(nav_btn.boxed());
+        if full_width {
+            btn = btn.width(Length::Fill);
         }
-
-        // Active Tab Detail Content
-        let tab_body: Element<'a, SettingsMessage> = match state.active_tab {
-            SettingsTab::General => Self::view_general_tab(state, settings, &p),
-            SettingsTab::Auth => Self::view_auth_tab(state, settings, &p),
-            SettingsTab::Storage => Self::view_storage_tab(state, settings, &p),
-            SettingsTab::Theme => Self::view_theme_tab(settings, &p),
-            SettingsTab::Keybinds => Self::view_keybinds_tab(state, settings, &p),
-            SettingsTab::Filters => Self::view_filters_tab(state, settings, &p),
-        };
-
-        let scrollable_detail = scrollable(
-            container(tab_body)
-                .width(Length::Fill)
-                .padding(iced::Padding {
-                    top: 0.0,
-                    right: 12.0,
-                    bottom: 4.0,
-                    left: 0.0,
-                }),
-        )
-        .auto_scroll(true)
-        .height(Length::Fill);
-
-        let detail_pane = column![
-            text(state.active_tab.title())
-                .size(14)
-                .color(p.text_primary),
-            scrollable_detail,
-        ]
-        .spacing(10)
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-        let body_split = row![
-            nav_col,
-            container(Space::new().width(Length::Fixed(1.0)).height(Length::Fill))
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.border_color.into()),
-                    ..Default::default()
-                }),
-            detail_pane,
-        ]
-        .spacing(14)
-        .height(Length::Fixed(440.0));
-
-        // Persistent Footer Bar with Scoped Status Message + Done Button
-        let status_element: Element<'a, SettingsMessage> =
-            if let Some(msg) = state.status_for_tab(state.active_tab) {
-                Self::view_status_badge(msg, &p)
-            } else {
-                Space::new().width(Length::Shrink).boxed()
-            };
-
-        let close_btn = button(text("Done").size(12).color(p.text_primary))
-            .padding([6, 18])
-            .style(move |_theme, status| {
-                let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
-                iced::widget::button::Style {
-                    background: Some(
-                        if is_hovered {
-                            p.accent_hover
-                        } else {
-                            p.accent
-                        }
-                        .into(),
-                    ),
-                    text_color: p.text_primary,
-                    border: iced::Border {
-                        radius: 4.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }
-            })
-            .on_press(SettingsMessage::Close);
-
-        let footer = row![status_element, Space::new().width(Length::Fill), close_btn]
-            .align_y(Alignment::Center)
-            .spacing(10);
-
-        let divider_h = || {
-            container(Space::new().width(Length::Fill).height(Length::Fixed(1.0))).style(
-                move |_theme| iced::widget::container::Style {
-                    background: Some(p.border_color.into()),
-                    ..Default::default()
-                },
-            )
-        };
-
-        let modal_content = column![
-            title_row,
-            divider_h(),
-            body_split,
-            divider_h(),
-            footer,
-        ]
-        .spacing(10);
-
-        let modal_card = container(modal_content)
-            .width(Length::Fixed(780.0))
-            .padding(18)
-            .style(move |_theme| iced::widget::container::Style {
-                background: Some(p.bg_surface.into()),
-                border: iced::Border {
-                    color: p.accent,
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                ..Default::default()
-            });
-
-        container(modal_card)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .style(|_theme| iced::widget::container::Style {
-                background: Some(iced::Color::from_rgba(0.0, 0.0, 0.0, 0.75).into()),
-                ..Default::default()
-            })
-            .boxed()
+        btn.boxed()
     }
 
     fn view_general_tab<'a>(
         state: &'a SettingsModalState,
         settings: &'a AppSettings,
+        detail_width: f32,
         p: &AppPalette,
     ) -> Element<'a, SettingsMessage> {
         let p = *p;
@@ -316,7 +403,8 @@ impl SettingsModal {
             Self::reset_chip_button("Reset", SettingsMessage::ResetFontSize, &p),
         ]
         .spacing(6)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Center)
+        .wrap();
 
         let effective_op_max_h = settings.effective_op_comment_max_height();
         let op_max_h_status = if effective_op_max_h > 0.0 {
@@ -340,7 +428,8 @@ impl SettingsModal {
             Self::reset_chip_button("Reset", SettingsMessage::ResetOpCommentMaxHeight, &p),
         ]
         .spacing(6)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Center)
+        .wrap();
 
         let appearance_card = Self::section_card(
             "BROWSING & APPEARANCE",
@@ -350,12 +439,14 @@ impl SettingsModal {
                     "Post Font Scale",
                     Some("Scales post comments, headers, and inline nested replies (0.6x – 2.5x)."),
                     font_controls.boxed(),
+                    detail_width,
                     &p,
                 ),
                 Self::setting_row(
                     "OP Post Max Height",
                     Some("Caps long OP comments in Index & Archive views (0 = unlimited)."),
                     op_height_controls.boxed(),
+                    detail_width,
                     &p,
                 ),
             ]
@@ -398,7 +489,8 @@ impl SettingsModal {
             Self::reset_chip_button("Reset", SettingsMessage::ResetAutoUpdateInterval, &p),
         ]
         .spacing(6)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Center)
+        .wrap();
 
         let archiving_card = Self::section_card(
             "THREAD UPDATES & ARCHIVING",
@@ -408,18 +500,21 @@ impl SettingsModal {
                     "Auto-Archive Viewed Threads",
                     Some("Automatically save viewed thread JSON, thumbnails, and archive.db metadata."),
                     archive_toggle,
+                    detail_width,
                     &p,
                 ),
                 Self::setting_row(
                     "Auto-Update Open Threads",
                     Some("Poll open thread tabs in the background for new replies."),
                     update_toggle,
+                    detail_width,
                     &p,
                 ),
                 Self::setting_row(
                     "Auto-Update Interval",
                     Some("Polling interval in seconds for active thread auto-refresh (10s – 3600s)."),
                     interval_controls.boxed(),
+                    detail_width,
                     &p,
                 ),
             ]
@@ -470,7 +565,9 @@ impl SettingsModal {
                 row![save_disk_toggle, copy_clip_toggle]
                     .spacing(6)
                     .align_y(Alignment::Center)
+                    .wrap()
                     .boxed(),
+                detail_width,
                 &p,
             ),
             Self::setting_row(
@@ -479,7 +576,9 @@ impl SettingsModal {
                 row![mode_hard_btn, mode_rel_btn]
                     .spacing(6)
                     .align_y(Alignment::Center)
+                    .wrap()
                     .boxed(),
+                detail_width,
                 &p,
             ),
         ]
@@ -489,66 +588,29 @@ impl SettingsModal {
             let is_dirty = state.screenshots_input.trim()
                 != settings.screenshots_directory.to_string_lossy().as_ref();
 
-            let screenshots_input = text_input(
+            screenshots_rows = screenshots_rows.push(Self::path_editor_block(
                 "Enter screenshots directory path...",
                 &state.screenshots_input,
-            )
-            .on_input(SettingsMessage::ScreenshotsInputChanged)
-            .on_submit(SettingsMessage::SaveScreenshotsDirectory)
-            .padding([6, 10])
-            .size(12)
-            .width(Length::Fill)
-            .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
-
-            let screenshots_actions = row![
-                Self::save_path_button(
-                    "💾 Save Path",
-                    is_dirty,
-                    SettingsMessage::SaveScreenshotsDirectory,
-                    &p
-                ),
-                Self::action_button(
-                    "📂 Open Folder",
-                    SettingsMessage::OpenScreenshotsDirectoryInFileManager,
-                    &p
-                ),
-                Self::reset_chip_button(
-                    "↺ Default",
-                    SettingsMessage::ResetScreenshotsDirectoryToDefault,
-                    &p
-                ),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center);
-
-            screenshots_rows = screenshots_rows.push(
-                column![
-                    screenshots_input,
-                    row![
-                        text(format!(
-                            "Active: {}",
-                            settings.screenshots_directory.display()
-                        ))
-                        .size(11)
-                        .color(p.text_muted),
-                        Space::new().width(Length::Fill),
-                        screenshots_actions,
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                ]
-                .spacing(6)
-                .boxed(),
-            );
+                SettingsMessage::ScreenshotsInputChanged,
+                SettingsMessage::SaveScreenshotsDirectory,
+                is_dirty,
+                format!("Active: {}", settings.screenshots_directory.display()),
+                Some(SettingsMessage::OpenScreenshotsDirectoryInFileManager),
+                SettingsMessage::ResetScreenshotsDirectoryToDefault,
+                &p,
+            ));
         } else {
             screenshots_rows = screenshots_rows.push(
-                text(format!(
-                    "Active (Relative): {}/{{board}}/{{YYYY-MM}}/{{thread_no}}/screenshots/ (or {}/screenshots/ for mixed containers)",
-                    settings.storage_directory.display(),
-                    settings.storage_directory.display()
-                ))
-                .size(11)
-                .color(p.text_muted)
+                container(
+                    text(format!(
+                        "Active (Relative): {}/{{board}}/{{YYYY-MM}}/{{thread_no}}/screenshots/ (or {}/screenshots/ for mixed containers)",
+                        settings.storage_directory.display(),
+                        settings.storage_directory.display()
+                    ))
+                    .size(11)
+                    .color(p.text_muted),
+                )
+                .width(Length::Fill)
                 .boxed(),
             );
         }
@@ -568,6 +630,7 @@ impl SettingsModal {
     fn view_auth_tab<'a>(
         state: &'a SettingsModalState,
         _settings: &'a AppSettings,
+        detail_width: f32,
         p: &AppPalette,
     ) -> Element<'a, SettingsMessage> {
         let p = *p;
@@ -578,7 +641,7 @@ impl SettingsModal {
             .on_submit(SettingsMessage::SavePostingDefaults)
             .padding([6, 10])
             .size(12)
-            .width(Length::FillPortion(1))
+            .width(Length::Fill)
             .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
 
         let del_pwd_input = text_input("Deletion password", &state.deletion_password_input)
@@ -586,7 +649,7 @@ impl SettingsModal {
             .on_submit(SettingsMessage::SavePostingDefaults)
             .padding([6, 10])
             .size(12)
-            .width(Length::FillPortion(1))
+            .width(Length::Fill)
             .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
 
         let ua_input = text_input("Browser User-Agent...", &state.user_agent_input)
@@ -597,25 +660,36 @@ impl SettingsModal {
             .width(Length::Fill)
             .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
 
+        let name_col = column![
+            text("Default Name").size(11).color(p.text_secondary),
+            def_name_input,
+        ]
+        .spacing(4);
+
+        let pwd_col = column![
+            text("Deletion Password").size(11).color(p.text_secondary),
+            del_pwd_input,
+        ]
+        .spacing(4);
+
+        let name_pwd_group: Element<'a, SettingsMessage> = if detail_width < 460.0 {
+            column![name_col.width(Length::Fill), pwd_col.width(Length::Fill)]
+                .spacing(8)
+                .boxed()
+        } else {
+            row![
+                name_col.width(Length::FillPortion(1)),
+                pwd_col.width(Length::FillPortion(1)),
+            ]
+            .spacing(10)
+            .boxed()
+        };
+
         let posting_card = Self::section_card(
             "POSTING DEFAULTS & USER-AGENT",
             Some("Saved automatically as you type. User-Agent must match your browser when importing cf_clearance."),
             column![
-                row![
-                    column![
-                        text("Default Name").size(11).color(p.text_secondary),
-                        def_name_input,
-                    ]
-                    .spacing(4)
-                    .width(Length::FillPortion(1)),
-                    column![
-                        text("Deletion Password").size(11).color(p.text_secondary),
-                        del_pwd_input,
-                    ]
-                    .spacing(4)
-                    .width(Length::FillPortion(1)),
-                ]
-                .spacing(10),
+                name_pwd_group,
                 column![
                     text("HTTP User-Agent").size(11).color(p.text_secondary),
                     ua_input,
@@ -672,7 +746,8 @@ impl SettingsModal {
 
         let status_pills_row = row![email_badge, pass_badge, ticket_badge]
             .spacing(6)
-            .align_y(Alignment::Center);
+            .align_y(Alignment::Center)
+            .wrap();
 
         let cookie_list_str = if state.active_cookie_names.is_empty() {
             "Stored cookies in cookies.json: None".to_string()
@@ -694,21 +769,15 @@ impl SettingsModal {
         .width(Length::Fill)
         .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
 
-        let open_signin_btn = Self::action_button(
-            "🌐 1. Open sys.4chan.org/signin",
-            SettingsMessage::OpenEmailVerificationSignIn,
-            &p,
-        );
-
-        let paste_clipboard_btn = Self::primary_button(
-            "📋 2. Paste & Import Clipboard",
-            SettingsMessage::PasteHeadersFromClipboard,
-            &p,
-        );
-
-        let import_input_btn = Self::action_button(
-            "📥 Import Input Box",
+        let import_input_btn = Self::primary_button(
+            "📥 Import Cookies",
             SettingsMessage::ImportRawCookies,
+            &p,
+        );
+
+        let open_signin_btn = Self::action_button(
+            "🌐 Open sys.4chan.org/signin",
+            SettingsMessage::OpenEmailVerificationSignIn,
             &p,
         );
 
@@ -737,20 +806,17 @@ impl SettingsModal {
 
         let cookies_card = Self::section_card(
             "EMAIL VERIFICATION & COOKIE JAR (cookies.json)",
-            Some("To bypass IP range blocks, verify your email at sys.4chan.org/signin, copy the '4chan_pass' cookie or Request Headers JSON, and click Paste & Import."),
+            Some("To bypass IP range blocks, verify your email at sys.4chan.org/signin, paste your '4chan_pass' cookie or Request Headers JSON below, and click Import Cookies."),
             column![
                 status_pills_row,
                 text(cookie_list_str).size(11).color(p.text_muted),
-                raw_cookie_input,
-                row![
-                    open_signin_btn,
-                    paste_clipboard_btn,
-                    import_input_btn,
-                    Space::new().width(Length::Fill),
-                    clear_cookies_btn,
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
+                row![raw_cookie_input, import_input_btn]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                row![open_signin_btn, clear_cookies_btn]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .wrap(),
             ]
             .spacing(8)
             .boxed(),
@@ -797,13 +863,26 @@ impl SettingsModal {
             Some(SettingsMessage::LoginPass)
         });
 
-        let pass_card = Self::section_card(
-            "4CHAN PASS LOGIN",
-            Some("Authenticate directly with your 4chan Pass Token and PIN to bypass CAPTCHAs."),
+        let pass_controls: Element<'a, SettingsMessage> = if detail_width < 480.0 {
+            column![
+                row![pass_token_input, pass_pin_input]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                login_pass_btn,
+            ]
+            .spacing(8)
+            .boxed()
+        } else {
             row![pass_token_input, pass_pin_input, login_pass_btn]
                 .spacing(8)
                 .align_y(Alignment::Center)
-                .boxed(),
+                .boxed()
+        };
+
+        let pass_card = Self::section_card(
+            "4CHAN PASS LOGIN",
+            Some("Authenticate directly with your 4chan Pass Token and PIN to bypass CAPTCHAs."),
+            pass_controls,
             &p,
         );
 
@@ -823,50 +902,23 @@ impl SettingsModal {
         let active_archive_str = settings.storage_directory.to_string_lossy();
         let archive_dirty = state.storage_input.trim() != active_archive_str.as_ref();
 
-        let archive_input = text_input("Enter archive directory path...", &state.storage_input)
-            .on_input(SettingsMessage::StorageInputChanged)
-            .on_submit(SettingsMessage::SaveStorageDirectory)
-            .padding([6, 10])
-            .size(12)
-            .width(Length::Fill)
-            .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
-
         let archive_card = Self::section_card(
             "LOCAL ARCHIVES & DATABASE (archive.db)",
             Some("Root directory for archived thread JSON, media files, and SQLite index. (Env override: RSCHAN_ARCHIVE_PATH)"),
-            column![
-                archive_input,
-                row![
-                    text(format!(
-                        "Active: {} (DB: {})",
-                        settings.storage_directory.display(),
-                        settings.storage_directory.join("archive.db").display()
-                    ))
-                    .size(11)
-                    .color(p.text_muted),
-                    Space::new().width(Length::Fill),
-                    Self::save_path_button(
-                        "💾 Save Path",
-                        archive_dirty,
-                        SettingsMessage::SaveStorageDirectory,
-                        &p
-                    ),
-                    Self::action_button(
-                        "📂 Open Folder",
-                        SettingsMessage::OpenStorageDirectoryInFileManager,
-                        &p
-                    ),
-                    Self::reset_chip_button(
-                        "↺ Default",
-                        SettingsMessage::ResetStorageDirectoryToDefault,
-                        &p
-                    ),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            ]
-            .spacing(8)
-            .boxed(),
+            Self::path_editor_block(
+                "Enter archive directory path...",
+                &state.storage_input,
+                SettingsMessage::StorageInputChanged,
+                SettingsMessage::SaveStorageDirectory,
+                archive_dirty,
+                format!(
+                    "Active: {}  •  SQLite DB: archive.db",
+                    settings.storage_directory.display()
+                ),
+                Some(SettingsMessage::OpenStorageDirectoryInFileManager),
+                SettingsMessage::ResetStorageDirectoryToDefault,
+                &p,
+            ),
             &p,
         );
 
@@ -882,41 +934,20 @@ impl SettingsModal {
             });
         let config_dirty = state.config_input.trim() != active_config_path;
 
-        let config_input = text_input("Enter settings.json path...", &state.config_input)
-            .on_input(SettingsMessage::ConfigInputChanged)
-            .on_submit(SettingsMessage::SaveConfigPath)
-            .padding([6, 10])
-            .size(12)
-            .width(Length::Fill)
-            .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
-
         let config_card = Self::section_card(
             "CONFIGURATION FILE (settings.json)",
             Some("Location of settings.json storing preferences, theme colors, keybinds, and filters. (Env override: RSCHAN_CONFIG_PATH)"),
-            column![
-                config_input,
-                row![
-                    text(format!("Active: {}", active_config_path))
-                        .size(11)
-                        .color(p.text_muted),
-                    Space::new().width(Length::Fill),
-                    Self::save_path_button(
-                        "💾 Save Path",
-                        config_dirty,
-                        SettingsMessage::SaveConfigPath,
-                        &p
-                    ),
-                    Self::reset_chip_button(
-                        "↺ Default",
-                        SettingsMessage::ResetConfigPathToDefault,
-                        &p
-                    ),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            ]
-            .spacing(8)
-            .boxed(),
+            Self::path_editor_block(
+                "Enter settings.json path...",
+                &state.config_input,
+                SettingsMessage::ConfigInputChanged,
+                SettingsMessage::SaveConfigPath,
+                config_dirty,
+                format!("Active: {}", active_config_path),
+                None,
+                SettingsMessage::ResetConfigPathToDefault,
+                &p,
+            ),
             &p,
         );
 
@@ -928,42 +959,20 @@ impl SettingsModal {
             .unwrap_or_else(|| TabTree::session_file_path().to_string_lossy().to_string());
         let session_dirty = state.session_input.trim() != active_session_path;
 
-        let session_input =
-            text_input("Enter tab_tree_session.json path...", &state.session_input)
-                .on_input(SettingsMessage::SessionInputChanged)
-                .on_submit(SettingsMessage::SaveSessionPath)
-                .padding([6, 10])
-                .size(12)
-                .width(Length::Fill)
-                .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
-
         let session_card = Self::section_card(
             "TAB SESSION STATE (tab_tree_session.json)",
             Some("Location of tab_tree_session.json persisting open tabs, hierarchy, and unread counters. (Env override: RSCHAN_SESSION_PATH)"),
-            column![
-                session_input,
-                row![
-                    text(format!("Active: {}", active_session_path))
-                        .size(11)
-                        .color(p.text_muted),
-                    Space::new().width(Length::Fill),
-                    Self::save_path_button(
-                        "💾 Save Path",
-                        session_dirty,
-                        SettingsMessage::SaveSessionPath,
-                        &p
-                    ),
-                    Self::reset_chip_button(
-                        "↺ Default",
-                        SettingsMessage::ResetSessionPathToDefault,
-                        &p
-                    ),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            ]
-            .spacing(8)
-            .boxed(),
+            Self::path_editor_block(
+                "Enter tab_tree_session.json path...",
+                &state.session_input,
+                SettingsMessage::SessionInputChanged,
+                SettingsMessage::SaveSessionPath,
+                session_dirty,
+                format!("Active: {}", active_session_path),
+                None,
+                SettingsMessage::ResetSessionPathToDefault,
+                &p,
+            ),
             &p,
         );
 
@@ -972,8 +981,51 @@ impl SettingsModal {
             .boxed()
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn path_editor_block<'a>(
+        placeholder: &'static str,
+        input_value: &'a str,
+        on_input: fn(String) -> SettingsMessage,
+        save_msg: SettingsMessage,
+        is_dirty: bool,
+        active_summary: String,
+        open_folder_msg: Option<SettingsMessage>,
+        reset_msg: SettingsMessage,
+        p: &AppPalette,
+    ) -> Element<'a, SettingsMessage> {
+        let p = *p;
+        let path_input = text_input(placeholder, input_value)
+            .on_input(on_input)
+            .on_submit(save_msg.clone())
+            .padding([6, 10])
+            .size(12)
+            .width(Length::Fill)
+            .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
+
+        let input_row = row![
+            path_input,
+            Self::save_path_button("💾 Save Path", is_dirty, save_msg, &p),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let active_row = container(text(active_summary).size(11).color(p.text_muted))
+            .width(Length::Fill);
+
+        let mut actions_row = row![].spacing(8).align_y(Alignment::Center);
+        if let Some(open_msg) = open_folder_msg {
+            actions_row = actions_row.push(Self::action_button("📂 Open Folder", open_msg, &p));
+        }
+        actions_row = actions_row.push(Self::reset_chip_button("↺ Default", reset_msg, &p));
+
+        column![input_row, active_row, actions_row.wrap()]
+            .spacing(6)
+            .boxed()
+    }
+
     fn view_theme_tab<'a>(
         settings: &'a AppSettings,
+        detail_width: f32,
         p: &AppPalette,
     ) -> Element<'a, SettingsMessage> {
         let p = *p;
@@ -1003,7 +1055,8 @@ impl SettingsModal {
             ),
         ]
         .spacing(8)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Center)
+        .wrap();
 
         let mut preset_card_col = column![preset_row.boxed()].spacing(8);
 
@@ -1024,7 +1077,8 @@ impl SettingsModal {
                 ),
             ]
             .spacing(8)
-            .align_y(Alignment::Center);
+            .align_y(Alignment::Center)
+            .wrap();
             preset_card_col = preset_card_col.push(reset_row.boxed());
         }
 
@@ -1085,9 +1139,11 @@ impl SettingsModal {
                 ),
             ];
 
+            let cols_per_row = if detail_width < 520.0 { 1 } else { 2 };
+
             for (group_title, tokens) in groups {
                 let mut grid_col = column![].spacing(6);
-                for pair in tokens.chunks(2) {
+                for pair in tokens.chunks(cols_per_row) {
                     let mut pair_row = row![].spacing(12).align_y(Alignment::Center);
                     for (field, label, val) in pair {
                         let parsed_c = crate::gui::theme::hex_to_color(val).unwrap_or(p.accent);
@@ -1121,8 +1177,10 @@ impl SettingsModal {
 
                         let cell = row![
                             swatch,
-                            text(*label).size(11).color(p.text_secondary),
-                            Space::new().width(Length::Fill),
+                            text(*label)
+                                .size(11)
+                                .color(p.text_secondary)
+                                .width(Length::Fill),
                             input,
                         ]
                         .spacing(6)
@@ -1131,8 +1189,9 @@ impl SettingsModal {
 
                         pair_row = pair_row.push(cell.boxed());
                     }
-                    if pair.len() == 1 {
-                        pair_row = pair_row.push(Space::new().width(Length::FillPortion(1)).boxed());
+                    if cols_per_row == 2 && pair.len() == 1 {
+                        pair_row =
+                            pair_row.push(Space::new().width(Length::FillPortion(1)).boxed());
                     }
                     grid_col = grid_col.push(pair_row.boxed());
                 }
@@ -1147,6 +1206,7 @@ impl SettingsModal {
     fn view_keybinds_tab<'a>(
         state: &'a SettingsModalState,
         settings: &'a AppSettings,
+        detail_width: f32,
         p: &AppPalette,
     ) -> Element<'a, SettingsMessage> {
         let p = *p;
@@ -1169,18 +1229,25 @@ impl SettingsModal {
             &p,
         );
 
-        let header_card = Self::section_card(
-            "FILTER & MANAGE KEYBINDINGS",
-            Some("Separate multiple chords with commas (e.g. 'j, Down'). Conflicting chords are automatically reassigned."),
+        let header_controls: Element<'a, SettingsMessage> = if detail_width < 480.0 {
+            column![search_input, reset_all_btn].spacing(6).boxed()
+        } else {
             row![search_input, reset_all_btn]
                 .spacing(8)
                 .align_y(Alignment::Center)
-                .boxed(),
+                .boxed()
+        };
+
+        let header_card = Self::section_card(
+            "FILTER & MANAGE KEYBINDINGS",
+            Some("Separate multiple chords with commas (e.g. 'j, Down'). Conflicting chords are automatically reassigned."),
+            header_controls,
             &p,
         );
 
         let mut sections_col = column![header_card].spacing(12);
         let mut total_matches = 0usize;
+        let key_input_w = if detail_width < 460.0 { 135.0 } else { 175.0 };
 
         for section in AppCommand::KEYBIND_SECTIONS {
             let section_title = section.title;
@@ -1225,7 +1292,7 @@ impl SettingsModal {
                     })
                     .padding([3, 8])
                     .size(11)
-                    .width(Length::Fixed(175.0))
+                    .width(Length::Fixed(key_input_w))
                     .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
 
                 let reset_single: Element<'a, SettingsMessage> = if is_modified {
@@ -1239,12 +1306,14 @@ impl SettingsModal {
                 };
 
                 let row_item = row![
-                    text(label).size(11).color(if is_modified {
-                        p.accent
-                    } else {
-                        p.text_primary
-                    }),
-                    Space::new().width(Length::Fill),
+                    text(label)
+                        .size(11)
+                        .color(if is_modified {
+                            p.accent
+                        } else {
+                            p.text_primary
+                        })
+                        .width(Length::Fill),
                     key_input,
                     reset_single,
                 ]
@@ -1295,6 +1364,8 @@ impl SettingsModal {
     fn view_filters_tab<'a>(
         state: &'a SettingsModalState,
         settings: &'a AppSettings,
+        detail_width: f32,
+        effective_height: f32,
         p: &AppPalette,
     ) -> Element<'a, SettingsMessage> {
         let p = *p;
@@ -1367,14 +1438,42 @@ impl SettingsModal {
             &p,
         );
 
+        let filter_header: Element<'a, SettingsMessage> = if detail_width < 560.0 {
+            column![
+                row![
+                    text("Filter Field:").size(12).color(p.text_secondary),
+                    cat_picker,
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                row![clear_cat_btn, total_badge]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .wrap(),
+            ]
+            .spacing(6)
+            .boxed()
+        } else {
+            row![
+                text("Filter Field:").size(12).color(p.text_secondary),
+                cat_picker,
+                clear_cat_btn,
+                total_badge,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .boxed()
+        };
+
         let editor_content = state
             .filter_inputs
             .get(&state.active_filter_category)
             .unwrap_or(&state.default_editor_content);
 
+        let editor_height = (effective_height - 290.0).clamp(180.0, 560.0);
         let editor = text_editor(editor_content)
             .on_action(SettingsMessage::FilterAction)
-            .height(Length::Fixed(250.0))
+            .height(Length::Fixed(editor_height))
             .padding(10)
             .style(move |_theme, _status| iced::widget::text_editor::Style {
                 background: p.bg_input.into(),
@@ -1392,14 +1491,7 @@ impl SettingsModal {
             "4CHAN X FILTER RULES",
             Some("Enter one rule per line: /regex/flags; [boards:g,v;] [op:only|no;] [file:only|no;] [highlight]"),
             column![
-                row![
-                    text("Filter Field:").size(12).color(p.text_secondary),
-                    cat_picker,
-                    clear_cat_btn,
-                    total_badge,
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
+                filter_header,
                 editor,
                 text("Lines starting with # are comments. Rules are compiled and applied immediately as you type.")
                     .size(11)
@@ -1444,6 +1536,7 @@ impl SettingsModal {
         label: &'static str,
         description: Option<&'static str>,
         control: Element<'a, SettingsMessage>,
+        detail_width: f32,
         p: &AppPalette,
     ) -> Element<'a, SettingsMessage> {
         let p = *p;
@@ -1452,13 +1545,17 @@ impl SettingsModal {
             label_col = label_col.push(text(desc).size(10).color(p.text_muted).boxed());
         }
 
-        row![
-            label_col.width(Length::Fill),
-            control,
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center)
-        .boxed()
+        if detail_width < 520.0 {
+            column![label_col.width(Length::Fill), control]
+                .spacing(6)
+                .width(Length::Fill)
+                .boxed()
+        } else {
+            row![label_col.width(Length::Fill), control]
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .boxed()
+        }
     }
 
     fn toggle_button<'a>(
@@ -1777,6 +1874,8 @@ impl SettingsModal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::{layout, Widget as AdvancedWidget};
 
     #[test]
     fn test_settings_modal_status_message_is_scoped_to_owning_tab() {
@@ -1790,5 +1889,68 @@ mod tests {
         assert_eq!(state.status_for_tab(SettingsTab::Auth), None);
         assert_eq!(state.status_for_tab(SettingsTab::Storage), None);
         assert_eq!(state.status_for_tab(SettingsTab::General), None);
+    }
+
+    #[tokio::test]
+    async fn test_settings_modal_responsive_layout_across_viewports_and_tabs() {
+        let mut settings = AppSettings {
+            theme: "custom".to_string(),
+            storage_directory: std::path::PathBuf::from(
+                "/home/testuser/.local/share/rschan/very/deep/nested/archives/directory/path",
+            ),
+            screenshots_directory: std::path::PathBuf::from(
+                "/home/testuser/.local/share/rschan/very/deep/nested/screenshots/directory/path",
+            ),
+            ..Default::default()
+        };
+        let palette = settings.resolve_palette();
+        settings.custom_colors = Some(CustomColors::from_palette(&palette));
+
+        let mut state = SettingsModalState::new(&settings);
+        state.is_open = true;
+
+        let renderer = <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("headless tiny-skia renderer should initialize");
+
+        for &(vp_w, vp_h, is_dedicated) in &[
+            (540.0_f32, 420.0_f32, true),
+            (640.0_f32, 480.0_f32, false),
+            (860.0_f32, 640.0_f32, true),
+            (1280.0_f32, 900.0_f32, false),
+        ] {
+            for tab in SettingsTab::ALL {
+                state.select_tab(tab);
+                state.set_status(
+                    tab,
+                    "✓ Long status message verifying footer wrapping alongside the Done button",
+                );
+                let mut root = SettingsModal::view_for_viewport(
+                    &state,
+                    &settings,
+                    &palette,
+                    vp_w,
+                    vp_h,
+                    is_dedicated,
+                );
+                let mut tree = iced::advanced::widget::Tree::empty();
+                tree.diff(&mut root);
+                let limits =
+                    layout::Limits::new(iced::Size::ZERO, iced::Size::new(vp_w, vp_h));
+                root.layout(&mut tree, &renderer, &limits);
+                assert!(
+                    tree.size.width <= vp_w + 0.5 && tree.size.height <= vp_h + 0.5,
+                    "SettingsModal tab {:?} at {}x{} (dedicated={}) overflowed viewport: {:?}",
+                    tab,
+                    vp_w,
+                    vp_h,
+                    is_dedicated,
+                    tree.size
+                );
+            }
+        }
     }
 }

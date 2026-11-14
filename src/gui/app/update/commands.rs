@@ -623,8 +623,7 @@ impl IcedApp {
                     return Task::none();
                 }
                 if self.settings_modal.is_open {
-                    self.settings_modal.close();
-                    return Task::none();
+                    return self.close_settings();
                 }
                 if let Some(target_id) = self.quick_reply_target_tab_id()
                     && self

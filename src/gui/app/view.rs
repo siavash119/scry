@@ -11,6 +11,20 @@ use crate::gui::components::sidebar::Sidebar;
 
 impl IcedApp {
     pub fn view_window(&self, window_id: iced::window::Id) -> Element<'_, Message> {
+        if Some(window_id) == self.settings_window_id {
+            return capture_focused_keyboard(
+                SettingsModal::view_for_viewport(
+                    &self.settings_modal,
+                    &self.settings,
+                    &self.active_palette,
+                    self.settings_window_width,
+                    self.settings_window_height,
+                    true,
+                )
+                .map(Message::Settings)
+                .boxed(),
+            );
+        }
         if Some(window_id) == self.quick_reply_window.detached_window_id {
             let target_id = self.quick_reply_target_tab_id();
             let target_state = target_id
@@ -123,11 +137,18 @@ impl IcedApp {
             );
         }
 
-        if self.settings_modal.is_open {
+        if self.settings_modal.is_open && self.settings_window_id.is_none() {
             layers.push(capture_focused_keyboard(
-                SettingsModal::view(&self.settings_modal, &self.settings, &self.active_palette)
-                    .map(Message::Settings)
-                    .boxed(),
+                SettingsModal::view_for_viewport(
+                    &self.settings_modal,
+                    &self.settings,
+                    &self.active_palette,
+                    self.window_width,
+                    self.window_height,
+                    false,
+                )
+                .map(Message::Settings)
+                .boxed(),
             ));
         }
 

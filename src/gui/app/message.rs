@@ -134,6 +134,7 @@ pub enum Message {
     QuickReply(crate::gui::components::quick_reply::QuickReplyMessage),
     MainWindowOpened(iced::window::Id),
     QuickReplyWindowOpened(iced::window::Id),
+    SettingsWindowOpened(iced::window::Id),
     WindowClosed(iced::window::Id),
     FileDropped(PathBuf),
 }

@@ -61,6 +61,9 @@ pub struct IcedApp {
     pub last_clipboard_content: Option<iced::clipboard::Content>,
     pub cookie_store: crate::model::cookie_store::CookieStore,
     pub quick_reply_window: crate::gui::components::quick_reply::QuickReplyWindowState,
+    pub settings_window_id: Option<iced::window::Id>,
+    pub settings_window_width: f32,
+    pub settings_window_height: f32,
     pub main_window_id: Option<iced::window::Id>,
 }
 
@@ -139,6 +142,8 @@ impl IcedApp {
                 height: settings.quick_reply_height.max(240.0),
                 ..Default::default()
             };
+        let settings_window_width = settings.settings_window_width.max(540.0);
+        let settings_window_height = settings.settings_window_height.max(420.0);
         let mut app = Self {
             tab_tree,
             settings,
@@ -173,6 +178,9 @@ impl IcedApp {
             last_clipboard_content: None,
             cookie_store,
             quick_reply_window,
+            settings_window_id: None,
+            settings_window_width,
+            settings_window_height,
             main_window_id: None,
         };
         if let Some(active_id) = app.tab_tree.active_tab_id {
@@ -182,6 +190,9 @@ impl IcedApp {
     }
 
     pub fn window_title(&self, window_id: iced::window::Id) -> String {
+        if Some(window_id) == self.settings_window_id {
+            return "rschan — Settings".to_string();
+        }
         if Some(window_id) == self.quick_reply_window.detached_window_id {
             if let Some(target_id) = self.quick_reply_target_tab_id()
                 && let Some(node) = self.tab_tree.nodes.get(&target_id)

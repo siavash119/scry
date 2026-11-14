@@ -516,9 +516,17 @@ impl IcedApp {
                     crate::gui::components::quick_reply::QUICK_REPLY_COMMENT_INPUT_ID,
                 ))
             }
+            Message::SettingsWindowOpened(id) => {
+                self.settings_window_id = Some(id);
+                Task::none()
+            }
             Message::WindowClosed(id) => {
                 if Some(id) == self.main_window_id {
                     return iced::exit();
+                }
+                if Some(id) == self.settings_window_id {
+                    self.settings_window_id = None;
+                    self.settings_modal.close();
                 }
                 if Some(id) == self.quick_reply_window.detached_window_id {
                     self.quick_reply_window.detached_window_id = None;
@@ -550,6 +558,20 @@ impl IcedApp {
                 width,
                 height,
             } => {
+                if window_id.is_some() && window_id == self.settings_window_id {
+                    let w = width.max(540.0);
+                    let h = height.max(420.0);
+                    self.settings_window_width = w;
+                    self.settings_window_height = h;
+                    if (self.settings.settings_window_width - w).abs() > 0.5
+                        || (self.settings.settings_window_height - h).abs() > 0.5
+                    {
+                        self.settings.settings_window_width = w;
+                        self.settings.settings_window_height = h;
+                        let _ = self.settings.save();
+                    }
+                    return Task::none();
+                }
                 if window_id.is_some() && window_id == self.quick_reply_window.detached_window_id {
                     let w = width.max(320.0);
                     let h = height.max(240.0);

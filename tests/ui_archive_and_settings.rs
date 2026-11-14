@@ -3030,3 +3030,48 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     assert_eq!(app.tab_states[&arch_id].scroll_y, 0.0);
     assert!(app.is_refreshing);
 }
+
+#[test]
+fn test_settings_dedicated_window_lifecycle_and_resize_persistence() {
+    use rschan::gui::components::settings_modal::SettingsMessage;
+
+    let mut app = create_test_app();
+    let (main_id, _) = iced::window::open(iced::window::Settings::default());
+    app.main_window_id = Some(main_id);
+
+    // 1. Opening settings in daemon mode (main_window_id is Some) spawns a dedicated OS window
+    let _ = app.update(Message::Settings(SettingsMessage::Open));
+    assert!(app.settings_modal.is_open);
+    let settings_win_id = app
+        .settings_window_id
+        .expect("Settings should spawn a dedicated window when main_window_id is present");
+    assert_eq!(app.window_title(settings_win_id), "rschan — Settings");
+
+    // 2. Render both the main window and the dedicated settings window
+    let _ = app.view();
+    let _ = app.view_window(settings_win_id);
+
+    // 3. Resizing the dedicated settings window updates and persists settings_window_width/height
+    let _ = app.update(Message::WindowResized {
+        window_id: Some(settings_win_id),
+        width: 960.0,
+        height: 720.0,
+    });
+    assert_eq!(app.settings_window_width, 960.0);
+    assert_eq!(app.settings_window_height, 720.0);
+    assert_eq!(app.settings.settings_window_width, 960.0);
+    assert_eq!(app.settings.settings_window_height, 720.0);
+
+    // 4. Closing via OS window close cleans up settings_window_id and closes settings_modal
+    let _ = app.update(Message::WindowClosed(settings_win_id));
+    assert!(app.settings_window_id.is_none());
+    assert!(!app.settings_modal.is_open);
+
+    // 5. Re-open and close via Escape (CloseOverlay)
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenSettings));
+    assert!(app.settings_modal.is_open);
+    assert!(app.settings_window_id.is_some());
+    let _ = app.update(Message::CommandTriggered(AppCommand::CloseOverlay));
+    assert!(app.settings_window_id.is_none());
+    assert!(!app.settings_modal.is_open);
+}
