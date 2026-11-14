@@ -136,25 +136,11 @@ impl IcedApp {
             }
             AppCommand::CloseActiveTab => {
                 if let Some(id) = self.tab_tree.active_tab_id {
-                    let visible = self.tab_tree.flatten_visible();
-                    let next_tab_id = if let Some(idx) = visible.iter().position(|t| t.id == id) {
-                        if idx + 1 < visible.len() {
-                            Some(visible[idx + 1].id)
-                        } else if idx > 0 {
-                            Some(visible[idx - 1].id)
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
-
                     self.remove_tab_and_sessions(id);
                     if self.tab_tree.nodes.is_empty() && !self.app_windows.is_empty() {
                         return self.close_current_window_if_empty();
                     }
-                    if let Some(next_id) = next_tab_id {
-                        self.tab_tree.select_tab(next_id);
+                    if self.tab_tree.active_tab_id.is_some() {
                         return self.switch_to_active_tab();
                     }
                 }
