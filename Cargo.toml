@@ -15,7 +15,7 @@ regex = "1.13"
 tokio = { version = "1.54", features = ["rt", "time", "sync", "net", "io-util", "fs", "macros"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-rusqlite = { version = "0.41.1", features = ["bundled"] }
+rusqlite = { version = "0.42.0", features = ["bundled"] }
 dirs = "7.0.0"
 
 [profile.release]
