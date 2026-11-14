@@ -74,6 +74,11 @@ impl IcedApp {
             } else {
                 self.settings.sidebar_width
             };
+            let drop_target = if self.drop_target_window == Some(window_id) {
+                self.drop_target
+            } else {
+                None
+            };
             let params = crate::gui::components::sidebar::SidebarViewParams {
                 tab_tree: &win.tab_tree,
                 url_input: &win.sidebar_url_input,
@@ -81,13 +86,17 @@ impl IcedApp {
                 context_menu_tab: win.context_menu_tab,
                 renaming_tab: win.renaming_tab,
                 renaming_title: &win.renaming_title,
-                drop_target: None,
+                drop_target,
             };
-            Some(capture_focused_keyboard(
-                Sidebar::view_for_window(self, params, width)
-                    .map(Message::Sidebar)
-                    .boxed(),
-            ))
+            Some(
+                capture_focused_keyboard(
+                    Sidebar::view_for_window(self, params, width)
+                        .map(Message::Sidebar)
+                        .boxed(),
+                )
+                .map(move |msg| Message::WindowScoped(window_id, Box::new(msg)))
+                .boxed(),
+            )
         } else {
             None
         };
@@ -99,7 +108,9 @@ impl IcedApp {
             .unwrap_or(&self.default_state);
 
         let content_area =
-            ContentArea::view_for_tree(self, &win.tab_tree, win.is_search_open, active_state);
+            ContentArea::view_for_tree(self, &win.tab_tree, win.is_search_open, active_state)
+                .map(move |msg| Message::WindowScoped(window_id, Box::new(msg)))
+                .boxed();
 
         let mut main_body = row![].width(Length::Fill).height(Length::Fill);
         if let Some(s) = sidebar {
@@ -120,9 +131,18 @@ impl IcedApp {
                     }),
             )
             .interaction(iced::mouse::Interaction::ResizingHorizontally)
-            .on_press(Message::SidebarResizeStarted)
-            .on_release(Message::SidebarResizeEnded)
-            .on_double_click(Message::SidebarResizeReset);
+            .on_press(Message::WindowScoped(
+                window_id,
+                Box::new(Message::SidebarResizeStarted),
+            ))
+            .on_release(Message::WindowScoped(
+                window_id,
+                Box::new(Message::SidebarResizeEnded),
+            ))
+            .on_double_click(Message::WindowScoped(
+                window_id,
+                Box::new(Message::SidebarResizeReset),
+            ));
 
             main_body = main_body.push(resizer.boxed());
         }
@@ -139,8 +159,6 @@ impl IcedApp {
         iced::widget::Stack::with_children(vec![base_layout.boxed()])
             .width(Length::Fill)
             .height(Length::Fill)
-            .boxed()
-            .map(move |msg| Message::WindowScoped(window_id, Box::new(msg)))
             .boxed()
     }
 

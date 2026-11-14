@@ -681,7 +681,10 @@ impl IcedApp {
                 }
                 if self.dragged_tab.is_some() {
                     self.dragged_tab = None;
+                    self.dragged_source_window = None;
                     self.drop_target = None;
+                    self.drop_target_window = None;
+                    self.drag_outside_sidebar = false;
                     return Task::none();
                 }
                 let was_search_open = self.is_search_open;

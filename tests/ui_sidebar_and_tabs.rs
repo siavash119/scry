@@ -1301,4 +1301,81 @@ fn test_multi_window_new_window_tear_off_cross_window_drag_and_closed_history() 
     let _ = app.update(Message::CommandTriggered(AppCommand::ClearClosedHistory));
     assert!(app.tab_tree.closed_tabs.is_empty());
     assert!(app.tab_tree.closed_windows.is_empty());
+
+    // 10. Test cross-window drag-and-drop into specific tree positions (Before, After, Into)
+    // even when async subscription events (DragCursorLeftWindow / DragCursorMoved from source window)
+    // arrive after DragOver in the target window, and when global ButtonReleased triggers Drop.
+    let reopened_win2_id = app.main_window_id.unwrap();
+    let w2_second = app.tab_tree.add_tab(
+        None,
+        "/a/ - Thread #200".to_string(),
+        TabKind::thread("a", 200, "Second", "4chan"),
+    );
+    let w2_third = app.tab_tree.add_tab(
+        None,
+        "/a/ - Thread #300".to_string(),
+        TabKind::thread("a", 300, "Third", "4chan"),
+    );
+    assert_eq!(app.tab_tree.root_tabs, vec![win2_blank, w2_second, w2_third]);
+
+    // Switch back to win1_id and drag `parent_tab` into `reopened_win2_id` BEFORE `w2_second`
+    let _ = app.update(Message::WindowFocused(win1_id));
+    assert_eq!(app.main_window_id, Some(win1_id));
+
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragStarted(parent_tab)));
+    let _ = app.update(Message::WindowScoped(
+        reopened_win2_id,
+        Box::new(Message::Sidebar(SidebarMessage::DragOver(DropTarget {
+            target_id: w2_second,
+            position: DropPosition::Before,
+        }))),
+    ));
+    // Simulate delayed async subscription events from source window (`win1_id`) and target window (`reopened_win2_id`)
+    let _ = app.update(Message::DragCursorLeftWindow(win1_id));
+    let _ = app.update(Message::DragCursorMoved {
+        window_id: reopened_win2_id,
+        position: iced::Point::new(140.0, 90.0),
+    });
+    assert_eq!(
+        app.drop_target,
+        Some(DropTarget {
+            target_id: w2_second,
+            position: DropPosition::Before,
+        }),
+        "Delayed DragCursorLeftWindow from source window or DragCursorMoved inside target sidebar must not wipe out specific DropPosition"
+    );
+    // Render secondary window view to verify drop indicator rendering in secondary window
+    let _ = app.view_window(reopened_win2_id);
+    // Global ButtonReleased(Left) triggers unscoped Message::Sidebar(SidebarMessage::Drop)
+    let _ = app.update(Message::Sidebar(SidebarMessage::Drop));
+    assert_eq!(app.main_window_id, Some(reopened_win2_id));
+    assert_eq!(
+        app.tab_tree.root_tabs,
+        vec![win2_blank, parent_tab, w2_second, w2_third],
+        "Cross-window DropPosition::Before must insert tab right before target sibling, not at end of root_tabs"
+    );
+
+    // Now drag `parent_tab` from `reopened_win2_id` back to `win1_id`, and then drag it back AFTER `w2_second`
+    let win1_target = app.app_windows[&win1_id].tab_tree.root_tabs[0];
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragStarted(parent_tab)));
+    let _ = app.update(Message::WindowScoped(
+        win1_id,
+        Box::new(Message::Sidebar(SidebarMessage::DragOver(DropTarget {
+            target_id: win1_target,
+            position: DropPosition::After,
+        }))),
+    ));
+    let _ = app.update(Message::Sidebar(SidebarMessage::Drop));
+    assert_eq!(app.main_window_id, Some(win1_id));
+    let win1_idx = app
+        .tab_tree
+        .root_tabs
+        .iter()
+        .position(|&id| id == win1_target)
+        .unwrap();
+    assert_eq!(
+        app.tab_tree.root_tabs.get(win1_idx + 1),
+        Some(&parent_tab),
+        "Cross-window DropPosition::After must insert tab right after target sibling"
+    );
 }

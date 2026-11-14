@@ -568,12 +568,50 @@ impl IcedApp {
             }
             Message::AppWindowOpened(_id) => Task::none(),
             Message::WindowFocused(window_id) => {
-                if self.is_app_window(window_id) && self.main_window_id != Some(window_id) {
+                if self.dragged_tab.is_none()
+                    && self.is_app_window(window_id)
+                    && self.main_window_id != Some(window_id)
+                {
                     self.focus_app_window(window_id);
                 }
                 Task::none()
             }
             Message::WindowScoped(window_id, inner_msg) => {
+                if let Message::Sidebar(
+                    crate::gui::components::sidebar::SidebarMessage::DragOver(target),
+                ) = *inner_msg
+                {
+                    if let Some(dragged_id) = self.dragged_tab
+                        && let Some(target_tree) = self.tab_tree_for_window(window_id)
+                        && (target.position
+                            == crate::gui::components::sidebar::DropPosition::RootEnd
+                            || (dragged_id != target.target_id
+                                && !target_tree.is_descendant(dragged_id, target.target_id)))
+                    {
+                        self.drop_target = Some(target);
+                        self.drop_target_window = Some(window_id);
+                        self.drag_outside_sidebar = false;
+                    }
+                    return Task::none();
+                }
+                if let Message::Sidebar(
+                    crate::gui::components::sidebar::SidebarMessage::DragLeave,
+                ) = *inner_msg
+                {
+                    if self.drop_target_window == Some(window_id) {
+                        self.drop_target = None;
+                    }
+                    return Task::none();
+                }
+                if let Message::Sidebar(crate::gui::components::sidebar::SidebarMessage::Drop) =
+                    *inner_msg
+                {
+                    let target_win = self.drop_target_window.unwrap_or(window_id);
+                    if self.is_app_window(target_win) && self.main_window_id != Some(target_win) {
+                        self.focus_app_window(target_win);
+                    }
+                    return self.update(*inner_msg);
+                }
                 if self.is_app_window(window_id) && self.main_window_id != Some(window_id) {
                     self.focus_app_window(window_id);
                 }
@@ -583,29 +621,60 @@ impl IcedApp {
                 window_id,
                 position,
             } => {
-                if self.dragged_tab.is_some() && self.is_app_window(window_id) {
-                    let sidebar_vis = if Some(window_id) == self.main_window_id {
-                        self.sidebar_visible
+                if let Some(dragged_id) = self.dragged_tab
+                    && self.is_app_window(window_id)
+                {
+                    let (sidebar_vis, win_w, win_h) = if Some(window_id) == self.main_window_id {
+                        (self.sidebar_visible, self.window_width, self.window_height)
                     } else if let Some(w) = self.app_windows.get(&window_id) {
-                        w.sidebar_visible
+                        (w.sidebar_visible, w.window_width, w.window_height)
                     } else {
-                        true
+                        (true, self.window_width, self.window_height)
                     };
-                    let sidebar_w = if sidebar_vis {
-                        self.settings.sidebar_width.max(100.0)
+                    let configured_w = if self.settings.sidebar_width < 100.0 {
+                        250.0
                     } else {
-                        0.0
+                        self.settings.sidebar_width
                     };
-                    if !sidebar_vis || position.x > sidebar_w + 16.0 {
+                    let sidebar_w = if sidebar_vis { configured_w } else { 0.0 };
+                    let in_window = position.x >= 0.0
+                        && position.y >= 0.0
+                        && position.x <= win_w
+                        && position.y <= win_h;
+                    let in_sidebar = sidebar_vis && in_window && position.x <= sidebar_w + 16.0;
+                    if in_sidebar {
+                        self.drag_outside_sidebar = false;
+                        if self.drop_target_window != Some(window_id) {
+                            self.drop_target_window = Some(window_id);
+                            if self.dragged_source_window != Some(window_id) {
+                                self.drop_target =
+                                    Some(crate::gui::components::sidebar::DropTarget {
+                                        target_id: dragged_id,
+                                        position:
+                                            crate::gui::components::sidebar::DropPosition::RootEnd,
+                                    });
+                            } else {
+                                self.drop_target = None;
+                            }
+                        }
+                    } else if self.drop_target_window.is_none()
+                        || self.drop_target_window == Some(window_id)
+                    {
                         self.drop_target = None;
+                        self.drop_target_window = None;
                         self.drag_outside_sidebar = true;
                     }
                 }
                 Task::none()
             }
             Message::DragCursorLeftWindow(window_id) => {
-                if self.dragged_tab.is_some() && self.is_app_window(window_id) {
+                if self.dragged_tab.is_some()
+                    && self.is_app_window(window_id)
+                    && (self.drop_target_window.is_none()
+                        || self.drop_target_window == Some(window_id))
+                {
                     self.drop_target = None;
+                    self.drop_target_window = None;
                     self.drag_outside_sidebar = true;
                 }
                 Task::none()
