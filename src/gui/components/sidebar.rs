@@ -274,15 +274,8 @@ impl Sidebar {
             ..Default::default()
         });
 
-        let total_history =
-            app.tab_tree.closed_tabs.len() + app.tab_tree.closed_windows.len();
-        let history_label = if total_history > 0 {
-            format!("History ({})", total_history)
-        } else {
-            "History".to_string()
-        };
         let history_btn = button(
-            row![text("🕓").size(11), text(history_label).size(11)]
+            row![text("🕓").size(11), text("History").size(11)]
                 .spacing(3)
                 .align_y(Alignment::Center),
         )
@@ -1033,7 +1026,7 @@ impl Sidebar {
                         .on_press(SidebarMessage::ClearClosedWindows);
                     hist_col = hist_col.push(
                         row![
-                            text(format!("Windows ({})", closed_windows.len()))
+                            text("Windows")
                                 .size(10)
                                 .color(p.text_secondary),
                             Space::new().width(Length::Fill),
@@ -1099,7 +1092,7 @@ impl Sidebar {
                         .on_press(SidebarMessage::ClearClosedTabs);
                     hist_col = hist_col.push(
                         row![
-                            text(format!("Tabs ({})", closed_tabs.len()))
+                            text("Tabs")
                                 .size(10)
                                 .color(p.text_secondary),
                             Space::new().width(Length::Fill),
