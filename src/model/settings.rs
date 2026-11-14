@@ -3,8 +3,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use crate::model::api::endpoint::ChanSite;
 use crate::model::archive_store::ArchiveStore;
-use crate::model::command::default_keybinds;
-use crate::model::session::ScreenshotPlan;
+use crate::model::command::{default_keybinds, CompiledKeybinds, KeybindChord};
+use crate::model::cookie_store::CookieStore;
+use crate::model::session::{CommentContent, ScreenshotPlan};
+use crate::model::tab::TabTree;
 
 /// Configures where rendered screenshots are saved on disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -161,12 +163,16 @@ pub const DEFAULT_OP_COMMENT_MAX_HEIGHT: f32 = 180.0;
 pub const MIN_OP_COMMENT_MAX_HEIGHT: f32 = 60.0;
 pub const MAX_OP_COMMENT_MAX_HEIGHT: f32 = 2000.0;
 
+pub const DEFAULT_POST_FONT_SCALE: f32 = 1.0;
+pub const MIN_POST_FONT_SCALE: f32 = 0.6;
+pub const MAX_POST_FONT_SCALE: f32 = 2.5;
+
 fn default_auto_update_interval_secs() -> u64 {
     DEFAULT_AUTO_UPDATE_INTERVAL_SECS
 }
 
 fn default_post_font_scale() -> f32 {
-    1.0
+    DEFAULT_POST_FONT_SCALE
 }
 
 fn default_op_comment_max_height() -> f32 {
@@ -219,7 +225,7 @@ impl Default for AppSettings {
             auto_archive: true,
             auto_update_threads: true,
             auto_update_interval_secs: DEFAULT_AUTO_UPDATE_INTERVAL_SECS,
-            post_font_scale: 1.0,
+            post_font_scale: DEFAULT_POST_FONT_SCALE,
             op_comment_max_height: DEFAULT_OP_COMMENT_MAX_HEIGHT,
             sidebar_width: 250.0,
             keybinds: default_keybinds(),
@@ -270,6 +276,701 @@ impl AppSettings {
     pub fn effective_op_comment_max_height(&self) -> f32 {
         Self::clamp_op_comment_max_height(self.op_comment_max_height)
     }
+
+    /// Steps `post_font_scale` by `delta` (e.g. `0.1` or `-0.1`), clamping to `[0.6, 2.5]` at 0.1 increments.
+    pub fn step_font_scale(&mut self, delta: f32) {
+        let next = (self.post_font_scale + delta).clamp(MIN_POST_FONT_SCALE, MAX_POST_FONT_SCALE);
+        self.post_font_scale = (next * 10.0).round() / 10.0;
+    }
+
+    /// Resets `post_font_scale` to `1.0`.
+    pub fn reset_font_scale(&mut self) {
+        self.post_font_scale = DEFAULT_POST_FONT_SCALE;
+    }
+
+    /// Compiles configured keybindings into a [`CompiledKeybinds`] lookup table.
+    pub fn compile_keybinds(&self) -> CompiledKeybinds {
+        CompiledKeybinds::compile(&self.keybinds)
+    }
+}
+
+/// Active category tab within the six-section [`SettingsModal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Auth,
+    Storage,
+    Theme,
+    Keybinds,
+    Filters,
+}
+
+impl SettingsTab {
+    pub const ALL: [Self; 6] = [
+        Self::General,
+        Self::Auth,
+        Self::Storage,
+        Self::Theme,
+        Self::Keybinds,
+        Self::Filters,
+    ];
+
+    pub fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|&t| t == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        let idx = Self::ALL.iter().position(|&t| t == self).unwrap_or(0);
+        Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
+    pub fn from_index(idx: usize) -> Option<Self> {
+        Self::ALL.get(idx).copied()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::General => "⚙ General",
+            Self::Auth => "🔐 Auth & Posting",
+            Self::Storage => "💾 Storage",
+            Self::Theme => "🎨 Theme",
+            Self::Keybinds => "⌨ Keybinds",
+            Self::Filters => "🔍 Filters",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::General => "General Preferences & Screenshots",
+            Self::Auth => "Authentication, Cookies & Posting Defaults",
+            Self::Storage => "Local Storage & Configuration Paths",
+            Self::Theme => "Theme Presets & Custom Palette",
+            Self::Keybinds => "Keyboard Shortcuts",
+            Self::Filters => "Post Filters (4chan X Compatible)",
+        }
+    }
+}
+
+/// Pure domain state machine for the six-category `SettingsModal`, generic over the comment/filter
+/// editor buffer `C` (`()` in headless tests, `iced::widget::text_editor::Content` in GUI).
+#[derive(Debug, Clone)]
+pub struct SettingsModalState<C = ()> {
+    pub is_open: bool,
+    pub active_tab: SettingsTab,
+    pub active_filter_category: String,
+    pub storage_input: String,
+    pub screenshots_input: String,
+    pub config_input: String,
+    pub session_input: String,
+    pub status_message: Option<String>,
+    pub status_message_tab: Option<SettingsTab>,
+    pub keybind_search_input: String,
+    pub keybind_inputs: HashMap<String, String>,
+    pub filter_inputs: HashMap<String, C>,
+    pub default_editor_content: C,
+    pub pass_token_input: String,
+    pub pass_pin_input: String,
+    pub raw_cookie_input: String,
+    pub user_agent_input: String,
+    pub default_name_input: String,
+    pub deletion_password_input: String,
+    pub auto_update_interval_input: String,
+    pub op_comment_max_height_input: String,
+    pub is_authenticating_pass: bool,
+    pub active_cookie_names: Vec<String>,
+    pub has_active_pass: bool,
+    pub has_posting_cookie: bool,
+    pub has_captcha_ticket: bool,
+}
+
+impl<C: CommentContent> Default for SettingsModalState<C> {
+    fn default() -> Self {
+        Self::new(&AppSettings::default())
+    }
+}
+
+impl<C: CommentContent> SettingsModalState<C> {
+    pub fn new(settings: &AppSettings) -> Self {
+        let storage_input = settings.storage_directory.to_string_lossy().to_string();
+        let screenshots_input = settings.screenshots_directory.to_string_lossy().to_string();
+        let config_input = settings
+            .config_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| AppSettings::settings_file_path().to_string_lossy().to_string());
+        let session_input = settings
+            .session_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| TabTree::session_file_path().to_string_lossy().to_string());
+        let mut filter_inputs = HashMap::new();
+        for (cat, text) in &settings.post_filters {
+            filter_inputs.insert(cat.clone(), C::from_plain_text(text));
+        }
+
+        Self {
+            is_open: false,
+            active_tab: SettingsTab::General,
+            active_filter_category: "comment".to_string(),
+            storage_input,
+            screenshots_input,
+            config_input,
+            session_input,
+            status_message: None,
+            status_message_tab: None,
+            keybind_search_input: String::new(),
+            keybind_inputs: HashMap::new(),
+            filter_inputs,
+            default_editor_content: C::from_plain_text(""),
+            pass_token_input: String::new(),
+            pass_pin_input: String::new(),
+            raw_cookie_input: String::new(),
+            user_agent_input: settings.user_agent.clone(),
+            default_name_input: settings.default_post_name.clone(),
+            deletion_password_input: settings.deletion_password.clone(),
+            auto_update_interval_input: settings.effective_auto_update_interval_secs().to_string(),
+            op_comment_max_height_input: (settings.effective_op_comment_max_height().round() as u32)
+                .to_string(),
+            is_authenticating_pass: false,
+            active_cookie_names: Vec::new(),
+            has_active_pass: false,
+            has_posting_cookie: false,
+            has_captcha_ticket: false,
+        }
+    }
+
+    pub fn sync_cookies(&mut self, cookie_store: &CookieStore) {
+        self.active_cookie_names = cookie_store.cookie_names();
+        self.has_active_pass = cookie_store.has_active_pass();
+        self.has_posting_cookie = cookie_store.has_posting_cookie();
+        self.has_captcha_ticket = cookie_store
+            .captcha_ticket
+            .as_ref()
+            .map(|t| !t.trim().is_empty())
+            .unwrap_or(false);
+    }
+
+    /// Opens the settings modal and synchronizes all transient text/editor buffers from `settings`.
+    pub fn open(&mut self, settings: &AppSettings) {
+        self.is_open = true;
+        self.storage_input = settings.storage_directory.to_string_lossy().to_string();
+        self.screenshots_input = settings.screenshots_directory.to_string_lossy().to_string();
+        self.config_input = settings
+            .config_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| AppSettings::settings_file_path().to_string_lossy().to_string());
+        self.session_input = settings
+            .session_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| TabTree::session_file_path().to_string_lossy().to_string());
+        self.user_agent_input = settings.user_agent.clone();
+        self.default_name_input = settings.default_post_name.clone();
+        self.deletion_password_input = settings.deletion_password.clone();
+        self.auto_update_interval_input = settings.effective_auto_update_interval_secs().to_string();
+        self.op_comment_max_height_input =
+            (settings.effective_op_comment_max_height().round() as u32).to_string();
+        self.clear_status();
+        self.sync_keybind_inputs(settings);
+        self.filter_inputs.clear();
+        for (cat, text) in &settings.post_filters {
+            self.filter_inputs
+                .insert(cat.clone(), C::from_plain_text(text));
+        }
+    }
+
+    pub fn close(&mut self) {
+        self.is_open = false;
+        self.clear_status();
+    }
+
+    pub fn select_tab(&mut self, tab: SettingsTab) {
+        if self.active_tab != tab {
+            self.clear_status();
+        }
+        self.active_tab = tab;
+    }
+
+    pub fn set_status(&mut self, tab: SettingsTab, message: impl Into<String>) {
+        self.status_message = Some(message.into());
+        self.status_message_tab = Some(tab);
+    }
+
+    pub fn clear_status(&mut self) {
+        self.status_message = None;
+        self.status_message_tab = None;
+    }
+
+    pub fn status_for_tab(&self, tab: SettingsTab) -> Option<&str> {
+        if self.status_message_tab == Some(tab) {
+            self.status_message.as_deref()
+        } else {
+            None
+        }
+    }
+
+    pub fn sync_keybind_inputs(&mut self, settings: &AppSettings) {
+        self.keybind_inputs.clear();
+        for (action, chords) in &settings.keybinds {
+            self.keybind_inputs.insert(action.clone(), chords.join(", "));
+        }
+    }
+
+    /// Steps `settings.auto_update_interval_secs` by `delta` seconds (e.g. `+5` or `-5`),
+    /// clamping to `[10, 3600]` and syncing `self.auto_update_interval_input`.
+    pub fn step_auto_update_interval(&mut self, settings: &mut AppSettings, delta: i64) {
+        let cur = settings.effective_auto_update_interval_secs();
+        let raw = if delta >= 0 {
+            cur.saturating_add(delta as u64)
+        } else {
+            cur.saturating_sub(delta.unsigned_abs())
+        };
+        let next = AppSettings::clamp_auto_update_interval_secs(raw);
+        settings.auto_update_interval_secs = next;
+        self.auto_update_interval_input = next.to_string();
+    }
+
+    /// Resets `settings.auto_update_interval_secs` to `DEFAULT_AUTO_UPDATE_INTERVAL_SECS` (`30`)
+    /// and syncs `self.auto_update_interval_input`.
+    pub fn reset_auto_update_interval(&mut self, settings: &mut AppSettings) {
+        let next = DEFAULT_AUTO_UPDATE_INTERVAL_SECS;
+        settings.auto_update_interval_secs = next;
+        self.auto_update_interval_input = next.to_string();
+    }
+
+    /// Parses `self.auto_update_interval_input` and updates `settings.auto_update_interval_secs`
+    /// if valid, returning `true` when `settings` was updated.
+    pub fn apply_auto_update_interval_input(&mut self, settings: &mut AppSettings) -> bool {
+        if let Ok(parsed) = self.auto_update_interval_input.trim().parse::<u64>() {
+            settings.auto_update_interval_secs =
+                AppSettings::clamp_auto_update_interval_secs(parsed);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Steps `settings.op_comment_max_height` by `delta` pixels (e.g. `+20.0` or `-20.0`),
+    /// clamping to `[60.0, 2000.0]` and syncing `self.op_comment_max_height_input`.
+    pub fn step_op_comment_max_height(&mut self, settings: &mut AppSettings, delta: f32) {
+        let cur = settings.effective_op_comment_max_height();
+        let next = if delta > 0.0 {
+            if cur <= 0.0 {
+                DEFAULT_OP_COMMENT_MAX_HEIGHT
+            } else {
+                AppSettings::clamp_op_comment_max_height(cur + delta)
+            }
+        } else if cur <= MIN_OP_COMMENT_MAX_HEIGHT {
+            MIN_OP_COMMENT_MAX_HEIGHT
+        } else {
+            AppSettings::clamp_op_comment_max_height(cur + delta)
+        };
+        settings.op_comment_max_height = next;
+        self.op_comment_max_height_input = (next.round() as u32).to_string();
+    }
+
+    /// Resets `settings.op_comment_max_height` to `DEFAULT_OP_COMMENT_MAX_HEIGHT` (`180.0`)
+    /// and syncs `self.op_comment_max_height_input`.
+    pub fn reset_op_comment_max_height(&mut self, settings: &mut AppSettings) {
+        let next = DEFAULT_OP_COMMENT_MAX_HEIGHT;
+        settings.op_comment_max_height = next;
+        self.op_comment_max_height_input = (next.round() as u32).to_string();
+    }
+
+    /// Parses `self.op_comment_max_height_input` and updates `settings.op_comment_max_height`
+    /// if valid, returning `true` when `settings` was updated.
+    pub fn apply_op_comment_max_height_input(&mut self, settings: &mut AppSettings) -> bool {
+        if let Ok(parsed) = self.op_comment_max_height_input.trim().parse::<f32>() {
+            settings.op_comment_max_height = AppSettings::clamp_op_comment_max_height(parsed);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Applies the staged `storage_input` directory path to `settings.storage_directory`.
+    pub fn apply_storage_path(&mut self, settings: &mut AppSettings) -> Option<PathBuf> {
+        let trimmed = self.storage_input.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let new_dir = PathBuf::from(trimmed);
+        let _ = std::fs::create_dir_all(&new_dir);
+        settings.storage_directory = new_dir.clone();
+        self.set_status(
+            SettingsTab::Storage,
+            format!("✓ Saved & Active: {}", new_dir.display()),
+        );
+        Some(new_dir)
+    }
+
+    /// Resets `settings.storage_directory` and `self.storage_input` to the default archive path.
+    pub fn reset_storage_path(&mut self, settings: &mut AppSettings) -> PathBuf {
+        let default_dir = AppSettings::default_storage_dir();
+        self.storage_input = default_dir.to_string_lossy().to_string();
+        let _ = std::fs::create_dir_all(&default_dir);
+        settings.storage_directory = default_dir.clone();
+        self.set_status(
+            SettingsTab::Storage,
+            format!("✓ Reset to Default: {}", default_dir.display()),
+        );
+        default_dir
+    }
+
+    /// Applies the staged `screenshots_input` directory path to `settings.screenshots_directory`.
+    pub fn apply_screenshots_path(&mut self, settings: &mut AppSettings) -> Option<PathBuf> {
+        let trimmed = self.screenshots_input.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let new_dir = PathBuf::from(trimmed);
+        let _ = std::fs::create_dir_all(&new_dir);
+        settings.screenshots_directory = new_dir.clone();
+        let target_tab = self.active_tab;
+        self.set_status(
+            target_tab,
+            format!("✓ Screenshots Path Saved: {}", new_dir.display()),
+        );
+        Some(new_dir)
+    }
+
+    /// Resets `settings.screenshots_directory` and `self.screenshots_input` to the default screenshots path.
+    pub fn reset_screenshots_path(&mut self, settings: &mut AppSettings) -> PathBuf {
+        let default_dir = AppSettings::default_screenshots_dir();
+        self.screenshots_input = default_dir.to_string_lossy().to_string();
+        let _ = std::fs::create_dir_all(&default_dir);
+        settings.screenshots_directory = default_dir.clone();
+        let target_tab = self.active_tab;
+        self.set_status(
+            target_tab,
+            format!(
+                "✓ Screenshots Path Reset to Default: {}",
+                default_dir.display()
+            ),
+        );
+        default_dir
+    }
+
+    /// Applies the staged `config_input` file path to `settings.config_path`.
+    pub fn apply_config_path(&mut self, settings: &mut AppSettings) -> Option<PathBuf> {
+        let trimmed = self.config_input.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let new_path = PathBuf::from(trimmed);
+        if let Some(parent) = new_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = settings.save_to(&new_path);
+        settings.config_path = Some(new_path.clone());
+        self.set_status(
+            SettingsTab::Storage,
+            format!("✓ Config Path Saved: {}", new_path.display()),
+        );
+        Some(new_path)
+    }
+
+    /// Resets `settings.config_path` to `None` (default `settings.json` location).
+    pub fn reset_config_path(&mut self, settings: &mut AppSettings) -> PathBuf {
+        let default_path = AppSettings::default_settings_file_path();
+        self.config_input = default_path.to_string_lossy().to_string();
+        settings.config_path = None;
+        self.set_status(
+            SettingsTab::Storage,
+            format!("✓ Config Path Reset to Default: {}", default_path.display()),
+        );
+        default_path
+    }
+
+    /// Applies the staged `session_input` file path to `settings.session_path`.
+    pub fn apply_session_path(&mut self, settings: &mut AppSettings) -> Option<PathBuf> {
+        let trimmed = self.session_input.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let new_path = PathBuf::from(trimmed);
+        if let Some(parent) = new_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        settings.session_path = Some(new_path.clone());
+        self.set_status(
+            SettingsTab::Storage,
+            format!("✓ Session Path Saved: {}", new_path.display()),
+        );
+        Some(new_path)
+    }
+
+    /// Resets `settings.session_path` to `None` (default `tab_tree_session.json` location).
+    pub fn reset_session_path(&mut self, settings: &mut AppSettings) -> PathBuf {
+        let default_path = TabTree::default_session_file_path();
+        self.session_input = default_path.to_string_lossy().to_string();
+        settings.session_path = None;
+        self.set_status(
+            SettingsTab::Storage,
+            format!(
+                "✓ Session Path Reset to Default: {}",
+                default_path.display()
+            ),
+        );
+        default_path
+    }
+
+    /// Commits all staged path and posting-default inputs into `settings`.
+    pub fn save_all_staged(&mut self, settings: &mut AppSettings) {
+        let _ = self.apply_storage_path(settings);
+        let _ = self.apply_screenshots_path(settings);
+        let _ = self.apply_config_path(settings);
+        let _ = self.apply_session_path(settings);
+        self.save_posting_defaults(settings);
+    }
+
+    /// Updates `settings.screenshot_storage_mode` and records a status message on the active tab.
+    pub fn select_screenshot_storage_mode(
+        &mut self,
+        settings: &mut AppSettings,
+        mode: ScreenshotStorageMode,
+    ) {
+        settings.screenshot_storage_mode = mode;
+        let target_tab = self.active_tab;
+        self.set_status(
+            target_tab,
+            match mode {
+                ScreenshotStorageMode::HardPath => format!(
+                    "✓ Screenshot location set to Hard Path: {}",
+                    settings.screenshots_directory.display()
+                ),
+                ScreenshotStorageMode::RelativeToData => format!(
+                    "✓ Screenshot location set to Relative to Data ({}/screenshots/ & {{thread}}/screenshots/)",
+                    settings.storage_directory.display()
+                ),
+            },
+        );
+    }
+
+    /// Updates `action`'s keybinds from a comma-separated string, stripping conflicts from other actions.
+    pub fn update_action_keybinds(
+        &mut self,
+        settings: &mut AppSettings,
+        action: &str,
+        keys_str: &str,
+    ) {
+        self.keybind_inputs
+            .insert(action.to_string(), keys_str.to_string());
+        settings.update_action_keybinds(action, keys_str);
+    }
+
+    /// Adds or records a single `chord` onto `action`, stripping conflicting chords from other actions.
+    pub fn apply_keybind_chord(
+        &mut self,
+        settings: &mut AppSettings,
+        action: &str,
+        chord: &str,
+    ) {
+        let trimmed = chord.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let mut chords = settings
+            .keybinds
+            .get(action)
+            .cloned()
+            .unwrap_or_default();
+        let target_parsed = KeybindChord::parse(trimmed);
+        if !chords
+            .iter()
+            .any(|c| KeybindChord::parse(c) == target_parsed)
+        {
+            chords.push(trimmed.to_string());
+        }
+        let joined = chords.join(", ");
+        settings.update_action_keybinds(action, &joined);
+        self.sync_keybind_inputs(settings);
+    }
+
+    /// Removes a single `chord` from `action`'s configured keybindings.
+    pub fn remove_keybind_chord(
+        &mut self,
+        settings: &mut AppSettings,
+        action: &str,
+        chord: &str,
+    ) {
+        let target_parsed = KeybindChord::parse(chord);
+        if let Some(chords) = settings.keybinds.get_mut(action) {
+            chords.retain(|c| {
+                c.trim() != chord.trim()
+                    && (target_parsed.is_none() || KeybindChord::parse(c) != target_parsed)
+            });
+        }
+        self.sync_keybind_inputs(settings);
+    }
+
+    /// Resets a single `action`'s keybindings to `default_keybinds()` and strips conflicts.
+    pub fn reset_keybind_action(&mut self, settings: &mut AppSettings, action: &str) {
+        let defaults = default_keybinds();
+        let default_chords_str = defaults
+            .get(action)
+            .map(|v| v.join(", "))
+            .unwrap_or_default();
+        settings.update_action_keybinds(action, &default_chords_str);
+        self.sync_keybind_inputs(settings);
+        self.set_status(
+            SettingsTab::Keybinds,
+            format!("✓ Reset '{}' to default", action),
+        );
+    }
+
+    /// Resets all keybindings to `default_keybinds()`.
+    pub fn reset_all_keybinds(&mut self, settings: &mut AppSettings) {
+        settings.keybinds = default_keybinds();
+        self.sync_keybind_inputs(settings);
+        self.set_status(
+            SettingsTab::Keybinds,
+            "✓ Keybindings reset to defaults",
+        );
+    }
+
+    /// Updates a filter category's text in both `self.filter_inputs` and `settings.post_filters`.
+    pub fn update_post_filter(
+        &mut self,
+        settings: &mut AppSettings,
+        category: String,
+        filter_text: String,
+    ) {
+        self.filter_inputs
+            .insert(category.clone(), C::from_plain_text(&filter_text));
+        settings.post_filters.insert(category, filter_text);
+    }
+
+    /// Clears all filter rules for `category` and sets a status message on `SettingsTab::Filters`.
+    pub fn clear_filter_category(&mut self, settings: &mut AppSettings, category: &str) {
+        self.filter_inputs
+            .insert(category.to_string(), C::from_plain_text(""));
+        settings.post_filters.remove(category);
+        self.set_status(
+            SettingsTab::Filters,
+            format!("✓ Cleared filter rules for '{}'", category),
+        );
+    }
+
+    /// Imports cookies/headers from `self.raw_cookie_input` into `cookie_store` and syncs any
+    /// extracted `User-Agent` into `settings`. Returns `true` if `settings.user_agent` was modified.
+    pub fn apply_imported_cookies(
+        &mut self,
+        settings: &mut AppSettings,
+        cookie_store: &mut CookieStore,
+    ) -> bool {
+        let (count, extracted_ua) =
+            cookie_store.import_headers_or_cookies(&self.raw_cookie_input);
+        self.sync_cookies(cookie_store);
+        self.raw_cookie_input.clear();
+        if let Some(ua) = extracted_ua {
+            settings.user_agent = ua.clone();
+            self.user_agent_input = ua;
+            self.set_status(
+                SettingsTab::Auth,
+                format!(
+                    "✓ Imported {} cookie(s) & updated matching User-Agent",
+                    count
+                ),
+            );
+            true
+        } else {
+            self.set_status(
+                SettingsTab::Auth,
+                format!("✓ Imported {} cookie(s) into cookies.json", count),
+            );
+            false
+        }
+    }
+
+    /// Inserts or updates a single cookie in `cookie_store` and refreshes cookie status badges.
+    pub fn add_or_update_cookie(
+        &mut self,
+        cookie_store: &mut CookieStore,
+        name: &str,
+        value: &str,
+    ) {
+        cookie_store.set(name, value);
+        self.sync_cookies(cookie_store);
+    }
+
+    /// Removes a single cookie by name from `cookie_store` and refreshes cookie status badges.
+    pub fn remove_cookie(&mut self, cookie_store: &mut CookieStore, name: &str) {
+        cookie_store.cookies.remove(name.trim());
+        self.sync_cookies(cookie_store);
+    }
+
+    /// Clears all cookies from `cookie_store` and updates status on `SettingsTab::Auth`.
+    pub fn clear_all_cookies(&mut self, cookie_store: &mut CookieStore) {
+        cookie_store.clear();
+        self.sync_cookies(cookie_store);
+        self.set_status(SettingsTab::Auth, "✓ Cleared all stored cookies");
+    }
+
+    /// Applies the outcome of a 4chan Pass authentication attempt to `cookie_store` and `self`.
+    /// Returns `true` if `cookie_store` was updated and should be saved.
+    pub fn apply_pass_auth_outcome(
+        &mut self,
+        cookie_store: &mut CookieStore,
+        result: Result<crate::model::api::PassAuthOutcome, String>,
+    ) -> bool {
+        self.is_authenticating_pass = false;
+        match result {
+            Ok(outcome) => {
+                cookie_store.ingest_set_cookie_headers(&outcome.set_cookies);
+                cookie_store.set("pass_enabled", "1");
+                self.sync_cookies(cookie_store);
+                self.pass_pin_input.clear();
+                self.set_status(SettingsTab::Auth, format!("✓ {}", outcome.message));
+                true
+            }
+            Err(err) => {
+                self.set_status(SettingsTab::Auth, format!("Pass login failed: {}", err));
+                false
+            }
+        }
+    }
+
+    /// Updates `self.user_agent_input` and (if non-empty) `settings.user_agent`.
+    pub fn update_user_agent(&mut self, settings: &mut AppSettings, val: String) -> bool {
+        self.user_agent_input = val.clone();
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            settings.user_agent = trimmed.to_string();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Updates `self.default_name_input` and `settings.default_post_name`.
+    pub fn update_default_name(&mut self, settings: &mut AppSettings, val: String) {
+        self.default_name_input = val.clone();
+        settings.default_post_name = val.trim().to_string();
+    }
+
+    /// Updates `self.deletion_password_input` and `settings.deletion_password`.
+    pub fn update_deletion_password(&mut self, settings: &mut AppSettings, val: String) {
+        self.deletion_password_input = val.clone();
+        settings.deletion_password = val.trim().to_string();
+    }
+
+    /// Commits posting defaults (`user_agent`, `default_post_name`, `deletion_password`) and sets status.
+    pub fn save_posting_defaults(&mut self, settings: &mut AppSettings) {
+        let ua = self.user_agent_input.trim().to_string();
+        if !ua.is_empty() {
+            settings.user_agent = ua;
+        }
+        settings.default_post_name = self.default_name_input.trim().to_string();
+        settings.deletion_password = self.deletion_password_input.trim().to_string();
+        self.set_status(
+            SettingsTab::Auth,
+            "✓ Saved posting defaults & User-Agent",
+        );
+    }
 }
 
 /// Returns true if the current executable is running inside cargo test (unit or integration tests).
@@ -288,7 +989,9 @@ pub fn is_test_env() -> bool {
 
 /// Returns the unified root directory under `std::env::temp_dir()` for all test artifacts (`/tmp/rschan-tests`).
 pub fn test_temp_root() -> PathBuf {
-    std::env::temp_dir().join("rschan-tests")
+    let root = std::env::temp_dir().join("rschan-tests");
+    let _ = std::fs::create_dir_all(&root);
+    root
 }
 
 /// Process-scoped default fallback directory under `test_temp_root()` for unconfigured test runs.
@@ -298,13 +1001,12 @@ pub fn test_process_temp_dir() -> PathBuf {
         .join("rschan")
 }
 
-/// Removes the current test process's fallback directory and prunes `test_temp_root()` if empty.
+/// Removes the current test process's fallback directory under `test_temp_root()`.
 pub fn cleanup_test_temp_root() {
     let pid_root = test_temp_root().join(format!("pid_{}", std::process::id()));
     if pid_root.exists() {
         let _ = std::fs::remove_dir_all(&pid_root);
     }
-    let _ = std::fs::remove_dir(test_temp_root());
 }
 
 /// RAII temporary directory guard under `test_temp_root()` (`/tmp/rschan-tests/<prefix>_<pid>_<nanos>_<seq>`)
@@ -745,5 +1447,119 @@ mod tests {
             expected_mixed_shot,
             archives_dir.join("screenshots").join("container_tech_all.png")
         );
+    }
+
+    #[test]
+    fn test_settings_modal_state_domain_transitions_without_iced_app() {
+        let sandbox = TestSandbox::new("domain_settings_modal");
+        let mut settings = AppSettings::default();
+        let mut modal: SettingsModalState<()> = SettingsModalState::new(&settings);
+
+        // 1. Font scale stepping and clamping
+        settings.step_font_scale(0.1);
+        assert_eq!(settings.post_font_scale, 1.1);
+        settings.step_font_scale(5.0);
+        assert_eq!(settings.post_font_scale, MAX_POST_FONT_SCALE);
+        settings.step_font_scale(-10.0);
+        assert_eq!(settings.post_font_scale, MIN_POST_FONT_SCALE);
+        settings.reset_font_scale();
+        assert_eq!(settings.post_font_scale, 1.0);
+
+        // 2. Auto-update interval stepping, input parsing, and reset
+        modal.step_auto_update_interval(&mut settings, 5);
+        assert_eq!(settings.auto_update_interval_secs, 35);
+        assert_eq!(modal.auto_update_interval_input, "35");
+        modal.step_auto_update_interval(&mut settings, -100);
+        assert_eq!(settings.auto_update_interval_secs, MIN_AUTO_UPDATE_INTERVAL_SECS);
+        modal.auto_update_interval_input = "120".to_string();
+        assert!(modal.apply_auto_update_interval_input(&mut settings));
+        assert_eq!(settings.auto_update_interval_secs, 120);
+        modal.reset_auto_update_interval(&mut settings);
+        assert_eq!(settings.auto_update_interval_secs, DEFAULT_AUTO_UPDATE_INTERVAL_SECS);
+
+        // 3. OP comment max height stepping, unlimited (0), and reset
+        modal.step_op_comment_max_height(&mut settings, 20.0);
+        assert_eq!(settings.op_comment_max_height, 200.0);
+        assert_eq!(modal.op_comment_max_height_input, "200");
+        modal.op_comment_max_height_input = "0".to_string();
+        assert!(modal.apply_op_comment_max_height_input(&mut settings));
+        assert_eq!(settings.op_comment_max_height, 0.0);
+        // Stepping up from 0 (unlimited) restores default 180px
+        modal.step_op_comment_max_height(&mut settings, 20.0);
+        assert_eq!(settings.op_comment_max_height, DEFAULT_OP_COMMENT_MAX_HEIGHT);
+        modal.reset_op_comment_max_height(&mut settings);
+        assert_eq!(settings.op_comment_max_height, DEFAULT_OP_COMMENT_MAX_HEIGHT);
+
+        // 4. Staged paths apply & reset
+        let custom_storage = sandbox.join("custom_archives");
+        modal.storage_input = custom_storage.to_string_lossy().to_string();
+        assert_eq!(
+            modal.apply_storage_path(&mut settings),
+            Some(custom_storage.clone())
+        );
+        assert_eq!(settings.storage_directory, custom_storage);
+        assert!(modal
+            .status_for_tab(SettingsTab::Storage)
+            .unwrap()
+            .contains("✓ Saved & Active"));
+        modal.reset_storage_path(&mut settings);
+        assert_eq!(settings.storage_directory, AppSettings::default_storage_dir());
+
+        let custom_shots = sandbox.join("custom_shots");
+        modal.screenshots_input = custom_shots.to_string_lossy().to_string();
+        assert_eq!(
+            modal.apply_screenshots_path(&mut settings),
+            Some(custom_shots.clone())
+        );
+        assert_eq!(settings.screenshots_directory, custom_shots);
+        modal.reset_screenshots_path(&mut settings);
+        assert_eq!(
+            settings.screenshots_directory,
+            AppSettings::default_screenshots_dir()
+        );
+
+        // 5. Keybind recording, removal, single-action reset, and full reset
+        modal.apply_keybind_chord(&mut settings, "navigate_prev", "j");
+        assert!(settings
+            .keybinds
+            .get("navigate_prev")
+            .unwrap()
+            .contains(&"j".to_string()));
+        assert!(!settings
+            .keybinds
+            .get("navigate_next")
+            .unwrap()
+            .contains(&"j".to_string()));
+        modal.remove_keybind_chord(&mut settings, "navigate_prev", "j");
+        assert!(!settings
+            .keybinds
+            .get("navigate_prev")
+            .unwrap()
+            .contains(&"j".to_string()));
+        modal.reset_keybind_action(&mut settings, "navigate_next");
+        assert_eq!(
+            settings.keybinds.get("navigate_next"),
+            Some(&vec!["j".to_string()])
+        );
+        modal.reset_all_keybinds(&mut settings);
+        assert_eq!(settings.keybinds, default_keybinds());
+
+        // 6. Cookie import, User-Agent sync, and Pass auth outcome
+        let mut cookie_store = CookieStore::load_from_path(&sandbox.join("cookies.json"));
+        modal.raw_cookie_input =
+            "Cookie: 4chan_pass=tok123; cf_clearance=cf456\nUser-Agent: CustomBrowser/1.0"
+                .to_string();
+        assert!(modal.apply_imported_cookies(&mut settings, &mut cookie_store));
+        assert_eq!(settings.user_agent, "CustomBrowser/1.0");
+        assert!(modal.has_posting_cookie);
+        assert!(modal.raw_cookie_input.is_empty());
+
+        modal.add_or_update_cookie(&mut cookie_store, "pass_id", "pass999");
+        modal.add_or_update_cookie(&mut cookie_store, "pass_enabled", "1");
+        assert!(modal.has_active_pass);
+        modal.remove_cookie(&mut cookie_store, "pass_id");
+        assert!(!modal.has_active_pass);
+        modal.clear_all_cookies(&mut cookie_store);
+        assert!(modal.active_cookie_names.is_empty());
     }
 }

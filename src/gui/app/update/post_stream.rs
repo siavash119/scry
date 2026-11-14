@@ -14,25 +14,29 @@ use crate::model::api::Thread;
 use crate::model::tab::{TabId, TabKind};
 
 impl IcedApp {
+    /// Removes `id` and all its recursive descendants from `self.tab_tree`, pruning their
+    /// corresponding `TabSession` entries from `self.tab_states` and clearing `pinned_tab_id` if needed.
+    pub(crate) fn remove_tab_and_sessions(&mut self, id: TabId) {
+        if let Some((_, removed_ids)) = self.tab_tree.remove_tab_with_removed_ids(id) {
+            for removed_id in removed_ids {
+                self.tab_states.remove(&removed_id);
+                if self.quick_reply_window.pinned_tab_id == Some(removed_id) {
+                    self.quick_reply_window.pinned_tab_id = None;
+                }
+            }
+        }
+    }
+
     /// Projects `unread_count`, `unread_you_count`, and `is_dead` from `TabSession` onto the corresponding `TabNode`.
     pub(crate) fn sync_tab_unread_badges(&mut self, tab_id: TabId) {
         let Some(state) = self.tab_states.get(&tab_id) else {
             return;
         };
         let unread = state.unread_count;
-        let unread_you = if unread == 0 {
-            0
-        } else {
-            state.unread_you_count
-        };
+        let unread_you = state.unread_you_count;
         let is_dead = state.is_dead();
-        if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-            if is_dead {
-                node.is_dead = true;
-            }
-            node.unread_count = unread;
-            node.unread_you_count = unread_you;
-        }
+        self.tab_tree
+            .sync_tab_badges(tab_id, unread, unread_you, is_dead);
     }
 
     /// Unified handler for manual (`ThreadLoaded`) and background (`ThreadAutoUpdated`) thread fetch results,
@@ -298,19 +302,19 @@ impl IcedApp {
             }
             PostStreamMessage::BackToBoard => {
                 if let Some(TabKind::Thread { board_code, .. }) = active_kind {
-                    if let Some(existing_id) = self.tab_tree.find_board_tab(&board_code) {
-                        self.tab_tree.select_tab(existing_id);
-                        self.trigger_tab_blink(existing_id);
+                    let (tab_id, was_existing) =
+                        self.tab_tree.open_or_select_board(None, &board_code, "4chan");
+                    if was_existing {
+                        self.trigger_tab_blink(tab_id);
                         return self.switch_to_active_tab();
                     }
-                    let tab_id = self.tab_tree.add_tab(
-                        None,
-                        format!("/{}/ - Board", board_code),
-                        TabKind::board(board_code.clone(), "4chan".to_string()),
-                    );
-                    self.tab_tree.select_tab(tab_id);
                     self.is_refreshing = true;
-                    return fetch_board(tab_id, &board_code, 1, self.settings.storage_directory.clone());
+                    return fetch_board(
+                        tab_id,
+                        &board_code,
+                        1,
+                        self.settings.storage_directory.clone(),
+                    );
                 }
                 Task::none()
             }

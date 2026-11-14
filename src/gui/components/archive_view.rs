@@ -1,15 +1,14 @@
-use std::time::Duration;
-use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Column, Row, Space};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Row, Space};
 use iced::{Alignment, Element, Length, Widget};
 
-use crate::gui::app::state::matches_filter;
-use crate::gui::components::post_card::build_thread_post_media;
+use crate::gui::components::post_card::{build_thread_post_media, PostCard};
 use crate::gui::components::rich_comment::render_collapsible_op_comment;
 use crate::gui::components::toolbar::{
     toolbar_button, toolbar_button_style, toolbar_toggle_button_style, Toolbar,
 };
 use crate::gui::components::ViewContext;
-use crate::model::db::ArchivedThreadRecord;
+use crate::model::db::{format_unix_timestamp, ArchivedThreadRecord};
+use crate::model::session::is_archive_record_visible_with_options;
 
 pub const ARCHIVE_SCROLLABLE_ID: &str = "archive_scrollable";
 
@@ -62,8 +61,6 @@ impl ArchiveView {
         let focused_idx = ctx.tab_state.focused_idx;
         let expanded_media = &ctx.tab_state.expanded_media;
         let scale = font_scale.clamp(0.5, 3.0);
-        let s_title = (14.0 * scale).round();
-        let s_body = (13.0 * scale).round();
         let s_meta = (11.0 * scale).round();
 
         // 1. Build Toolbar
@@ -143,21 +140,7 @@ impl ArchiveView {
                 records
                     .iter()
                     .filter(|r| {
-                        if full_media_only && !r.is_fully_archived {
-                            return false;
-                        }
-                        if !search_filter.trim().is_empty() {
-                            let no_str = r.thread_no.to_string();
-                            matches_filter(search_filter, &[
-                                &r.board,
-                                &no_str,
-                                r.subject.as_deref().unwrap_or_default(),
-                                r.comment.as_deref().unwrap_or_default(),
-                                r.author.as_deref().unwrap_or_default(),
-                            ])
-                        } else {
-                            true
-                        }
+                        is_archive_record_visible_with_options(r, search_filter, full_media_only)
                     })
                     .count()
             })
@@ -197,17 +180,7 @@ impl ArchiveView {
                     .iter()
                     .enumerate()
                     .filter(|(_, r)| {
-                        if full_media_only && !r.is_fully_archived {
-                            return false;
-                        }
-                        let no_str = r.thread_no.to_string();
-                        matches_filter(search_filter, &[
-                            &r.board,
-                            &no_str,
-                            r.subject.as_deref().unwrap_or_default(),
-                            r.comment.as_deref().unwrap_or_default(),
-                            r.author.as_deref().unwrap_or_default(),
-                        ])
+                        is_archive_record_visible_with_options(r, search_filter, full_media_only)
                     })
                     .collect();
 
@@ -250,7 +223,6 @@ impl ArchiveView {
                         let clean_title = single_line_title.split_whitespace().collect::<Vec<_>>().join(" ");
                         let open_title = format!("/{}/ - {}", board_code, clean_title);
 
-                        // Card Header Row
                         let board_badge = container(
                             text(format!("/{}/", board_code))
                                 .size(s_meta)
@@ -266,74 +238,6 @@ impl ArchiveView {
                             },
                             ..Default::default()
                         });
-
-                        let thread_no_label = text(format!("#{}", thread_no))
-                            .size(s_body)
-                            .color(p.accent);
-
-                        let author_label = text(record.author.as_deref().unwrap_or("Anonymous"))
-                            .size(s_body)
-                            .color(p.text_secondary);
-
-                        let mut header_row: Row<Element<'a, ArchiveMessage>> = row![
-                            board_badge.boxed(),
-                            thread_no_label.boxed(),
-                            author_label.boxed(),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center);
-
-                        if let Some(ref trip) = record.tripcode {
-                            header_row = header_row.push(
-                                text(trip.clone()).size(s_body).color(p.accent_green).boxed(),
-                            );
-                        }
-
-                        let formatted_time = format_unix_timestamp(record.op_time);
-                        header_row = header_row.push(
-                            text(formatted_time).size(s_meta).color(p.text_muted).boxed(),
-                        );
-
-                        if record.is_sticky {
-                            header_row = header_row.push(
-                                text("📌 Sticky").size(s_meta).color(p.accent_green).boxed(),
-                            );
-                        }
-                        if record.is_closed {
-                            header_row = header_row.push(
-                                text("🔒 Closed").size(s_meta).color(p.accent_orange).boxed(),
-                            );
-                        }
-                        if record.is_dead {
-                            header_row = header_row.push(
-                                text("💀 Dead").size(s_meta).color(p.danger).boxed(),
-                            );
-                        }
-
-                        // Media status: only display Full Media if all original media is present in archive
-                        if record.is_fully_archived {
-                            header_row = header_row.push(
-                                text("💾 Full Media").size(s_meta).color(p.accent_green).boxed(),
-                            );
-                        }
-
-                        if is_matched {
-                            let match_tag = container(
-                                text("MATCH").size(10).color(p.bg_base)
-                            )
-                            .padding([1, 4])
-                            .style(move |_theme| iced::widget::container::Style {
-                                background: Some(p.match_highlight.into()),
-                                border: iced::Border {
-                                    radius: 3.0.into(),
-                                    ..Default::default()
-                                },
-                                ..Default::default()
-                            });
-                            header_row = header_row.push(match_tag.boxed());
-                        }
-
-                        header_row = header_row.push(Space::new().width(Length::Fill).boxed());
 
                         // Action Buttons: Open & Delete
                         let open_btn = mouse_area(
@@ -390,8 +294,6 @@ impl ArchiveView {
                                 thread_no,
                             });
 
-                        header_row = header_row.push(open_btn.boxed()).push(delete_btn.boxed());
-
                         // Thumbnail / Media Element via unified post_card builder
                         let is_expanded = expanded_media.contains(&vec![thread_no]);
                         let post = record.to_op_post();
@@ -405,35 +307,24 @@ impl ArchiveView {
                             None,
                         );
 
-                        // Card Body: Subject, Comment & Footer Stats
-                        let mut body_content: Column<Element<'a, ArchiveMessage>> = column![].spacing(6).width(Length::Fill);
-
-                        if let Some(ref sub) = record.subject {
-                            body_content = body_content.push(
-                                text(sub.clone()).size(s_title).color(p.accent).boxed(),
-                            );
-                        }
-
-                        if let Some(ref com) = record.comment {
+                        let comment_element = record.comment.as_ref().map(|com| {
                             let op_path = vec![thread_no];
                             let is_comment_expanded = ctx.tab_state.is_comment_expanded(thread_no);
-                            body_content = body_content.push(
-                                render_collapsible_op_comment(
-                                    ctx,
-                                    com,
-                                    &op_path,
-                                    thread_no,
-                                    13.0,
-                                    is_comment_expanded,
-                                    ArchiveMessage::ToggleExpandComment(thread_no),
-                                    |path, t_no, action| ArchiveMessage::CommentAction {
-                                        path,
-                                        thread_no: t_no,
-                                        action,
-                                    },
-                                ),
-                            );
-                        }
+                            render_collapsible_op_comment(
+                                ctx,
+                                com,
+                                &op_path,
+                                thread_no,
+                                13.0,
+                                is_comment_expanded,
+                                ArchiveMessage::ToggleExpandComment(thread_no),
+                                |path, t_no, action| ArchiveMessage::CommentAction {
+                                    path,
+                                    thread_no: t_no,
+                                    action,
+                                },
+                            )
+                        });
 
                         // Bottom Metadata Row
                         let replies_stat = text(format!("💬 {} replies", record.replies_count))
@@ -445,9 +336,12 @@ impl ArchiveView {
                         let folder_stat = text(format!("📁 {}", record.folder_path))
                             .size(s_meta)
                             .color(p.text_muted);
-                        let bumped_stat = text(format!("Last bumped: {}", format_unix_timestamp(record.last_modified)))
-                            .size(s_meta)
-                            .color(p.text_muted);
+                        let bumped_stat = text(format!(
+                            "Last bumped: {}",
+                            format_unix_timestamp(record.last_modified)
+                        ))
+                        .size(s_meta)
+                        .color(p.text_muted);
 
                         let meta_row: Row<Element<'a, ArchiveMessage>> = row![
                             replies_stat.boxed(),
@@ -459,49 +353,20 @@ impl ArchiveView {
                         .spacing(12)
                         .align_y(Alignment::Center);
 
-                        body_content = body_content.push(meta_row.boxed());
-
-                        // Card Layout: Media + Body
-                        let card_layout: Element<'_, ArchiveMessage> = if is_expanded {
-                            if let Some(m) = media_widget {
-                                column![header_row.boxed(), m, body_content.boxed()].spacing(8).boxed()
-                            } else {
-                                column![header_row.boxed(), body_content.boxed()].spacing(8).boxed()
-                            }
-                        } else {
-                            let mut side_row: Row<Element<'a, ArchiveMessage>> = row![].spacing(12).width(Length::Fill);
-                            if let Some(m) = media_widget {
-                                side_row = side_row.push(m);
-                            }
-                            side_row = side_row.push(body_content.boxed());
-                            column![header_row.boxed(), side_row.boxed()].spacing(8).boxed()
-                        };
-
-                        let bg_color = if visible_idx % 2 == 0 { p.bg_card } else { p.bg_card_alt };
-                        let border_color = if is_matched {
-                            p.match_highlight
-                        } else if is_focused {
-                            p.accent
-                        } else {
-                            p.border_color
-                        };
-                        let border_width = if is_matched || is_focused { 2.0 } else { 1.0 };
-
-                        let card_container = container(card_layout)
+                        let mut card = PostCard::new(&post, ctx.storage_dir, visible_idx, palette)
                             .id(archive_thread_card_id(thread_no))
-                            .padding(10)
-                            .width(Length::Fill)
-                            .style(move |_theme| iced::widget::container::Style {
-                                background: Some(bg_color.into()),
-                                border: iced::Border {
-                                    color: border_color,
-                                    width: border_width,
-                                    radius: 6.0.into(),
-                                },
-                                ..Default::default()
-                            });
-
-                        let interactive_card = mouse_area(card_container)
+                            .focused(is_focused)
+                            .matched(is_matched)
+                            .font_scale(font_scale)
+                            .number_color(p.accent)
+                            .subject_color(p.accent)
+                            .padding(10.0)
+                            .push_leading_header(board_badge)
+                            .push_right_header(open_btn)
+                            .push_right_header(delete_btn)
+                            .media(media_widget, is_expanded)
+                            .comment(comment_element)
+                            .body_footer(meta_row)
                             .on_press(ArchiveMessage::ThreadFocused(orig_idx))
                             .on_middle_press(ArchiveMessage::OpenThreadBackground {
                                 board_code: board_code.clone(),
@@ -509,7 +374,28 @@ impl ArchiveView {
                                 title: open_title,
                             });
 
-                        thread_list = thread_list.push(interactive_card.boxed());
+                        if record.is_sticky {
+                            card = card.push_trailing_header(
+                                text("📌 Sticky").size(s_meta).color(p.accent_green),
+                            );
+                        }
+                        if record.is_closed {
+                            card = card.push_trailing_header(
+                                text("🔒 Closed").size(s_meta).color(p.accent_orange),
+                            );
+                        }
+                        if record.is_dead {
+                            card = card.push_trailing_header(
+                                text("💀 Dead").size(s_meta).color(p.danger),
+                            );
+                        }
+                        if record.is_fully_archived {
+                            card = card.push_trailing_header(
+                                text("💾 Full Media").size(s_meta).color(p.accent_green),
+                            );
+                        }
+
+                        thread_list = thread_list.push(card.view());
                     }
                 }
             }
@@ -609,13 +495,5 @@ impl ArchiveView {
         }
 
         iced::widget::Stack::with_children(layers).boxed()
-    }
-}
-
-fn format_unix_timestamp(ts: u64) -> String {
-    if let Some(dt) = std::time::UNIX_EPOCH.checked_add(Duration::from_secs(ts)) {
-        httpdate::fmt_http_date(dt)
-    } else {
-        ts.to_string()
     }
 }

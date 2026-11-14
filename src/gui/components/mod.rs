@@ -145,8 +145,8 @@ pub fn country_code_to_emoji(code: &str) -> String {
 /// Renders a country flag badge showing only the flag icon, displaying the country name on mouse hover via tooltip.
 pub fn render_flag_badge<'a, Message: 'a>(
     storage_dir: &Path,
-    country_code: &'a str,
-    country_name: Option<&'a str>,
+    country_code: &str,
+    country_name: Option<&str>,
     palette: &AppPalette,
 ) -> Element<'a, Message> {
     let store = ArchiveStore::new(storage_dir);
@@ -157,7 +157,7 @@ pub fn render_flag_badge<'a, Message: 'a>(
         spawn_background_flag_download(country_code, &flag_path);
     }
 
-    let label = country_name.unwrap_or(country_code);
+    let label = country_name.unwrap_or(country_code).to_string();
 
     let flag_content: Element<'a, Message> = if has_image {
         image(flag_path)

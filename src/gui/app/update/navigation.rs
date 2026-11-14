@@ -412,34 +412,37 @@ impl IcedApp {
     }
 
     pub(crate) fn open_child_thread_tab(&mut self, board_code: String, thread_no: u64, title: String) -> Task<Message> {
-        let clean_board = board_code.trim_matches('/').to_lowercase();
-        let clean_title = title.replace("\r\n", " ").replace(['\n', '\r'], " ");
-        let normalized_title = clean_title.split_whitespace().collect::<Vec<_>>().join(" ");
-
-        if let Some(existing_tab_id) = self.tab_tree.find_thread_tab(&clean_board, thread_no) {
-            self.tab_tree.select_tab(existing_tab_id);
-            return self.switch_to_active_tab();
-        }
-
         let parent_id = self.tab_tree.active_tab_id;
-        let tab_id = self.tab_tree.add_tab(
+        let (tab_id, was_existing) = self.tab_tree.open_or_select_thread(
             parent_id,
-            normalized_title,
-            TabKind::thread(clean_board.clone(), thread_no, "".to_string(), "4chan".to_string()),
+            &board_code,
+            thread_no,
+            title,
+            "4chan",
+            true,
         );
-
-        self.tab_states.entry(tab_id).or_default().scroll_y = 0.0;
-        self.tab_tree.select_tab(tab_id);
+        if !was_existing {
+            self.tab_states.entry(tab_id).or_default().scroll_y = 0.0;
+        }
         self.switch_to_active_tab()
     }
 
     pub(crate) fn open_cross_thread_tab(&mut self, board_code: String, thread_no: u64, post_no: Option<u64>) -> Task<Message> {
         let clean_board = board_code.trim_matches('/').to_lowercase();
         let target_post = post_no.unwrap_or(thread_no);
+        let sibling_parent_id = self.tab_tree.get_active_tab().and_then(|t| t.parent_id);
+        let title = format!("/{}/ - #{}", clean_board, thread_no);
+        let (tab_id, was_existing) = self.tab_tree.open_or_select_thread(
+            sibling_parent_id,
+            &clean_board,
+            thread_no,
+            title,
+            "4chan",
+            true,
+        );
 
-        if let Some(existing_tab_id) = self.tab_tree.find_thread_tab(&clean_board, thread_no) {
-            self.tab_tree.select_tab(existing_tab_id);
-            let state = self.tab_states.entry(existing_tab_id).or_default();
+        if was_existing {
+            let state = self.tab_states.entry(tab_id).or_default();
             if let Some(thread) = &state.thread_data {
                 if let Some(idx) = thread.posts.iter().position(|p| p.no == target_post) {
                     state.focused_idx = idx;
@@ -457,37 +460,22 @@ impl IcedApp {
             return self.switch_to_active_tab();
         }
 
-        let sibling_parent_id = self.tab_tree.get_active_tab().and_then(|t| t.parent_id);
-        let title = format!("/{}/ - #{}", clean_board, thread_no);
-        let tab_id = self.tab_tree.add_tab(
-            sibling_parent_id,
-            title,
-            TabKind::thread(clean_board.clone(), thread_no, "".to_string(), "4chan".to_string()),
-        );
-
         let state = self.tab_states.entry(tab_id).or_default();
         state.pending_target_post = Some(target_post);
-
-        self.tab_tree.select_tab(tab_id);
         self.is_refreshing = true;
         fetch_thread(tab_id, &clean_board, thread_no, self.settings.storage_directory.clone())
     }
 
     pub(crate) fn open_cross_board_tab(&mut self, board_code: String) -> Task<Message> {
         let clean_board = board_code.trim_matches('/').to_lowercase();
-        if let Some(existing_tab_id) = self.tab_tree.find_board_tab(&clean_board) {
-            self.tab_tree.select_tab(existing_tab_id);
-            self.trigger_tab_blink(existing_tab_id);
+        let sibling_parent_id = self.tab_tree.get_active_tab().and_then(|t| t.parent_id);
+        let (tab_id, was_existing) =
+            self.tab_tree
+                .open_or_select_board(sibling_parent_id, &clean_board, "4chan");
+        if was_existing {
+            self.trigger_tab_blink(tab_id);
             return self.switch_to_active_tab();
         }
-
-        let sibling_parent_id = self.tab_tree.get_active_tab().and_then(|t| t.parent_id);
-        let tab_id = self.tab_tree.add_tab(
-            sibling_parent_id,
-            format!("/{}/ - Board", clean_board),
-            TabKind::board(clean_board.clone(), "4chan".to_string()),
-        );
-        self.tab_tree.select_tab(tab_id);
         self.is_refreshing = true;
         fetch_board(tab_id, &clean_board, 1, self.settings.storage_directory.clone())
     }

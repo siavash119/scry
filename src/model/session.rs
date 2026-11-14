@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use crate::model::api::catalog::CatalogThread;
 use crate::model::api::index::{IndexPage, PageThread};
 use crate::model::api::post::{Post, QuoteTarget};
+use crate::model::api::posting::{
+    DeletePostRequest, PostSubmissionOutcome, PostSubmissionRequest,
+};
 use crate::model::api::{CaptchaChallenge, Thread};
 use crate::model::db::ArchivedThreadRecord;
 use crate::model::filter::FilterRule;
@@ -276,6 +279,155 @@ impl PostDraft {
             self.options = "sage".to_string();
         } else {
             self.options = format!("{} sage", self.options.trim());
+        }
+    }
+
+    /// Validates the 30-second CAPTCHA reload cooldown and transitions the draft into `is_loading_captcha = true`.
+    /// Returns `Err(remaining_secs)` and sets `status_info` if a valid non-expired challenge is still in cooldown.
+    pub fn begin_captcha_load(&mut self, now: std::time::Instant) -> Result<(), u64> {
+        let cooldown_rem = if self.captcha_challenge.is_some() && !self.is_captcha_expired(now) {
+            self.captcha_reload_cooldown_remaining(now)
+        } else {
+            0
+        };
+        if cooldown_rem > 0 {
+            self.status_info = Some(format!(
+                "⏳ Wait {}s before reloading CAPTCHA (continuing current challenge).",
+                cooldown_rem
+            ));
+            return Err(cooldown_rem);
+        }
+        self.is_loading_captcha = true;
+        self.status_error = None;
+        Ok(())
+    }
+
+    /// Applies a loaded `CaptchaChallenge` or fetch error to the draft.
+    /// Returns `Ok(None)` when a playable challenge was loaded, `Ok(Some(wait_secs))` when a server cooldown
+    /// was returned (`wait_secs > 0` indicates an automatic retry timer should be scheduled), or `Err(err)` on network/parse error.
+    pub fn apply_captcha_loaded(
+        &mut self,
+        result: Result<CaptchaChallenge, String>,
+        has_ticket: bool,
+        now: std::time::Instant,
+    ) -> Result<Option<u64>, String> {
+        match result {
+            Ok(challenge) => {
+                if let Some(cd_msg) = challenge.cooldown_msg.clone() {
+                    let wait_secs = challenge.cooldown_secs;
+                    let ticket_note = if has_ticket {
+                        "ticket saved"
+                    } else {
+                        "no ticket"
+                    };
+                    self.is_loading_captcha = false;
+                    self.captcha_challenge = None;
+                    self.captcha_loaded_at = None;
+                    if wait_secs > 0 {
+                        self.status_error = Some(format!(
+                            "⏳ {} (waiting {}s — {}, auto-retrying...)",
+                            cd_msg, wait_secs, ticket_note
+                        ));
+                    } else {
+                        self.status_error = Some(format!(
+                            "⏳ {} ({} — wait ~60s and click Load CAPTCHA, or verify email)",
+                            cd_msg, ticket_note
+                        ));
+                    }
+                    return Ok(Some(wait_secs));
+                }
+                self.is_loading_captcha = false;
+                self.status_error = None;
+                self.status_info = None;
+                self.captcha_task_selections = vec![None; challenge.tasks.len()];
+                self.captcha_challenge = Some(challenge);
+                self.captcha_loaded_at = Some(now);
+                self.active_captcha_task_idx = 0;
+                self.focused_captcha_item_idx = 0;
+                self.captcha_response.clear();
+                self.captcha_slider_offset = 0.0;
+                Ok(None)
+            }
+            Err(err) => {
+                self.is_loading_captcha = false;
+                self.status_error = Some(format!("Captcha: {}", err));
+                Err(err)
+            }
+        }
+    }
+
+    /// Validates draft fields for a reply (`thread_no_opt = Some(no)`) or new thread (`thread_no_opt = None`),
+    /// builds a `PostSubmissionRequest`, and marks `self.is_submitting = true`.
+    /// Populates `self.status_error` and returns `None` when validation fails or a submission is already in flight.
+    pub fn prepare_submission(
+        &mut self,
+        board_code: &str,
+        thread_no_opt: Option<u64>,
+        password: &str,
+    ) -> Option<(PostSubmissionRequest, String, String)> {
+        if self.is_submitting {
+            return None;
+        }
+        let is_new_thread = thread_no_opt.is_none();
+        let resto = thread_no_opt.unwrap_or(0);
+        if self.comment.trim().is_empty()
+            && self.file_path.is_none()
+            && self.clipboard_image_png.is_none()
+        {
+            self.status_error = Some("Please enter a comment or attach a file.".to_string());
+            return None;
+        }
+        if is_new_thread && self.file_path.is_none() && self.clipboard_image_png.is_none() {
+            self.status_error = Some("New threads require a file attachment.".to_string());
+            return None;
+        }
+        let challenge_id = self
+            .captcha_challenge
+            .as_ref()
+            .map(|c| c.challenge.clone())
+            .unwrap_or_default();
+        let subject_val = if is_new_thread || self.show_subject {
+            self.subject.clone()
+        } else {
+            String::new()
+        };
+        let req = PostSubmissionRequest {
+            board: board_code.trim_matches('/').to_string(),
+            resto,
+            name: self.name.clone(),
+            options: self.options.clone(),
+            subject: subject_val.clone(),
+            comment: self.comment.clone(),
+            password: password.to_string(),
+            spoiler: self.spoiler,
+            randomize_filename: self.randomize_filename,
+            file_path: self.file_path.clone(),
+            clipboard_image_png: self.clipboard_image_png.clone(),
+            captcha_challenge: challenge_id,
+            captcha_response: self.captcha_response.clone(),
+        };
+        let comment_val = self.comment.clone();
+        self.is_submitting = true;
+        self.status_error = None;
+        self.status_info = None;
+        Some((req, subject_val, comment_val))
+    }
+
+    /// Formats the sidebar tab title for a newly created thread from its subject, comment preview, or thread number.
+    pub fn format_submitted_thread_title(
+        board: &str,
+        thread_no: u64,
+        subject: &str,
+        comment: &str,
+    ) -> String {
+        let clean_sub = subject.trim();
+        if !clean_sub.is_empty() {
+            format!("/{}/ - {}", board, clean_sub)
+        } else if !comment.trim().is_empty() {
+            let preview: String = comment.trim().chars().take(36).collect();
+            format!("/{}/ - {}", board, preview)
+        } else {
+            format!("/{}/ - #{}", board, thread_no)
         }
     }
 }
@@ -735,7 +887,6 @@ pub struct TabSession<C = ()> {
     pub merged_container_thread_ids: Vec<u64>,
     pub archive_threads: Option<Vec<ArchivedThreadRecord>>,
     pub archive_boards: Vec<String>,
-    pub archive_expanded_media: Vec<u64>,
     pub archive_full_media_only: bool,
     pub archive_board_picker_open: bool,
     pub archive_board_picker_idx: usize,
@@ -799,7 +950,6 @@ impl<C> Default for TabSession<C> {
             merged_container_thread_ids: Vec::new(),
             archive_threads: None,
             archive_boards: Vec::new(),
-            archive_expanded_media: Vec::new(),
             is_scanning: false,
             scan_status_message: None,
             draft: PostDraft::default(),
@@ -1089,6 +1239,217 @@ impl<C: CommentContent> TabSession<C> {
             is_deleting: false,
             error: None,
         });
+    }
+
+    /// Validates and transitions `self.delete_confirm` into `is_deleting = true`, returning the `DeletePostRequest`.
+    pub fn prepare_delete_request(&mut self, image_only: bool) -> Option<DeletePostRequest> {
+        let del = self.delete_confirm.as_mut()?;
+        if del.is_deleting {
+            return None;
+        }
+        del.is_deleting = true;
+        del.error = None;
+        Some(DeletePostRequest {
+            board: del.board_code.clone(),
+            post_no: del.post_no,
+            password: del.password.clone(),
+            image_only: image_only && del.has_file,
+        })
+    }
+
+    /// Applies the result of a `mode=usrdel` post deletion to `delete_confirm`, `thread_data`, and `merged_posts`.
+    /// Returns `true` if the deletion succeeded.
+    pub fn apply_delete_outcome(
+        &mut self,
+        post_no: u64,
+        image_only: bool,
+        result: Result<(), String>,
+    ) -> bool {
+        match result {
+            Ok(()) => {
+                self.delete_confirm = None;
+                if let Some(ref mut thread) = self.thread_data
+                    && let Some(post) = thread.posts.iter_mut().find(|p| p.no == post_no)
+                {
+                    if image_only {
+                        post.filedeleted = Some(1);
+                    } else {
+                        post.deleted = Some(1);
+                    }
+                }
+                if let Some(item) = self.merged_posts.iter_mut().find(|i| i.post.no == post_no) {
+                    if image_only {
+                        item.post.filedeleted = Some(1);
+                    } else {
+                        item.post.deleted = Some(1);
+                    }
+                }
+                true
+            }
+            Err(err) => {
+                if let Some(ref mut del) = self.delete_confirm {
+                    del.is_deleting = false;
+                    del.error = Some(err);
+                }
+                false
+            }
+        }
+    }
+
+    /// Applies the result of a post/thread submission to `you_posts`, `draft`, and comment buffers.
+    pub fn apply_submission_outcome(
+        &mut self,
+        result: Result<&PostSubmissionOutcome, String>,
+        password: &str,
+        is_pinned: bool,
+    ) {
+        match result {
+            Ok(outcome) => {
+                if outcome.post_no > 0 {
+                    self.you_posts
+                        .insert(outcome.post_no, password.to_string());
+                    self.rebuild_comment_contents();
+                }
+                self.draft.clear_after_submit();
+                self.draft.is_open = is_pinned;
+                self.draft_comment_content = Some(C::from_plain_text(&self.draft.comment));
+                self.draft.status_info = if outcome.post_no > 0 {
+                    Some(format!("✓ Posted #{}!", outcome.post_no))
+                } else {
+                    Some("✓ Post submitted!".to_string())
+                };
+            }
+            Err(err) => {
+                self.draft.is_submitting = false;
+                self.draft.status_error = Some(err);
+            }
+        }
+    }
+
+    /// Updates `you_posts`, clears `delete_confirm` if `post_no` was unmarked, and rebuilds comment buffers and unread `(You)` counts.
+    pub fn apply_you_post_toggle(&mut self, post_no: u64, is_you: bool, password: &str) {
+        if is_you {
+            self.you_posts.insert(post_no, password.to_string());
+        } else {
+            self.you_posts.remove(&post_no);
+            if self
+                .delete_confirm
+                .as_ref()
+                .map(|d| d.post_no == post_no)
+                .unwrap_or(false)
+            {
+                self.delete_confirm = None;
+            }
+        }
+        self.rebuild_comment_contents();
+        self.recalculate_unread_you_count();
+    }
+
+    /// Returns `true` if `record` is visible in the current `ArchiveView` (`archive_full_media_only` + `search_filter`).
+    pub fn is_archive_record_visible_in_view(&self, record: &ArchivedThreadRecord) -> bool {
+        is_archive_record_visible_with_options(
+            record,
+            &self.search_filter,
+            self.archive_full_media_only,
+        )
+    }
+
+    fn stream_item_len(&self, tab_kind: &TabKind, filters: &[FilterRule]) -> usize {
+        if let Some(stream) = self.post_stream(tab_kind) {
+            return stream.len();
+        }
+        match tab_kind {
+            TabKind::Board { .. } => self
+                .board_data
+                .as_ref()
+                .map(|index| index.threads.len())
+                .unwrap_or(0),
+            TabKind::Catalog { board_code, .. } => {
+                self.visible_catalog_threads(board_code, filters).len()
+            }
+            TabKind::Archive { .. } => self
+                .archive_threads
+                .as_ref()
+                .map(|records| records.len())
+                .unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    fn is_stream_item_visible(
+        &self,
+        idx: usize,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+    ) -> bool {
+        if let Some(stream) = self.post_stream(tab_kind) {
+            return stream
+                .get(idx)
+                .is_some_and(|item| self.is_post_visible_in_tab(item.post, item.board_code, filters));
+        }
+        match tab_kind {
+            TabKind::Board { board_code, .. } => self
+                .board_data
+                .as_ref()
+                .and_then(|index| index.threads.get(idx))
+                .is_some_and(|t| is_thread_visible(t, board_code, &self.search_filter, filters)),
+            TabKind::Catalog { board_code, .. } => {
+                idx < self.visible_catalog_threads(board_code, filters).len()
+            }
+            TabKind::Archive { .. } => self
+                .archive_threads
+                .as_ref()
+                .and_then(|records| records.get(idx))
+                .is_some_and(|r| self.is_archive_record_visible_in_view(r)),
+            _ => false,
+        }
+    }
+
+    fn stream_item_id_at(
+        &self,
+        idx: usize,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+    ) -> Option<u64> {
+        if let Some(stream) = self.post_stream(tab_kind) {
+            return stream.get(idx).map(|item| item.post.no);
+        }
+        match tab_kind {
+            TabKind::Board { .. } => self
+                .board_data
+                .as_ref()
+                .and_then(|index| index.threads.get(idx))
+                .and_then(|t| t.op())
+                .map(|op| op.no),
+            TabKind::Catalog { board_code, .. } => self
+                .visible_catalog_threads(board_code, filters)
+                .get(idx)
+                .map(|t| t.no),
+            TabKind::Archive { .. } => self
+                .archive_threads
+                .as_ref()
+                .and_then(|records| records.get(idx))
+                .map(|r| r.thread_no),
+            _ => None,
+        }
+    }
+
+    fn first_visible_stream_idx(
+        &self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+    ) -> Option<usize> {
+        let len = self.stream_item_len(tab_kind, filters);
+        (0..len).find(|&i| self.is_stream_item_visible(i, tab_kind, filters))
+    }
+
+    fn last_visible_stream_idx(
+        &self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+    ) -> Option<usize> {
+        let len = self.stream_item_len(tab_kind, filters);
+        (0..len).rfind(|&i| self.is_stream_item_visible(i, tab_kind, filters))
     }
 
     /// Looks up a post by its `post_no` together with its `(thread_no, board_code)` context
@@ -1449,8 +1810,22 @@ impl<C: CommentContent> TabSession<C> {
         }
     }
 
-    /// Clears active per-tab overlays (`archive_board_picker_open`, `in_page_search_highlight`,
-    /// `search_filter`, `selected_posts`, or `expanded_media` in that priority order) on `Escape`.
+    /// Dismisses high-priority per-tab modal/dropdown overlays (`delete_confirm`, `archive_board_picker_open`).
+    /// Returns `true` if a modal/dropdown overlay was dismissed.
+    pub fn dismiss_modal_overlay(&mut self) -> bool {
+        if self.delete_confirm.is_some() {
+            self.delete_confirm = None;
+            return true;
+        }
+        if self.archive_board_picker_open {
+            self.archive_board_picker_open = false;
+            return true;
+        }
+        false
+    }
+
+    /// Clears active per-tab view overlays (`in_page_search_highlight`, `screenshot_status`,
+    /// `selected_posts`, or `expanded_media`/`expanded_comments`/`view_mode` in priority order) on `Escape`.
     pub fn clear_active_overlays(
         &mut self,
         tab_kind: &TabKind,
@@ -1458,18 +1833,36 @@ impl<C: CommentContent> TabSession<C> {
         was_search_open: bool,
     ) {
         self.archive_board_picker_open = false;
+        self.in_page_search_highlight = false;
         self.screenshot_status = None;
-        if was_search_open || self.in_page_search_highlight {
-            self.in_page_search_highlight = false;
-        } else if !self.search_filter.is_empty() {
-            self.search_filter.clear();
-        } else if !self.selected_posts.is_empty() {
+        if was_search_open {
+            return;
+        }
+        if !self.selected_posts.is_empty() {
             self.clear_post_selection();
-        } else if !self.expanded_media.is_empty() {
-            if let Some((post, _, _)) = self.focused_post_with_context(tab_kind, filters) {
-                self.pending_media_check_path = Some(vec![post.no]);
-            }
-            self.expanded_media.clear();
+            return;
+        }
+        let focus_expanded_comment = if self.expanded_comments.is_empty() {
+            None
+        } else {
+            self.focused_post_with_context(tab_kind, filters)
+                .map(|(p, _, _)| p.no)
+                .filter(|no| self.expanded_comments.contains(no))
+                .or_else(|| self.expanded_comments.last().copied())
+        };
+        if !self.expanded_media.is_empty()
+            && focus_expanded_comment.is_none()
+            && let Some((post, _, _)) = self.focused_post_with_context(tab_kind, filters)
+        {
+            self.pending_media_check_path = Some(vec![post.no]);
+        }
+        self.expanded_media.clear();
+        self.expanded_comments.clear();
+        if let Some(no) = focus_expanded_comment {
+            self.pending_collapse_check_path = Some(vec![no]);
+        }
+        if self.view_mode != ThreadViewMode::All {
+            self.view_mode = ThreadViewMode::All;
         }
     }
 
@@ -2483,20 +2876,10 @@ impl<C: CommentContent> TabSession<C> {
             (0..archives.len())
                 .filter(|&i| {
                     let r = &archives[i];
-                    let no_str = r.thread_no.to_string();
-                    let matches = matches_filter(
-                        &self.search_filter,
-                        &[
-                            &r.board,
-                            &no_str,
-                            r.subject.as_deref().unwrap_or_default(),
-                            r.comment.as_deref().unwrap_or_default(),
-                            r.author.as_deref().unwrap_or_default(),
-                        ],
-                    );
-                    if !matches {
+                    if !self.is_archive_record_visible_in_view(r) {
                         return false;
                     }
+                    let no_str = r.thread_no.to_string();
                     re.is_match(r.comment.as_deref().unwrap_or_default())
                         || re.is_match(r.subject.as_deref().unwrap_or_default())
                         || re.is_match(r.author.as_deref().unwrap_or_default())
@@ -2579,126 +2962,51 @@ impl<C: CommentContent> TabSession<C> {
             self.archive_board_picker_idx = (self.archive_board_picker_idx + 1) % total;
             return NavTarget::None;
         }
-        if let Some(stream) = self.post_stream(tab_kind)
-            && !stream.is_empty()
-        {
-            let total_posts = stream.len();
-            let cur_i = self.focused_idx.min(total_posts - 1);
-            let start_idx = if stream
-                .get(cur_i)
-                .is_some_and(|item| self.is_post_visible_in_tab(item.post, item.board_code, filters))
+        let total_items = self.stream_item_len(tab_kind, filters);
+        if total_items == 0 {
+            return if matches!(tab_kind, TabKind::Catalog { .. })
+                || (matches!(tab_kind, TabKind::Archive { .. }) && self.archive_threads.is_some())
             {
-                self.focused_idx + 1
+                NavTarget::SnapEnd
             } else {
-                self.focused_idx
+                NavTarget::None
             };
-            let next_hit = (start_idx..total_posts).find_map(|i| {
-                let item = stream.get(i)?;
-                self.is_post_visible_in_tab(item.post, item.board_code, filters)
-                    .then_some((i, item.post.no))
-            });
-
-            if let Some((idx, post_no)) = next_hit {
-                self.focused_idx = idx;
+        }
+        let cur_i = self.focused_idx.min(total_items - 1);
+        let start_idx = if self.is_stream_item_visible(cur_i, tab_kind, filters) {
+            self.focused_idx + 1
+        } else {
+            self.focused_idx
+        };
+        if let Some(idx) =
+            (start_idx..total_items).find(|&i| self.is_stream_item_visible(i, tab_kind, filters))
+        {
+            self.focused_idx = idx;
+            if !matches!(tab_kind, TabKind::Catalog { .. } | TabKind::Archive { .. }) {
                 self.focused_nested_path = None;
-                if matches!(tab_kind, TabKind::Thread { .. }) {
-                    let first_unread = total_posts.saturating_sub(self.unread_count);
-                    if idx >= first_unread {
-                        let remaining = total_posts.saturating_sub(idx + 1);
-                        self.unread_count = self.unread_count.min(remaining);
-                        self.recalculate_unread_you_count();
-                    }
+            }
+            if matches!(tab_kind, TabKind::Thread { .. }) {
+                let first_unread = total_items.saturating_sub(self.unread_count);
+                if idx >= first_unread {
+                    let remaining = total_items.saturating_sub(idx + 1);
+                    self.unread_count = self.unread_count.min(remaining);
+                    self.recalculate_unread_you_count();
                 }
+            }
+            if let Some(item_no) = self.stream_item_id_at(idx, tab_kind, filters) {
                 return NavTarget::FocusCard {
-                    item_no: post_no,
+                    item_no,
                     nested_path: None,
                     is_down: true,
                 };
-            } else {
-                if matches!(tab_kind, TabKind::Thread { .. }) {
-                    self.unread_count = 0;
-                    self.unread_you_count = 0;
-                }
-                return NavTarget::SnapEnd;
             }
+            return NavTarget::None;
         }
-        match tab_kind {
-            TabKind::Board { board_code, .. } => {
-                if let Some(index) = &self.board_data
-                    && !index.threads.is_empty()
-                {
-                    let cur_i = self.focused_idx.min(index.threads.len() - 1);
-                    let start_idx = if is_thread_visible(
-                        &index.threads[cur_i],
-                        board_code,
-                        &self.search_filter,
-                        filters,
-                    ) {
-                        self.focused_idx + 1
-                    } else {
-                        self.focused_idx
-                    };
-                    let next_idx = (start_idx..index.threads.len()).find(|&i| {
-                        is_thread_visible(&index.threads[i], board_code, &self.search_filter, filters)
-                    });
-
-                    if let Some(idx) = next_idx {
-                        self.focused_idx = idx;
-                        self.focused_nested_path = None;
-                        if let Some(op) = index.threads.get(idx).and_then(|t| t.op()) {
-                            return NavTarget::FocusCard {
-                                item_no: op.no,
-                                nested_path: None,
-                                is_down: true,
-                            };
-                        }
-                        return NavTarget::None;
-                    } else {
-                        return NavTarget::SnapEnd;
-                    }
-                }
-            }
-            TabKind::Catalog { board_code, .. } => {
-                let target_info = {
-                    let visible = self.visible_catalog_threads(board_code, filters);
-                    if visible.is_empty() {
-                        None
-                    } else {
-                        let next_idx = (self.focused_idx + 1).min(visible.len() - 1);
-                        (next_idx != self.focused_idx).then(|| (next_idx, visible[next_idx].no))
-                    }
-                };
-                if let Some((next_idx, thread_no)) = target_info {
-                    self.focused_idx = next_idx;
-                    return NavTarget::FocusCard {
-                        item_no: thread_no,
-                        nested_path: None,
-                        is_down: true,
-                    };
-                } else {
-                    return NavTarget::SnapEnd;
-                }
-            }
-            TabKind::Archive { .. } => {
-                if let Some(threads) = &self.archive_threads {
-                    let next = (self.focused_idx + 1..threads.len())
-                        .find(|&i| is_archive_record_visible(&threads[i], &self.search_filter));
-                    if let Some(next_idx) = next {
-                        let thread_no = threads[next_idx].thread_no;
-                        self.focused_idx = next_idx;
-                        return NavTarget::FocusCard {
-                            item_no: thread_no,
-                            nested_path: None,
-                            is_down: true,
-                        };
-                    } else {
-                        return NavTarget::SnapEnd;
-                    }
-                }
-            }
-            _ => {}
+        if matches!(tab_kind, TabKind::Thread { .. }) {
+            self.unread_count = 0;
+            self.unread_you_count = 0;
         }
-        NavTarget::None
+        NavTarget::SnapEnd
     }
 
     /// Moves focus to the previous visible item in the active `PostStream` or `Catalog` (`k`).
@@ -2717,93 +3025,39 @@ impl<C: CommentContent> TabSession<C> {
                 .unwrap_or(total.saturating_sub(1));
             return NavTarget::None;
         }
-        if matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
-            let prev_hit = self.post_stream(tab_kind).and_then(|stream| {
-                if stream.is_empty() || self.focused_idx == 0 {
-                    return None;
-                }
-                (0..self.focused_idx).rev().find_map(|i| {
-                    let item = stream.get(i)?;
-                    self.is_post_visible_in_tab(item.post, item.board_code, filters)
-                        .then_some((i, item.post.no))
-                })
-            });
-            if let Some((idx, post_no)) = prev_hit {
-                self.focused_idx = idx;
+        if !matches!(
+            tab_kind,
+            TabKind::Thread { .. }
+                | TabKind::Container
+                | TabKind::Board { .. }
+                | TabKind::Catalog { .. }
+                | TabKind::Archive { .. }
+        ) || (matches!(tab_kind, TabKind::Archive { .. }) && self.archive_threads.is_none())
+        {
+            return NavTarget::None;
+        }
+        let total_items = self.stream_item_len(tab_kind, filters);
+        let bound = self.focused_idx.min(total_items);
+        if total_items > 0
+            && self.focused_idx > 0
+            && let Some(idx) =
+                (0..bound).rfind(|&i| self.is_stream_item_visible(i, tab_kind, filters))
+        {
+            self.focused_idx = idx;
+            if !matches!(tab_kind, TabKind::Catalog { .. } | TabKind::Archive { .. }) {
                 self.focused_nested_path = None;
+            }
+            if let Some(item_no) = self.stream_item_id_at(idx, tab_kind, filters) {
                 return NavTarget::FocusCard {
-                    item_no: post_no,
+                    item_no,
                     nested_path: None,
                     is_down: false,
                 };
             }
-            self.scroll_y = 0.0;
-            return NavTarget::SnapStart;
+            return NavTarget::None;
         }
-        match tab_kind {
-            TabKind::Board { board_code, .. } => {
-                if let Some(index) = &self.board_data
-                    && !index.threads.is_empty()
-                    && self.focused_idx > 0
-                    && let Some(idx) = (0..self.focused_idx).rfind(|&i| {
-                        is_thread_visible(&index.threads[i], board_code, &self.search_filter, filters)
-                    })
-                {
-                    self.focused_idx = idx;
-                    self.focused_nested_path = None;
-                    if let Some(op) = index.threads.get(idx).and_then(|t| t.op()) {
-                        return NavTarget::FocusCard {
-                            item_no: op.no,
-                            nested_path: None,
-                            is_down: false,
-                        };
-                    }
-                    return NavTarget::None;
-                }
-                self.scroll_y = 0.0;
-                return NavTarget::SnapStart;
-            }
-            TabKind::Catalog { board_code, .. } => {
-                let target_info = {
-                    let visible = self.visible_catalog_threads(board_code, filters);
-                    if !visible.is_empty() && self.focused_idx > 0 {
-                        let prev_idx = self.focused_idx - 1;
-                        Some((prev_idx, visible[prev_idx].no))
-                    } else {
-                        None
-                    }
-                };
-                if let Some((prev_idx, thread_no)) = target_info {
-                    self.focused_idx = prev_idx;
-                    return NavTarget::FocusCard {
-                        item_no: thread_no,
-                        nested_path: None,
-                        is_down: false,
-                    };
-                }
-                self.scroll_y = 0.0;
-                return NavTarget::SnapStart;
-            }
-            TabKind::Archive { .. } => {
-                if let Some(threads) = &self.archive_threads {
-                    if let Some(prev_idx) = (0..self.focused_idx)
-                        .rfind(|&i| is_archive_record_visible(&threads[i], &self.search_filter))
-                    {
-                        let thread_no = threads[prev_idx].thread_no;
-                        self.focused_idx = prev_idx;
-                        return NavTarget::FocusCard {
-                            item_no: thread_no,
-                            nested_path: None,
-                            is_down: false,
-                        };
-                    }
-                    self.scroll_y = 0.0;
-                    return NavTarget::SnapStart;
-                }
-            }
-            _ => {}
-        }
-        NavTarget::None
+        self.scroll_y = 0.0;
+        NavTarget::SnapStart
     }
 
     /// Jumps focus to the first visible item and snaps to the top of the view (`g`).
@@ -2815,48 +3069,28 @@ impl<C: CommentContent> TabSession<C> {
 
     fn navigate_top_inner(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
         self.scroll_y = 0.0;
-        if matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
-            if let Some(first_idx) = self.post_stream(tab_kind).and_then(|stream| {
-                stream
-                    .iter()
-                    .find(|item| self.is_post_visible_in_tab(item.post, item.board_code, filters))
-                    .map(|item| item.index)
-            }) {
-                self.focused_idx = first_idx;
-            } else if matches!(tab_kind, TabKind::Container) {
-                self.focused_idx = 0;
-            }
-            return NavTarget::SnapStart;
+        if !matches!(
+            tab_kind,
+            TabKind::Thread { .. }
+                | TabKind::Container
+                | TabKind::Board { .. }
+                | TabKind::Catalog { .. }
+                | TabKind::Archive { .. }
+        ) {
+            return NavTarget::None;
         }
-        match tab_kind {
-            TabKind::Board { board_code, .. } => {
-                self.focused_nested_path = None;
-                if let Some(index) = &self.board_data
-                    && let Some(first_idx) = (0..index.threads.len()).find(|&i| {
-                        is_thread_visible(&index.threads[i], board_code, &self.search_filter, filters)
-                    })
-                {
-                    self.focused_idx = first_idx;
-                }
-                NavTarget::SnapStart
-            }
-            TabKind::Catalog { .. } => {
-                self.focused_idx = 0;
-                NavTarget::SnapStart
-            }
-            TabKind::Archive { .. } => {
-                self.focused_idx = self
-                    .archive_threads
-                    .as_ref()
-                    .and_then(|threads| {
-                        (0..threads.len())
-                            .find(|&i| is_archive_record_visible(&threads[i], &self.search_filter))
-                    })
-                    .unwrap_or(0);
-                NavTarget::SnapStart
-            }
-            _ => NavTarget::None,
+        if matches!(tab_kind, TabKind::Board { .. }) {
+            self.focused_nested_path = None;
         }
+        if let Some(first_idx) = self.first_visible_stream_idx(tab_kind, filters) {
+            self.focused_idx = first_idx;
+        } else if matches!(
+            tab_kind,
+            TabKind::Container | TabKind::Catalog { .. } | TabKind::Archive { .. }
+        ) {
+            self.focused_idx = 0;
+        }
+        NavTarget::SnapStart
     }
 
     /// Jumps focus to the last visible item and snaps to the bottom of the view (`G`).
@@ -2867,60 +3101,54 @@ impl<C: CommentContent> TabSession<C> {
     }
 
     fn navigate_bottom_inner(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
-        if matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
-            if let Some(stream) = self.post_stream(tab_kind) {
-                let last_idx = stream
-                    .iter()
-                    .rev()
-                    .find(|item| self.is_post_visible_in_tab(item.post, item.board_code, filters))
-                    .map(|item| item.index);
-                if let Some(idx) = last_idx {
-                    self.focused_idx = idx;
-                } else if matches!(tab_kind, TabKind::Container) && !stream.is_empty() {
-                    self.focused_idx = stream.len() - 1;
-                }
-                if matches!(tab_kind, TabKind::Thread { .. }) {
-                    self.unread_count = 0;
-                    self.unread_you_count = 0;
-                }
-                return NavTarget::SnapEnd;
-            }
-            if matches!(tab_kind, TabKind::Container) {
-                return NavTarget::SnapEnd;
-            }
-        }
         match tab_kind {
-            TabKind::Board { board_code, .. } => {
-                self.focused_nested_path = None;
-                if let Some(index) = &self.board_data {
-                    if let Some(last_idx) = (0..index.threads.len()).rfind(|&i| {
-                        is_thread_visible(&index.threads[i], board_code, &self.search_filter, filters)
-                    }) {
-                        self.focused_idx = last_idx;
-                    }
-                    return NavTarget::SnapEnd;
+            TabKind::Thread { .. } => {
+                if self.post_stream(tab_kind).is_none() {
+                    return NavTarget::None;
                 }
+                if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
+                    self.focused_idx = idx;
+                }
+                self.unread_count = 0;
+                self.unread_you_count = 0;
+                NavTarget::SnapEnd
             }
-            TabKind::Catalog { board_code, .. } => {
-                let visible_len = self.visible_catalog_threads(board_code, filters).len();
-                if visible_len > 0 {
-                    self.focused_idx = visible_len - 1;
+            TabKind::Container => {
+                if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
+                    self.focused_idx = idx;
+                } else if !self.merged_posts.is_empty() {
+                    self.focused_idx = self.merged_posts.len() - 1;
                 }
-                return NavTarget::SnapEnd;
+                NavTarget::SnapEnd
+            }
+            TabKind::Board { .. } => {
+                self.focused_nested_path = None;
+                if self.board_data.is_none() {
+                    return NavTarget::None;
+                }
+                if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
+                    self.focused_idx = idx;
+                }
+                NavTarget::SnapEnd
+            }
+            TabKind::Catalog { .. } => {
+                if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
+                    self.focused_idx = idx;
+                }
+                NavTarget::SnapEnd
             }
             TabKind::Archive { .. } => {
                 if let Some(threads) = &self.archive_threads
                     && !threads.is_empty()
                 {
-                    self.focused_idx = (0..threads.len())
-                        .rfind(|&i| is_archive_record_visible(&threads[i], &self.search_filter))
+                    self.focused_idx = self
+                        .last_visible_stream_idx(tab_kind, filters)
                         .unwrap_or(threads.len() - 1);
                 }
-                return NavTarget::SnapEnd;
+                NavTarget::SnapEnd
             }
-            _ => {}
+            _ => NavTarget::None,
         }
-        NavTarget::None
     }
 
     /// Resolves the target card to align to the top (`t`) or bottom (`b`) of the viewport.
@@ -2930,103 +3158,32 @@ impl<C: CommentContent> TabSession<C> {
         filters: &[FilterRule],
         align_top: bool,
     ) -> NavTarget {
-        if let Some(stream) = self.post_stream(tab_kind) {
-            let item = stream
-                .get(self.focused_idx)
-                .filter(|i| self.is_post_visible_in_tab(i.post, i.board_code, filters))
-                .or_else(|| {
-                    if align_top {
-                        stream
-                            .iter()
-                            .find(|i| self.is_post_visible_in_tab(i.post, i.board_code, filters))
-                    } else {
-                        stream
-                            .iter()
-                            .rev()
-                            .find(|i| self.is_post_visible_in_tab(i.post, i.board_code, filters))
-                    }
-                });
-            if let Some(hit) = item {
-                return NavTarget::AlignCard {
-                    item_no: hit.post.no,
-                    nested_path: self.focused_nested_path.clone(),
-                    align_top,
-                };
-            }
+        let idx_opt = if self.is_stream_item_visible(self.focused_idx, tab_kind, filters) {
+            Some(self.focused_idx)
+        } else if align_top {
+            self.first_visible_stream_idx(tab_kind, filters)
+        } else {
+            self.last_visible_stream_idx(tab_kind, filters)
+        };
+        let Some(idx) = idx_opt else {
             return NavTarget::None;
+        };
+        let Some(item_no) = self.stream_item_id_at(idx, tab_kind, filters) else {
+            return NavTarget::None;
+        };
+        let nested_path = if matches!(
+            tab_kind,
+            TabKind::Thread { .. } | TabKind::Container | TabKind::Board { .. }
+        ) {
+            self.focused_nested_path.clone()
+        } else {
+            None
+        };
+        NavTarget::AlignCard {
+            item_no,
+            nested_path,
+            align_top,
         }
-        match tab_kind {
-            TabKind::Board { board_code, .. } => {
-                if let Some(index) = &self.board_data {
-                    let thread = index
-                        .threads
-                        .get(self.focused_idx)
-                        .filter(|t| is_thread_visible(t, board_code, &self.search_filter, filters))
-                        .or_else(|| {
-                            if align_top {
-                                index.threads.iter().find(|t| {
-                                    is_thread_visible(t, board_code, &self.search_filter, filters)
-                                })
-                            } else {
-                                index.threads.iter().rfind(|t| {
-                                    is_thread_visible(t, board_code, &self.search_filter, filters)
-                                })
-                            }
-                        });
-                    if let Some(op) = thread.and_then(|t| t.op()) {
-                        return NavTarget::AlignCard {
-                            item_no: op.no,
-                            nested_path: self.focused_nested_path.clone(),
-                            align_top,
-                        };
-                    }
-                }
-            }
-            TabKind::Catalog { board_code, .. } => {
-                let visible = self.visible_catalog_threads(board_code, filters);
-                let thread = visible.get(self.focused_idx).or_else(|| {
-                    if align_top {
-                        visible.first()
-                    } else {
-                        visible.last()
-                    }
-                });
-                if let Some(t) = thread {
-                    return NavTarget::AlignCard {
-                        item_no: t.no,
-                        nested_path: None,
-                        align_top,
-                    };
-                }
-            }
-            TabKind::Archive { .. } => {
-                if let Some(records) = &self.archive_threads {
-                    let is_vis = |r: &ArchivedThreadRecord| {
-                        (!self.archive_full_media_only || r.is_fully_archived)
-                            && is_archive_record_visible(r, &self.search_filter)
-                    };
-                    let record = records
-                        .get(self.focused_idx)
-                        .filter(|r| is_vis(r))
-                        .or_else(|| {
-                            if align_top {
-                                records.iter().find(|r| is_vis(r))
-                            } else {
-                                records.iter().rfind(|r| is_vis(r))
-                            }
-                        });
-                    if let Some(r) = record {
-                        return NavTarget::AlignCard {
-                            item_no: r.thread_no,
-                            nested_path: None,
-                            align_top,
-                        };
-                    }
-                }
-            }
-            _ => {}
-        }
-        NavTarget::None
     }
 
     /// Resolves the target post body (excluding preview replies on Board Index and child nested replies
@@ -3271,131 +3428,32 @@ impl<C: CommentContent> TabSession<C> {
 
         self.focused_idx = target_idx;
 
-        if let Some(stream) = self.post_stream(tab_kind)
-            && let Some(item) = stream.get(target_idx)
-        {
+        if let Some(item_no) = self.stream_item_id_at(target_idx, tab_kind, filters) {
             return NavTarget::FocusCard {
-                item_no: item.post.no,
+                item_no,
                 nested_path: None,
                 is_down: is_forward,
             };
-        }
-        match tab_kind {
-            TabKind::Board { .. } => {
-                if let Some(op) = self
-                    .board_data
-                    .as_ref()
-                    .and_then(|index| index.threads.get(target_idx))
-                    .and_then(|t| t.op())
-                {
-                    return NavTarget::FocusCard {
-                        item_no: op.no,
-                        nested_path: None,
-                        is_down: is_forward,
-                    };
-                }
-            }
-            TabKind::Archive { .. } => {
-                if let Some(r) = self
-                    .archive_threads
-                    .as_ref()
-                    .and_then(|archives| archives.get(target_idx))
-                {
-                    return NavTarget::FocusCard {
-                        item_no: r.thread_no,
-                        nested_path: None,
-                        is_down: is_forward,
-                    };
-                }
-            }
-            TabKind::Catalog { board_code, .. } => {
-                let visible = self.visible_catalog_threads(board_code, filters);
-                if let Some(thread) = visible.get(target_idx) {
-                    return NavTarget::FocusCard {
-                        item_no: thread.no,
-                        nested_path: None,
-                        is_down: is_forward,
-                    };
-                }
-            }
-            _ => {}
         }
         NavTarget::None
     }
 
     /// Ensures `focused_idx` points to a visible item rather than one hidden by user filters or view mode.
     pub fn ensure_focused_visible(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) {
-        if let Some(next_opt) = self.post_stream(tab_kind).and_then(|stream| {
-            if stream.is_empty() {
-                return None;
-            }
-            let is_current_visible = stream
-                .get(self.focused_idx)
-                .is_some_and(|item| self.is_post_visible_in_tab(item.post, item.board_code, filters));
-            let next_idx = if is_current_visible {
-                None
-            } else {
-                Some(
-                    stream
-                        .iter()
-                        .find(|item| self.is_post_visible_in_tab(item.post, item.board_code, filters))
-                        .map(|item| item.index)
-                        .unwrap_or(0),
-                )
-            };
-            Some(next_idx)
-        }) {
-            if let Some(idx) = next_opt {
-                self.focused_idx = idx;
+        let len = self.stream_item_len(tab_kind, filters);
+        if len == 0 {
+            return;
+        }
+        if matches!(tab_kind, TabKind::Catalog { .. }) {
+            if self.focused_idx >= len {
+                self.focused_idx = len - 1;
             }
             return;
         }
-        match tab_kind {
-            TabKind::Board { board_code, .. } => {
-                if let Some(index) = &self.board_data
-                    && !index.threads.is_empty()
-                {
-                    let is_current_visible = index
-                        .threads
-                        .get(self.focused_idx)
-                        .is_some_and(|t| {
-                            is_thread_visible(t, board_code, &self.search_filter, filters)
-                        });
-                    if !is_current_visible {
-                        self.focused_idx = (0..index.threads.len())
-                            .find(|&i| {
-                                is_thread_visible(
-                                    &index.threads[i],
-                                    board_code,
-                                    &self.search_filter,
-                                    filters,
-                                )
-                            })
-                            .unwrap_or(0);
-                    }
-                }
-            }
-            TabKind::Catalog { board_code, .. } => {
-                let count = self.visible_catalog_threads(board_code, filters).len();
-                if count > 0 && self.focused_idx >= count {
-                    self.focused_idx = count - 1;
-                }
-            }
-            TabKind::Archive { .. } => {
-                if let Some(threads) = &self.archive_threads
-                    && !threads.is_empty()
-                {
-                    let is_current_visible = threads
-                        .get(self.focused_idx)
-                        .is_some_and(|r| is_archive_record_visible(r, &self.search_filter));
-                    if !is_current_visible {
-                        self.focused_idx = (0..threads.len())
-                            .find(|&i| is_archive_record_visible(&threads[i], &self.search_filter))
-                            .unwrap_or(0);
-                    }
-                }
-            }
-            _ => {}
+        if !self.is_stream_item_visible(self.focused_idx, tab_kind, filters) {
+            self.focused_idx = self
+                .first_visible_stream_idx(tab_kind, filters)
+                .unwrap_or(0);
         }
     }
 
@@ -3810,6 +3868,15 @@ pub fn is_archive_record_visible(record: &ArchivedThreadRecord, search_filter: &
             record.author.as_deref().unwrap_or_default(),
         ],
     )
+}
+
+pub fn is_archive_record_visible_with_options(
+    record: &ArchivedThreadRecord,
+    search_filter: &str,
+    full_media_only: bool,
+) -> bool {
+    (!full_media_only || record.is_fully_archived)
+        && is_archive_record_visible(record, search_filter)
 }
 
 pub fn matches_filter(pattern: &str, fields: &[&str]) -> bool {
@@ -4441,5 +4508,144 @@ mod tests {
         let media_posts = cli_session.required_media_posts(&cli_kind, &plan);
         assert_eq!(media_posts.len(), 1);
         assert_eq!(media_posts[0].no, 100);
+    }
+
+    #[test]
+    fn test_archive_full_media_only_cursor_and_search_visibility() {
+        let records = vec![
+            ArchivedThreadRecord {
+                board: "g".to_string(),
+                thread_no: 500,
+                subject: Some("Partial One".to_string()),
+                comment: Some("match token".to_string()),
+                is_fully_archived: false,
+                ..Default::default()
+            },
+            ArchivedThreadRecord {
+                board: "g".to_string(),
+                thread_no: 501,
+                subject: Some("Full One".to_string()),
+                comment: Some("match token".to_string()),
+                is_fully_archived: true,
+                ..Default::default()
+            },
+            ArchivedThreadRecord {
+                board: "g".to_string(),
+                thread_no: 502,
+                subject: Some("Partial Two".to_string()),
+                comment: Some("match token".to_string()),
+                is_fully_archived: false,
+                ..Default::default()
+            },
+            ArchivedThreadRecord {
+                board: "g".to_string(),
+                thread_no: 503,
+                subject: Some("Full Two".to_string()),
+                comment: Some("match token".to_string()),
+                is_fully_archived: true,
+                ..Default::default()
+            },
+        ];
+        let mut session = TabSession::<()> {
+            archive_threads: Some(records),
+            archive_full_media_only: true,
+            focused_idx: 0, // #500 is hidden when archive_full_media_only == true
+            in_page_search_query: "match token".to_string(),
+            ..Default::default()
+        };
+        let kind = TabKind::Archive { board_code: None };
+
+        // ensure_focused_visible advances from hidden #500 (idx 0) to first full-media thread #501 (idx 1)
+        session.ensure_focused_visible(&kind, &[]);
+        assert_eq!(session.focused_idx, 1);
+
+        // matching_visible_post_indices only returns full-media records (indices 1 and 3)
+        assert_eq!(session.matching_visible_post_indices("", &[]), vec![1, 3]);
+
+        // navigate_next ('j') skips partial #502 (idx 2) and lands on #503 (idx 3)
+        assert_eq!(
+            session.navigate_next(&kind, &[]),
+            NavTarget::FocusCard {
+                item_no: 503,
+                nested_path: None,
+                is_down: true,
+            }
+        );
+        assert_eq!(session.focused_idx, 3);
+
+        // navigate_prev ('k') skips partial #502 (idx 2) and lands on #501 (idx 1)
+        assert_eq!(
+            session.navigate_prev(&kind, &[]),
+            NavTarget::FocusCard {
+                item_no: 501,
+                nested_path: None,
+                is_down: false,
+            }
+        );
+        assert_eq!(session.focused_idx, 1);
+
+        // navigate_bottom ('G') and navigate_top ('g') land on #503 (idx 3) and #501 (idx 1)
+        session.navigate_bottom(&kind, &[]);
+        assert_eq!(session.focused_idx, 3);
+        session.navigate_top(&kind, &[]);
+        assert_eq!(session.focused_idx, 1);
+    }
+
+    #[test]
+    fn test_post_draft_and_deletion_domain_workflows() {
+        let mut session = TabSession::<String> {
+            thread_data: Some(sample_thread()),
+            ..Default::default()
+        };
+
+        // 1. Draft submission validation & preparation
+        assert!(session.draft.prepare_submission("g", None, "pwd123").is_none());
+        assert_eq!(
+            session.draft.status_error.as_deref(),
+            Some("Please enter a comment or attach a file.")
+        );
+
+        session.draft.comment = "Hello thread".to_string();
+        assert!(session.draft.prepare_submission("g", None, "pwd123").is_none());
+        assert_eq!(
+            session.draft.status_error.as_deref(),
+            Some("New threads require a file attachment.")
+        );
+
+        let (req, sub, com) = session
+            .draft
+            .prepare_submission("/g/", Some(100), "pwd123")
+            .expect("reply submission should prepare");
+        assert_eq!(req.board, "g");
+        assert_eq!(req.resto, 100);
+        assert_eq!(sub, "");
+        assert_eq!(com, "Hello thread");
+        assert!(session.draft.is_submitting);
+
+        // 2. Submission outcome records (You) post and clears draft
+        let outcome = PostSubmissionOutcome {
+            board: "g".to_string(),
+            thread_no: 100,
+            post_no: 100,
+            set_cookies: Vec::new(),
+        };
+        session.apply_submission_outcome(Ok(&outcome), "pwd123", false);
+        assert!(session.is_you_post(100));
+        assert!(!session.draft.is_submitting);
+        assert_eq!(session.draft.status_info.as_deref(), Some("✓ Posted #100!"));
+
+        // 3. Delete request preparation & completion marks post deleted
+        session.open_delete_confirmation(100, "g", true, "fallback");
+        let del_req = session
+            .prepare_delete_request(true)
+            .expect("delete request should prepare");
+        assert_eq!(del_req.post_no, 100);
+        assert!(del_req.image_only);
+        assert!(session.apply_delete_outcome(100, true, Ok(())));
+        assert!(session.delete_confirm.is_none());
+        assert_eq!(
+            session.thread_data.as_ref().unwrap().posts[0].filedeleted,
+            Some(1)
+        );
     }
 }

@@ -6,6 +6,10 @@ Offline-first desktop imageboard client and local SQLite archiver with a hierarc
 
 ### Browsing & Navigation
 
+**TabTree**:
+The hierarchical Tree Style Tab workspace owning root and nested child tabs, Container folders, active tab selection, unread and `(You)` badge rollups, and each tab's associated `TabSession`.
+_Avoid_: TabManager, TabWorkspace, SidebarState
+
 **TabSession**:
 The per-tab browsing state holding loaded board, thread, catalog, or archive data, post focus, multi-post selection, inline nested reply expansion paths, expanded media and OP comment state, unread and `(You)` post counters, per-thread auto-refresh toggle state, and jump history.
 _Avoid_: TabViewState, TabContext, ViewModel

@@ -221,60 +221,10 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
     (Some(file_info.boxed()), Some(media_with_id), should_push_down)
 }
 
-/// Builds media display widgets for an OP post on a board index page.
-pub fn build_board_post_media<'a, Message: 'a>(
-    storage_dir: &'a Path,
-    board_code: &'a str,
-    op: &'a Post,
-    font_scale: f32,
-    palette: &AppPalette,
-) -> (Option<Element<'a, Message>>, Option<Element<'a, Message>>) {
-    if !op.has_file() {
-        return (None, None);
-    }
-
-    let scale = font_scale.clamp(0.5, 3.0);
-    let fname = op.clean_filename().unwrap_or_else(|| "file".to_string());
-    let ext = op.ext.clone().unwrap_or_default();
-    let dim = format!("{}x{}", op.w.unwrap_or(0), op.h.unwrap_or(0));
-    let file_info = text(format!("📁 {}{} ({})", fname, ext, dim))
-        .size((11.0 * scale).round())
-        .color(palette.text_muted);
-
-    let p = *palette;
-    let media_widget: Element<'a, Message> = if let Some(thumb_path) = resolve_board_thumbnail(storage_dir, board_code, op) {
-        let (t_w, t_h) = calculate_thumbnail_size(op.tn_w, op.tn_h, op.w, op.h, 175.0);
-        let img_widget = image(thumb_path)
-            .width(t_w)
-            .height(t_h)
-            .content_fit(ContentFit::Contain);
-
-        container(img_widget).boxed()
-    } else {
-        container(text("📷 Loading...").size(11).color(p.text_muted))
-            .width(Length::Fixed(175.0))
-            .height(Length::Fixed(175.0))
-            .center_x(Length::Fixed(175.0))
-            .center_y(Length::Fixed(175.0))
-            .style(move |_theme| iced::widget::container::Style {
-                background: Some(p.bg_input.into()),
-                border: iced::Border {
-                    color: p.border_color,
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                ..Default::default()
-            })
-            .boxed()
-    };
-
-    (Some(file_info.boxed()), Some(media_widget))
-}
-
 /// A flexible, reusable PostCard builder that unifies post presentation across
-/// board index cards, thread posts, reply posts, and container merged streams.
-pub struct PostCard<'a, Message> {
-    post: &'a Post,
+/// board index cards, thread posts, reply posts, archive cards, and container merged streams.
+pub struct PostCard<'p, 'a, Message> {
+    post: &'p Post,
     storage_dir: &'a Path,
     idx: usize,
     palette: &'a AppPalette,
@@ -282,9 +232,11 @@ pub struct PostCard<'a, Message> {
     body_id: Option<iced::widget::Id>,
     is_focused: bool,
     is_matched: bool,
+    is_compact: bool,
     font_scale: f32,
     number_prefix: &'a str,
     number_color_override: Option<iced::Color>,
+    subject_color_override: Option<iced::Color>,
     leading_header_items: Vec<Element<'a, Message>>,
     trailing_header_items: Vec<Element<'a, Message>>,
     right_header_items: Vec<Element<'a, Message>>,
@@ -293,6 +245,7 @@ pub struct PostCard<'a, Message> {
     should_push_down: bool,
     replies_row: Option<Element<'a, Message>>,
     comment: Option<Element<'a, Message>>,
+    body_footer: Option<Element<'a, Message>>,
     extra_children: Vec<Element<'a, Message>>,
     background_override: Option<iced::Color>,
     padding: iced::Padding,
@@ -311,8 +264,8 @@ pub struct PostCard<'a, Message> {
     delete_bar: Option<Element<'a, Message>>,
 }
 
-impl<'a, Message: 'a> PostCard<'a, Message> {
-    pub fn new(post: &'a Post, storage_dir: &'a Path, idx: usize, palette: &'a AppPalette) -> Self {
+impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
+    pub fn new(post: &'p Post, storage_dir: &'a Path, idx: usize, palette: &'a AppPalette) -> Self {
         Self {
             post,
             storage_dir,
@@ -322,9 +275,11 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             body_id: None,
             is_focused: false,
             is_matched: false,
+            is_compact: false,
             font_scale: 1.0,
             number_prefix: "#",
             number_color_override: None,
+            subject_color_override: None,
             leading_header_items: Vec::new(),
             trailing_header_items: Vec::new(),
             right_header_items: Vec::new(),
@@ -333,6 +288,7 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             should_push_down: false,
             replies_row: None,
             comment: None,
+            body_footer: None,
             extra_children: Vec::new(),
             background_override: None,
             padding: 8.0.into(),
@@ -372,6 +328,11 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
         self
     }
 
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.is_compact = compact;
+        self
+    }
+
     pub fn font_scale(mut self, scale: f32) -> Self {
         self.font_scale = scale;
         self
@@ -384,6 +345,11 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
 
     pub fn number_color(mut self, color: iced::Color) -> Self {
         self.number_color_override = Some(color);
+        self
+    }
+
+    pub fn subject_color(mut self, color: iced::Color) -> Self {
+        self.subject_color_override = Some(color);
         self
     }
 
@@ -420,6 +386,11 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
 
     pub fn comment(mut self, element: Option<Element<'a, Message>>) -> Self {
         self.comment = element;
+        self
+    }
+
+    pub fn body_footer(mut self, element: impl Widget<Message> + 'a) -> Self {
+        self.body_footer = Some(element.boxed());
         self
     }
 
@@ -500,12 +471,14 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
         Message: Clone,
     {
         let scale = self.font_scale.clamp(0.5, 3.0);
-        let s_body = (13.0 * scale).round();
+        let is_compact = self.is_compact;
+        let s_body = ((if is_compact { 11.0 } else { 13.0 }) * scale).round();
         let s_sub = (15.0 * scale).round();
-        let s_meta = (12.0 * scale).round();
+        let s_meta = ((if is_compact { 10.0 } else { 12.0 }) * scale).round();
         let p = *self.palette;
 
-        let mut header_row: iced::widget::Row<Element<'a, Message>> = row![].spacing(8).align_y(Alignment::Center);
+        let mut header_row: iced::widget::Row<Element<'a, Message>> =
+            row![].spacing(if is_compact { 6 } else { 8 }).align_y(Alignment::Center);
 
         if let Some(select_msg) = self.on_toggle_select {
             let is_sel = self.is_selected;
@@ -674,14 +647,19 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             header_row = header_row.push(flag);
         }
 
-        header_row = header_row.push(text(self.post.clean_name()).size(s_body).color(p.text_secondary).boxed());
+        header_row = header_row.push(
+            text(self.post.clean_name().to_string())
+                .size(s_body)
+                .color(p.text_secondary)
+                .boxed(),
+        );
 
         if let Some(trip) = &self.post.trip {
-            header_row = header_row.push(text(trip).size(s_body).color(p.accent_green).boxed());
+            header_row = header_row.push(text(trip.clone()).size(s_body).color(p.accent_green).boxed());
         }
 
         if let Some(now) = &self.post.now {
-            header_row = header_row.push(text(now).size(s_meta).color(p.text_muted).boxed());
+            header_row = header_row.push(text(now.clone()).size(s_meta).color(p.text_muted).boxed());
         }
 
         for item in self.trailing_header_items {
@@ -748,15 +726,18 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
 
         let mut right_col: iced::widget::Column<Element<'a, Message>> = column![].spacing(4).width(Length::Fill);
 
-        if let Some(sub) = self.post.clean_sub()
-            && !sub.is_empty() {
-                right_col = right_col.push(
-                    text(sub)
-                        .size(s_sub)
-                        .color(p.text_primary)
-                        .boxed(),
-                );
-            }
+        if !is_compact
+            && let Some(sub) = self.post.clean_sub()
+            && !sub.is_empty()
+        {
+            let sub_color = self.subject_color_override.unwrap_or(p.text_primary);
+            right_col = right_col.push(
+                text(sub)
+                    .size(s_sub)
+                    .color(sub_color)
+                    .boxed(),
+            );
+        }
 
         if let Some(r_row) = self.replies_row {
             right_col = right_col.push(r_row);
@@ -766,12 +747,18 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             right_col = right_col.push(com);
         }
 
+        if let Some(footer) = self.body_footer {
+            right_col = right_col.push(footer);
+        }
+
         if let Some(media) = self.media {
             if self.should_push_down {
                 body_col = body_col.push(media);
                 body_col = body_col.push(right_col.boxed());
             } else {
-                let body_row = row![media, right_col.boxed()].spacing(8).align_y(Alignment::Start);
+                let body_row = row![media, right_col.boxed()]
+                    .spacing(if is_compact { 6 } else { 8 })
+                    .align_y(Alignment::Start);
                 body_col = body_col.push(body_row.boxed());
             }
         } else {
@@ -843,6 +830,8 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
         let is_you = self.is_you;
         let quotes_you = self.quotes_you;
 
+        let card_radius = if is_compact { 4.0 } else { 6.0 };
+
         let mut container_widget = container(card_content)
             .padding(outer_padding)
             .width(Length::Fill)
@@ -865,7 +854,7 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
                     } else {
                         1.0
                     },
-                    radius: 6.0.into(),
+                    radius: card_radius.into(),
                 },
                 ..Default::default()
             });
@@ -881,6 +870,9 @@ impl<'a, Message: 'a> PostCard<'a, Message> {
             }
             if let Some(mid) = self.on_middle_press {
                 area = area.on_middle_press(mid);
+            }
+            if is_compact {
+                area = area.interaction(iced::mouse::Interaction::Pointer);
             }
             area.boxed()
         } else {

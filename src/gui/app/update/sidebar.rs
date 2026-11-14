@@ -175,7 +175,7 @@ impl IcedApp {
                     self.drop_target = None;
                 }
                 let was_active = self.tab_tree.active_tab_id == Some(id);
-                self.tab_tree.remove_tab(id);
+                self.remove_tab_and_sessions(id);
                 let _ = self.tab_tree.save_session();
                 if was_active
                     && let Some(next_tab) = self.tab_tree.flatten_visible().first() {

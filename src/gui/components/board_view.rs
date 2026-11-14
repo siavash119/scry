@@ -1,6 +1,6 @@
 use iced::Widget;
 use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Space};
-use iced::{Alignment, Element, Length};
+use iced::{Element, Length};
 
 use crate::gui::components::post_card::{build_thread_post_media, PostCard};
 use crate::gui::components::rich_comment::{
@@ -328,45 +328,9 @@ impl BoardView {
     ) -> Element<'a, BoardMessage> {
         let palette = ctx.palette;
         let p = *palette;
-        let scale = ctx.font_scale.clamp(0.5, 3.0);
-        let s_nested = (11.0 * scale).round();
         let reply_card_path = vec![thread_no, reply.no];
         let is_reply_focused =
             ctx.tab_state.focused_nested_path.as_deref() == Some(reply_card_path.as_slice());
-        let border_color = if is_reply_focused { p.accent } else { p.border_color };
-        let border_width = if is_reply_focused { 2.0 } else { 1.0 };
-
-        let mut reply_header = row![text(format!("↳ #{}", reply.no)).size(s_nested).color(p.accent)]
-            .spacing(6)
-            .align_y(Alignment::Center);
-
-        if let Some(code) = &reply.country {
-            let flag_widget = crate::gui::components::render_flag_badge(
-                ctx.storage_dir,
-                code,
-                reply.country_name.as_deref(),
-                palette,
-            );
-            reply_header = reply_header.push(flag_widget);
-        }
-
-        reply_header = reply_header.push(
-            text(reply.clean_name())
-                .size(s_nested)
-                .color(p.text_secondary)
-                .boxed(),
-        );
-
-        if let Some(now) = &reply.now {
-            reply_header = reply_header.push(
-                text(now)
-                    .size((10.0 * scale).round())
-                    .color(p.text_muted)
-                    .boxed(),
-            );
-        }
-
-        let mut reply_top_col = column![reply_header].spacing(1);
 
         let indent_offset = 48.0;
         let nested_available_w = (ctx.viewport_width - indent_offset).max(200.0);
@@ -382,14 +346,8 @@ impl BoardView {
             None,
         );
 
-        if let Some(f_info) = reply_file_info {
-            reply_top_col = reply_top_col.push(f_info);
-        }
-
-        let mut reply_card_col = column![reply_top_col].spacing(6).width(Length::Fill);
-
         let reply_path = vec![reply.no];
-        let reply_com_column: Element<'a, BoardMessage> = if let Some(com) = &reply.com {
+        let reply_comment = reply.com.as_ref().map(|com| {
             render_selectable_comment_static(
                 ctx,
                 com,
@@ -402,46 +360,27 @@ impl BoardView {
                     action,
                 },
             )
-        } else {
-            iced::widget::Space::new().width(0).height(0).boxed()
-        };
+        });
 
-        if let Some(media) = reply_media {
-            if should_push_down {
-                reply_card_col = reply_card_col.push(media);
-                reply_card_col = reply_card_col.push(reply_com_column);
-            } else {
-                let reply_body_row = row![media, reply_com_column]
-                    .spacing(6)
-                    .align_y(Alignment::Start);
-                reply_card_col = reply_card_col.push(reply_body_row.boxed());
-            }
-        } else {
-            reply_card_col = reply_card_col.push(reply_com_column);
-        }
-
-        let reply_box = container(reply_card_col)
+        let reply_card = PostCard::new(reply, ctx.storage_dir, 0, palette)
             .id(crate::gui::components::thread_view::post_path_card_id(&reply_card_path))
-            .padding(8)
-            .width(Length::Fill)
-            .style(move |_theme| iced::widget::container::Style {
-                background: Some(p.bg_input.into()),
-                border: iced::Border {
-                    color: border_color,
-                    width: border_width,
-                    radius: 4.0.into(),
-                },
-                ..Default::default()
-            });
-
-        let interactive_reply = mouse_area(reply_box)
+            .compact(true)
+            .focused(is_reply_focused)
+            .font_scale(ctx.font_scale)
+            .number_prefix("↳ #")
+            .number_color(p.accent)
+            .padding(8.0)
+            .background(p.bg_input)
+            .file_info(reply_file_info)
+            .media(reply_media, should_push_down)
+            .comment(reply_comment)
             .on_press(BoardMessage::ReplyFocused {
                 thread_idx,
                 path: reply_card_path,
             })
-            .interaction(iced::mouse::Interaction::Pointer);
+            .view();
 
-        row![Space::new().width(Length::Fixed(24.0)), interactive_reply]
+        row![Space::new().width(Length::Fixed(24.0)), reply_card]
             .spacing(4)
             .width(Length::Fill)
             .boxed()

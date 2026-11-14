@@ -622,8 +622,8 @@ impl TabTree {
     }
 
     /// Removes a tab and all its recursive descendants cleanly.
-    /// Safely updates active_tab_id and root_tabs.
-    pub fn remove_tab(&mut self, id: TabId) -> Option<TabNode> {
+    /// Safely updates active_tab_id and root_tabs, returning `(removed_node, all_removed_ids)`.
+    pub fn remove_tab_with_removed_ids(&mut self, id: TabId) -> Option<(TabNode, Vec<TabId>)> {
         if !self.nodes.contains_key(&id) {
             return None;
         }
@@ -651,7 +651,7 @@ impl TabTree {
         }
 
         // Remove all collected nodes from HashMap
-        let target_node = self.nodes.remove(&id);
+        let target_node = self.nodes.remove(&id)?;
         for desc_id in &to_remove {
             self.nodes.remove(desc_id);
         }
@@ -669,7 +669,34 @@ impl TabTree {
             };
         }
 
-        target_node
+        Some((target_node, to_remove))
+    }
+
+    /// Removes a tab and all its recursive descendants cleanly.
+    /// Safely updates active_tab_id and root_tabs.
+    pub fn remove_tab(&mut self, id: TabId) -> Option<TabNode> {
+        self.remove_tab_with_removed_ids(id).map(|(node, _)| node)
+    }
+
+    /// Projects `unread_count`, `unread_you_count`, and `is_dead` from a `TabSession` onto its `TabNode`.
+    pub fn sync_tab_badges(
+        &mut self,
+        tab_id: TabId,
+        unread_count: usize,
+        unread_you_count: usize,
+        is_dead: bool,
+    ) {
+        if let Some(node) = self.nodes.get_mut(&tab_id) {
+            if is_dead {
+                node.is_dead = true;
+            }
+            node.unread_count = unread_count;
+            node.unread_you_count = if unread_count == 0 {
+                0
+            } else {
+                unread_you_count
+            };
+        }
     }
 
     pub fn collect_descendants(&self, id: TabId, result: &mut Vec<TabId>) {
@@ -753,6 +780,109 @@ impl TabTree {
             }
             _ => None,
         })
+    }
+
+    /// Selects an existing `TabKind::Board` tab matching `board_code`, or creates and selects a new one under `parent_id`.
+    /// Returns `(tab_id, was_existing)`.
+    pub fn open_or_select_board(
+        &mut self,
+        parent_id: Option<TabId>,
+        board_code: &str,
+        site: &str,
+    ) -> (TabId, bool) {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        if let Some(existing_id) = self.find_board_tab(&clean_board) {
+            self.select_tab(existing_id);
+            (existing_id, true)
+        } else {
+            let tab_id = self.add_tab(
+                parent_id,
+                format!("/{}/ - Board", clean_board),
+                TabKind::board(clean_board, site.to_string()),
+            );
+            (tab_id, false)
+        }
+    }
+
+    /// Selects an existing `TabKind::Catalog` tab matching `board_code`, or creates and selects a new one under `parent_id`.
+    /// Returns `(tab_id, was_existing)`.
+    pub fn open_or_select_catalog(
+        &mut self,
+        parent_id: Option<TabId>,
+        board_code: &str,
+        site: &str,
+    ) -> (TabId, bool) {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        if let Some(existing_id) = self.find_catalog_tab(&clean_board) {
+            self.select_tab(existing_id);
+            (existing_id, true)
+        } else {
+            let tab_id = self.add_tab(
+                parent_id,
+                format!("/{}/ - Catalog", clean_board),
+                TabKind::Catalog {
+                    board_code: clean_board,
+                    site: site.to_string(),
+                },
+            );
+            (tab_id, false)
+        }
+    }
+
+    /// Selects an existing `TabKind::Archive` tab matching `board_code`, or creates and selects a new one under `parent_id`.
+    /// Returns `(tab_id, was_existing)`.
+    pub fn open_or_select_archive(
+        &mut self,
+        parent_id: Option<TabId>,
+        board_code: Option<&str>,
+    ) -> (TabId, bool) {
+        let clean_board = board_code.map(|b| b.trim_matches('/').to_lowercase());
+        if let Some(existing_id) = self.find_archive_tab(clean_board.as_deref()) {
+            self.select_tab(existing_id);
+            (existing_id, true)
+        } else {
+            let title = if let Some(ref b) = clean_board {
+                format!("/{}/ - Archive", b)
+            } else {
+                "Local Archive".to_string()
+            };
+            let tab_id = self.add_tab(
+                parent_id,
+                title,
+                TabKind::Archive {
+                    board_code: clean_board,
+                },
+            );
+            (tab_id, false)
+        }
+    }
+
+    /// Finds an existing `TabKind::Thread` tab matching `(board_code, thread_no)` (selecting it if `focus` is true),
+    /// or creates a new one under `parent_id`. Returns `(tab_id, was_existing)`.
+    pub fn open_or_select_thread(
+        &mut self,
+        parent_id: Option<TabId>,
+        board_code: &str,
+        thread_no: u64,
+        title: String,
+        site: &str,
+        focus: bool,
+    ) -> (TabId, bool) {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        if let Some(existing_id) = self.find_thread_tab(&clean_board, thread_no) {
+            if focus {
+                self.select_tab(existing_id);
+            }
+            (existing_id, true)
+        } else {
+            let kind = TabKind::thread(clean_board, thread_no, String::new(), site.to_string());
+            let tab_id = if focus {
+                self.add_tab(parent_id, title, kind)
+            } else {
+                self.add_tab_unfocused(parent_id, title, kind)
+            };
+            (tab_id, false)
+        }
     }
 
     /// Returns breadcrumb trail from root to the specified tab.
@@ -1613,5 +1743,27 @@ mod tests {
         assert_eq!(tree.find_archive_tab(None), Some(a_all_id));
         assert_eq!(tree.find_archive_tab(Some("/G/")), Some(a_g_id));
         assert_eq!(tree.find_archive_tab(Some("v")), None);
+
+        // open_or_select_* reuses existing tab IDs without duplicating nodes
+        assert_eq!(tree.open_or_select_board(None, "/G/", "4chan"), (b_id, true));
+        assert_eq!(tree.open_or_select_catalog(None, "g", "4chan"), (c_id, true));
+        assert_eq!(tree.open_or_select_archive(None, Some("g")), (a_g_id, true));
+        assert_eq!(
+            tree.open_or_select_thread(Some(b_id), "g", 12345, "Title".to_string(), "4chan", true),
+            (t_id, true)
+        );
+
+        // sync_tab_badges and remove_tab_with_removed_ids
+        tree.sync_tab_badges(t_id, 5, 2, true);
+        let node = tree.get_node(t_id).unwrap();
+        assert_eq!(node.unread_count, 5);
+        assert_eq!(node.unread_you_count, 2);
+        assert!(node.is_dead);
+        tree.sync_tab_badges(t_id, 0, 2, false);
+        assert_eq!(tree.get_node(t_id).unwrap().unread_you_count, 0);
+
+        let (_, removed_ids) = tree.remove_tab_with_removed_ids(b_id).unwrap();
+        assert!(removed_ids.contains(&b_id));
+        assert!(removed_ids.contains(&t_id));
     }
 }
