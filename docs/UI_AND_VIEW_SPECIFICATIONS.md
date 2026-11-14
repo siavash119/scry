@@ -71,11 +71,11 @@ All toolbar buttons use `[4, 8]` padding, `12px` font size, `1px` border width, 
 ## 4. Tree Style Tab Sidebar (`Sidebar`)
 
 ### Header Controls
-1. **URL / Shorthand Input (`BOARD_URL_INPUT_ID`):** Focused via `Ctrl+l`. Placeholder `"Board or URL (e.g. g, /g/12345)"`, paired with a `"Go"` button (`accent` background).
-2. **Quick Action Row:** Two equal-width (`FillPortion(1)`) buttons directly below the URL input:
+1. **URL / Shorthand Input (`SIDEBAR_URL_INPUT_ID`):** Focused via `Ctrl+l` (or `Ctrl+t` / `Ctrl+n`). Placeholder `"Open /board/ or URL..."`, paired with a `"→"` submit button (`accent` background). Submitting a URL or opening a Board/Catalog/Thread/Archive while on a childless `TabKind::Blank` ("New Tab") replaces that tab in-place.
+2. **Quick Action Row:** Three equal-width (`FillPortion(1)`) buttons directly below the URL input:
    - `💾 Archive` (opens Local Archive Explorer tab)
+   - `🕓 History` / `🕓 History (N)` (toggles the inline `"RECENTLY CLOSED"` panel listing up to 100 closed windows and 100 closed tabs with one-click reopen, per-entry `✕` delete, and `Clear` / `Clear All` buttons)
    - `⚙ Settings` (opens Settings Modal)
-3. **New Tab / New Container Row:** `+ New Tab` and `📁 + Container` buttons.
 
 ### Hierarchical Tab Rows
 Rendered from `tab_tree.flatten_visible()` inside a vertical scrollable:
@@ -92,9 +92,9 @@ Rendered from `tab_tree.flatten_visible()` inside a vertical scrollable:
 - **Interactions:**
   - **Left-click:** Selects tab (without resetting scroll position or triggering an automatic network refresh).
   - **Middle-click:** Closes tab immediately.
-  - **Right-click:** Opens inline context menu (`Rename Tab`, `Close Tab`, `Close Child Tabs`, `Add Child Tab`, `New Container`).
+  - **Right-click:** Opens inline context menu (`Rename Tab (F2)`, `Move Up`/`Move Down`, `Indent`/`Outdent`, `↗ Move to New Window`, `Close Tab`).
   - **Inline Rename (`F2`):** Replaces title with focused text input (`TAB_RENAME_INPUT_ID`); commits on `Enter`, cancels on `Escape`.
-  - **Drag-and-Drop:** Shows visual drop indicators (`▲ Insert before`, `▼ Insert after`, `■ Move into folder`) and a root drop zone at the bottom of the list.
+  - **Intra-Window & Cross-Window Drag-and-Drop / Tear-Off:** Shows visual drop indicators (`▲ Insert before`, `▼ Insert after`, `■ Move into folder`), a top drag banner with `"↗ New Win"` and `"Cancel ✕"`, and a root drop zone at the bottom of the list. Dropping onto another open window's sidebar merges the dragged tab subtree into that window's `TabTree`; releasing a dragged tab outside the sidebar tears the subtree off into a newly spawned application window.
   - **Hover Tooltip:** Only displayed when the tab title exceeds available character capacity (calculated from sidebar width minus depth indent and badges).
   - **Duplicate Tab Blink:** Attempting to open an already-open thread in the background triggers a 700ms (3-cycle) visual blink on that tab row (`accent` / `match_highlight`).
 

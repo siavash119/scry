@@ -1083,3 +1083,222 @@ fn test_open_child_thread_replaces_newlines_with_space() {
     app.tab_tree.rename_tab(active_id, "Renamed\nTab\r\nTitle".to_string());
     assert_eq!(app.tab_tree.get_node(active_id).unwrap().title, "Renamed Tab Title");
 }
+
+#[test]
+fn test_multi_window_new_window_tear_off_cross_window_drag_and_closed_history() {
+    use iced::keyboard::key::Code;
+    use iced::keyboard::{Key, Modifiers};
+    use rschan::gui::app::key_press_input_from_iced;
+    use rschan::gui::components::sidebar::{DropPosition, DropTarget, SidebarMessage};
+    use rschan::model::command::{parse_key_command, AppCommand};
+
+    // 1. Verify default keybinds:
+    // - Ctrl+n -> NewWindow
+    // - Ctrl+Shift+t -> ReopenClosedTab
+    // - Ctrl+Shift+n -> ReopenClosedWindow
+    // - Ctrl+Shift+w / Alt+w -> MoveTabToNewWindow
+    // - Alt+t / Ctrl+Shift+g -> NewContainer
+    let ctrl = Modifiers::CTRL;
+    let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+    let alt = Modifiers::ALT;
+
+    assert_eq!(
+        parse_key_command(
+            &key_press_input_from_iced(&Key::Character("n".into()), &Code::KeyN, &ctrl),
+            false
+        ),
+        Some(AppCommand::NewWindow)
+    );
+    assert_eq!(
+        parse_key_command(
+            &key_press_input_from_iced(&Key::Character("T".into()), &Code::KeyT, &ctrl_shift),
+            false
+        ),
+        Some(AppCommand::ReopenClosedTab)
+    );
+    assert_eq!(
+        parse_key_command(
+            &key_press_input_from_iced(&Key::Character("N".into()), &Code::KeyN, &ctrl_shift),
+            false
+        ),
+        Some(AppCommand::ReopenClosedWindow)
+    );
+    assert_eq!(
+        parse_key_command(
+            &key_press_input_from_iced(&Key::Character("W".into()), &Code::KeyW, &ctrl_shift),
+            false
+        ),
+        Some(AppCommand::MoveTabToNewWindow)
+    );
+    assert_eq!(
+        parse_key_command(
+            &key_press_input_from_iced(&Key::Character("w".into()), &Code::KeyW, &alt),
+            false
+        ),
+        Some(AppCommand::MoveTabToNewWindow)
+    );
+    assert_eq!(
+        parse_key_command(
+            &key_press_input_from_iced(&Key::Character("t".into()), &Code::KeyT, &alt),
+            false
+        ),
+        Some(AppCommand::NewContainer)
+    );
+
+    // 2. Submitting a URL on a childless Blank ("New Tab") replaces it in-place
+    let mut app = create_test_app();
+    let initial_tab_count = app.tab_tree.nodes.len();
+    let _ = app.update(Message::CommandTriggered(AppCommand::NewTab));
+    let blank_id = app.tab_tree.active_tab_id.unwrap();
+    assert_eq!(app.tab_tree.nodes.len(), initial_tab_count + 1);
+    assert!(matches!(
+        app.tab_tree.get_node(blank_id).unwrap().kind,
+        TabKind::Blank
+    ));
+
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged(
+        "v".to_string(),
+    )));
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
+    assert_eq!(
+        app.tab_tree.active_tab_id,
+        Some(blank_id),
+        "Blank tab must be replaced in-place when URL is submitted"
+    );
+    assert_eq!(
+        app.tab_tree.nodes.len(),
+        initial_tab_count + 1,
+        "No leftover empty Blank parent tab should remain"
+    );
+    assert!(matches!(
+        app.tab_tree.get_node(blank_id).unwrap().kind,
+        TabKind::Board { ref board_code, .. } if board_code == "v"
+    ));
+
+    // 3. Spawn a new window via Ctrl+n (AppCommand::NewWindow)
+    let win1_id = app.ensure_primary_window_id();
+    let _ = app.update(Message::CommandTriggered(AppCommand::NewWindow));
+    assert_eq!(app.open_app_window_count(), 2);
+    let win2_id = app.main_window_id.unwrap();
+    assert_ne!(win1_id, win2_id);
+    assert!(app.app_windows.contains_key(&win1_id));
+
+    // Render both windows via view_window
+    let _v1 = app.view_window(win1_id);
+    let _v2 = app.view_window(win2_id);
+    drop(_v1);
+    drop(_v2);
+
+    // Navigate the new window's Blank tab in-place to /a/100
+    let win2_blank = app.tab_tree.active_tab_id.unwrap();
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged(
+        "/a/100".to_string(),
+    )));
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
+    assert_eq!(app.tab_tree.active_tab_id, Some(win2_blank));
+    assert_eq!(app.tab_tree.get_node(win2_blank).unwrap().title, "/a/ - #100");
+
+    // 4. Focus Window 1 and tear off a tab subtree (with child) into Window 3 via MoveTabToNewWindow
+    let _ = app.update(Message::WindowFocused(win1_id));
+    assert_eq!(app.main_window_id, Some(win1_id));
+    let parent_tab = app.tab_tree.add_tab(
+        None,
+        "/g/ - Parent #500".to_string(),
+        TabKind::thread("g", 500, "Parent", "4chan"),
+    );
+    let child_tab = app.tab_tree.add_tab(
+        Some(parent_tab),
+        "/g/ - Child #501".to_string(),
+        TabKind::thread("g", 501, "Child", "4chan"),
+    );
+    app.tab_tree.select_tab(parent_tab);
+    let _ = app.update(Message::CommandTriggered(AppCommand::MoveTabToNewWindow));
+    assert_eq!(app.open_app_window_count(), 3);
+    let win3_id = app.main_window_id.unwrap();
+    assert!(app.tab_tree.nodes.contains_key(&parent_tab));
+    assert!(app.tab_tree.nodes.contains_key(&child_tab));
+    assert_eq!(
+        app.tab_tree.get_node(child_tab).unwrap().parent_id,
+        Some(parent_tab)
+    );
+    assert!(!app.app_windows[&win1_id].tab_tree.nodes.contains_key(&parent_tab));
+
+    // 5. Cross-window drag-and-drop: drag parent_tab (and child_tab) from Window 3 into Window 2's sidebar
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragStarted(parent_tab)));
+    let _ = app.update(Message::WindowScoped(
+        win2_id,
+        Box::new(Message::Sidebar(SidebarMessage::DragOver(DropTarget {
+            target_id: win2_blank,
+            position: DropPosition::Into,
+        }))),
+    ));
+    let _ = app.update(Message::WindowScoped(
+        win2_id,
+        Box::new(Message::Sidebar(SidebarMessage::Drop)),
+    ));
+
+    // Window 3 became empty after its only subtree was dragged into Window 2, so Window 3 auto-closed!
+    assert_eq!(app.open_app_window_count(), 2);
+    assert!(!app.app_windows.contains_key(&win3_id));
+    assert_eq!(app.main_window_id, Some(win2_id));
+    assert!(app.tab_tree.nodes.contains_key(&parent_tab));
+    assert!(app.tab_tree.nodes.contains_key(&child_tab));
+    assert_eq!(
+        app.tab_tree.get_node(parent_tab).unwrap().parent_id,
+        Some(win2_blank)
+    );
+
+    // 6. Drag parent_tab outside Window 2's sidebar and release -> tears off into a new window!
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragStarted(parent_tab)));
+    let _ = app.update(Message::DragCursorMoved {
+        window_id: win2_id,
+        position: iced::Point::new(600.0, 200.0),
+    });
+    let _ = app.update(Message::Sidebar(SidebarMessage::Drop));
+    assert_eq!(app.open_app_window_count(), 3);
+    let torn_win_id = app.main_window_id.unwrap();
+    assert!(app.tab_tree.nodes.contains_key(&parent_tab));
+    assert!(app.tab_tree.nodes.contains_key(&child_tab));
+
+    // 7. Close parent_tab in torn_win_id (which also auto-closes torn_win_id since it becomes empty),
+    // then switch to win1_id and press Ctrl+Shift+t (ReopenClosedTab) -> reopens in currently focused win1_id!
+    app.tab_states.entry(parent_tab).or_default().scroll_y = 420.0;
+    let _ = app.update(Message::CommandTriggered(AppCommand::CloseActiveTab));
+    assert_eq!(
+        app.open_app_window_count(),
+        2,
+        "Empty secondary window must auto-close when its last tab is closed"
+    );
+    assert!(!app.app_windows.contains_key(&torn_win_id));
+
+    let _ = app.update(Message::WindowFocused(win1_id));
+    assert_eq!(app.main_window_id, Some(win1_id));
+    let _ = app.update(Message::CommandTriggered(AppCommand::ReopenClosedTab));
+    assert!(
+        app.tab_tree.nodes.contains_key(&parent_tab),
+        "Ctrl+Shift+t must restore closed tab subtree into the currently focused window"
+    );
+    assert!(app.tab_tree.nodes.contains_key(&child_tab));
+    assert_eq!(
+        app.tab_states[&parent_tab].scroll_y, 420.0,
+        "Reopened tab must preserve its in-memory TabSession state"
+    );
+
+    // 8. Close Window 2 via WindowClosed(win2_id) -> records in closed_windows, then reopen with Ctrl+Shift+n (ReopenClosedWindow)
+    let _ = app.update(Message::WindowClosed(win2_id));
+    assert_eq!(app.open_app_window_count(), 1);
+    assert_eq!(app.tab_tree.closed_windows.len(), 1);
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::ReopenClosedWindow));
+    assert_eq!(app.open_app_window_count(), 2);
+    assert!(app.tab_tree.closed_windows.is_empty());
+    assert!(app.tab_tree.nodes.contains_key(&win2_blank));
+
+    // 9. Test Sidebar History panel & ClearClosedHistory command
+    let _ = app.update(Message::Sidebar(SidebarMessage::ToggleHistory));
+    assert!(app.is_history_open);
+    let _ = app.view();
+    let _ = app.update(Message::CommandTriggered(AppCommand::ClearClosedHistory));
+    assert!(app.tab_tree.closed_tabs.is_empty());
+    assert!(app.tab_tree.closed_windows.is_empty());
+}

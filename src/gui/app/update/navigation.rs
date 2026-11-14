@@ -582,44 +582,60 @@ impl IcedApp {
         let storage_dir = self.settings.storage_directory.clone();
         let mut tasks = Vec::new();
 
-        for (&tab_id, node) in &self.tab_tree.nodes {
-            if node.is_dead {
+        let thread_targets: Vec<(crate::model::tab::TabId, String, u64)> = self
+            .tab_tree
+            .nodes
+            .iter()
+            .chain(
+                self.app_windows
+                    .values()
+                    .flat_map(|w| w.tab_tree.nodes.iter()),
+            )
+            .filter_map(|(&tab_id, node)| {
+                if node.is_dead {
+                    return None;
+                }
+                if let TabKind::Thread {
+                    board_code,
+                    thread_no,
+                    ..
+                } = &node.kind
+                {
+                    Some((tab_id, board_code.clone(), *thread_no))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        for (tab_id, board_code, thread_no) in thread_targets {
+            let state = self.tab_states.entry(tab_id).or_default();
+            if state.is_dead() {
                 continue;
             }
-            if let TabKind::Thread {
-                board_code,
-                thread_no,
-                ..
-            } = &node.kind
-            {
-                let state = self.tab_states.entry(tab_id).or_default();
-                if state.is_dead() {
-                    continue;
-                }
-                state.reset_refresh_timer();
-                state.is_auto_updating = true;
-                let b = board_code.clone();
-                let t_no = *thread_no;
-                let s_dir = storage_dir.clone();
-                tasks.push(Task::perform(
-                    async move {
-                        let client = crate::model::api::ChanClient::new(
-                            crate::model::api::ChanSite::four_chan(),
-                        );
-                        let res = client
-                            .fetch_thread(&b, t_no, Some(&s_dir))
-                            .await
-                            .map_err(|e| e.to_string());
-                        (tab_id, b, t_no, res)
-                    },
-                    |(tab_id, board_code, thread_no, result)| Message::ThreadAutoUpdated {
-                        tab_id,
-                        board_code,
-                        thread_no,
-                        result,
-                    },
-                ));
-            }
+            state.reset_refresh_timer();
+            state.is_auto_updating = true;
+            let b = board_code;
+            let t_no = thread_no;
+            let s_dir = storage_dir.clone();
+            tasks.push(Task::perform(
+                async move {
+                    let client = crate::model::api::ChanClient::new(
+                        crate::model::api::ChanSite::four_chan(),
+                    );
+                    let res = client
+                        .fetch_thread(&b, t_no, Some(&s_dir))
+                        .await
+                        .map_err(|e| e.to_string());
+                    (tab_id, b, t_no, res)
+                },
+                |(tab_id, board_code, thread_no, result)| Message::ThreadAutoUpdated {
+                    tab_id,
+                    board_code,
+                    thread_no,
+                    result,
+                },
+            ));
         }
 
         Task::batch(tasks)
@@ -627,7 +643,7 @@ impl IcedApp {
 
     /// Ensures that state.focused_idx is pointing to a visible post/thread rather than one filtered by user settings.
     pub(crate) fn ensure_focused_item_visible(&mut self, tab_id: crate::model::tab::TabId) {
-        let Some(tab_kind) = self.tab_tree.nodes.get(&tab_id).map(|n| n.kind.clone()) else {
+        let Some(tab_kind) = self.find_node_any_window(tab_id).map(|n| n.kind.clone()) else {
             return;
         };
         let state = self.tab_states.entry(tab_id).or_default();

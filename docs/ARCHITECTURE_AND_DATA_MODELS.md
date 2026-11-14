@@ -13,9 +13,9 @@ To allow the GUI layer to be swapped or rebuilt in any framework (e.g., Iced, eg
    - **Canonical Local Archive Coordinator (`model::archive_store`):** Single owner (`ArchiveStore`) of the `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/` directory layout, atomic `.part` file writes, magic-byte media validation (`is_real_media_file`), ghost-post merging, and SQLite indexing.
    - **Local Archive Database (`model::db`):** SQLite index (`archive.db`) for instant local search, filtering, and directory rescanning.
    - **Per-Tab Session Domain State (`model::session`):** Framework-independent `TabSession<C>` owning per-tab data, view mode (`ThreadViewMode`), catalog sort (`CatalogSort`), inline quote nesting (`nested_quotes`), media expansion (`expanded_media`), Jump List (`JumpList`), and domain transitions (`navigate_next`, `navigate_prev`, `navigate_top`, `navigate_bottom`, `navigate_nested`, `toggle_root_post_nesting`, `toggle_sub_post_nesting`, `step_search_match`, `apply_loaded_thread`, `build_merged_posts`, `compute_container_unread_progress`, `reconcile_child_unread`, `toggle_quote_at_path`, `toggle_media_at_path`, `toggle_all_inline_media`, `apply_view_mode`, `apply_search_filter`, `jump_to_local_post`, `focused_post_with_context`, `focused_text_for_copy`, `update_unread_count`).
-   - **Tab Tree State (`model::tab`):** Hierarchical n-ary tab tree with drag-and-drop reordering, indentation, branch collapsing, unread & `(You)` unread counters (`unread_you_count`), centralized tab deduplication (`find_thread_tab`, `find_board_tab`, `find_catalog_tab`, `find_archive_tab`), and JSON session persistence.
+   - **Tab Tree & Multi-Window State (`model::tab`):** Hierarchical n-ary tab tree with drag-and-drop reordering, cross-window subtree extraction/insertion (`TabSubtree`, `extract_subtree`, `insert_subtree`), in-place `TabKind::Blank` replacement (`open_or_replace_blank`), indentation, branch collapsing, unread & `(You)` unread counters (`unread_you_count`), centralized tab deduplication (`find_thread_tab`, `find_board_tab`, `find_catalog_tab`, `find_archive_tab`), bounded closed-tab & closed-window history stacks (`ClosedTabEntry` / `ClosedWindowEntry`, max 100 each), and multi-window JSON session persistence (`secondary_windows: Vec<WindowTreeSnapshot>`).
    - **Cookie & Auth Store (`model::cookie_store`):** Dedicated `dirs::data_local_dir()/rschan/cookies.json` (`0600` Unix permissions, auto-isolated in `std::env::temp_dir()` under `cargo test`) storing `pass_id`, `pass_enabled`, `4chan_pass`, `cf_clearance`, `captcha_ticket`, and `Set-Cookie` headers.
-   - **Command & Keybinding Engine (`model::command`):** 59 semantic application commands (`AppCommand`), chord parser (`KeybindChord`), and user-configurable multi-chord mapping.
+   - **Command & Keybinding Engine (`model::command`):** 64 semantic application commands (`AppCommand`), chord parser (`KeybindChord`), and user-configurable multi-chord mapping.
    - **4chan X Filter Engine (`model::filter`):** Regex and exact-string rule compiler and post matcher across 14 filter categories.
    - **Settings & Theme Data (`model::settings`):** JSON-serialized user preferences, path overrides, 19 hex color tokens (`CustomColors::set_field`), and keybind chord conflict resolution (`AppSettings::update_action_keybinds`).
 
@@ -217,8 +217,11 @@ A thread is marked `is_fully_archived = true` if and only if `thread.json` exist
    - Supports `DropPosition::Before(target_id)`, `DropPosition::After(target_id)`, and `DropPosition::Into(target_id)`.
    - **Cycle Prevention:** Moving a node into itself or any of its own descendants is a no-op.
    - Moving a parent tab moves its entire descendant subtree intact.
-5. **Recursive Removal (`remove_tab`):**
-   - Removing a tab removes it and all of its descendants, detaches it from its parent (or `root_tabs`), and selects the nearest visible neighbor if the active tab was removed.
+5. **Recursive Removal, Subtree Splicing & Closed History (`extract_subtree`, `insert_subtree`, `remove_tab`):**
+   - Removing a tab extracts its `TabSubtree` (root node + all recursive descendants), detaches it from its parent (or `root_tabs`), selects the nearest visible neighbor if the active tab was removed, and records a `ClosedTabEntry` (capped at `MAX_CLOSED_TABS = 100`, skipping childless `TabKind::Blank` tabs).
+   - `extract_subtree` and `insert_subtree` allow any tab subtree to be moved losslessly across windows or torn off into a new window (`can_move_to_new_window`).
+   - Navigating on a childless `TabKind::Blank` ("New Tab") replaces that tab's `kind` and `title` in-place (`open_or_replace_blank`) rather than spawning a child tab underneath an empty parent.
+   - Closing a non-empty secondary window records a `ClosedWindowEntry` (`WindowTreeSnapshot`, capped at `MAX_CLOSED_WINDOWS = 100`).
 6. **Recursive Child Thread Collection (`collect_child_threads`):**
    - Returns all descendant `TabKind::Thread` nodes in depth-first order for `TabKind::Container` merged views.
 

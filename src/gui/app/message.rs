@@ -133,8 +133,16 @@ pub enum Message {
     },
     QuickReply(crate::gui::components::quick_reply::QuickReplyMessage),
     MainWindowOpened(iced::window::Id),
+    AppWindowOpened(iced::window::Id),
     QuickReplyWindowOpened(iced::window::Id),
     SettingsWindowOpened(iced::window::Id),
+    WindowFocused(iced::window::Id),
+    WindowScoped(iced::window::Id, Box<Message>),
+    DragCursorMoved {
+        window_id: iced::window::Id,
+        position: iced::Point,
+    },
+    DragCursorLeftWindow(iced::window::Id),
     WindowClosed(iced::window::Id),
     FileDropped(PathBuf),
 }

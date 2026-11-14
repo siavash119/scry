@@ -7,8 +7,20 @@ Offline-first desktop imageboard client and local SQLite archiver with a hierarc
 ### Browsing & Navigation
 
 **TabTree**:
-The hierarchical Tree Style Tab workspace owning root and nested child tabs, Container folders, active tab selection, unread and `(You)` badge rollups, and each tab's associated `TabSession`.
+The per-window hierarchical Tree Style Tab workspace owning root and nested child tabs, Container folders, active tab selection, unread and `(You)` badge rollups, and each tab's associated `TabSession`.
 _Avoid_: TabManager, TabWorkspace, SidebarState
+
+**AppWindowState**:
+An open application window owning its own `TabTree`, sidebar visibility and URL input state, search/history overlay state, and window dimensions while sharing global `TabSession` storage, `ArchiveStore`, and closed tab/window history across windows.
+_Avoid_: WindowContext, SecondaryShell
+
+**TabSubtree**:
+A detached root `TabNode` and all of its recursive descendants (with parent-child links intact) used for cross-window drag-and-drop merging, tear-off to a new window, and closed-tab history snapshots (`ClosedTabEntry`, up to 100 entries).
+_Avoid_: DetachedBranch, TabFragment
+
+**ClosedWindowEntry**:
+A serialized snapshot (`WindowTreeSnapshot`) of a closed application window's `TabTree` and dimensions stored in the closed-windows history stack (up to 100 entries) for restoration via `Ctrl+Shift+n`.
+_Avoid_: WindowBackup, SavedWindowState
 
 **TabSession**:
 The per-tab browsing state holding loaded board, thread, catalog, or archive data, `PostFocus`, `PostSelection`, inline nested reply expansion paths, expanded media and OP comment state, unread and `(You)` post counters, per-thread auto-refresh toggle state, and jump history.

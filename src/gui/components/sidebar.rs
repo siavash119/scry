@@ -32,6 +32,15 @@ pub enum SidebarMessage {
     UrlSubmitted,
     OpenArchives,
     OpenSettings,
+    ToggleHistory,
+    ReopenClosedTab(usize),
+    DeleteClosedTab(usize),
+    ClearClosedTabs,
+    ReopenClosedWindow(usize),
+    DeleteClosedWindow(usize),
+    ClearClosedWindows,
+    ClearAllHistory,
+    MoveTabToNewWindow(TabId),
     DragStarted(TabId),
     DragOver(DropTarget),
     DragLeave,
@@ -47,6 +56,16 @@ pub enum SidebarMessage {
     MoveTabDown(TabId),
     IncreaseIndent(TabId),
     DecreaseIndent(TabId),
+}
+
+pub struct SidebarViewParams<'a> {
+    pub tab_tree: &'a crate::model::tab::TabTree,
+    pub url_input: &'a str,
+    pub context_menu_tab: Option<TabId>,
+    pub renaming_tab: Option<TabId>,
+    pub renaming_title: &'a str,
+    pub is_history_open: bool,
+    pub drop_target: Option<DropTarget>,
 }
 
 pub struct Sidebar;
@@ -97,13 +116,41 @@ impl Sidebar {
         app: &'a crate::gui::app::IcedApp,
         width: f32,
     ) -> Element<'a, SidebarMessage> {
-        let tab_tree = &app.tab_tree;
-        let url_input = &app.sidebar_url_input;
+        let drop_target = if app.drop_target_window.is_none()
+            || app.drop_target_window == app.main_window_id
+        {
+            app.drop_target
+        } else {
+            None
+        };
+        Self::view_for_window(
+            app,
+            SidebarViewParams {
+                tab_tree: &app.tab_tree,
+                url_input: &app.sidebar_url_input,
+                context_menu_tab: app.context_menu_tab,
+                renaming_tab: app.renaming_tab,
+                renaming_title: &app.renaming_title,
+                is_history_open: app.is_history_open,
+                drop_target,
+            },
+            width,
+        )
+    }
+
+    pub fn view_for_window<'a>(
+        app: &'a crate::gui::app::IcedApp,
+        params: SidebarViewParams<'a>,
+        width: f32,
+    ) -> Element<'a, SidebarMessage> {
+        let tab_tree = params.tab_tree;
+        let url_input = params.url_input;
         let dragged_tab = app.dragged_tab;
-        let drop_target = app.drop_target;
-        let context_menu_tab = app.context_menu_tab;
-        let renaming_tab = app.renaming_tab;
-        let renaming_title = &app.renaming_title;
+        let drop_target = params.drop_target;
+        let context_menu_tab = params.context_menu_tab;
+        let renaming_tab = params.renaming_tab;
+        let renaming_title = params.renaming_title;
+        let is_history_open = params.is_history_open;
         let palette = &app.active_palette;
         let tab_blink = app.tab_blink.as_ref();
         let p = *palette;
@@ -134,13 +181,13 @@ impl Sidebar {
             .align_y(Alignment::Center);
 
         let archives_btn = button(
-            row![text("💾").size(12), text("Archive").size(11)]
-                .spacing(4)
+            row![text("💾").size(11), text("Archive").size(11)]
+                .spacing(3)
                 .align_y(Alignment::Center),
         )
         .on_press(SidebarMessage::OpenArchives)
         .width(Length::FillPortion(1))
-        .padding([4, 6])
+        .padding([4, 5])
         .style(move |_theme, status| iced::widget::button::Style {
             background: if matches!(status, iced::widget::button::Status::Hovered) {
                 Some(p.bg_input.into())
@@ -150,6 +197,42 @@ impl Sidebar {
             text_color: p.text_primary,
             border: iced::Border {
                 color: p.border_color,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        });
+
+        let total_history =
+            app.tab_tree.closed_tabs.len() + app.tab_tree.closed_windows.len();
+        let history_label = if total_history > 0 {
+            format!("History ({})", total_history)
+        } else {
+            "History".to_string()
+        };
+        let history_btn = button(
+            row![text("🕓").size(11), text(history_label).size(11)]
+                .spacing(3)
+                .align_y(Alignment::Center),
+        )
+        .on_press(SidebarMessage::ToggleHistory)
+        .width(Length::FillPortion(1))
+        .padding([4, 5])
+        .style(move |_theme, status| iced::widget::button::Style {
+            background: if is_history_open {
+                Some(p.accent.into())
+            } else if matches!(status, iced::widget::button::Status::Hovered) {
+                Some(p.bg_input.into())
+            } else {
+                Some(p.bg_card.into())
+            },
+            text_color: p.text_primary,
+            border: iced::Border {
+                color: if is_history_open {
+                    p.accent
+                } else {
+                    p.border_color
+                },
                 width: 1.0,
                 radius: 4.0.into(),
             },
@@ -157,13 +240,13 @@ impl Sidebar {
         });
 
         let settings_btn = button(
-            row![text("⚙").size(12), text("Settings").size(11)]
-                .spacing(4)
+            row![text("⚙").size(11), text("Settings").size(11)]
+                .spacing(3)
                 .align_y(Alignment::Center),
         )
         .on_press(SidebarMessage::OpenSettings)
         .width(Length::FillPortion(1))
-        .padding([4, 6])
+        .padding([4, 5])
         .style(move |_theme, status| iced::widget::button::Style {
             background: if matches!(status, iced::widget::button::Status::Hovered) {
                 Some(p.bg_input.into())
@@ -179,14 +262,42 @@ impl Sidebar {
             ..Default::default()
         });
 
-        let top_actions = row![archives_btn, settings_btn]
+        let top_actions = row![archives_btn, history_btn, settings_btn]
             .spacing(4)
             .width(Length::Fill);
 
         let mut tab_list: iced::widget::Column<Element<'_, SidebarMessage>> = column![].spacing(3);
 
         if let Some(dragged_id) = dragged_tab {
-            let dragged_title = tab_tree.get_node(dragged_id).map(|n| n.title.as_str()).unwrap_or("tab");
+            let dragged_title = app
+                .find_node_any_window(dragged_id)
+                .map(|n| n.title.as_str())
+                .unwrap_or("tab");
+            let can_tear_off = app.can_move_tab_to_new_window_any_window(dragged_id);
+            let mut banner_row = row![
+                text(format!("Moving: {}", dragged_title))
+                    .size(11)
+                    .color(p.accent),
+                Space::new().width(Length::Fill),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center);
+
+            if can_tear_off {
+                let new_win_btn = button(text("↗ New Win").size(10).color(p.text_primary))
+                    .padding([2, 6])
+                    .style(move |_theme, _status| iced::widget::button::Style {
+                        background: Some(p.accent.into()),
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .on_press(SidebarMessage::MoveTabToNewWindow(dragged_id));
+                banner_row = banner_row.push(new_win_btn.boxed());
+            }
+
             let cancel_btn = button(text("Cancel ✕").size(10).color(p.text_primary))
                 .padding([2, 6])
                 .style(move |_theme, _status| iced::widget::button::Style {
@@ -198,27 +309,19 @@ impl Sidebar {
                     ..Default::default()
                 })
                 .on_press(SidebarMessage::CancelDrag);
+            banner_row = banner_row.push(cancel_btn.boxed());
 
-            let banner = container(
-                row![
-                    text(format!("Moving: {}", dragged_title))
-                        .size(11)
-                        .color(p.accent),
-                    Space::new().width(Length::Fill),
-                    cancel_btn,
-                ]
-                .align_y(Alignment::Center),
-            )
-            .padding([4, 6])
-            .style(move |_theme| iced::widget::container::Style {
-                background: Some(p.bg_input.into()),
-                border: iced::Border {
-                    color: p.accent,
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                ..Default::default()
-            });
+            let banner = container(banner_row)
+                .padding([4, 6])
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_input.into()),
+                    border: iced::Border {
+                        color: p.accent,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                });
 
             tab_list = tab_list.push(banner.boxed());
         }
@@ -701,6 +804,36 @@ impl Sidebar {
                     menu_items = menu_items.push(outdent_btn);
                 }
 
+                // Move to New Window
+                let can_move_win = tab_tree.can_move_to_new_window(id);
+                let move_win_btn = button(
+                    row![
+                        text("↗").size(11).color(if can_move_win { p.accent } else { p.text_muted }),
+                        text("Move to New Window").size(11).color(if can_move_win { p.text_primary } else { p.text_muted }),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .style(move |_theme, status| iced::widget::button::Style {
+                    background: if matches!(status, iced::widget::button::Status::Hovered) && can_move_win {
+                        Some(p.bg_input.into())
+                    } else {
+                        None
+                    },
+                    border: iced::Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                if can_move_win {
+                    menu_items = menu_items.push(move_win_btn.on_press(SidebarMessage::MoveTabToNewWindow(id)));
+                } else {
+                    menu_items = menu_items.push(move_win_btn);
+                }
+
                 // Close Tab
                 let close_btn = button(
                     row![
@@ -810,15 +943,217 @@ impl Sidebar {
             tab_list = tab_list.push(root_end_zone.boxed());
         }
 
-        let content = column![
-            nav_box,
-            top_actions,
-            Space::new().height(Length::Fixed(6.0)),
-            text("TABS").size(10).color(p.text_muted),
-            scrollable(tab_list),
-        ]
-        .spacing(6)
-        .padding(8);
+        let mut content = column![nav_box, top_actions].spacing(6).padding(8);
+
+        if is_history_open {
+            let closed_tabs = &app.tab_tree.closed_tabs;
+            let closed_windows = &app.tab_tree.closed_windows;
+            let mut hist_col: iced::widget::Column<Element<'_, SidebarMessage>> =
+                column![].spacing(4);
+
+            let mut header_row = row![
+                text("RECENTLY CLOSED").size(10).color(p.accent),
+                Space::new().width(Length::Fill),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center);
+
+            if !closed_tabs.is_empty() || !closed_windows.is_empty() {
+                let clear_all_btn = button(text("Clear All").size(10).color(p.danger))
+                    .padding([1, 5])
+                    .style(move |_theme, _status| iced::widget::button::Style {
+                        background: Some(p.bg_input.into()),
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .on_press(SidebarMessage::ClearAllHistory);
+                header_row = header_row.push(clear_all_btn.boxed());
+            }
+
+            let close_hist_btn = button(text("✕").size(10).color(p.text_muted))
+                .padding([1, 5])
+                .style(move |_theme, _status| iced::widget::button::Style {
+                    background: None,
+                    ..Default::default()
+                })
+                .on_press(SidebarMessage::ToggleHistory);
+            header_row = header_row.push(close_hist_btn.boxed());
+            hist_col = hist_col.push(header_row.boxed());
+
+            if closed_tabs.is_empty() && closed_windows.is_empty() {
+                hist_col = hist_col.push(
+                    text("No recently closed tabs or windows")
+                        .size(11)
+                        .color(p.text_muted)
+                        .boxed(),
+                );
+            } else {
+                if !closed_windows.is_empty() {
+                    let clear_win_btn = button(text("Clear").size(9).color(p.text_muted))
+                        .padding([1, 4])
+                        .style(move |_theme, _status| iced::widget::button::Style {
+                            background: Some(p.bg_input.into()),
+                            border: iced::Border {
+                                radius: 2.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        })
+                        .on_press(SidebarMessage::ClearClosedWindows);
+                    hist_col = hist_col.push(
+                        row![
+                            text(format!("Windows ({})", closed_windows.len()))
+                                .size(10)
+                                .color(p.text_secondary),
+                            Space::new().width(Length::Fill),
+                            clear_win_btn,
+                        ]
+                        .align_y(Alignment::Center)
+                        .boxed(),
+                    );
+
+                    for (idx, entry) in closed_windows.iter().enumerate().rev().take(15) {
+                        let label = format!("🪟 {}", entry.display_title());
+                        let open_btn = button(
+                            text(label)
+                                .size(11)
+                                .wrapping(iced::widget::text::Wrapping::None)
+                                .ellipsis(Ellipsis::End)
+                                .color(p.text_primary),
+                        )
+                        .width(Length::Fill)
+                        .padding([3, 6])
+                        .style(move |_theme, status| iced::widget::button::Style {
+                            background: if matches!(status, iced::widget::button::Status::Hovered) {
+                                Some(p.bg_input.into())
+                            } else {
+                                None
+                            },
+                            border: iced::Border {
+                                radius: 3.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        })
+                        .on_press(SidebarMessage::ReopenClosedWindow(idx));
+
+                        let del_btn = button(text("✕").size(10).color(p.danger))
+                            .padding([2, 5])
+                            .style(move |_theme, _status| iced::widget::button::Style {
+                                background: None,
+                                ..Default::default()
+                            })
+                            .on_press(SidebarMessage::DeleteClosedWindow(idx));
+
+                        hist_col = hist_col.push(
+                            row![open_btn, del_btn]
+                                .spacing(2)
+                                .align_y(Alignment::Center)
+                                .boxed(),
+                        );
+                    }
+                }
+
+                if !closed_tabs.is_empty() {
+                    let clear_tabs_btn = button(text("Clear").size(9).color(p.text_muted))
+                        .padding([1, 4])
+                        .style(move |_theme, _status| iced::widget::button::Style {
+                            background: Some(p.bg_input.into()),
+                            border: iced::Border {
+                                radius: 2.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        })
+                        .on_press(SidebarMessage::ClearClosedTabs);
+                    hist_col = hist_col.push(
+                        row![
+                            text(format!("Tabs ({})", closed_tabs.len()))
+                                .size(10)
+                                .color(p.text_secondary),
+                            Space::new().width(Length::Fill),
+                            clear_tabs_btn,
+                        ]
+                        .align_y(Alignment::Center)
+                        .boxed(),
+                    );
+
+                    for (idx, entry) in closed_tabs.iter().enumerate().rev().take(25) {
+                        let icon = entry
+                            .subtree
+                            .root_node()
+                            .map(|n| n.kind.default_icon())
+                            .unwrap_or("📄");
+                        let desc = entry.descendant_count();
+                        let label = if desc > 0 {
+                            format!("{} {} (+{})", icon, entry.title(), desc)
+                        } else {
+                            format!("{} {}", icon, entry.title())
+                        };
+                        let open_btn = button(
+                            text(label)
+                                .size(11)
+                                .wrapping(iced::widget::text::Wrapping::None)
+                                .ellipsis(Ellipsis::End)
+                                .color(p.text_primary),
+                        )
+                        .width(Length::Fill)
+                        .padding([3, 6])
+                        .style(move |_theme, status| iced::widget::button::Style {
+                            background: if matches!(status, iced::widget::button::Status::Hovered) {
+                                Some(p.bg_input.into())
+                            } else {
+                                None
+                            },
+                            border: iced::Border {
+                                radius: 3.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        })
+                        .on_press(SidebarMessage::ReopenClosedTab(idx));
+
+                        let del_btn = button(text("✕").size(10).color(p.danger))
+                            .padding([2, 5])
+                            .style(move |_theme, _status| iced::widget::button::Style {
+                                background: None,
+                                ..Default::default()
+                            })
+                            .on_press(SidebarMessage::DeleteClosedTab(idx));
+
+                        hist_col = hist_col.push(
+                            row![open_btn, del_btn]
+                                .spacing(2)
+                                .align_y(Alignment::Center)
+                                .boxed(),
+                        );
+                    }
+                }
+            }
+
+            let hist_panel = container(scrollable(hist_col).height(Length::Shrink))
+                .height(Length::Shrink)
+                .width(Length::Fill)
+                .padding(6)
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.bg_card.into()),
+                    border: iced::Border {
+                        color: p.accent,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                });
+            content = content.push(hist_panel.boxed());
+        }
+
+        content = content
+            .push(Space::new().height(Length::Fixed(6.0)).boxed())
+            .push(text("TABS").size(10).color(p.text_muted).boxed())
+            .push(scrollable(tab_list).boxed());
 
         Container::new(content)
             .width(Length::Fixed(width.max(120.0)))

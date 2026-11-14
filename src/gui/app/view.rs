@@ -49,6 +49,9 @@ impl IcedApp {
             .map(Message::QuickReply)
             .boxed();
         }
+        if let Some(win) = self.app_windows.get(&window_id) {
+            return self.view_secondary_window(window_id, win);
+        }
         if self.main_window_id.is_some() && Some(window_id) != self.main_window_id {
             return Space::new()
                 .width(Length::Fill)
@@ -56,6 +59,89 @@ impl IcedApp {
                 .boxed();
         }
         self.view()
+    }
+
+    fn view_secondary_window<'a>(
+        &'a self,
+        window_id: iced::window::Id,
+        win: &'a crate::gui::app::AppWindowState,
+    ) -> Element<'a, Message> {
+        let palette = &self.active_palette;
+        let p = *palette;
+        let sidebar = if win.sidebar_visible {
+            let width = if self.settings.sidebar_width < 100.0 {
+                250.0
+            } else {
+                self.settings.sidebar_width
+            };
+            let params = crate::gui::components::sidebar::SidebarViewParams {
+                tab_tree: &win.tab_tree,
+                url_input: &win.sidebar_url_input,
+                is_history_open: win.is_history_open,
+                context_menu_tab: win.context_menu_tab,
+                renaming_tab: win.renaming_tab,
+                renaming_title: &win.renaming_title,
+                drop_target: None,
+            };
+            Some(capture_focused_keyboard(
+                Sidebar::view_for_window(self, params, width)
+                    .map(Message::Sidebar)
+                    .boxed(),
+            ))
+        } else {
+            None
+        };
+
+        let active_state = win
+            .tab_tree
+            .active_tab_id
+            .and_then(|id| self.tab_states.get(&id))
+            .unwrap_or(&self.default_state);
+
+        let content_area =
+            ContentArea::view_for_tree(self, &win.tab_tree, win.is_search_open, active_state);
+
+        let mut main_body = row![].width(Length::Fill).height(Length::Fill);
+        if let Some(s) = sidebar {
+            main_body = main_body.push(s);
+
+            let is_resizing = self.is_resizing_sidebar;
+            let resizer = mouse_area(
+                container(Space::new())
+                    .width(Length::Fixed(5.0))
+                    .height(Length::Fill)
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: if is_resizing {
+                            Some(p.accent.into())
+                        } else {
+                            Some(p.border_color.into())
+                        },
+                        ..Default::default()
+                    }),
+            )
+            .interaction(iced::mouse::Interaction::ResizingHorizontally)
+            .on_press(Message::SidebarResizeStarted)
+            .on_release(Message::SidebarResizeEnded)
+            .on_double_click(Message::SidebarResizeReset);
+
+            main_body = main_body.push(resizer.boxed());
+        }
+        main_body = main_body.push(content_area);
+
+        let base_layout = container(main_body)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_base.into()),
+                ..Default::default()
+            });
+
+        iced::widget::Stack::with_children(vec![base_layout.boxed()])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed()
+            .map(move |msg| Message::WindowScoped(window_id, Box::new(msg)))
+            .boxed()
     }
 
     pub fn view(&self) -> Element<'_, Message> {

@@ -26,17 +26,17 @@ impl IcedApp {
                     let parent_id = self.tab_tree.active_tab_id;
                     match target {
                         ParsedTarget::Board { board_code } => {
-                            let tab_id = self.tab_tree.add_tab(
+                            let tab_id = self.tab_tree.open_or_replace_blank(
                                 parent_id,
                                 format!("/{}/ - Board", board_code),
                                 TabKind::board(board_code.clone(), "4chan".to_string()),
                             );
-                            self.tab_tree.select_tab(tab_id);
+                            self.tab_states_reset_for_replaced_tab(tab_id);
                             self.is_refreshing = true;
                             return fetch_board(tab_id, &board_code, 1, self.settings.storage_directory.clone());
                         }
                         ParsedTarget::Catalog { board_code } => {
-                            let tab_id = self.tab_tree.add_tab(
+                            let tab_id = self.tab_tree.open_or_replace_blank(
                                 parent_id,
                                 format!("/{}/ - Catalog", board_code),
                                 TabKind::Catalog {
@@ -44,17 +44,17 @@ impl IcedApp {
                                     site: "4chan".to_string(),
                                 },
                             );
-                            self.tab_tree.select_tab(tab_id);
+                            self.tab_states_reset_for_replaced_tab(tab_id);
                             self.is_refreshing = true;
                             return fetch_catalog(tab_id, &board_code, self.settings.storage_directory.clone());
                         }
                         ParsedTarget::Thread { board_code, thread_no } => {
-                            let tab_id = self.tab_tree.add_tab(
+                            let tab_id = self.tab_tree.open_or_replace_blank(
                                 parent_id,
                                 format!("/{}/ - #{}", board_code, thread_no),
                                 TabKind::thread(board_code.clone(), thread_no, "".to_string(), "4chan".to_string()),
                             );
-                            self.tab_tree.select_tab(tab_id);
+                            self.tab_states_reset_for_replaced_tab(tab_id);
                             self.is_refreshing = true;
                             return fetch_thread(tab_id, &board_code, thread_no, self.settings.storage_directory.clone());
                         }
@@ -65,12 +65,12 @@ impl IcedApp {
                             } else {
                                 "Local Archive".to_string()
                             };
-                            let tab_id = self.tab_tree.add_tab(
+                            let tab_id = self.tab_tree.open_or_replace_blank(
                                 parent_id,
                                 title,
                                 TabKind::Archive { board_code: clean.clone() },
                             );
-                            self.tab_tree.select_tab(tab_id);
+                            self.tab_states_reset_for_replaced_tab(tab_id);
                             self.is_refreshing = true;
                             return fetch_archive_threads(tab_id, clean, self.settings.storage_directory.clone());
                         }
@@ -82,18 +82,76 @@ impl IcedApp {
                 self.update(Message::OpenArchive { board_code: None })
             }
             SidebarMessage::OpenSettings => self.open_settings(),
+            SidebarMessage::ToggleHistory => {
+                self.is_history_open = !self.is_history_open;
+                Task::none()
+            }
+            SidebarMessage::ReopenClosedTab(index) => {
+                if let Some(entry) = self.tab_tree.remove_closed_tab_at(index) {
+                    return self.restore_closed_tab_entry(entry);
+                }
+                Task::none()
+            }
+            SidebarMessage::DeleteClosedTab(index) => {
+                if self.tab_tree.remove_closed_tab_at(index).is_some() {
+                    self.prune_closed_tab_sessions();
+                    self.sync_and_save_session();
+                }
+                Task::none()
+            }
+            SidebarMessage::ClearClosedTabs => {
+                self.tab_tree.clear_closed_tabs();
+                self.prune_closed_tab_sessions();
+                self.sync_and_save_session();
+                Task::none()
+            }
+            SidebarMessage::ReopenClosedWindow(index) => {
+                if let Some(entry) = self.tab_tree.remove_closed_window_at(index) {
+                    return self.restore_closed_window_entry(entry);
+                }
+                Task::none()
+            }
+            SidebarMessage::DeleteClosedWindow(index) => {
+                if self.tab_tree.remove_closed_window_at(index).is_some() {
+                    self.prune_closed_tab_sessions();
+                    self.sync_and_save_session();
+                }
+                Task::none()
+            }
+            SidebarMessage::ClearClosedWindows => {
+                self.tab_tree.clear_closed_windows();
+                self.prune_closed_tab_sessions();
+                self.sync_and_save_session();
+                Task::none()
+            }
+            SidebarMessage::ClearAllHistory => {
+                self.tab_tree.clear_all_closed_history();
+                self.prune_closed_tab_sessions();
+                self.sync_and_save_session();
+                Task::none()
+            }
+            SidebarMessage::MoveTabToNewWindow(id) => {
+                self.context_menu_tab = None;
+                self.dragged_tab = None;
+                self.drop_target = None;
+                self.drag_outside_sidebar = false;
+                self.move_tab_subtree_to_new_window(id)
+            }
             SidebarMessage::DragStarted(id) => {
                 self.dragged_tab = Some(id);
                 self.drop_target = None;
+                self.drag_outside_sidebar = false;
                 Task::none()
             }
             SidebarMessage::DragOver(target) => {
                 if let Some(dragged_id) = self.dragged_tab
                     && (target.position == DropPosition::RootEnd
-                        || (dragged_id != target.target_id && !self.tab_tree.is_descendant(dragged_id, target.target_id)))
-                    {
-                        self.drop_target = Some(target);
-                    }
+                        || (dragged_id != target.target_id
+                            && !self.tab_tree.is_descendant(dragged_id, target.target_id)))
+                {
+                    self.drop_target = Some(target);
+                    self.drag_outside_sidebar = false;
+                }
                 Task::none()
             }
             SidebarMessage::DragLeave => {
@@ -101,8 +159,16 @@ impl IcedApp {
                 Task::none()
             }
             SidebarMessage::Drop => {
-                if let Some(dragged_id) = self.dragged_tab
-                    && let Some(drop_target) = self.drop_target {
+                let dragged_opt = self.dragged_tab.take();
+                let drop_target_opt = self.drop_target.take();
+                let outside_sidebar = std::mem::replace(&mut self.drag_outside_sidebar, false);
+
+                let Some(dragged_id) = dragged_opt else {
+                    return Task::none();
+                };
+
+                if let Some(drop_target) = drop_target_opt {
+                    if self.tab_tree.nodes.contains_key(&dragged_id) {
                         match drop_target.position {
                             DropPosition::Before => {
                                 self.tab_tree.drop_before(dragged_id, drop_target.target_id);
@@ -117,39 +183,87 @@ impl IcedApp {
                                 self.tab_tree.move_to_root_end(dragged_id);
                             }
                         }
-                        let _ = self.tab_tree.save_session();
+                        self.invalidate_all_container_caches();
+                        self.sync_and_save_session();
+                        return Task::none();
                     }
-                self.dragged_tab = None;
-                self.drop_target = None;
+
+                    // Cross-window drop: extract subtree from source window and splice into self.tab_tree
+                    let source_win_id = self
+                        .app_windows
+                        .iter()
+                        .find_map(|(&wid, w)| w.tab_tree.nodes.contains_key(&dragged_id).then_some(wid));
+                    if let Some(src_wid) = source_win_id
+                        && let Some(src_win) = self.app_windows.get_mut(&src_wid)
+                        && let Some(subtree) = src_win.tab_tree.extract_subtree(dragged_id)
+                    {
+                        let src_empty = src_win.tab_tree.nodes.is_empty();
+                        self.tab_tree.insert_subtree(subtree, None, None);
+                        match drop_target.position {
+                            DropPosition::Before => {
+                                self.tab_tree.drop_before(dragged_id, drop_target.target_id);
+                            }
+                            DropPosition::Into => {
+                                self.tab_tree.drop_into(dragged_id, drop_target.target_id);
+                            }
+                            DropPosition::After => {
+                                self.tab_tree.drop_after(dragged_id, drop_target.target_id);
+                            }
+                            DropPosition::RootEnd => {
+                                self.tab_tree.move_to_root_end(dragged_id);
+                            }
+                        }
+                        self.tab_tree.select_tab(dragged_id);
+                        let mut tasks = Vec::new();
+                        if src_empty {
+                            self.app_windows.remove(&src_wid);
+                            self.app_window_order.retain(|&w| w != src_wid);
+                            tasks.push(iced::window::close(src_wid));
+                        }
+                        self.invalidate_all_container_caches();
+                        self.sync_and_save_session();
+                        tasks.push(self.switch_to_active_tab());
+                        return Task::batch(tasks);
+                    }
+                    return Task::none();
+                }
+
+                if outside_sidebar {
+                    return self.move_tab_subtree_to_new_window(dragged_id);
+                }
+
                 Task::none()
             }
             SidebarMessage::CancelDrag => {
                 self.dragged_tab = None;
                 self.drop_target = None;
+                self.drag_outside_sidebar = false;
                 Task::none()
             }
             SidebarMessage::MoveTabUp(id) => {
                 self.context_menu_tab = None;
                 self.tab_tree.move_up(id);
-                let _ = self.tab_tree.save_session();
+                self.sync_and_save_session();
                 Task::none()
             }
             SidebarMessage::MoveTabDown(id) => {
                 self.context_menu_tab = None;
                 self.tab_tree.move_down(id);
-                let _ = self.tab_tree.save_session();
+                self.sync_and_save_session();
                 Task::none()
             }
             SidebarMessage::IncreaseIndent(id) => {
                 self.context_menu_tab = None;
                 self.tab_tree.increase_indent(id);
-                let _ = self.tab_tree.save_session();
+                self.invalidate_all_container_caches();
+                self.sync_and_save_session();
                 Task::none()
             }
             SidebarMessage::DecreaseIndent(id) => {
                 self.context_menu_tab = None;
                 self.tab_tree.decrease_indent(id);
-                let _ = self.tab_tree.save_session();
+                self.invalidate_all_container_caches();
+                self.sync_and_save_session();
                 Task::none()
             }
             SidebarMessage::TabContextMenu(id) => {
@@ -173,16 +287,21 @@ impl IcedApp {
                 if self.dragged_tab == Some(id) {
                     self.dragged_tab = None;
                     self.drop_target = None;
+                    self.drag_outside_sidebar = false;
                 }
                 let was_active = self.tab_tree.active_tab_id == Some(id);
                 self.remove_tab_and_sessions(id);
-                let _ = self.tab_tree.save_session();
+                if self.tab_tree.nodes.is_empty() && !self.app_windows.is_empty() {
+                    return self.close_current_window_if_empty();
+                }
+                self.sync_and_save_session();
                 if was_active
-                    && let Some(next_tab) = self.tab_tree.flatten_visible().first() {
-                        let next_id = next_tab.id;
-                        self.tab_tree.select_tab(next_id);
-                        return self.switch_to_active_tab();
-                    }
+                    && let Some(next_tab) = self.tab_tree.flatten_visible().first()
+                {
+                    let next_id = next_tab.id;
+                    self.tab_tree.select_tab(next_id);
+                    return self.switch_to_active_tab();
+                }
                 Task::none()
             }
             SidebarMessage::StartRename(id) => {
@@ -203,7 +322,7 @@ impl IcedApp {
                     let trimmed = self.renaming_title.trim();
                     if !trimmed.is_empty() {
                         self.tab_tree.rename_tab(id, trimmed.to_string());
-                        let _ = self.tab_tree.save_session();
+                        self.sync_and_save_session();
                     }
                 }
                 self.renaming_tab = None;
@@ -216,5 +335,124 @@ impl IcedApp {
                 Task::none()
             }
         }
+    }
+
+    pub(crate) fn tab_states_reset_for_replaced_tab(&mut self, tab_id: crate::model::tab::TabId) {
+        self.tab_states.remove(&tab_id);
+    }
+
+    pub(crate) fn invalidate_all_container_caches(&mut self) {
+        for state in self.tab_states.values_mut() {
+            state.merged_container_thread_ids.clear();
+        }
+    }
+
+    pub(crate) fn close_current_window_if_empty(&mut self) -> Task<Message> {
+        if !self.tab_tree.nodes.is_empty() || self.app_windows.is_empty() {
+            return Task::none();
+        }
+        let closing_id = self.main_window_id;
+        let next_win_id = self
+            .app_window_order
+            .iter()
+            .copied()
+            .find(|wid| Some(*wid) != closing_id && self.app_windows.contains_key(wid))
+            .or_else(|| self.app_windows.keys().next().copied());
+
+        if let Some(next_id) = next_win_id {
+            self.focus_app_window(next_id);
+            if let Some(cid) = closing_id {
+                self.app_windows.remove(&cid);
+                self.app_window_order.retain(|&w| w != cid);
+                self.sync_and_save_session();
+                return iced::window::close(cid);
+            }
+        }
+        Task::none()
+    }
+
+    pub(crate) fn move_tab_subtree_to_new_window(
+        &mut self,
+        id: crate::model::tab::TabId,
+    ) -> Task<Message> {
+        if !self.can_move_tab_to_new_window_any_window(id) {
+            return Task::none();
+        }
+
+        let subtree_opt = if self.tab_tree.nodes.contains_key(&id) {
+            self.tab_tree.extract_subtree(id)
+        } else {
+            let src_wid = self
+                .app_windows
+                .iter()
+                .find_map(|(&wid, w)| w.tab_tree.nodes.contains_key(&id).then_some(wid));
+            src_wid
+                .and_then(|wid| self.app_windows.get_mut(&wid))
+                .and_then(|w| w.tab_tree.extract_subtree(id))
+        };
+
+        let Some(subtree) = subtree_opt else {
+            return Task::none();
+        };
+
+        self.invalidate_all_container_caches();
+        let next_id = self.max_next_tab_id();
+        let mut new_tree = crate::model::tab::TabTree::new();
+        new_tree.bump_next_id(next_id);
+        new_tree.insert_subtree(subtree, None, None);
+        new_tree.select_tab(id);
+
+        let w = self.window_width;
+        let h = self.window_height;
+        let sidebar_vis = self.sidebar_visible;
+        let (_win_id, open_task) = self.spawn_new_window_with_tree(new_tree, w, h, sidebar_vis);
+        let switch_task = self.switch_to_active_tab();
+        Task::batch([open_task, switch_task])
+    }
+
+    pub(crate) fn restore_closed_tab_entry(
+        &mut self,
+        entry: crate::model::tab::ClosedTabEntry,
+    ) -> Task<Message> {
+        for node in &entry.subtree.nodes {
+            if let Some(session) = self.closed_tab_sessions.remove(&node.id) {
+                self.tab_states.insert(node.id, session);
+            }
+        }
+        let _restored_root = self.tab_tree.restore_closed_tab_entry(entry);
+        self.invalidate_all_container_caches();
+        self.sync_and_save_session();
+        self.switch_to_active_tab()
+    }
+
+    pub(crate) fn restore_closed_window_entry(
+        &mut self,
+        entry: crate::model::tab::ClosedWindowEntry,
+    ) -> Task<Message> {
+        let w = (entry.window.width as f32).max(480.0);
+        let h = (entry.window.height as f32).max(360.0);
+        let sidebar_vis = entry.window.sidebar_visible;
+        for (&id, node) in &entry.window.nodes {
+            if let Some(session) = self.closed_tab_sessions.remove(&id) {
+                self.tab_states.insert(id, session);
+            } else if node.unread_count > 0 || node.unread_you_count > 0 || node.is_dead {
+                self.tab_states.insert(
+                    id,
+                    crate::gui::app::TabSession {
+                        unread_count: node.unread_count,
+                        unread_you_count: node.unread_you_count,
+                        is_dead: node.is_dead,
+                        viewport_width: (w - 250.0).max(400.0),
+                        viewport_height: (h - 80.0).max(300.0),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        let next_id = self.max_next_tab_id();
+        let tree = crate::model::tab::TabTree::from_window_snapshot(entry.window, next_id);
+        let (_win_id, open_task) = self.spawn_new_window_with_tree(tree, w, h, sidebar_vis);
+        let switch_task = self.switch_to_active_tab();
+        Task::batch([open_task, switch_task])
     }
 }
