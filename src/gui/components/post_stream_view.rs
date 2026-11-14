@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use iced::advanced::widget::text::Ellipsis;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Id};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Id, Space};
 use iced::{Alignment, Element, Length, Widget};
 
 use crate::gui::components::container_merged_view::{
@@ -18,7 +18,10 @@ use crate::gui::components::toolbar::{
     toolbar_button, toolbar_disabled_button_style, toolbar_toggle_button, Toolbar,
 };
 use crate::gui::components::{PostStreamMessage, ViewContext};
-use crate::model::session::{PostStream, StreamPostRef};
+use crate::gui::media::{calculate_expanded_image_size, calculate_thumbnail_size};
+use crate::model::session::{
+    compute_virtual_stream_plan, PostStream, StreamIndexData, StreamPostRef,
+};
 use crate::model::tab::TabKind;
 
 /// Identifies whether `PostStreamView` is rendering a single thread or a merged container stream.
@@ -366,8 +369,11 @@ impl PostStreamView {
             let mut post_list = column![].spacing(12).padding(12);
 
             if let Some(ref stream) = stream {
-                let replies_map = Self::build_replies_map(stream);
-                let mut rendered_count = 0usize;
+                let stream_index = ctx.tab_state.stream_index();
+                let replies_map = &stream_index.replies_map;
+                let mut visible_items: Vec<StreamPostRef<'a>> = Vec::with_capacity(stream.len());
+                let mut focused_vis_idx: Option<usize> = None;
+
                 for item in stream.iter() {
                     if !ctx.tab_state.is_post_visible_in_tab(
                         item.post,
@@ -376,15 +382,91 @@ impl PostStreamView {
                     ) {
                         continue;
                     }
-                    rendered_count += 1;
-                    post_list = post_list.push(Self::view_single_post(
-                        variant,
-                        stream,
-                        item,
-                        &replies_map,
-                        false,
-                        ctx,
-                    ));
+                    if item.index == ctx.tab_state.focused_idx {
+                        focused_vis_idx = Some(visible_items.len());
+                    }
+                    visible_items.push(item);
+                }
+
+                let rendered_count = visible_items.len();
+                if rendered_count <= 80 {
+                    for item in visible_items {
+                        post_list = post_list.push(Self::view_single_post(
+                            variant,
+                            stream,
+                            item,
+                            replies_map,
+                            &stream_index,
+                            false,
+                            ctx,
+                        ));
+                    }
+                } else {
+                    let est_heights: Vec<f32> = visible_items
+                        .iter()
+                        .map(|item| {
+                            Self::estimate_post_card_height(
+                                variant,
+                                item,
+                                &stream_index,
+                                ctx,
+                            )
+                        })
+                        .collect();
+                    let vplan = compute_virtual_stream_plan(
+                        &est_heights,
+                        ctx.tab_state.scroll_y,
+                        ctx.viewport_height,
+                        focused_vis_idx,
+                    );
+                    if vplan.top_spacer_px > 0.0 {
+                        post_list = post_list.push(
+                            Space::new()
+                                .width(Length::Fill)
+                                .height(Length::Fixed(vplan.top_spacer_px))
+                                .boxed(),
+                        );
+                    }
+                    for &item in &visible_items[vplan.first_range] {
+                        post_list = post_list.push(Self::view_single_post(
+                            variant,
+                            stream,
+                            item,
+                            replies_map,
+                            &stream_index,
+                            false,
+                            ctx,
+                        ));
+                    }
+                    if let Some(second_range) = vplan.second_range {
+                        if vplan.middle_spacer_px > 0.0 {
+                            post_list = post_list.push(
+                                Space::new()
+                                    .width(Length::Fill)
+                                    .height(Length::Fixed(vplan.middle_spacer_px))
+                                    .boxed(),
+                            );
+                        }
+                        for &item in &visible_items[second_range] {
+                            post_list = post_list.push(Self::view_single_post(
+                                variant,
+                                stream,
+                                item,
+                                replies_map,
+                                &stream_index,
+                                false,
+                                ctx,
+                            ));
+                        }
+                    }
+                    if vplan.bottom_spacer_px > 0.0 {
+                        post_list = post_list.push(
+                            Space::new()
+                                .width(Length::Fill)
+                                .height(Length::Fixed(vplan.bottom_spacer_px))
+                                .boxed(),
+                        );
+                    }
                 }
 
                 if rendered_count == 0 && view_mode == ThreadViewMode::SelectedOnly {
@@ -494,7 +576,8 @@ impl PostStreamView {
                 .padding(12)
                 .width(Length::Fixed(ctx.viewport_width));
             if let Some(ref stream) = stream {
-                let replies_map = Self::build_replies_map(stream);
+                let stream_index = ctx.tab_state.stream_index();
+                let replies_map = &stream_index.replies_map;
                 for item in stream.iter() {
                     if !post_nos.contains(&item.post.no) {
                         continue;
@@ -503,7 +586,8 @@ impl PostStreamView {
                         variant,
                         stream,
                         item,
-                        &replies_map,
+                        replies_map,
+                        &stream_index,
                         true,
                         ctx,
                     ));
@@ -519,14 +603,110 @@ impl PostStreamView {
         }
     }
 
-    fn build_replies_map(stream: &PostStream<'_>) -> HashMap<u64, Vec<u64>> {
-        let mut replies_map: HashMap<u64, Vec<u64>> = HashMap::new();
-        for item in stream.iter() {
-            for q in item.post.extract_reply_quotes() {
-                replies_map.entry(q).or_default().push(item.post.no);
+    fn estimate_post_card_height(
+        variant: PostStreamVariant<'_>,
+        item: &StreamPostRef<'_>,
+        stream_index: &StreamIndexData,
+        ctx: ViewContext<'_, '_>,
+    ) -> f32 {
+        let scale = ctx.font_scale.clamp(0.5, 3.0);
+        let post = item.post;
+        let mut header_h = 24.0 * scale + 18.0; // header row + card vertical padding/border
+        let mut media_h = 0.0f32;
+        let mut media_w = 0.0f32;
+        let mut should_push_down = false;
+
+        let available_w = (ctx.viewport_width - 48.0).max(200.0);
+        let available_h = (ctx.viewport_height - 140.0).max(200.0);
+
+        if post.has_file() {
+            header_h += 18.0; // file_info row
+            let is_expanded = ctx
+                .tab_state
+                .expanded_media
+                .iter()
+                .any(|p| p.len() == 1 && p[0] == post.no);
+            if is_expanded && !post.is_video() {
+                let (w_len, h_len) =
+                    calculate_expanded_image_size(post.w, post.h, available_w, available_h);
+                if let Length::Fixed(w) = w_len {
+                    media_w = w;
+                }
+                if let Length::Fixed(h) = h_len {
+                    media_h = h;
+                }
+                should_push_down =
+                    media_w > available_w * 0.55 || (available_w - media_w - 8.0) < 300.0;
+            } else {
+                let thumb_size = if variant.is_container() { 175.0 } else { 200.0 };
+                let (w_len, h_len) = calculate_thumbnail_size(
+                    post.tn_w, post.tn_h, post.w, post.h, thumb_size,
+                );
+                if let Length::Fixed(w) = w_len {
+                    media_w = w;
+                }
+                if let Length::Fixed(h) = h_len {
+                    media_h = h;
+                }
+                if post.is_video() {
+                    media_h += 24.0;
+                }
             }
         }
-        replies_map
+
+        let text_area_w = if post.has_file() && !should_push_down {
+            (available_w - media_w - 16.0).max(200.0)
+        } else {
+            available_w
+        };
+        let char_w = (7.2 * scale).max(4.0);
+        let chars_per_line = (text_area_w / char_w).max(20.0);
+        let line_h = (13.0 * scale).round() * 1.35;
+
+        let mut right_col_h = 0.0f32;
+        if post.sub.as_ref().is_some_and(|s| !s.is_empty()) {
+            right_col_h += 22.0 * scale;
+        }
+        if let Some(replies) = stream_index.replies_map.get(&post.no)
+            && !replies.is_empty()
+        {
+            let rows = ((replies.len() as f32 * 78.0) / text_area_w).ceil().max(1.0);
+            right_col_h += rows * 22.0 * scale + 4.0;
+        }
+        if let Some(clean) = stream_index.clean_comments.get(&post.no)
+            && !clean.is_empty()
+        {
+            let mut total_lines = 0usize;
+            for line in clean.lines() {
+                let l_chars = line.len();
+                if l_chars == 0 {
+                    total_lines += 1;
+                } else {
+                    total_lines += ((l_chars as f32) / chars_per_line).ceil() as usize;
+                }
+            }
+            right_col_h += (total_lines.max(1) as f32) * line_h + 4.0;
+        }
+
+        let body_h = if post.has_file() {
+            if should_push_down {
+                media_h + 6.0 + right_col_h
+            } else {
+                media_h.max(right_col_h)
+            }
+        } else {
+            right_col_h
+        };
+
+        let nested_count = ctx
+            .tab_state
+            .nested_quotes
+            .iter()
+            .filter(|(p, _)| p.first() == Some(&post.no))
+            .count();
+        let nested_h = (nested_count as f32) * 115.0 * scale;
+
+        (header_h + body_h + nested_h).max(48.0)
     }
 
     fn view_single_post<'a>(
@@ -534,6 +714,7 @@ impl PostStreamView {
         stream: &PostStream<'a>,
         item: StreamPostRef<'a>,
         replies_map: &HashMap<u64, Vec<u64>>,
+        stream_index: &StreamIndexData,
         for_screenshot: bool,
         ctx: ViewContext<'a, '_>,
     ) -> Element<'a, PostStreamMessage> {
@@ -591,6 +772,7 @@ impl PostStreamView {
             stream,
             &current_path,
             replies_map,
+            stream_index,
             ctx,
         );
 
@@ -677,18 +859,22 @@ impl PostStreamView {
         stream: &PostStream<'a>,
         current_path: &[u64],
         replies_map: &HashMap<u64, Vec<u64>>,
+        stream_index: &StreamIndexData,
         ctx: ViewContext<'a, '_>,
     ) -> Vec<Element<'a, PostStreamMessage>> {
         let stream_copy = *stream;
         let find_post = move |no| {
-            stream_copy.find_by_no(no).map(|item| {
-                crate::gui::components::nested_replies::NestedPostInfo {
+            stream_index
+                .post_index_by_no
+                .get(&no)
+                .and_then(|&idx| stream_copy.get(idx))
+                .or_else(|| stream_copy.find_by_no(no))
+                .map(|item| crate::gui::components::nested_replies::NestedPostInfo {
                     post: item.post,
                     board_code: item.board_code,
                     thread_no: item.thread_no,
                     show_board_code: is_container,
-                }
-            })
+                })
         };
 
         crate::gui::components::nested_replies::render_nested_replies(

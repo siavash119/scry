@@ -356,8 +356,17 @@ pub fn render_selectable_comment<'a>(
         })
         .boxed()
     } else {
-        let clean = crate::model::api::clean_html_comment(raw_com);
-        let annotated = crate::model::api::annotate_you_quotes(&clean, &ctx.tab_state.you_posts);
+        let index = ctx.tab_state.stream_index();
+        let clean = index
+            .clean_comments
+            .get(&post_no)
+            .cloned()
+            .unwrap_or_else(|| crate::model::api::clean_html_comment(raw_com));
+        let annotated = if ctx.tab_state.you_posts.is_empty() {
+            clean
+        } else {
+            crate::model::api::annotate_you_quotes(&clean, &ctx.tab_state.you_posts)
+        };
         render_cleaned_comment_with_clickable_quotes(
             &annotated,
             current_path,

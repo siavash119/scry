@@ -3372,4 +3372,158 @@ async fn test_selected_only_view_mode_and_header_element_positions() {
     }
 }
 
+#[test]
+fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance() {
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::archive_store::{ArchiveStore, VALID_1X1_JPEG};
+    use rschan::model::command::AppCommand;
+    use rschan::model::session::compute_virtual_stream_plan;
+
+    // 1. Unit-verify `compute_virtual_stream_plan` 2-slice union (scroll_range ∪ focus_range)
+    let heights = vec![120.0f32; 2500];
+    // Focused at post 2400 while scrolled at top (scroll_y = 0)
+    let plan = compute_virtual_stream_plan(&heights, 0.0, 800.0, Some(2400));
+    assert_eq!(plan.first_range.start, 0);
+    assert!(plan.first_range.len() <= 80);
+    let second = plan
+        .second_range
+        .expect("Disjoint focus_range at post 2400 must produce second_range");
+    assert!(second.contains(&2400));
+    assert!(plan.middle_spacer_px > 100_000.0);
+
+    // 2. Build a 2,500-post thread with 500 image posts and local thumbnails on disk
+    let mut app = create_test_app();
+    let storage_dir = app.settings.storage_directory.clone();
+    let store = ArchiveStore::new(&storage_dir);
+    let thumb_dir = store.thread_thumbnails_dir("g", 1700000000, 900000);
+    std::fs::create_dir_all(&thumb_dir).unwrap();
+
+    let mut posts = Vec::with_capacity(2500);
+    for i in 0..2500usize {
+        let no = 900000 + i as u64;
+        let has_img = i % 5 == 0;
+        let tim = if has_img {
+            let t = 1700000000000 + i as u64;
+            // Write every 25th thumbnail on disk and leave the rest missing to exercise both positive and negative media caches
+            if i % 25 == 0 {
+                std::fs::write(thumb_dir.join(format!("{}s.jpg", t)), VALID_1X1_JPEG).unwrap();
+            }
+            Some(t)
+        } else {
+            None
+        };
+        let prev_no = 900000 + i.saturating_sub(1) as u64;
+        posts.push(Post {
+            no,
+            resto: if i == 0 { 0 } else { 900000 },
+            time: 1700000000 + i as u64,
+            name: "Anonymous".to_string(),
+            sub: if i == 0 {
+                Some("2500-Post Performance Thread".to_string())
+            } else {
+                None
+            },
+            com: Some(format!(
+                "<a href=\"#p{prev_no}\" class=\"quotelink\">&gt;&gt;{prev_no}</a><br><span class=\"quote\">&gt;greentext line {i}</span><br>Post body content for post #{no} with HTML entities &amp; quotes &quot;test&quot;."
+            )),
+            tim,
+            filename: if has_img {
+                Some(format!("img_{}", i))
+            } else {
+                None
+            },
+            ext: if has_img {
+                Some(".jpg".to_string())
+            } else {
+                None
+            },
+            w: if has_img { Some(1920) } else { None },
+            h: if has_img { Some(1080) } else { None },
+            tn_w: if has_img { Some(200) } else { None },
+            tn_h: if has_img { Some(112) } else { None },
+            fsize: if has_img { Some(204800) } else { None },
+            ..Default::default()
+        });
+    }
+
+    let board_tab = app.tab_tree.root_tabs[0];
+    let container_id = app
+        .tab_tree
+        .add_container(None, "Massive Container".to_string());
+    let thread_tab = app.tab_tree.add_tab(
+        Some(container_id),
+        "/g/ - #900000".to_string(),
+        TabKind::thread("g", 900000, "2500-Post Thread", "4chan"),
+    );
+    app.tab_tree.select_tab(thread_tab);
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: thread_tab,
+        result: Ok(Thread { posts }),
+    });
+
+    // Verify StreamIndexData is cached and reused by pointer identity across calls
+    let idx_arc_1 = app.tab_states[&thread_tab].stream_index();
+    let idx_arc_2 = app.tab_states[&thread_tab].stream_index();
+    assert!(
+        std::sync::Arc::ptr_eq(&idx_arc_1, &idx_arc_2),
+        "StreamIndexData must be cached and reused without re-parsing on subsequent calls"
+    );
+    assert_eq!(idx_arc_1.clean_comments.len(), 2500);
+    assert_eq!(idx_arc_1.post_index_by_no.len(), 2500);
+
+    // 3. Measure view() and 20 consecutive j/k steps on the 2,500-post thread
+    let t_render = std::time::Instant::now();
+    let _ = app.view();
+    for _ in 0..15 {
+        let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNext));
+        let _ = app.view();
+    }
+    for _ in 0..5 {
+        let _ = app.update(Message::CommandTriggered(AppCommand::NavigatePrev));
+        let _ = app.view();
+    }
+    let jk_elapsed = t_render.elapsed();
+    assert_eq!(app.tab_states[&thread_tab].focused_idx, 10);
+    assert!(
+        jk_elapsed.as_millis() < 600,
+        "20 j/k steps + 21 view() renders on 2,500-post thread took {:?} (expected < 600ms in debug mode)",
+        jk_elapsed
+    );
+
+    // 4. Switch to Container tab: must immediately project the 2,500 posts from child `thread_tab` in memory
+    let t_switch = std::time::Instant::now();
+    let _ = app.update(Message::TabSelected(container_id));
+    let _ = app.view();
+    let switch_elapsed = t_switch.elapsed();
+    assert_eq!(
+        app.tab_states[&container_id].merged_posts.len(),
+        2500,
+        "Switching to Container tab must immediately project loaded child threads without waiting for network"
+    );
+    assert!(
+        !app.is_refreshing,
+        "Container tab with all child threads loaded in memory must not block on network refresh"
+    );
+    assert!(
+        switch_elapsed.as_millis() < 250,
+        "Switching to 2,500-post Container tab + rendering view() took {:?} (expected < 250ms)",
+        switch_elapsed
+    );
+
+    // 5. Switch back and forth between Board, Thread, and Container tabs: must be instantaneous
+    let t_roundtrip = std::time::Instant::now();
+    let _ = app.update(Message::TabSelected(board_tab));
+    let _ = app.update(Message::TabSelected(thread_tab));
+    let _ = app.view();
+    let _ = app.update(Message::TabSelected(container_id));
+    let _ = app.view();
+    assert!(
+        t_roundtrip.elapsed().as_millis() < 250,
+        "Tab switching roundtrip across 2,500-post Thread and Container took {:?}",
+        t_roundtrip.elapsed()
+    );
+}
+
 

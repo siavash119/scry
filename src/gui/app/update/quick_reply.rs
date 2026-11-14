@@ -28,6 +28,13 @@ impl IcedApp {
     /// Loads persisted `(You)` post numbers and passwords from `archive.db` into `TabSession`
     /// and synchronizes `unread_you_count` onto the `TabNode`.
     pub(crate) fn load_you_posts_for_tab(&mut self, tab_id: TabId) {
+        if self
+            .tab_states
+            .get(&tab_id)
+            .is_some_and(|s| s.you_posts_loaded)
+        {
+            return;
+        }
         let Some(kind) = self.tab_tree.nodes.get(&tab_id).map(|n| n.kind.clone()) else {
             return;
         };
@@ -46,8 +53,11 @@ impl IcedApp {
                 you_map.extend(store.get_user_posts_for_board(board_code));
             }
             TabKind::Container => {
+                let mut seen_boards = std::collections::HashSet::new();
                 for child in self.tab_tree.collect_child_threads(tab_id) {
-                    you_map.extend(store.get_user_posts_for_board(&child.board_code));
+                    if seen_boards.insert(child.board_code.clone()) {
+                        you_map.extend(store.get_user_posts_for_board(&child.board_code));
+                    }
                 }
             }
             _ => {}
@@ -57,6 +67,7 @@ impl IcedApp {
             let state = self.tab_states.entry(tab_id).or_default();
             let changed = state.you_posts != you_map;
             state.you_posts = you_map;
+            state.you_posts_loaded = true;
             state.recalculate_unread_you_count();
             if changed && !state.comment_contents.is_empty() {
                 state.rebuild_comment_contents();
@@ -205,6 +216,11 @@ impl IcedApp {
             .entry(tab_id)
             .or_default()
             .apply_you_post_toggle(post_no, is_now_you, &default_pwd);
+        for (&other_id, state) in &mut self.tab_states {
+            if other_id != tab_id {
+                state.you_posts_loaded = false;
+            }
+        }
         self.sync_tab_unread_badges(tab_id);
     }
 
@@ -661,6 +677,11 @@ impl IcedApp {
                                 outcome.post_no,
                                 &password,
                             );
+                            for (&other_id, state) in &mut self.tab_states {
+                                if other_id != tab_id {
+                                    state.you_posts_loaded = false;
+                                }
+                            }
                         }
 
                         let is_pinned = self.quick_reply_window.pinned_tab_id.is_some();

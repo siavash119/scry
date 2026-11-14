@@ -78,6 +78,7 @@ impl IcedApp {
             }
             Message::AnimationTick => Task::none(),
             Message::MediaDownloadTick => {
+                crate::model::archive_store::ArchiveStore::invalidate_negative_media_caches();
                 let _ = crate::model::api::client::take_media_updated();
                 Task::none()
             }
@@ -91,6 +92,7 @@ impl IcedApp {
                 self.apply_thread_fetch_result(tab_id, result, true)
             }
             Message::OriginalMediaDownloaded { result, .. } => {
+                crate::model::archive_store::ArchiveStore::invalidate_negative_media_caches();
                 if let Ok(path) = &result
                     && path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("gif")).unwrap_or(false)
                         && !self.gif_cache.contains_key(path)
@@ -104,6 +106,7 @@ impl IcedApp {
                 clipboard_content,
                 ..
             } => {
+                crate::model::archive_store::ArchiveStore::invalidate_negative_media_caches();
                 if let Ok(path) = &result
                     && path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("gif")).unwrap_or(false)
                         && !self.gif_cache.contains_key(path)
