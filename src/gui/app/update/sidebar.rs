@@ -133,13 +133,17 @@ impl IcedApp {
             SidebarMessage::MoveTabToNewWindow(id) => {
                 self.context_menu_tab = None;
                 self.dragged_tab = None;
+                self.dragged_source_window = None;
                 self.drop_target = None;
+                self.drop_target_window = None;
                 self.drag_outside_sidebar = false;
                 self.move_tab_subtree_to_new_window(id)
             }
             SidebarMessage::DragStarted(id) => {
                 self.dragged_tab = Some(id);
+                self.dragged_source_window = self.window_owning_tab(id).or(self.main_window_id);
                 self.drop_target = None;
+                self.drop_target_window = None;
                 self.drag_outside_sidebar = false;
                 Task::none()
             }
@@ -150,6 +154,7 @@ impl IcedApp {
                             && !self.tab_tree.is_descendant(dragged_id, target.target_id)))
                 {
                     self.drop_target = Some(target);
+                    self.drop_target_window = self.main_window_id;
                     self.drag_outside_sidebar = false;
                 }
                 Task::none()
@@ -160,7 +165,9 @@ impl IcedApp {
             }
             SidebarMessage::Drop => {
                 let dragged_opt = self.dragged_tab.take();
+                let dragged_src_win = self.dragged_source_window.take();
                 let drop_target_opt = self.drop_target.take();
+                let drop_target_win = self.drop_target_window.take();
                 let outside_sidebar = std::mem::replace(&mut self.drag_outside_sidebar, false);
 
                 let Some(dragged_id) = dragged_opt else {
@@ -168,6 +175,19 @@ impl IcedApp {
                 };
 
                 if let Some(drop_target) = drop_target_opt {
+                    let target_win_id = if drop_target.position == DropPosition::RootEnd {
+                        drop_target_win
+                    } else {
+                        self.window_owning_tab(drop_target.target_id)
+                            .or(drop_target_win)
+                    };
+                    if let Some(target_win) = target_win_id
+                        && self.is_app_window(target_win)
+                        && self.main_window_id != Some(target_win)
+                    {
+                        self.focus_app_window(target_win);
+                    }
+
                     if self.tab_tree.nodes.contains_key(&dragged_id) {
                         match drop_target.position {
                             DropPosition::Before => {
@@ -232,11 +252,17 @@ impl IcedApp {
                     return self.move_tab_subtree_to_new_window(dragged_id);
                 }
 
+                // Keep drag active on initial grab release (no drop_target and still inside sidebar)
+                // so two-step click-grab on `⠿` followed by hovering + clicking a target tab in any window works.
+                self.dragged_tab = Some(dragged_id);
+                self.dragged_source_window = dragged_src_win;
                 Task::none()
             }
             SidebarMessage::CancelDrag => {
                 self.dragged_tab = None;
+                self.dragged_source_window = None;
                 self.drop_target = None;
+                self.drop_target_window = None;
                 self.drag_outside_sidebar = false;
                 Task::none()
             }
@@ -286,7 +312,9 @@ impl IcedApp {
                 }
                 if self.dragged_tab == Some(id) {
                     self.dragged_tab = None;
+                    self.dragged_source_window = None;
                     self.drop_target = None;
+                    self.drop_target_window = None;
                     self.drag_outside_sidebar = false;
                 }
                 let was_active = self.tab_tree.active_tab_id == Some(id);

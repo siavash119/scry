@@ -358,32 +358,6 @@ impl Sidebar {
             let is_target_into = drop_target == Some(DropTarget { target_id: id, position: DropPosition::Into });
             let is_target_after = drop_target == Some(DropTarget { target_id: id, position: DropPosition::After });
 
-            if is_dragging && !is_drag_root && !is_drag_child && is_target_before {
-                let indicator = mouse_area(
-                    container(
-                        row![
-                            text("───").size(10).color(p.accent),
-                            text(" ▲ Insert before ").size(10).color(p.accent),
-                            text("───").size(10).color(p.accent),
-                        ]
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([2, 4])
-                    .center_x(Length::Fill)
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.bg_card.into()),
-                        border: iced::Border {
-                            color: p.accent,
-                            width: 1.0,
-                            radius: 3.0.into(),
-                        },
-                        ..Default::default()
-                    }),
-                )
-                .on_press(SidebarMessage::Drop);
-                tab_list = tab_list.push(indicator.boxed());
-            }
-
             let is_blinking = tab_blink.map(|b| {
                 if b.tab_id == id {
                     let elapsed = b.start_time.elapsed();
@@ -407,18 +381,13 @@ impl Sidebar {
                 p.text_secondary
             };
 
-            let tab_btn = button(
+            let mut tab_btn = button(
                 text(label)
                     .size(13)
                     .wrapping(iced::widget::text::Wrapping::None)
                     .ellipsis(Ellipsis::End)
                     .color(tab_text_color),
             )
-            .on_press(if is_dragging {
-                SidebarMessage::Drop
-            } else {
-                SidebarMessage::TabSelected(id)
-            })
             .width(Length::Fill)
             .padding([5, 6])
             .style(move |_theme, status| {
@@ -461,6 +430,12 @@ impl Sidebar {
                     ..Default::default()
                 }
             });
+
+            if !is_dragging {
+                tab_btn = tab_btn.on_press(SidebarMessage::TabSelected(id));
+            } else if is_drag_root {
+                tab_btn = tab_btn.on_press(SidebarMessage::CancelDrag);
+            }
 
             let mut tab_entry: iced::widget::Row<Element<'_, SidebarMessage>> = row![].spacing(2).align_y(Alignment::Center);
 
@@ -626,12 +601,65 @@ impl Sidebar {
             }
 
             let entry_element: Element<'a, SidebarMessage> = if is_dragging && !is_drag_root && !is_drag_child {
-                mouse_area(tab_entry)
+                let mut item_col: iced::widget::Column<Element<'_, SidebarMessage>> =
+                    column![].spacing(2).width(Length::Fill);
+
+                if is_target_before {
+                    let indicator = container(
+                        row![
+                            text("───").size(10).color(p.accent),
+                            text(" ▲ Insert before ").size(10).color(p.accent),
+                            text("───").size(10).color(p.accent),
+                        ]
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([2, 4])
+                    .center_x(Length::Fill)
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.bg_card.into()),
+                        border: iced::Border {
+                            color: p.accent,
+                            width: 1.0,
+                            radius: 3.0.into(),
+                        },
+                        ..Default::default()
+                    });
+                    item_col = item_col.push(indicator.boxed());
+                }
+
+                item_col = item_col.push(tab_entry.boxed());
+
+                if is_target_after {
+                    let indicator = container(
+                        row![
+                            text("───").size(10).color(p.accent),
+                            text(" ▼ Insert after ").size(10).color(p.accent),
+                            text("───").size(10).color(p.accent),
+                        ]
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([2, 4])
+                    .center_x(Length::Fill)
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.bg_card.into()),
+                        border: iced::Border {
+                            color: p.accent,
+                            width: 1.0,
+                            radius: 3.0.into(),
+                        },
+                        ..Default::default()
+                    });
+                    item_col = item_col.push(indicator.boxed());
+                }
+
+                mouse_area(item_col)
                     .interaction(iced::mouse::Interaction::Grabbing)
                     .on_move(move |point| {
-                        let pos = if point.y < 8.0 {
+                        let before_cutoff = if is_target_before { 28.0 } else { 8.0 };
+                        let after_cutoff = if is_target_before { 38.0 } else { 18.0 };
+                        let pos = if point.y < before_cutoff {
                             DropPosition::Before
-                        } else if point.y > 22.0 {
+                        } else if point.y > after_cutoff {
                             DropPosition::After
                         } else {
                             DropPosition::Into
@@ -642,6 +670,7 @@ impl Sidebar {
                         })
                     })
                     .on_press(SidebarMessage::Drop)
+                    .on_release(SidebarMessage::Drop)
                     .boxed()
             } else if is_renaming {
                 tab_entry.boxed()
@@ -881,32 +910,6 @@ impl Sidebar {
                 menu_entry = menu_entry.push(menu_container.boxed());
                 tab_list = tab_list.push(menu_entry.boxed());
             }
-
-            if is_dragging && !is_drag_root && !is_drag_child && is_target_after {
-                let indicator = mouse_area(
-                    container(
-                        row![
-                            text("───").size(10).color(p.accent),
-                            text(" ▼ Insert after ").size(10).color(p.accent),
-                            text("───").size(10).color(p.accent),
-                        ]
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([2, 4])
-                    .center_x(Length::Fill)
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.bg_card.into()),
-                        border: iced::Border {
-                            color: p.accent,
-                            width: 1.0,
-                            radius: 3.0.into(),
-                        },
-                        ..Default::default()
-                    }),
-                )
-                .on_press(SidebarMessage::Drop);
-                tab_list = tab_list.push(indicator.boxed());
-            }
         }
 
         if let Some(dragged_id) = dragged_tab {
@@ -938,7 +941,14 @@ impl Sidebar {
                 target_id: dragged_id,
                 position: DropPosition::RootEnd,
             }))
-            .on_press(SidebarMessage::Drop);
+            .on_move(move |_point| {
+                SidebarMessage::DragOver(DropTarget {
+                    target_id: dragged_id,
+                    position: DropPosition::RootEnd,
+                })
+            })
+            .on_press(SidebarMessage::Drop)
+            .on_release(SidebarMessage::Drop);
 
             tab_list = tab_list.push(root_end_zone.boxed());
         }

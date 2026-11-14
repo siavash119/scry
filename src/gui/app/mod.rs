@@ -363,6 +363,23 @@ impl IcedApp {
             .or_else(|| self.app_windows.values().find_map(|w| w.tab_tree.get_node(id)))
     }
 
+    pub fn tab_tree_for_window(&self, window_id: iced::window::Id) -> Option<&TabTree> {
+        if self.main_window_id == Some(window_id) {
+            Some(&self.tab_tree)
+        } else {
+            self.app_windows.get(&window_id).map(|w| &w.tab_tree)
+        }
+    }
+
+    pub fn window_owning_tab(&self, id: TabId) -> Option<iced::window::Id> {
+        if self.tab_tree.nodes.contains_key(&id) {
+            return self.main_window_id;
+        }
+        self.app_windows
+            .iter()
+            .find_map(|(&wid, w)| w.tab_tree.nodes.contains_key(&id).then_some(wid))
+    }
+
     pub fn can_move_tab_to_new_window_any_window(&self, id: TabId) -> bool {
         if self.tab_tree.nodes.contains_key(&id) {
             return self.tab_tree.can_move_to_new_window(id);
