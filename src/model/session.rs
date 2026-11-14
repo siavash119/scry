@@ -855,6 +855,117 @@ pub fn collect_nested_paths_in_order(
     result
 }
 
+/// Precomputed O(1) lookup index and parsed comment metadata for a `TabSession` post stream.
+#[derive(Debug, Clone, Default)]
+pub struct StreamIndexData {
+    pub fingerprint: (usize, u64, u64, usize),
+    pub replies_map: HashMap<u64, Vec<u64>>,
+    pub clean_comments: HashMap<u64, String>,
+    pub local_quotes_by_post: HashMap<u64, Vec<u64>>,
+    pub post_index_by_no: HashMap<u64, usize>,
+}
+
+/// Describes up to two contiguous index ranges of visible posts to mount in a virtualized
+/// `PostStreamView`, along with exact pixel heights for top, middle, and bottom `Space` spacers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VirtualStreamPlan {
+    pub top_spacer_px: f32,
+    pub first_range: std::ops::Range<usize>,
+    pub middle_spacer_px: f32,
+    pub second_range: Option<std::ops::Range<usize>>,
+    pub bottom_spacer_px: f32,
+}
+
+/// Computes the virtualized window plan for a `PostStreamView` given per-item estimated heights
+/// (`est_heights`), scroll offset (`scroll_y`), viewport height (`viewport_height`), and optional
+/// visible index of the focused post (`focused_vis_idx`).
+///
+/// Streams with `<= 80` visible items are returned unvirtualized (`0..n` with zero spacers).
+pub fn compute_virtual_stream_plan(
+    est_heights: &[f32],
+    scroll_y: f32,
+    viewport_height: f32,
+    focused_vis_idx: Option<usize>,
+) -> VirtualStreamPlan {
+    let n = est_heights.len();
+    if n <= 80 {
+        return VirtualStreamPlan {
+            top_spacer_px: 0.0,
+            first_range: 0..n,
+            middle_spacer_px: 0.0,
+            second_range: None,
+            bottom_spacer_px: 0.0,
+        };
+    }
+
+    const CARD_SPACING: f32 = 12.0;
+    const CHUNK_SIZE: usize = 16;
+
+    let mut cum_y = Vec::with_capacity(n + 1);
+    let mut acc = 0.0f32;
+    cum_y.push(0.0);
+    for &h in est_heights {
+        acc += h.max(24.0) + CARD_SPACING;
+        cum_y.push(acc);
+    }
+
+    let clamped_scroll = scroll_y.max(0.0);
+    let vp_h = viewport_height.max(600.0);
+    let overscan = 900.0;
+
+    let raw_s_start = cum_y
+        .partition_point(|&y| y < (clamped_scroll - overscan).max(0.0))
+        .saturating_sub(1)
+        .min(n - 1);
+    let raw_s_end = cum_y
+        .partition_point(|&y| y <= clamped_scroll + vp_h + overscan)
+        .clamp((raw_s_start + 32).min(n), n);
+    let s_start = (raw_s_start / CHUNK_SIZE) * CHUNK_SIZE;
+    let s_end = (raw_s_end.div_ceil(CHUNK_SIZE) * CHUNK_SIZE).min(n);
+
+    let scroll_center_idx = cum_y
+        .partition_point(|&y| y < clamped_scroll)
+        .saturating_sub(1)
+        .min(n - 1);
+    let f_idx = focused_vis_idx.unwrap_or(scroll_center_idx).min(n - 1);
+    let f_chunk = (f_idx / CHUNK_SIZE) * CHUNK_SIZE;
+    let f_start = f_chunk.saturating_sub(CHUNK_SIZE);
+    let f_end = (f_chunk + CHUNK_SIZE * 3).min(n);
+
+    let spacer_px = |a: usize, b: usize| -> f32 {
+        if b > a {
+            ((cum_y[b] - cum_y[a]) - CARD_SPACING).max(0.0)
+        } else {
+            0.0
+        }
+    };
+
+    if f_start <= s_end + CHUNK_SIZE && s_start <= f_end + CHUNK_SIZE {
+        let u_start = s_start.min(f_start);
+        let u_end = s_end.max(f_end).min(n);
+        VirtualStreamPlan {
+            top_spacer_px: spacer_px(0, u_start),
+            first_range: u_start..u_end,
+            middle_spacer_px: 0.0,
+            second_range: None,
+            bottom_spacer_px: spacer_px(u_end, n),
+        }
+    } else {
+        let (r1, r2) = if s_start < f_start {
+            (s_start..s_end, f_start..f_end)
+        } else {
+            (f_start..f_end, s_start..s_end)
+        };
+        VirtualStreamPlan {
+            top_spacer_px: spacer_px(0, r1.start),
+            first_range: r1.clone(),
+            middle_spacer_px: spacer_px(r1.end, r2.start),
+            second_range: Some(r2.clone()),
+            bottom_spacer_px: spacer_px(r2.end, n),
+        }
+    }
+}
+
 /// Per-tab session state owning loaded data (`Thread`, `IndexPage`, `CatalogThread`s,
 /// `MergedPostItem`s, `ArchivedThreadRecord`s), focus & scroll state, recursive quote
 /// nesting (`nested_quotes`), inline media expansion (`expanded_media`), and `JumpList`.
@@ -903,6 +1014,7 @@ pub struct TabSession<C = ()> {
     pub draft_comment_content: Option<C>,
     pub delete_confirm: Option<DeleteConfirmationState>,
     pub you_posts: HashMap<u64, String>,
+    pub you_posts_loaded: bool,
     pub unread_you_count: usize,
     pub auto_update_override: Option<bool>,
     pub last_refresh_at: std::time::Instant,
@@ -910,6 +1022,7 @@ pub struct TabSession<C = ()> {
     pub selected_posts: std::collections::BTreeSet<u64>,
     pub screenshot_status: Option<String>,
     pub screenshot_status_set_at: Option<std::time::Instant>,
+    pub stream_index_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamIndexData>>>>,
 }
 
 impl<C> Default for TabSession<C> {
@@ -956,6 +1069,7 @@ impl<C> Default for TabSession<C> {
             draft_comment_content: None,
             delete_confirm: None,
             you_posts: HashMap::new(),
+            you_posts_loaded: false,
             unread_you_count: 0,
             auto_update_override: None,
             last_refresh_at: std::time::Instant::now(),
@@ -963,6 +1077,7 @@ impl<C> Default for TabSession<C> {
             selected_posts: std::collections::BTreeSet::new(),
             screenshot_status: None,
             screenshot_status_set_at: None,
+            stream_index_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
         }
     }
 }
@@ -1129,6 +1244,88 @@ impl<C: CommentContent> TabSession<C> {
         self.unread_count
     }
 
+    /// Returns a precomputed `StreamIndexData` (backlinks map, cleaned comments, local quotes,
+    /// and post number index) for the active `Thread` or `Container` stream, rebuilding only
+    /// when the stream's fingerprint changes.
+    pub fn stream_index(&self) -> std::sync::Arc<StreamIndexData> {
+        let Some(stream) = self.post_stream_with_board("") else {
+            return std::sync::Arc::new(StreamIndexData::default());
+        };
+        let len = stream.len();
+        if len == 0 {
+            return std::sync::Arc::new(StreamIndexData::default());
+        }
+        let first_post = stream.get(0).map(|i| i.post);
+        let last_post = stream.get(len - 1).map(|i| i.post);
+        let first_no = first_post.map(|p| p.no).unwrap_or(0);
+        let last_no = last_post.map(|p| p.no).unwrap_or(0);
+        let com_sig = first_post
+            .and_then(|p| p.com.as_ref().map(|c| c.len()))
+            .unwrap_or(0)
+            ^ last_post
+                .and_then(|p| p.com.as_ref().map(|c| c.len().rotate_left(16)))
+                .unwrap_or(0);
+        let fp = (len, first_no, last_no, com_sig);
+
+        if let Ok(guard) = self.stream_index_cache.read()
+            && let Some(ref cached) = *guard
+            && cached.fingerprint == fp
+        {
+            return std::sync::Arc::clone(cached);
+        }
+
+        let mut replies_map: HashMap<u64, Vec<u64>> = HashMap::with_capacity(len / 2);
+        let mut clean_comments: HashMap<u64, String> = HashMap::with_capacity(len);
+        let mut local_quotes_by_post: HashMap<u64, Vec<u64>> = HashMap::with_capacity(len / 2);
+        let mut post_index_by_no: HashMap<u64, usize> = HashMap::with_capacity(len);
+
+        for item in stream.iter() {
+            let post = item.post;
+            post_index_by_no.insert(post.no, item.index);
+            for q in post.extract_reply_quotes() {
+                replies_map.entry(q).or_default().push(post.no);
+            }
+            if let Some(clean) = post.clean_com() {
+                let mut local_quotes = Vec::new();
+                for word in clean.split_whitespace() {
+                    if let Some(QuoteTarget::Local(q_no)) =
+                        crate::model::api::post::parse_quote_target(word)
+                        && !local_quotes.contains(&q_no)
+                    {
+                        local_quotes.push(q_no);
+                    }
+                }
+                if !local_quotes.is_empty() {
+                    local_quotes_by_post.insert(post.no, local_quotes);
+                }
+                clean_comments.insert(post.no, clean);
+            }
+        }
+
+        let built = std::sync::Arc::new(StreamIndexData {
+            fingerprint: fp,
+            replies_map,
+            clean_comments,
+            local_quotes_by_post,
+            post_index_by_no,
+        });
+
+        if let Ok(mut guard) = self.stream_index_cache.write() {
+            *guard = Some(std::sync::Arc::clone(&built));
+        }
+
+        built
+    }
+
+    /// Returns the cached cleaned comment for `post` in the active stream (or cleans on demand if outside the stream).
+    pub fn cached_clean_comment(&self, post: &Post) -> Option<String> {
+        post.com.as_ref()?;
+        if let Some(clean) = self.stream_index().clean_comments.get(&post.no) {
+            return Some(clean.clone());
+        }
+        post.clean_com()
+    }
+
     /// Returns `true` if `post_no` is tracked as a `(You)` post in this tab session.
     pub fn is_you_post(&self, post_no: u64) -> bool {
         self.you_posts.contains_key(&post_no)
@@ -1138,6 +1335,16 @@ impl<C: CommentContent> TabSession<C> {
     pub fn quotes_you_post(&self, post: &Post) -> bool {
         if self.you_posts.is_empty() {
             return false;
+        }
+        if post.com.is_none() {
+            return false;
+        }
+        let idx = self.stream_index();
+        if idx.post_index_by_no.contains_key(&post.no) {
+            return idx
+                .local_quotes_by_post
+                .get(&post.no)
+                .is_some_and(|quotes| quotes.iter().any(|q_no| self.you_posts.contains_key(q_no)));
         }
         post.extract_quote_targets()
             .into_iter()
@@ -2113,6 +2320,9 @@ impl<C: CommentContent> TabSession<C> {
 
     /// Returns the cleaned and `(You)`-annotated comment string for `post_no` across any loaded data in this tab.
     pub fn clean_comment_for_post(&self, tab_kind: Option<&TabKind>, post_no: u64) -> String {
+        if let Some(clean) = self.stream_index().clean_comments.get(&post_no) {
+            return self.annotate_clean_com(clean.clone());
+        }
         if let Some(kind) = tab_kind
             && let Some((p, _, _)) = self.post_with_context_by_no(kind, post_no)
             && let Some(clean) = p.clean_com()
@@ -2169,17 +2379,22 @@ impl<C: CommentContent> TabSession<C> {
     pub fn collect_initial_comment_texts(&self) -> Vec<(NestedReplyPath, String)> {
         let mut out = Vec::new();
         if let Some(stream) = self.post_stream_with_board("") {
+            let idx_cache = self.stream_index();
             let total = stream.len();
-            let (start, end) = if total <= 150 {
+            let (start, end) = if total <= 80 {
                 (0, total)
             } else {
-                let s = self.focused_idx.saturating_sub(10);
-                let e = (self.focused_idx + 35).min(total);
+                let s = self.focused_idx.saturating_sub(8);
+                let e = (self.focused_idx + 20).min(total);
                 (s, e)
             };
             for idx in start..end {
                 if let Some(item) = stream.get(idx)
-                    && let Some(clean) = item.post.clean_com()
+                    && let Some(clean) = idx_cache
+                        .clean_comments
+                        .get(&item.post.no)
+                        .cloned()
+                        .or_else(|| item.post.clean_com())
                 {
                     out.push((vec![item.post.no], self.annotate_clean_com(clean)));
                 }
@@ -2187,8 +2402,11 @@ impl<C: CommentContent> TabSession<C> {
             for (parent_path, quoted_no) in &self.nested_quotes {
                 let mut child_path = parent_path.clone();
                 child_path.push(*quoted_no);
-                if let Some(item) = stream.find_by_no(*quoted_no)
-                    && let Some(clean) = item.post.clean_com()
+                if let Some(clean) = idx_cache
+                    .clean_comments
+                    .get(quoted_no)
+                    .cloned()
+                    .or_else(|| stream.find_by_no(*quoted_no).and_then(|i| i.post.clean_com()))
                 {
                     out.push((child_path, self.annotate_clean_com(clean)));
                 }
@@ -2248,14 +2466,19 @@ impl<C: CommentContent> TabSession<C> {
     pub fn collect_comment_texts_around_index(&self, idx: usize) -> Vec<(NestedReplyPath, String)> {
         let mut out = Vec::new();
         if let Some(stream) = self.post_stream_with_board("") {
+            let idx_cache = self.stream_index();
             let total = stream.len();
-            let s = idx.saturating_sub(25);
-            let e = (idx + 35).min(total);
+            let s = idx.saturating_sub(8);
+            let e = (idx + 14).min(total);
             for i in s..e {
                 if let Some(item) = stream.get(i) {
                     let key = vec![item.post.no];
                     if !self.comment_contents.contains_key(&key)
-                        && let Some(clean) = item.post.clean_com()
+                        && let Some(clean) = idx_cache
+                            .clean_comments
+                            .get(&item.post.no)
+                            .cloned()
+                            .or_else(|| item.post.clean_com())
                     {
                         out.push((key, self.annotate_clean_com(clean)));
                     }
@@ -2294,8 +2517,8 @@ impl<C: CommentContent> TabSession<C> {
         }
         if let Some(records) = &self.archive_threads {
             let total = records.len();
-            let s = idx.saturating_sub(25);
-            let e = (idx + 35).min(total);
+            let s = idx.saturating_sub(15);
+            let e = (idx + 20).min(total);
             for record in &records[s..e] {
                 let key = vec![record.thread_no];
                 if !self.comment_contents.contains_key(&key)
@@ -2317,15 +2540,20 @@ impl<C: CommentContent> TabSession<C> {
         let ratio = (self.scroll_y / self.content_height).clamp(0.0, 1.0);
         if let Some(stream) = self.post_stream_with_board("") {
             let total = stream.len();
-            if total > 150 {
+            if total > 80 {
+                let idx_cache = self.stream_index();
                 let center = ((total as f32) * ratio) as usize;
-                let s = center.saturating_sub(20);
-                let e = (center + 35).min(total);
+                let s = center.saturating_sub(10);
+                let e = (center + 18).min(total);
                 for i in s..e {
                     if let Some(item) = stream.get(i) {
                         let key = vec![item.post.no];
                         if !self.comment_contents.contains_key(&key)
-                            && let Some(clean) = item.post.clean_com()
+                            && let Some(clean) = idx_cache
+                                .clean_comments
+                                .get(&item.post.no)
+                                .cloned()
+                                .or_else(|| item.post.clean_com())
                         {
                             out.push((key, self.annotate_clean_com(clean)));
                         }
@@ -2337,8 +2565,8 @@ impl<C: CommentContent> TabSession<C> {
             let total = records.len();
             if total > 150 {
                 let center = ((total as f32) * ratio) as usize;
-                let s = center.saturating_sub(20);
-                let e = (center + 35).min(total);
+                let s = center.saturating_sub(15);
+                let e = (center + 20).min(total);
                 for record in &records[s..e] {
                     let key = vec![record.thread_no];
                     if !self.comment_contents.contains_key(&key)
@@ -3857,6 +4085,9 @@ impl<C: CommentContent> TabSession<C> {
 }
 
 pub fn is_archive_record_visible(record: &ArchivedThreadRecord, search_filter: &str) -> bool {
+    if search_filter.trim().is_empty() {
+        return true;
+    }
     let no_str = record.thread_no.to_string();
     matches_filter(
         search_filter,
@@ -3912,6 +4143,10 @@ pub fn is_post_visible(
         }
     }
 
+    if search_filter.trim().is_empty() {
+        return true;
+    }
+
     let sub = post.clean_sub().unwrap_or_default();
     let com = post.clean_com().unwrap_or_default();
     let name = post.clean_name();
@@ -3963,52 +4198,58 @@ pub fn is_catalog_thread_visible(
     search_filter: &str,
     filters: &[FilterRule],
 ) -> bool {
-    let dummy_op = Post {
-        no: thread.no,
-        resto: 0,
-        sticky: thread.sticky,
-        closed: thread.closed,
-        now: thread.now.clone(),
-        time: thread.time,
-        name: thread.name.clone(),
-        trip: thread.trip.clone(),
-        id: thread.id.clone(),
-        capcode: thread.capcode.clone(),
-        country: thread.country.clone(),
-        country_name: thread.country_name.clone(),
-        sub: thread.sub.clone(),
-        com: thread.com.clone(),
-        tim: thread.tim,
-        filename: thread.filename.clone(),
-        ext: thread.ext.clone(),
-        fsize: thread.fsize,
-        md5: thread.md5.clone(),
-        w: thread.w,
-        h: thread.h,
-        tn_w: thread.tn_w,
-        tn_h: thread.tn_h,
-        filedeleted: thread.filedeleted,
-        spoiler: thread.spoiler,
-        custom_spoiler: thread.custom_spoiler,
-        omitted_posts: thread.omitted_posts,
-        omitted_images: thread.omitted_images,
-        replies: thread.replies,
-        images: thread.images,
-        bumplimit: thread.bumplimit,
-        imagelimit: thread.imagelimit,
-        tag: thread.tag.clone(),
-        semantic_url: thread.semantic_url.clone(),
-        since4pass: None,
-        unique_ips: None,
-        deleted: None,
-        archived: None,
-        archived_on: None,
-    };
+    if !filters.is_empty() {
+        let dummy_op = Post {
+            no: thread.no,
+            resto: 0,
+            sticky: thread.sticky,
+            closed: thread.closed,
+            now: thread.now.clone(),
+            time: thread.time,
+            name: thread.name.clone(),
+            trip: thread.trip.clone(),
+            id: thread.id.clone(),
+            capcode: thread.capcode.clone(),
+            country: thread.country.clone(),
+            country_name: thread.country_name.clone(),
+            sub: thread.sub.clone(),
+            com: thread.com.clone(),
+            tim: thread.tim,
+            filename: thread.filename.clone(),
+            ext: thread.ext.clone(),
+            fsize: thread.fsize,
+            md5: thread.md5.clone(),
+            w: thread.w,
+            h: thread.h,
+            tn_w: thread.tn_w,
+            tn_h: thread.tn_h,
+            filedeleted: thread.filedeleted,
+            spoiler: thread.spoiler,
+            custom_spoiler: thread.custom_spoiler,
+            omitted_posts: thread.omitted_posts,
+            omitted_images: thread.omitted_images,
+            replies: thread.replies,
+            images: thread.images,
+            bumplimit: thread.bumplimit,
+            imagelimit: thread.imagelimit,
+            tag: thread.tag.clone(),
+            semantic_url: thread.semantic_url.clone(),
+            since4pass: None,
+            unique_ips: None,
+            deleted: None,
+            archived: None,
+            archived_on: None,
+        };
 
-    for rule in filters {
-        if rule.hide && rule.matches(&dummy_op, board_code) {
-            return false;
+        for rule in filters {
+            if rule.hide && rule.matches(&dummy_op, board_code) {
+                return false;
+            }
         }
+    }
+
+    if search_filter.trim().is_empty() {
+        return true;
     }
 
     let sub = thread.clean_sub();

@@ -387,6 +387,43 @@ impl IcedApp {
                         return scroll_to(Id::new(CONTAINER_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
                     }
                     state.merged_container_thread_ids = current_child_ids;
+                    state.you_posts_loaded = false;
+                    self.load_you_posts_for_tab(tab_id);
+
+                    let store = ArchiveStore::new(&storage_dir);
+                    let mut cached_threads = Vec::with_capacity(current_child_threads.len());
+                    let mut all_loaded_in_memory = !current_child_threads.is_empty();
+                    for child in &current_child_threads {
+                        if let Some(t) = self
+                            .tab_states
+                            .get(&child.tab_id)
+                            .and_then(|s| s.thread_data.clone())
+                        {
+                            cached_threads.push((child.board_code.clone(), child.thread_no, t));
+                        } else {
+                            all_loaded_in_memory = false;
+                            if let Some(t) = store.load_thread(&child.board_code, child.thread_no) {
+                                cached_threads.push((child.board_code.clone(), child.thread_no, t));
+                            }
+                        }
+                    }
+
+                    if !cached_threads.is_empty() {
+                        let state = self.tab_states.entry(tab_id).or_default();
+                        state.merged_posts =
+                            crate::model::session::TabSession::<()>::build_merged_posts(cached_threads);
+                        state.ensure_comment_contents();
+                        if all_loaded_in_memory {
+                            self.is_refreshing = false;
+                            let scroll_y = state.scroll_y;
+                            return scroll_to(
+                                Id::new(CONTAINER_SCROLLABLE_ID),
+                                AbsoluteOffset { x: 0.0, y: scroll_y },
+                                iced::widget::operation::Animation::Instant,
+                            );
+                        }
+                    }
+
                     self.is_refreshing = true;
                     return fetch_container(tab_id, &self.tab_tree, tab_id, storage_dir);
                 }

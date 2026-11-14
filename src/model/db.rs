@@ -336,6 +336,7 @@ impl ArchiveDatabase {
         thread_folder: &Path,
         storage_dir: &Path,
     ) -> Result<ArchivedThreadRecord, String> {
+        crate::model::archive_store::ArchiveStore::invalidate_negative_media_caches();
         let thread: Thread = serde_json::from_str(json_content)
             .map_err(|e| format!("Failed to parse thread JSON for /{}/{}: {}", board, thread_no, e))?;
 
@@ -518,6 +519,7 @@ impl ArchiveDatabase {
     /// If `clean_rebuild` is `true`, all existing indexed rows are wiped prior to the scan.
     pub fn rescan_archive(&mut self, storage_dir: &Path, clean_rebuild: bool) -> Result<ScanReport, String> {
         let start_time = Instant::now();
+        crate::model::archive_store::ArchiveStore::invalidate_negative_media_caches();
 
         if !storage_dir.exists() {
             let _ = std::fs::create_dir_all(storage_dir);

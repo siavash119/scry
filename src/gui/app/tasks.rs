@@ -177,16 +177,26 @@ pub fn fetch_container(
     Task::perform(
         async move {
             let client = ChanClient::new(ChanSite::four_chan());
-            let mut fetched = Vec::new();
-            for t in threads {
-                if let Ok(thread) = client
-                    .fetch_thread(&t.board_code, t.thread_no, Some(&storage_dir))
-                    .await
-                {
-                    fetched.push((t.board_code, t.thread_no, thread));
+            let futs = threads.into_iter().map(|t| {
+                let c = client.clone();
+                let s_dir = storage_dir.clone();
+                async move {
+                    c.fetch_thread(&t.board_code, t.thread_no, Some(&s_dir))
+                        .await
+                        .ok()
+                        .map(|thread| (t.board_code, t.thread_no, thread))
                 }
-            }
-            Ok(crate::model::session::TabSession::<()>::build_merged_posts(fetched))
+            });
+            let fetched: Vec<_> = iced::futures::future::join_all(futs)
+                .await
+                .into_iter()
+                .flatten()
+                .collect();
+            tokio::task::spawn_blocking(move || {
+                crate::model::session::TabSession::<()>::build_merged_posts(fetched)
+            })
+            .await
+            .map_err(|e| e.to_string())
         },
         move |result| Message::MergedLoaded {
             tab_id: target_tab_id,

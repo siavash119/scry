@@ -124,8 +124,9 @@ Root archive directory defaults to `dirs::data_dir()/rschan/archives/` (configur
 2. **Conditional Refresh:** When fetching from remote, read the local file's modification time and send an `If-Modified-Since` HTTP header. If the server returns `304 Not Modified`, keep the local data without re-downloading.
 3. **Deleted Post Preservation (Ghost Posts):** When merging a remote `thread.json` update into an existing local `thread.json`:
    - Any post present in the local archive that is missing from the remote response must be **retained** in its chronological position (`no` order) and marked with `deleted = Some(1)`.
-4. **Media Validation (`is_real_media_file`):**
+4. **Media Validation (`is_real_media_file`) & In-Memory Path/Media Caching:**
    - Before treating a local media file or thumbnail as cached, verify it exists, has size `> 64` bytes, and does not begin with HTML error tags (`<!DOCTYPE`, `<html`, `<head`, `404 Not Found`).
+   - `ArchiveStore` maintains thread-safe in-memory caches (`THREAD_DIR_CACHE`, `MISSING_THREAD_DIR_CACHE`, `VALID_MEDIA_CACHE`, `NEGATIVE_MEDIA_CACHE`) invalidated on atomic writes, background media download ticks (`mark_media_updated` / `invalidate_negative_media_caches`), and archive rescans so `view()` frames never execute filesystem `read_dir` or `File::open` syscalls.
 5. **On-Demand Original Media:**
    - Thumbnails (`{tim}s.jpg`) are fetched automatically in the background and tracked via atomic counters (`ACTIVE_DOWNLOAD_COUNT`, `MEDIA_UPDATED`) so the UI refreshes within 100ms as thumbnails arrive.
    - Full-size images/videos (`{tim}{ext}`) are downloaded **only** when the user explicitly expands the media inline, opens it externally, or runs `rschan download`.

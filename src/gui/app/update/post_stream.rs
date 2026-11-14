@@ -68,6 +68,12 @@ impl IcedApp {
                     (target_post, is_initial_load)
                 };
 
+                for state in self.tab_states.values_mut() {
+                    if state.merged_container_thread_ids.contains(&tab_id) {
+                        state.merged_container_thread_ids.clear();
+                    }
+                }
+
                 self.sync_tab_unread_badges(tab_id);
 
                 if !is_auto_update && let Some(item_no) = target_post {
@@ -255,17 +261,28 @@ impl IcedApp {
             }
             PostStreamMessage::Scrolled(viewport) => {
                 if let Some(id) = active_id {
-                    let (realign_nav, view_mode) = {
+                    let (realign_nav, view_mode, changed) = {
                         let state = self.tab_states.entry(id).or_default();
-                        state.scroll_y = viewport.absolute_offset().y;
+                        let new_y = viewport.absolute_offset().y;
+                        let new_content_h = viewport.content.height;
+                        let y_unchanged = (state.scroll_y - new_y).abs() < 0.5;
+                        let h_unchanged = (state.content_height - new_content_h).abs() < 1.0;
+                        state.scroll_y = new_y;
                         state.viewport_y = viewport.bounds.y;
                         state.viewport_height = viewport.bounds.height;
                         state.viewport_width = viewport.bounds.width;
-                        state.content_height = viewport.content.height;
-                        let inserted = state.ensure_comment_contents_for_scroll();
-                        let nav = state.pending_scroll_realign.take().filter(|_| inserted);
-                        (nav, state.view_mode)
+                        state.content_height = new_content_h;
+                        if y_unchanged && h_unchanged && state.pending_scroll_realign.is_none() {
+                            (None, state.view_mode, false)
+                        } else {
+                            let inserted = state.ensure_comment_contents_for_scroll();
+                            let nav = state.pending_scroll_realign.take().filter(|_| inserted);
+                            (nav, state.view_mode, true)
+                        }
                     };
+                    if !changed {
+                        return Task::none();
+                    }
                     if is_container {
                         self.update_container_unread_counts(id);
                     } else {

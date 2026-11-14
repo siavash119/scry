@@ -39,7 +39,7 @@ A per-tab bounded history stack of prior `(post_no, Option<NestedReplyPath>)` fo
 _Avoid_: ScrollHistory, BackStack
 
 **PostStream**:
-A scrollable sequence of post cards (Thread, Merged Container, Board Index preview, or Archive Explorer) sharing focus navigation, selectable comments, inline quote nesting, and media expansion.
+A scrollable sequence of post cards (Thread, Merged Container, Board Index preview, or Archive Explorer) sharing focus navigation, selectable comments, inline quote nesting, media expansion, and 2-slice viewport virtualization (`VirtualStreamPlan`) backed by a precomputed `StreamIndexData` cache.
 _Avoid_: PostList, FeedView
 
 **SettingsModal**:

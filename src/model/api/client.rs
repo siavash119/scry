@@ -20,6 +20,7 @@ pub fn has_active_media_downloads() -> bool {
 
 /// Signals that a background download has written a media file to disk.
 pub fn mark_media_updated() {
+    ArchiveStore::invalidate_negative_media_caches();
     MEDIA_UPDATED.store(true, Ordering::Release);
 }
 
