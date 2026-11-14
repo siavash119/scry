@@ -568,9 +568,24 @@ impl IcedApp {
                 if !self.app_window_order.contains(&id) {
                     self.app_window_order.insert(0, id);
                 }
+                self.query_all_app_window_positions()
+            }
+            Message::AppWindowOpened(_id) => self.query_all_app_window_positions(),
+            Message::WindowPositionUpdated {
+                window_id,
+                position,
+            } => {
+                if Some(window_id) == self.main_window_id {
+                    if position.is_some() {
+                        self.window_position = position;
+                    }
+                } else if let Some(w) = self.app_windows.get_mut(&window_id)
+                    && position.is_some()
+                {
+                    w.window_position = position;
+                }
                 Task::none()
             }
-            Message::AppWindowOpened(_id) => Task::none(),
             Message::WindowFocused(window_id) => {
                 if self.dragged_tab.is_none()
                     && self.is_app_window(window_id)
@@ -625,51 +640,129 @@ impl IcedApp {
                 window_id,
                 position,
             } => {
+                let mut promotion_task = Task::none();
+                if self.dragged_tab.is_none()
+                    && let Some(pending_id) = self.pending_drag_tab
+                    && self.is_app_window(window_id)
+                {
+                    if let Some(origin) = self.pending_drag_origin {
+                        let dx = position.x - origin.x;
+                        let dy = position.y - origin.y;
+                        if (dx * dx + dy * dy).sqrt() >= 5.0 {
+                            self.pending_drag_tab = None;
+                            self.pending_drag_origin = None;
+                            self.dragged_tab = Some(pending_id);
+                            self.drop_target = None;
+                            self.drop_target_window = None;
+                            self.drag_outside_sidebar = false;
+                            promotion_task = self.query_all_app_window_positions();
+                        }
+                    } else {
+                        self.pending_drag_origin = Some(position);
+                    }
+                }
+
                 if let Some(dragged_id) = self.dragged_tab
                     && self.is_app_window(window_id)
                 {
-                    let (sidebar_vis, win_w, win_h) = if Some(window_id) == self.main_window_id {
-                        (self.sidebar_visible, self.window_width, self.window_height)
-                    } else if let Some(w) = self.app_windows.get(&window_id) {
-                        (w.sidebar_visible, w.window_width, w.window_height)
-                    } else {
-                        (true, self.window_width, self.window_height)
-                    };
                     let configured_w = if self.settings.sidebar_width < 100.0 {
                         250.0
                     } else {
                         self.settings.sidebar_width
                     };
+                    let (sidebar_vis, win_w, win_h, src_win_pos) = self
+                        .window_geometry(window_id)
+                        .unwrap_or((true, self.window_width, self.window_height, None));
                     let sidebar_w = if sidebar_vis { configured_w } else { 0.0 };
                     let in_window = position.x >= 0.0
                         && position.y >= 0.0
                         && position.x <= win_w
                         && position.y <= win_h;
-                    let in_sidebar = sidebar_vis && in_window && position.x <= sidebar_w + 16.0;
-                    if in_sidebar {
-                        self.drag_outside_sidebar = false;
-                        if self.drop_target_window != Some(window_id) {
-                            self.drop_target_window = Some(window_id);
-                            if self.dragged_source_window != Some(window_id) {
-                                self.drop_target =
-                                    Some(crate::gui::components::sidebar::DropTarget {
-                                        target_id: dragged_id,
-                                        position:
-                                            crate::gui::components::sidebar::DropPosition::RootEnd,
-                                    });
-                            } else {
-                                self.drop_target = None;
+                    let in_own_sidebar = sidebar_vis && in_window && position.x <= sidebar_w + 16.0;
+
+                    let mut resolved_sidebar: Option<(iced::window::Id, iced::Point, bool)> =
+                        if in_own_sidebar {
+                            Some((window_id, position, false))
+                        } else {
+                            None
+                        };
+
+                    if resolved_sidebar.is_none()
+                        && let Some(src_pos) = src_win_pos
+                    {
+                        let mut candidate_windows = Vec::new();
+                        if let Some(main_id) = self.main_window_id
+                            && main_id != window_id
+                        {
+                            candidate_windows.push(main_id);
+                        }
+                        for &wid in &self.app_window_order {
+                            if wid != window_id && !candidate_windows.contains(&wid) {
+                                candidate_windows.push(wid);
                             }
                         }
-                    } else if self.drop_target_window.is_none()
-                        || self.drop_target_window == Some(window_id)
+                        for &wid in self.app_windows.keys() {
+                            if wid != window_id && !candidate_windows.contains(&wid) {
+                                candidate_windows.push(wid);
+                            }
+                        }
+                        for other_id in candidate_windows {
+                            if let Some((other_vis, other_w, other_h, Some(other_pos))) =
+                                self.window_geometry(other_id)
+                            {
+                                let local_pos = iced::Point::new(
+                                    position.x + (src_pos.x - other_pos.x),
+                                    position.y + (src_pos.y - other_pos.y),
+                                );
+                                let in_other_win = local_pos.x >= 0.0
+                                    && local_pos.y >= 0.0
+                                    && local_pos.x <= other_w
+                                    && local_pos.y <= other_h;
+                                let other_sidebar_w = if other_vis { configured_w } else { 0.0 };
+                                if other_vis
+                                    && in_other_win
+                                    && local_pos.x <= other_sidebar_w + 16.0
+                                {
+                                    resolved_sidebar = Some((other_id, local_pos, true));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some((target_win_id, local_pos, is_mapped_cross_window)) =
+                        resolved_sidebar
                     {
-                        self.drop_target = None;
-                        self.drop_target_window = None;
-                        self.drag_outside_sidebar = true;
+                        self.drag_outside_sidebar = false;
+                        let switched_window = self.drop_target_window != Some(target_win_id);
+                        self.drop_target_window = Some(target_win_id);
+                        if (is_mapped_cross_window || switched_window || self.drop_target.is_none())
+                            && let Some(target_tree) = self.tab_tree_for_window(target_win_id)
+                        {
+                            self.drop_target =
+                                crate::gui::components::sidebar::Sidebar::hit_test_drop_target(
+                                    target_tree,
+                                    dragged_id,
+                                    local_pos.y,
+                                );
+                        }
+                    } else {
+                        let target_has_screen_pos = self
+                            .drop_target_window
+                            .and_then(|tw| self.window_geometry(tw))
+                            .and_then(|(_, _, _, pos)| pos)
+                            .is_some();
+                        if self.drop_target_window.is_none()
+                            || self.drop_target_window == Some(window_id)
+                            || (src_win_pos.is_some() && target_has_screen_pos)
+                        {
+                            self.drop_target = None;
+                            self.drop_target_window = None;
+                            self.drag_outside_sidebar = true;
+                        }
                     }
                 }
-                Task::none()
+                promotion_task
             }
             Message::DragCursorLeftWindow(window_id) => {
                 if self.dragged_tab.is_some()

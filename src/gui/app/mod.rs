@@ -44,6 +44,7 @@ pub struct AppWindowState {
     pub renaming_title: String,
     pub window_width: f32,
     pub window_height: f32,
+    pub window_position: Option<iced::Point>,
 }
 
 pub struct IcedApp {
@@ -60,6 +61,8 @@ pub struct IcedApp {
     pub video_player: Option<VideoPlayer>,
     pub gif_cache: HashMap<PathBuf, crate::gui::gif::GifAnimation>,
     pub animation_start: std::time::Instant,
+    pub pending_drag_tab: Option<TabId>,
+    pub pending_drag_origin: Option<iced::Point>,
     pub dragged_tab: Option<TabId>,
     pub dragged_source_window: Option<iced::window::Id>,
     pub drop_target: Option<DropTarget>,
@@ -75,6 +78,7 @@ pub struct IcedApp {
     pub compiled_keybinds: crate::model::command::CompiledKeybinds,
     pub window_width: f32,
     pub window_height: f32,
+    pub window_position: Option<iced::Point>,
     pub tab_blink: Option<TabBlinkState>,
     pub current_modifiers: iced::keyboard::Modifiers,
     pub last_clipboard_content: Option<iced::clipboard::Content>,
@@ -209,6 +213,8 @@ impl IcedApp {
             video_player,
             gif_cache: HashMap::new(),
             animation_start: std::time::Instant::now(),
+            pending_drag_tab: None,
+            pending_drag_origin: None,
             dragged_tab: None,
             dragged_source_window: None,
             drop_target: None,
@@ -224,6 +230,7 @@ impl IcedApp {
             compiled_keybinds,
             window_width: 1280.0,
             window_height: 840.0,
+            window_position: None,
             tab_blink: None,
             current_modifiers: iced::keyboard::Modifiers::empty(),
             last_clipboard_content: None,
@@ -310,6 +317,7 @@ impl IcedApp {
                         renaming_title: String::new(),
                         window_width: w_width,
                         window_height: w_height,
+                        window_position: None,
                     },
                 );
             }
@@ -422,6 +430,7 @@ impl IcedApp {
                     renaming_title: std::mem::take(&mut self.renaming_title),
                     window_width: self.window_width,
                     window_height: self.window_height,
+                    window_position: self.window_position,
                 },
             );
         }
@@ -441,6 +450,7 @@ impl IcedApp {
         self.renaming_title = target_state.renaming_title;
         self.window_width = target_state.window_width;
         self.window_height = target_state.window_height;
+        self.window_position = target_state.window_position;
         self.main_window_id = Some(target_window_id);
         true
     }
@@ -517,11 +527,58 @@ impl IcedApp {
                 renaming_title: String::new(),
                 window_width: w,
                 window_height: h,
+                window_position: None,
             },
         );
         self.focus_app_window(win_id);
         self.sync_and_save_session();
         (win_id, open_task.map(Message::AppWindowOpened))
+    }
+
+    pub fn query_all_app_window_positions(&self) -> Task<Message> {
+        let mut tasks = Vec::new();
+        if let Some(main_id) = self.main_window_id {
+            tasks.push(iced::window::position(main_id).map(move |position| {
+                Message::WindowPositionUpdated {
+                    window_id: main_id,
+                    position,
+                }
+            }));
+        }
+        for &wid in self.app_windows.keys() {
+            if Some(wid) != self.main_window_id {
+                tasks.push(iced::window::position(wid).map(move |position| {
+                    Message::WindowPositionUpdated {
+                        window_id: wid,
+                        position,
+                    }
+                }));
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    pub fn window_geometry(
+        &self,
+        window_id: iced::window::Id,
+    ) -> Option<(bool, f32, f32, Option<iced::Point>)> {
+        if Some(window_id) == self.main_window_id {
+            Some((
+                self.sidebar_visible,
+                self.window_width,
+                self.window_height,
+                self.window_position,
+            ))
+        } else {
+            self.app_windows.get(&window_id).map(|w| {
+                (
+                    w.sidebar_visible,
+                    w.window_width,
+                    w.window_height,
+                    w.window_position,
+                )
+            })
+        }
     }
 
     pub fn window_title(&self, window_id: iced::window::Id) -> String {
@@ -621,6 +678,18 @@ impl IcedApp {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let window_sub = iced::event::listen_with(|event, status, window_id| match event {
+            iced::Event::Window(iced::window::Event::Opened { position, .. }) => {
+                Some(Message::WindowPositionUpdated {
+                    window_id,
+                    position,
+                })
+            }
+            iced::Event::Window(iced::window::Event::Moved(position)) => {
+                Some(Message::WindowPositionUpdated {
+                    window_id,
+                    position: Some(position),
+                })
+            }
             iced::Event::Window(iced::window::Event::Focused) => {
                 Some(Message::WindowFocused(window_id))
             }
@@ -679,7 +748,7 @@ impl IcedApp {
 
         let mut subs = vec![window_sub];
 
-        if self.dragged_tab.is_some() {
+        if self.dragged_tab.is_some() || self.pending_drag_tab.is_some() {
             subs.push(iced::event::listen_with(|event, _status, window_id| match event {
                 iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
                     Some(Message::Sidebar(SidebarMessage::Drop))

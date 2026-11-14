@@ -605,8 +605,53 @@ impl TabTree {
         }
     }
 
+    /// Promotes all direct children of `id` to `id`'s current parent at `id`'s current sibling position,
+    /// leaving `id` with no children.
+    fn promote_direct_children(&mut self, id: TabId) {
+        let Some(old_parent) = self.nodes.get(&id).map(|n| n.parent_id) else {
+            return;
+        };
+        let direct_children = self
+            .nodes
+            .get_mut(&id)
+            .map(|n| std::mem::take(&mut n.children))
+            .unwrap_or_default();
+        if direct_children.is_empty() {
+            return;
+        }
+        for &child_id in &direct_children {
+            if let Some(child_node) = self.nodes.get_mut(&child_id) {
+                child_node.parent_id = old_parent;
+            }
+        }
+        if let Some(pid) = old_parent {
+            if let Some(parent) = self.nodes.get_mut(&pid) {
+                let insert_pos = parent
+                    .children
+                    .iter()
+                    .position(|&c| c == id)
+                    .map(|p| p + 1)
+                    .unwrap_or(parent.children.len());
+                for (offset, child_id) in direct_children.into_iter().enumerate() {
+                    parent.children.insert(insert_pos + offset, child_id);
+                }
+            }
+        } else {
+            let insert_pos = self
+                .root_tabs
+                .iter()
+                .position(|&r| r == id)
+                .map(|p| p + 1)
+                .unwrap_or(self.root_tabs.len());
+            for (offset, child_id) in direct_children.into_iter().enumerate() {
+                self.root_tabs.insert(insert_pos + offset, child_id);
+            }
+        }
+    }
+
     /// Drops `dragged_id` onto `target_parent_id`, making `dragged_id` a child of `target_parent_id`.
-    /// Returns true if successful, false if disallowed (e.g. self drop or cycle).
+    /// If `target_parent_id` is a descendant of `dragged_id`, `dragged_id`'s direct children are
+    /// promoted to `dragged_id`'s former parent before `dragged_id` is placed under `target_parent_id`.
     pub fn drop_into(&mut self, dragged_id: TabId, target_parent_id: TabId) -> bool {
         if dragged_id == target_parent_id {
             return false;
@@ -615,7 +660,7 @@ impl TabTree {
             return false;
         }
         if self.is_descendant(dragged_id, target_parent_id) {
-            return false;
+            self.promote_direct_children(dragged_id);
         }
 
         self.detach_from_parent(dragged_id);
@@ -632,6 +677,8 @@ impl TabTree {
     }
 
     /// Drops `dragged_id` before `target_sibling_id`, making them siblings.
+    /// If `target_sibling_id` is a descendant of `dragged_id`, `dragged_id`'s direct children are
+    /// promoted to `dragged_id`'s former parent first.
     pub fn drop_before(&mut self, dragged_id: TabId, target_sibling_id: TabId) -> bool {
         if dragged_id == target_sibling_id {
             return false;
@@ -640,7 +687,7 @@ impl TabTree {
             return false;
         }
         if self.is_descendant(dragged_id, target_sibling_id) {
-            return false;
+            self.promote_direct_children(dragged_id);
         }
 
         let target_parent = self.nodes.get(&target_sibling_id).and_then(|n| n.parent_id);
@@ -668,6 +715,8 @@ impl TabTree {
     }
 
     /// Drops `dragged_id` after `target_sibling_id`, making them siblings under the same parent.
+    /// If `target_sibling_id` is a descendant of `dragged_id`, `dragged_id`'s direct children are
+    /// promoted to `dragged_id`'s former parent first.
     pub fn drop_after(&mut self, dragged_id: TabId, target_sibling_id: TabId) -> bool {
         if dragged_id == target_sibling_id {
             return false;
@@ -676,7 +725,7 @@ impl TabTree {
             return false;
         }
         if self.is_descendant(dragged_id, target_sibling_id) {
-            return false;
+            self.promote_direct_children(dragged_id);
         }
 
         let target_parent = self.nodes.get(&target_sibling_id).and_then(|n| n.parent_id);
@@ -1795,14 +1844,28 @@ mod tests {
         // Cannot drop A into itself
         assert!(!tree.drop_into(a, a));
 
-        // Cannot drop A into its child B or grandchild C
-        assert!(!tree.drop_into(a, b));
-        assert!(!tree.drop_into(a, c));
+        // Dropping A into its child B promotes B to A's former parent (root) and places A inside B
+        assert!(tree.drop_into(a, b));
+        assert_eq!(tree.root_tabs, vec![b]);
+        assert_eq!(tree.get_node(b).unwrap().parent_id, None);
+        assert_eq!(tree.get_node(b).unwrap().children, vec![c, a]);
+        assert_eq!(tree.get_node(a).unwrap().parent_id, Some(b));
+        assert!(tree.get_node(a).unwrap().children.is_empty());
 
-        // Tree structure remains unmodified
+        // Dropping B into its child C promotes B's direct children [C, A] to root and places B inside C
+        assert!(tree.drop_into(b, c));
+        assert_eq!(tree.root_tabs, vec![c, a]);
+        assert_eq!(tree.get_node(c).unwrap().parent_id, None);
+        assert_eq!(tree.get_node(a).unwrap().parent_id, None);
+        assert_eq!(tree.get_node(c).unwrap().children, vec![b]);
+        assert_eq!(tree.get_node(b).unwrap().parent_id, Some(c));
+        assert!(tree.get_node(b).unwrap().children.is_empty());
+
+        // Dropping C (which has child B) into non-descendant A takes B along with C
+        assert!(tree.drop_into(c, a));
         assert_eq!(tree.root_tabs, vec![a]);
-        assert_eq!(tree.get_node(a).unwrap().children, vec![b]);
-        assert_eq!(tree.get_node(b).unwrap().children, vec![c]);
+        assert_eq!(tree.get_node(a).unwrap().children, vec![c]);
+        assert_eq!(tree.get_node(c).unwrap().children, vec![b]);
     }
 
     #[test]

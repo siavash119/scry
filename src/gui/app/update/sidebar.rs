@@ -132,6 +132,8 @@ impl IcedApp {
             }
             SidebarMessage::MoveTabToNewWindow(id) => {
                 self.context_menu_tab = None;
+                self.pending_drag_tab = None;
+                self.pending_drag_origin = None;
                 self.dragged_tab = None;
                 self.dragged_source_window = None;
                 self.drop_target = None;
@@ -139,19 +141,29 @@ impl IcedApp {
                 self.drag_outside_sidebar = false;
                 self.move_tab_subtree_to_new_window(id)
             }
-            SidebarMessage::DragStarted(id) => {
-                self.dragged_tab = Some(id);
+            SidebarMessage::TabPressed(id) => {
+                self.pending_drag_tab = Some(id);
+                self.pending_drag_origin = None;
+                self.dragged_tab = None;
                 self.dragged_source_window = self.window_owning_tab(id).or(self.main_window_id);
                 self.drop_target = None;
                 self.drop_target_window = None;
                 self.drag_outside_sidebar = false;
                 Task::none()
             }
+            SidebarMessage::DragStarted(id) => {
+                self.pending_drag_tab = None;
+                self.pending_drag_origin = None;
+                self.dragged_tab = Some(id);
+                self.dragged_source_window = self.window_owning_tab(id).or(self.main_window_id);
+                self.drop_target = None;
+                self.drop_target_window = None;
+                self.drag_outside_sidebar = false;
+                self.query_all_app_window_positions()
+            }
             SidebarMessage::DragOver(target) => {
                 if let Some(dragged_id) = self.dragged_tab
-                    && (target.position == DropPosition::RootEnd
-                        || (dragged_id != target.target_id
-                            && !self.tab_tree.is_descendant(dragged_id, target.target_id)))
+                    && (target.position == DropPosition::RootEnd || dragged_id != target.target_id)
                 {
                     self.drop_target = Some(target);
                     self.drop_target_window = self.main_window_id;
@@ -164,11 +176,25 @@ impl IcedApp {
                 Task::none()
             }
             SidebarMessage::Drop => {
+                let pending_opt = self.pending_drag_tab.take();
+                self.pending_drag_origin = None;
                 let dragged_opt = self.dragged_tab.take();
                 let dragged_src_win = self.dragged_source_window.take();
                 let drop_target_opt = self.drop_target.take();
                 let drop_target_win = self.drop_target_window.take();
                 let outside_sidebar = std::mem::replace(&mut self.drag_outside_sidebar, false);
+
+                if let Some(pending_id) = pending_opt
+                    && dragged_opt.is_none()
+                {
+                    if let Some(src_win) = dragged_src_win
+                        && self.is_app_window(src_win)
+                        && self.main_window_id != Some(src_win)
+                    {
+                        self.focus_app_window(src_win);
+                    }
+                    return self.update(Message::Sidebar(SidebarMessage::TabSelected(pending_id)));
+                }
 
                 let Some(dragged_id) = dragged_opt else {
                     return Task::none();
@@ -252,13 +278,11 @@ impl IcedApp {
                     return self.move_tab_subtree_to_new_window(dragged_id);
                 }
 
-                // Keep drag active on initial grab release (no drop_target and still inside sidebar)
-                // so two-step click-grab on `⠿` followed by hovering + clicking a target tab in any window works.
-                self.dragged_tab = Some(dragged_id);
-                self.dragged_source_window = dragged_src_win;
                 Task::none()
             }
             SidebarMessage::CancelDrag => {
+                self.pending_drag_tab = None;
+                self.pending_drag_origin = None;
                 self.dragged_tab = None;
                 self.dragged_source_window = None;
                 self.drop_target = None;
