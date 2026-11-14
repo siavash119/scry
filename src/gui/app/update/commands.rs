@@ -679,7 +679,9 @@ impl IcedApp {
                     self.context_menu_tab = None;
                     return Task::none();
                 }
-                if self.dragged_tab.is_some() {
+                if self.dragged_tab.is_some() || self.pending_drag_tab.is_some() {
+                    self.pending_drag_tab = None;
+                    self.pending_drag_origin = None;
                     self.dragged_tab = None;
                     self.dragged_source_window = None;
                     self.drop_target = None;

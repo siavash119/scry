@@ -131,6 +131,10 @@ pub enum Message {
         width: f32,
         height: f32,
     },
+    WindowPositionUpdated {
+        window_id: iced::window::Id,
+        position: Option<iced::Point>,
+    },
     QuickReply(crate::gui::components::quick_reply::QuickReplyMessage),
     MainWindowOpened(iced::window::Id),
     AppWindowOpened(iced::window::Id),

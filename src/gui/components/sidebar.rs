@@ -10,6 +10,18 @@ use crate::model::tab::TabId;
 pub const SIDEBAR_URL_INPUT_ID: &str = "sidebar_url_input";
 pub const TAB_RENAME_INPUT_ID: &str = "tab_rename_input";
 
+const NAV_BOX_HEIGHT: f32 = 28.0;
+const TOP_ACTIONS_HEIGHT: f32 = 24.0;
+const TABS_HEADER_HEIGHT: f32 = 14.0;
+const DRAG_TAB_BAR_HEIGHT: f32 = 2.0;
+const DRAG_TAB_ROW_HEIGHT: f32 = 26.0;
+const TAB_LIST_SPACING: f32 = 3.0;
+const DRAG_TAB_STRIDE: f32 = DRAG_TAB_BAR_HEIGHT * 2.0 + DRAG_TAB_ROW_HEIGHT + TAB_LIST_SPACING;
+const DRAG_BEFORE_CUTOFF: f32 = 9.0;
+const DRAG_AFTER_CUTOFF: f32 = 21.0;
+const DRAG_TABS_START_Y: f32 =
+    8.0 + NAV_BOX_HEIGHT + 6.0 + TOP_ACTIONS_HEIGHT + 6.0 + 6.0 + 6.0 + TABS_HEADER_HEIGHT + 6.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropPosition {
     Before,
@@ -41,6 +53,7 @@ pub enum SidebarMessage {
     ClearClosedWindows,
     ClearAllHistory,
     MoveTabToNewWindow(TabId),
+    TabPressed(TabId),
     DragStarted(TabId),
     DragOver(DropTarget),
     DragLeave,
@@ -112,6 +125,63 @@ pub fn is_tab_title_cut_off(
 }
 
 impl Sidebar {
+    pub fn hit_test_drop_target(
+        tab_tree: &crate::model::tab::TabTree,
+        dragged_id: TabId,
+        cursor_y: f32,
+    ) -> Option<DropTarget> {
+        let visible = tab_tree.flatten_visible();
+        let valid_targets: Vec<TabId> = visible
+            .iter()
+            .map(|t| t.id)
+            .filter(|&id| id != dragged_id)
+            .collect();
+        if valid_targets.is_empty() {
+            return if tab_tree.nodes.contains_key(&dragged_id) {
+                None
+            } else {
+                Some(DropTarget {
+                    target_id: dragged_id,
+                    position: DropPosition::RootEnd,
+                })
+            };
+        }
+
+        if cursor_y < DRAG_TABS_START_Y {
+            return Some(DropTarget {
+                target_id: valid_targets[0],
+                position: DropPosition::Before,
+            });
+        }
+
+        let total_tabs_h = (visible.len() as f32) * DRAG_TAB_STRIDE;
+        if cursor_y >= DRAG_TABS_START_Y + total_tabs_h {
+            return Some(DropTarget {
+                target_id: dragged_id,
+                position: DropPosition::RootEnd,
+            });
+        }
+
+        let rel_y = (cursor_y - DRAG_TABS_START_Y).max(0.0);
+        let idx = ((rel_y / DRAG_TAB_STRIDE).floor() as usize).min(visible.len().saturating_sub(1));
+        let tab = &visible[idx];
+        if tab.id == dragged_id {
+            return None;
+        }
+        let in_row_y = rel_y - (idx as f32) * DRAG_TAB_STRIDE;
+        let position = if in_row_y < DRAG_BEFORE_CUTOFF {
+            DropPosition::Before
+        } else if in_row_y > DRAG_AFTER_CUTOFF {
+            DropPosition::After
+        } else {
+            DropPosition::Into
+        };
+        Some(DropTarget {
+            target_id: tab.id,
+            position,
+        })
+    }
+
     pub fn view<'a>(
         app: &'a crate::gui::app::IcedApp,
         width: f32,
@@ -178,6 +248,7 @@ impl Sidebar {
 
         let nav_box = row![input_widget, go_btn]
             .spacing(4)
+            .height(Length::Fixed(NAV_BOX_HEIGHT))
             .align_y(Alignment::Center);
 
         let archives_btn = button(
@@ -264,73 +335,24 @@ impl Sidebar {
 
         let top_actions = row![archives_btn, history_btn, settings_btn]
             .spacing(4)
+            .height(Length::Fixed(TOP_ACTIONS_HEIGHT))
             .width(Length::Fill);
 
-        let mut tab_list: iced::widget::Column<Element<'_, SidebarMessage>> = column![].spacing(3);
+        let mut tab_list: iced::widget::Column<Element<'_, SidebarMessage>> =
+            column![].spacing(TAB_LIST_SPACING);
 
-        if let Some(dragged_id) = dragged_tab {
-            let dragged_title = app
-                .find_node_any_window(dragged_id)
-                .map(|n| n.title.as_str())
-                .unwrap_or("tab");
-            let can_tear_off = app.can_move_tab_to_new_window_any_window(dragged_id);
-            let mut banner_row = row![
-                text(format!("Moving: {}", dragged_title))
-                    .size(11)
-                    .color(p.accent),
-                Space::new().width(Length::Fill),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center);
-
-            if can_tear_off {
-                let new_win_btn = button(text("↗ New Win").size(10).color(p.text_primary))
-                    .padding([2, 6])
-                    .style(move |_theme, _status| iced::widget::button::Style {
-                        background: Some(p.accent.into()),
-                        border: iced::Border {
-                            radius: 3.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    })
-                    .on_press(SidebarMessage::MoveTabToNewWindow(dragged_id));
-                banner_row = banner_row.push(new_win_btn.boxed());
-            }
-
-            let cancel_btn = button(text("Cancel ✕").size(10).color(p.text_primary))
-                .padding([2, 6])
-                .style(move |_theme, _status| iced::widget::button::Style {
-                    background: Some(p.danger.into()),
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .on_press(SidebarMessage::CancelDrag);
-            banner_row = banner_row.push(cancel_btn.boxed());
-
-            let banner = container(banner_row)
-                .padding([4, 6])
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.bg_input.into()),
-                    border: iced::Border {
-                        color: p.accent,
-                        width: 1.0,
-                        radius: 4.0.into(),
-                    },
-                    ..Default::default()
-                });
-
-            tab_list = tab_list.push(banner.boxed());
-        }
+        let is_targeting_own_descendant = dragged_tab
+            .zip(drop_target)
+            .is_some_and(|(d, dt)| {
+                dt.position != DropPosition::RootEnd && tab_tree.is_descendant(d, dt.target_id)
+            });
 
         for tab in tab_tree.flatten_visible() {
             let is_active = tab.is_active;
             let id = tab.id;
             let is_drag_root = dragged_tab == Some(id);
-            let is_drag_child = dragged_tab.map(|d| tab_tree.is_descendant(d, id)).unwrap_or(false);
+            let is_drag_child = !is_targeting_own_descendant
+                && dragged_tab.map(|d| tab_tree.is_descendant(d, id)).unwrap_or(false);
             let is_dragging = dragged_tab.is_some();
             let is_renaming = renaming_tab == Some(id);
 
@@ -381,7 +403,7 @@ impl Sidebar {
                 p.text_secondary
             };
 
-            let mut tab_btn = button(
+            let tab_btn = button(
                 text(label)
                     .size(13)
                     .wrapping(iced::widget::text::Wrapping::None)
@@ -397,6 +419,8 @@ impl Sidebar {
                     Some(p.bg_input.into())
                 } else if is_target_into {
                     Some(p.bg_card.into())
+                } else if is_target_before || is_target_after {
+                    Some(iced::Color { a: 0.14, ..p.accent }.into())
                 } else if is_active {
                     Some(p.accent.into())
                 } else if matches!(status, iced::widget::button::Status::Hovered) {
@@ -405,7 +429,7 @@ impl Sidebar {
                     None
                 };
 
-                let border = if is_blinking {
+                let border = if is_blinking || is_target_before || is_target_after {
                     iced::Border {
                         color: p.accent,
                         width: 1.0,
@@ -431,27 +455,10 @@ impl Sidebar {
                 }
             });
 
-            if !is_dragging {
-                tab_btn = tab_btn.on_press(SidebarMessage::TabSelected(id));
-            } else if is_drag_root {
-                tab_btn = tab_btn.on_press(SidebarMessage::CancelDrag);
-            }
-
-            let mut tab_entry: iced::widget::Row<Element<'_, SidebarMessage>> = row![].spacing(2).align_y(Alignment::Center);
-
-            // Ergonomic grab handle on left
-            let grab_handle = mouse_area(
-                container(text("⠿").size(13).color(if is_drag_root { p.accent } else { p.text_muted }))
-                    .padding([2, 2]),
-            )
-            .interaction(if is_drag_root {
-                iced::mouse::Interaction::Grabbing
-            } else {
-                iced::mouse::Interaction::Grab
-            })
-            .on_press(SidebarMessage::DragStarted(id));
-
-            tab_entry = tab_entry.push(grab_handle.boxed());
+            let mut tab_entry: iced::widget::Row<Element<'_, SidebarMessage>> = row![]
+                .spacing(2)
+                .height(Length::Fixed(DRAG_TAB_ROW_HEIGHT))
+                .align_y(Alignment::Center);
 
             if tab.depth > 0 {
                 tab_entry = tab_entry.push(Space::new().width(Length::Fixed((tab.depth as f32) * 12.0)).boxed());
@@ -521,7 +528,11 @@ impl Sidebar {
             }
 
             if is_drag_root {
-                let desc_count = tab_tree.count_descendants(id);
+                let desc_count = if is_targeting_own_descendant {
+                    0
+                } else {
+                    tab_tree.count_descendants(id)
+                };
                 let drag_badge = container(
                     text(if desc_count > 0 {
                         format!("+{} moving", desc_count)
@@ -542,21 +553,26 @@ impl Sidebar {
                     ..Default::default()
                 });
                 tab_entry = tab_entry.push(drag_badge.boxed());
-            } else if is_target_into {
-                let nest_badge = container(
-                    text("📥 nest into").size(9).color(p.accent),
-                )
-                .padding([1, 4])
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.bg_input.into()),
-                    border: iced::Border {
-                        color: p.accent,
-                        width: 1.0,
-                        radius: 3.0.into(),
-                    },
-                    ..Default::default()
-                });
-                tab_entry = tab_entry.push(nest_badge.boxed());
+            } else if is_target_before || is_target_into || is_target_after {
+                let badge_text = if is_target_before {
+                    "▲ before"
+                } else if is_target_after {
+                    "▼ after"
+                } else {
+                    "📥 nest into"
+                };
+                let placement_badge = container(text(badge_text).size(9).color(p.accent))
+                    .padding([1, 4])
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.bg_input.into()),
+                        border: iced::Border {
+                            color: p.accent,
+                            width: 1.0,
+                            radius: 3.0.into(),
+                        },
+                        ..Default::default()
+                    });
+                tab_entry = tab_entry.push(placement_badge.boxed());
             } else if !is_dragging && !is_renaming {
                 if tab.is_dead {
                     let dead_badge = container(
@@ -600,66 +616,52 @@ impl Sidebar {
                 }
             }
 
-            let entry_element: Element<'a, SidebarMessage> = if is_dragging && !is_drag_root && !is_drag_child {
-                let mut item_col: iced::widget::Column<Element<'_, SidebarMessage>> =
-                    column![].spacing(2).width(Length::Fill);
-
-                if is_target_before {
-                    let indicator = container(
-                        row![
-                            text("───").size(10).color(p.accent),
-                            text(" ▲ Insert before ").size(10).color(p.accent),
-                            text("───").size(10).color(p.accent),
-                        ]
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([2, 4])
-                    .center_x(Length::Fill)
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.bg_card.into()),
-                        border: iced::Border {
-                            color: p.accent,
-                            width: 1.0,
-                            radius: 3.0.into(),
-                        },
+            let indent_px = (tab.depth as f32) * 12.0;
+            let make_drop_line = |active: bool| {
+                let line = container(
+                    Space::new()
+                        .width(Length::Fill)
+                        .height(Length::Fixed(DRAG_TAB_BAR_HEIGHT)),
+                )
+                .width(Length::Fill)
+                .height(Length::Fixed(DRAG_TAB_BAR_HEIGHT))
+                .style(move |_theme| iced::widget::container::Style {
+                    background: if active {
+                        Some(p.accent.into())
+                    } else {
+                        None
+                    },
+                    border: iced::Border {
+                        radius: 1.0.into(),
                         ..Default::default()
-                    });
-                    item_col = item_col.push(indicator.boxed());
-                }
+                    },
+                    ..Default::default()
+                });
+                row![
+                    Space::new()
+                        .width(Length::Fixed(indent_px))
+                        .height(Length::Fixed(DRAG_TAB_BAR_HEIGHT)),
+                    line,
+                ]
+                .height(Length::Fixed(DRAG_TAB_BAR_HEIGHT))
+                .width(Length::Fill)
+            };
 
-                item_col = item_col.push(tab_entry.boxed());
-
-                if is_target_after {
-                    let indicator = container(
-                        row![
-                            text("───").size(10).color(p.accent),
-                            text(" ▼ Insert after ").size(10).color(p.accent),
-                            text("───").size(10).color(p.accent),
-                        ]
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([2, 4])
-                    .center_x(Length::Fill)
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.bg_card.into()),
-                        border: iced::Border {
-                            color: p.accent,
-                            width: 1.0,
-                            radius: 3.0.into(),
-                        },
-                        ..Default::default()
-                    });
-                    item_col = item_col.push(indicator.boxed());
-                }
+            let entry_element: Element<'a, SidebarMessage> = if is_dragging && !is_drag_root {
+                let item_col = column![
+                    make_drop_line(is_target_before).boxed(),
+                    tab_entry.boxed(),
+                    make_drop_line(is_target_after).boxed(),
+                ]
+                .spacing(0)
+                .width(Length::Fill);
 
                 mouse_area(item_col)
                     .interaction(iced::mouse::Interaction::Grabbing)
                     .on_move(move |point| {
-                        let before_cutoff = if is_target_before { 28.0 } else { 8.0 };
-                        let after_cutoff = if is_target_before { 38.0 } else { 18.0 };
-                        let pos = if point.y < before_cutoff {
+                        let pos = if point.y < DRAG_BEFORE_CUTOFF {
                             DropPosition::Before
-                        } else if point.y > after_cutoff {
+                        } else if point.y > DRAG_AFTER_CUTOFF {
                             DropPosition::After
                         } else {
                             DropPosition::Into
@@ -672,10 +674,28 @@ impl Sidebar {
                     .on_press(SidebarMessage::Drop)
                     .on_release(SidebarMessage::Drop)
                     .boxed()
+            } else if is_dragging {
+                let item_col = column![
+                    make_drop_line(false).boxed(),
+                    tab_entry.boxed(),
+                    make_drop_line(false).boxed(),
+                ]
+                .spacing(0)
+                .width(Length::Fill);
+
+                mouse_area(item_col)
+                    .interaction(iced::mouse::Interaction::Grabbing)
+                    .on_enter(SidebarMessage::DragLeave)
+                    .on_move(|_| SidebarMessage::DragLeave)
+                    .on_release(SidebarMessage::Drop)
+                    .boxed()
             } else if is_renaming {
                 tab_entry.boxed()
             } else {
                 mouse_area(tab_entry)
+                    .interaction(iced::mouse::Interaction::Pointer)
+                    .on_press(SidebarMessage::TabPressed(id))
+                    .on_release(SidebarMessage::Drop)
                     .on_right_press(SidebarMessage::TabContextMenu(id))
                     .on_middle_press(SidebarMessage::CloseTab(id))
                     .boxed()
@@ -903,9 +923,7 @@ impl Sidebar {
 
                 let mut menu_entry: iced::widget::Row<Element<'_, SidebarMessage>> = row![].align_y(Alignment::Center);
                 if tab.depth > 0 {
-                    menu_entry = menu_entry.push(Space::new().width(Length::Fixed((tab.depth as f32) * 12.0 + 16.0)).boxed());
-                } else {
-                    menu_entry = menu_entry.push(Space::new().width(Length::Fixed(16.0)).boxed());
+                    menu_entry = menu_entry.push(Space::new().width(Length::Fixed((tab.depth as f32) * 12.0)).boxed());
                 }
                 menu_entry = menu_entry.push(menu_container.boxed());
                 tab_list = tab_list.push(menu_entry.boxed());
@@ -1162,7 +1180,12 @@ impl Sidebar {
 
         content = content
             .push(Space::new().height(Length::Fixed(6.0)).boxed())
-            .push(text("TABS").size(10).color(p.text_muted).boxed())
+            .push(
+                container(text("TABS").size(10).color(p.text_muted))
+                    .height(Length::Fixed(TABS_HEADER_HEIGHT))
+                    .align_y(Alignment::Center)
+                    .boxed(),
+            )
             .push(scrollable(tab_list).boxed());
 
         Container::new(content)

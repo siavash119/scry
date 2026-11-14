@@ -401,7 +401,38 @@ fn test_mouse_drag_and_drop_tab_control_workflow() {
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::CloseOverlay));
     assert_eq!(app.dragged_tab, None);
 
-    // 8. Test 1-click mouse buttons: MoveTabUp, MoveTabDown, IncreaseIndent, DecreaseIndent
+    // 8. Drag parent t1 (which has child t3) into its own child t3 -> promotes t3 to root and nests t1 inside t3
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragStarted(t1)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragOver(DropTarget {
+        target_id: t3,
+        position: DropPosition::Into,
+    })));
+    assert_eq!(
+        app.drop_target,
+        Some(DropTarget {
+            target_id: t3,
+            position: DropPosition::Into,
+        })
+    );
+    let _ = app.view();
+    let _ = app.update(Message::Sidebar(SidebarMessage::Drop));
+    assert_eq!(app.tab_tree.get_node(t3).unwrap().parent_id, None);
+    assert_eq!(app.tab_tree.get_node(t3).unwrap().children, vec![t1]);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().parent_id, Some(t3));
+    assert!(app.tab_tree.get_node(t1).unwrap().children.is_empty());
+
+    // 9. Drag t3 (which now has child t1) into non-child t2 -> takes t1 along with t3
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragStarted(t3)));
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragOver(DropTarget {
+        target_id: t2,
+        position: DropPosition::Into,
+    })));
+    let _ = app.update(Message::Sidebar(SidebarMessage::Drop));
+    assert_eq!(app.tab_tree.get_node(t3).unwrap().parent_id, Some(t2));
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().children, vec![t3]);
+    assert_eq!(app.tab_tree.get_node(t3).unwrap().children, vec![t1]);
+
+    // 10. Test 1-click mouse buttons: MoveTabUp, MoveTabDown, IncreaseIndent, DecreaseIndent
     let _ = app.update(Message::Sidebar(SidebarMessage::IncreaseIndent(t2)));
     let _ = app.update(Message::Sidebar(SidebarMessage::DecreaseIndent(t2)));
     let _ = app.update(Message::Sidebar(SidebarMessage::MoveTabUp(t2)));
@@ -1378,4 +1409,119 @@ fn test_multi_window_new_window_tear_off_cross_window_drag_and_closed_history() 
         Some(&parent_tab),
         "Cross-window DropPosition::After must insert tab right after target sibling"
     );
+
+    // 11. Test X11 implicit-pointer-grab cross-window drag where CursorMoved is delivered
+    // to the source window (`win1_id`) with out-of-window coordinates that map into `reopened_win2_id`.
+    let _ = app.update(Message::WindowPositionUpdated {
+        window_id: win1_id,
+        position: Some(iced::Point::new(100.0, 100.0)),
+    });
+    let _ = app.update(Message::WindowPositionUpdated {
+        window_id: reopened_win2_id,
+        position: Some(iced::Point::new(900.0, 100.0)),
+    });
+
+    let _ = app.update(Message::Sidebar(SidebarMessage::DragStarted(parent_tab)));
+    // Cursor is at x = 920, y = 100 + 141 in screen space -> relative to win1_id (100, 100), position is (920.0, 141.0),
+    // which maps to local_pos = (120.0, 141.0) in `reopened_win2_id`'s sidebar (2nd tab `w2_second` starts at y = 104 + 33 = 137,
+    // so y = 141 is `in_row_y = 4.0 < 9.0` -> `DropPosition::Before` on `w2_second`).
+    let _ = app.update(Message::DragCursorMoved {
+        window_id: win1_id,
+        position: iced::Point::new(920.0, 141.0),
+    });
+    assert_eq!(app.drop_target_window, Some(reopened_win2_id));
+    assert_eq!(
+        app.drop_target,
+        Some(DropTarget {
+            target_id: w2_second,
+            position: DropPosition::Before,
+        }),
+        "Cross-window pointer-grabbed DragCursorMoved must hit-test DropPosition::Before on target window tab"
+    );
+    let _ = app.view_window(reopened_win2_id);
+
+    // Move down 11px to y = 152 (`in_row_y = 15.0` -> `DropPosition::Into` on `w2_second`)
+    let _ = app.update(Message::DragCursorMoved {
+        window_id: win1_id,
+        position: iced::Point::new(920.0, 152.0),
+    });
+    assert_eq!(
+        app.drop_target,
+        Some(DropTarget {
+            target_id: w2_second,
+            position: DropPosition::Into,
+        }),
+        "Cross-window pointer-grabbed DragCursorMoved must hit-test DropPosition::Into on target window tab"
+    );
+    let _ = app.view_window(reopened_win2_id);
+
+    // Move down 10px to y = 162 (`in_row_y = 25.0 > 21.0` -> `DropPosition::After` on `w2_second`)
+    let _ = app.update(Message::DragCursorMoved {
+        window_id: win1_id,
+        position: iced::Point::new(920.0, 162.0),
+    });
+    assert_eq!(
+        app.drop_target,
+        Some(DropTarget {
+            target_id: w2_second,
+            position: DropPosition::After,
+        }),
+        "Cross-window pointer-grabbed DragCursorMoved must hit-test DropPosition::After on target window tab"
+    );
+    let _ = app.view_window(reopened_win2_id);
+
+    // Release mouse button -> drops `parent_tab` right after `w2_second` in `reopened_win2_id`
+    let _ = app.update(Message::Sidebar(SidebarMessage::Drop));
+    assert_eq!(app.main_window_id, Some(reopened_win2_id));
+    assert_eq!(
+        app.tab_tree.root_tabs,
+        vec![win2_blank, w2_second, parent_tab, w2_third],
+        "Dropping after pointer-grabbed cross-window hover must place tab at exact hit-tested DropPosition::After"
+    );
+
+    // 12. Clicking anywhere on a tab (TabPressed followed by minor <5px jitter and Drop)
+    // must NOT activate moving mode (`dragged_tab == None`) and must select the tab on release;
+    // dragging >=5px while held down activates moving mode (`dragged_tab == Some(...)`).
+    let _ = app.update(Message::Sidebar(SidebarMessage::TabPressed(w2_third)));
+    assert_eq!(
+        app.dragged_tab, None,
+        "Just pressing on a tab must not immediately activate moving mode"
+    );
+    let _ = app.update(Message::DragCursorMoved {
+        window_id: reopened_win2_id,
+        position: iced::Point::new(80.0, 180.0),
+    });
+    let _ = app.update(Message::DragCursorMoved {
+        window_id: reopened_win2_id,
+        position: iced::Point::new(82.0, 181.0),
+    });
+    assert_eq!(
+        app.dragged_tab, None,
+        "Sub-threshold (<5px) mouse movement must not activate moving mode"
+    );
+    let _ = app.update(Message::Sidebar(SidebarMessage::Drop));
+    assert_eq!(app.pending_drag_tab, None);
+    assert_eq!(app.dragged_tab, None);
+    assert_eq!(
+        app.tab_tree.active_tab_id,
+        Some(w2_third),
+        "Pressing and releasing on a tab without dragging >=5px must select the tab"
+    );
+
+    // Dragging >=5px activates moving mode
+    let _ = app.update(Message::Sidebar(SidebarMessage::TabPressed(w2_third)));
+    let _ = app.update(Message::DragCursorMoved {
+        window_id: reopened_win2_id,
+        position: iced::Point::new(80.0, 180.0),
+    });
+    let _ = app.update(Message::DragCursorMoved {
+        window_id: reopened_win2_id,
+        position: iced::Point::new(80.0, 188.0),
+    });
+    assert_eq!(
+        app.dragged_tab,
+        Some(w2_third),
+        "Dragging >=5px while holding the mouse button on a tab must activate moving mode"
+    );
+    let _ = app.update(Message::Sidebar(SidebarMessage::CancelDrag));
 }
