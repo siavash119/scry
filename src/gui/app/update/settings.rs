@@ -9,6 +9,36 @@ impl IcedApp {
     pub(crate) fn open_settings(&mut self) -> Task<Message> {
         self.settings_modal.open(&self.settings);
         self.settings_modal.sync_cookies(&self.cookie_store);
+        if let Some(win_id) = self.settings_window_id {
+            return iced::window::gain_focus(win_id);
+        }
+        if self.main_window_id.is_some() {
+            let w = self.settings.settings_window_width.max(540.0);
+            let h = self.settings.settings_window_height.max(420.0);
+            self.settings_window_width = w;
+            self.settings_window_height = h;
+            let (win_id, open_task) = iced::window::open(iced::window::Settings {
+                size: iced::Size::new(w, h),
+                position: iced::window::Position::Centered,
+                min_size: Some(iced::Size::new(540.0, 420.0)),
+                #[cfg(target_os = "linux")]
+                platform_specific: iced::window::settings::PlatformSpecific {
+                    application_id: "rschan,settings".to_string(),
+                    override_redirect: false,
+                },
+                ..Default::default()
+            });
+            self.settings_window_id = Some(win_id);
+            return open_task.map(Message::SettingsWindowOpened);
+        }
+        Task::none()
+    }
+
+    pub(crate) fn close_settings(&mut self) -> Task<Message> {
+        self.settings_modal.close();
+        if let Some(win_id) = self.settings_window_id.take() {
+            return iced::window::close(win_id);
+        }
         Task::none()
     }
 
@@ -24,10 +54,7 @@ impl IcedApp {
     pub(crate) fn handle_settings_message(&mut self, msg: SettingsMessage) -> Task<Message> {
         match msg {
             SettingsMessage::Open => self.open_settings(),
-            SettingsMessage::Close => {
-                self.settings_modal.close();
-                Task::none()
-            }
+            SettingsMessage::Close => self.close_settings(),
             SettingsMessage::TabSelected(tab) => {
                 self.settings_modal.select_tab(tab);
                 Task::none()
@@ -371,29 +398,13 @@ impl IcedApp {
                 }
                 Task::none()
             }
-            SettingsMessage::PasteHeadersFromClipboard => {
-                iced::clipboard::read(iced::clipboard::Kind::Text)
-                    .map(|res| {
-                        if let Ok(content_arc) = res
-                            && let iced::clipboard::Content::Text(ref txt) = *content_arc
-                        {
-                            return Message::Settings(SettingsMessage::RawCookieInputChanged(
-                                txt.clone(),
-                            ));
-                        }
-                        Message::AnimationTick
-                    })
-                    .chain(Task::done(Message::Settings(
-                        SettingsMessage::ImportRawCookies,
-                    )))
-            }
             SettingsMessage::OpenEmailVerificationSignIn => {
                 if !crate::model::settings::is_test_env() {
                     let _ = crate::gui::video::open_native_player("https://sys.4chan.org/signin");
                 }
                 self.settings_modal.set_status(
                     SettingsTab::Auth,
-                    "🌐 Opened https://sys.4chan.org/signin — verify your email in browser, then copy '4chan_pass' (or Request Headers) and click Paste.",
+                    "🌐 Opened https://sys.4chan.org/signin — verify your email in browser, then paste '4chan_pass' (or Request Headers) and click Import Cookies.",
                 );
                 Task::none()
             }

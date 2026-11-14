@@ -133,6 +133,10 @@ pub struct AppSettings {
     pub quick_reply_width: f32,
     #[serde(default = "default_quick_reply_height")]
     pub quick_reply_height: f32,
+    #[serde(default = "default_settings_window_width")]
+    pub settings_window_width: f32,
+    #[serde(default = "default_settings_window_height")]
+    pub settings_window_height: f32,
     #[serde(default = "default_true")]
     pub screenshot_save_to_archive: bool,
     #[serde(default = "default_true")]
@@ -191,6 +195,14 @@ fn default_quick_reply_height() -> f32 {
     460.0
 }
 
+fn default_settings_window_width() -> f32 {
+    860.0
+}
+
+fn default_settings_window_height() -> f32 {
+    640.0
+}
+
 pub fn default_user_agent() -> String {
     "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0".to_string()
 }
@@ -236,6 +248,8 @@ impl Default for AppSettings {
             quick_reply_detached: false,
             quick_reply_width: default_quick_reply_width(),
             quick_reply_height: default_quick_reply_height(),
+            settings_window_width: default_settings_window_width(),
+            settings_window_height: default_settings_window_height(),
             screenshot_save_to_archive: true,
             screenshot_copy_to_clipboard: true,
             screenshots_directory: dirs_screenshots_dir(),

@@ -43,8 +43,8 @@ A scrollable sequence of post cards (Thread, Merged Container, Board Index previ
 _Avoid_: PostList, FeedView
 
 **SettingsModal**:
-The six-category configuration overlay (General, Auth & Posting, Storage, Theme, Keybinds, and Filters) applying preference, theme, keybind, filter, and posting-default edits immediately while staging filesystem path changes and authentication workflows.
-_Avoid_: PreferencesDialog, ConfigWindow, OptionsPopup
+The six-category configuration window and responsive overlay (General, Auth & Posting, Storage, Theme, Keybinds, and Filters) applying preference, theme, keybind, filter, and posting-default edits immediately while staging filesystem path changes and authentication workflows.
+_Avoid_: PreferencesDialog, OptionsPopup
 
 ### Archiving, Persistence & Auth
 
