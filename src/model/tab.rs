@@ -958,15 +958,26 @@ impl TabTree {
         }
 
         if is_active_being_removed {
-            self.active_tab_id = if let Some(pid) = old_parent_id {
-                if self.nodes.contains_key(&pid) {
-                    Some(pid)
-                } else {
-                    self.root_tabs.first().copied()
-                }
+            let next_sibling = if let Some(pid) = old_parent_id {
+                self.nodes.get(&pid).and_then(|parent| {
+                    parent
+                        .children
+                        .get(old_sibling_index)
+                        .or_else(|| parent.children.last())
+                        .copied()
+                })
             } else {
-                self.root_tabs.first().copied()
+                self.root_tabs
+                    .get(old_sibling_index)
+                    .or_else(|| self.root_tabs.last())
+                    .copied()
             };
+
+            self.active_tab_id = next_sibling.or_else(|| {
+                old_parent_id
+                    .filter(|pid| self.nodes.contains_key(pid))
+                    .or_else(|| self.root_tabs.first().copied())
+            });
         }
 
         Some(TabSubtree {
@@ -1644,6 +1655,18 @@ mod tests {
         assert!(!tree.nodes.contains_key(&child1));
         assert!(tree.nodes.contains_key(&c2));
         assert_eq!(tree.root_tabs, vec![c2]);
+
+        // Closing active child tab selects next sibling; when no siblings remain, selects parent
+        let k1 = tree.add_tab(Some(c2), "K1".to_string(), TabKind::Blank);
+        let k2 = tree.add_tab(Some(c2), "K2".to_string(), TabKind::Blank);
+        let k3 = tree.add_tab(Some(c2), "K3".to_string(), TabKind::Blank);
+        tree.select_tab(k1);
+        tree.remove_tab(k1);
+        assert_eq!(tree.active_tab_id, Some(k2), "Closing k1 should select next sibling k2");
+        tree.remove_tab(k2);
+        assert_eq!(tree.active_tab_id, Some(k3), "Closing k2 should select next sibling k3");
+        tree.remove_tab(k3);
+        assert_eq!(tree.active_tab_id, Some(c2), "Closing last sibling k3 should select parent c2");
     }
 
     #[test]
