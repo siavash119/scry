@@ -47,11 +47,7 @@ impl GifAnimation {
             total_duration += delay;
 
             let buffer = frame.into_buffer();
-            let width = buffer.width();
-            let height = buffer.height();
-            let raw_pixels = buffer.into_raw();
-
-            let handle = iced::widget::image::Handle::from_rgba(width, height, raw_pixels);
+            let handle = crate::gui::media::rgba_image_handle_capped(buffer);
             frames.push(GifFrame { handle, delay });
         }
 

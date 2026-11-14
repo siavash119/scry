@@ -980,12 +980,9 @@ pub struct CachedCaptchaHandles {
 
 fn png_bytes_to_handle(bytes: &[u8]) -> iced_image::Handle {
     if let Ok(dyn_img) = image::load_from_memory(bytes) {
-        let rgba = dyn_img.to_rgba8();
-        let w = rgba.width();
-        let h = rgba.height();
-        iced_image::Handle::from_rgba(w, h, rgba.into_raw())
+        crate::gui::media::rgba_image_handle_capped(dyn_img.into_rgba8())
     } else {
-        iced_image::Handle::from_bytes(bytes.to_vec())
+        iced_image::Handle::from_rgba(1, 1, vec![0, 0, 0, 0])
     }
 }
 
@@ -1503,7 +1500,7 @@ impl QuickReplyPanel {
                 if matches!(ext_lower.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") {
                     media_thumb = Some(
                         container(
-                            iced_image(path.clone())
+                            iced_image(crate::gui::media::cached_image_handle(path))
                                 .width(Length::Fixed(72.0))
                                 .height(Length::Fixed(72.0)),
                         )

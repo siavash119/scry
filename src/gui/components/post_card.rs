@@ -89,7 +89,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
     let media_widget: Element<'a, Message> = if is_video {
         let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, max_thumbnail_size);
         let thumb_content: Element<'a, Message> = if let Some(thumb_path) = resolve_thumb() {
-            image(thumb_path)
+            image(crate::gui::media::cached_image_handle(&thumb_path))
                 .width(t_w)
                 .height(t_h)
                 .content_fit(ContentFit::Contain)
@@ -151,7 +151,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                     .style(|_theme, _status| iced::widget::button::Style::default());
                 wrap_media_interactive(btn, on_open_external.clone())
             } else if let Some(thumb_path) = resolve_thumb() {
-                let img_widget = image(thumb_path)
+                let img_widget = image(crate::gui::media::cached_image_handle(&thumb_path))
                     .width(img_w)
                     .height(img_h)
                     .content_fit(ContentFit::Contain);
@@ -165,7 +165,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                 Space::new().boxed()
             }
         } else if let Some(path) = local_path {
-            let full_img = image(path)
+            let full_img = image(crate::gui::media::cached_image_handle(&path))
                 .width(img_w)
                 .height(img_h)
                 .content_fit(ContentFit::Contain);
@@ -176,7 +176,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                 .style(|_theme, _status| iced::widget::button::Style::default());
             wrap_media_interactive(btn, on_open_external.clone())
         } else if let Some(thumb_path) = resolve_thumb() {
-            let img_widget = image(thumb_path)
+            let img_widget = image(crate::gui::media::cached_image_handle(&thumb_path))
                 .width(img_w)
                 .height(img_h)
                 .content_fit(ContentFit::Contain);
@@ -191,7 +191,7 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
         }
     } else if let Some(thumb_path) = resolve_thumb() {
         let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, max_thumbnail_size);
-        let img_widget = image(thumb_path)
+        let img_widget = image(crate::gui::media::cached_image_handle(&thumb_path))
             .width(t_w)
             .height(t_h)
             .content_fit(ContentFit::Contain);
