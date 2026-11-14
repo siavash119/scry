@@ -265,6 +265,10 @@ impl ChanClient {
             s.save_thread_json(clean_board, thread_no, fixture_str);
             self.download_thread_thumbnails(s.root(), clean_board, &thread);
             s.save_mock_thread_media(clean_board, thread_no);
+        } else {
+            let priv_store = ArchiveStore::new(crate::model::archive_store::PRIVATE_MEDIA_ROOT);
+            self.download_thread_thumbnails(priv_store.root(), clean_board, &thread);
+            priv_store.save_mock_thread_media(clean_board, thread_no);
         }
         Some(thread)
     }
@@ -295,6 +299,12 @@ impl ChanClient {
 
         if let Some(ref s) = store {
             self.download_index_thumbnails(s.root(), &clean_board, &index);
+        } else {
+            self.download_index_thumbnails(
+                Path::new(crate::model::archive_store::PRIVATE_MEDIA_ROOT),
+                &clean_board,
+                &index,
+            );
         }
         Ok(index)
     }
@@ -349,6 +359,12 @@ impl ChanClient {
                         if let Some(loaded) = s.load_thread(&clean_board, thread_no) {
                             return Ok(loaded);
                         }
+                    } else {
+                        self.download_thread_thumbnails(
+                            Path::new(crate::model::archive_store::PRIVATE_MEDIA_ROOT),
+                            &clean_board,
+                            &final_thread,
+                        );
                     }
                     return Ok(final_thread);
                 }
@@ -412,6 +428,10 @@ impl ChanClient {
             let _ = s.save_thread(&clean_board, thread_no, &fallback_thread);
             self.download_thread_thumbnails(s.root(), &clean_board, &fallback_thread);
             s.save_mock_thread_media(&clean_board, thread_no);
+        } else {
+            let priv_store = ArchiveStore::new(crate::model::archive_store::PRIVATE_MEDIA_ROOT);
+            self.download_thread_thumbnails(priv_store.root(), &clean_board, &fallback_thread);
+            priv_store.save_mock_thread_media(&clean_board, thread_no);
         }
         Ok(fallback_thread)
     }
@@ -439,6 +459,12 @@ impl ChanClient {
 
         if let Some(ref s) = store {
             self.download_catalog_thumbnails(s.root(), &clean_board, &catalog);
+        } else {
+            self.download_catalog_thumbnails(
+                Path::new(crate::model::archive_store::PRIVATE_MEDIA_ROOT),
+                &clean_board,
+                &catalog,
+            );
         }
         Ok(catalog)
     }
@@ -504,8 +530,10 @@ impl ChanClient {
             let store = ArchiveStore::new(&dir);
             let thumb_dir = store.thread_thumbnails_dir(&b, op_time, thread_no);
             let thread_dir = store.thread_dir(&b, op_time, thread_no);
-            let _ = std::fs::create_dir_all(&thumb_dir);
-            let _ = std::fs::create_dir_all(&thread_dir);
+            if !store.is_private() {
+                let _ = std::fs::create_dir_all(&thumb_dir);
+                let _ = std::fs::create_dir_all(&thread_dir);
+            }
 
             for p in posts {
                 if p.has_file() {
@@ -557,8 +585,10 @@ impl ChanClient {
                 let ym = ArchiveStore::year_month_from_timestamp(op.time);
                 let thumb_dir = store.board_index_thumbnails_dir(&b, &ym);
                 let media_dir = store.board_index_media_dir(&b, &ym);
-                let _ = std::fs::create_dir_all(&thumb_dir);
-                let _ = std::fs::create_dir_all(&media_dir);
+                if !store.is_private() {
+                    let _ = std::fs::create_dir_all(&thumb_dir);
+                    let _ = std::fs::create_dir_all(&media_dir);
+                }
 
                 for p in thread.posts {
                     if p.has_file() {
@@ -613,7 +643,9 @@ impl ChanClient {
                     if let Some(tim) = thread.tim {
                         let ym = ArchiveStore::year_month_from_timestamp(thread.time);
                         let thumb_dir = store.board_index_thumbnails_dir(&b, &ym);
-                        let _ = std::fs::create_dir_all(&thumb_dir);
+                        if !store.is_private() {
+                            let _ = std::fs::create_dir_all(&thumb_dir);
+                        }
 
                         let fname = format!("{}s.jpg", tim);
                         let thumb_path = thumb_dir.join(&fname);
@@ -747,13 +779,22 @@ impl ChanClient {
         if let Some(ym_os) = thread_dir.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) {
             let board_thumb = store.board_index_thumbnails_dir(board, ym_os).join(filename);
             if ArchiveStore::is_real_media_file(&board_thumb) {
-                let _ = std::fs::create_dir_all(&thumb_dir);
-                if std::fs::copy(&board_thumb, &dest).is_ok()
-                    && ArchiveStore::is_real_media_file(&dest)
-                {
-                    store.sync_thread_in_db(board, thread_no);
-                    mark_media_updated();
-                    return Ok(dest);
+                if store.is_private() {
+                    if let Some(bytes) = ArchiveStore::get_private_media_bytes(&board_thumb)
+                        && ArchiveStore::write_atomic(&dest, &bytes).is_ok()
+                    {
+                        mark_media_updated();
+                        return Ok(dest);
+                    }
+                } else {
+                    let _ = std::fs::create_dir_all(&thumb_dir);
+                    if std::fs::copy(&board_thumb, &dest).is_ok()
+                        && ArchiveStore::is_real_media_file(&dest)
+                    {
+                        store.sync_thread_in_db(board, thread_no);
+                        mark_media_updated();
+                        return Ok(dest);
+                    }
                 }
             }
         }

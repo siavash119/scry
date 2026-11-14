@@ -22,6 +22,14 @@ _Avoid_: DetachedBranch, TabFragment
 A serialized snapshot (`WindowTreeSnapshot`) of a closed application window's `TabTree` and dimensions stored in the closed-windows history stack (up to 100 entries) for restoration via `Ctrl+Shift+n`.
 _Avoid_: WindowBackup, SavedWindowState
 
+**PrivateTab**:
+An ephemeral tab (`🕶️` icon indicator) whose board, catalog, thread, media, and `(You)` reply state is held exclusively in memory without reading from or writing to `ArchiveStore`, SQLite `archive.db`, `you_posts.json`, or `tab_tree_session.json`. Child tabs opened from a `PrivateTab` automatically inherit its private status.
+_Avoid_: IncognitoTab, EphemeralTab
+
+**PrivateWindow**:
+An application window in which all tabs are `PrivateTab`s and whose closed-tab and closed-window history is isolated in an ephemeral private history stack that is wiped from memory as soon as the last `PrivateWindow` is closed.
+_Avoid_: IncognitoWindow, StealthWindow
+
 **TabSession**:
 The per-tab browsing state holding loaded board, thread, catalog, or archive data, `PostFocus`, `PostSelection`, inline nested reply expansion paths, expanded media and OP comment state, unread and `(You)` post counters, per-thread auto-refresh toggle state, and jump history.
 _Avoid_: TabViewState, TabContext, ViewModel

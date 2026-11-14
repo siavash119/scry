@@ -35,6 +35,13 @@ impl IcedApp {
         {
             return;
         }
+        if self.is_tab_private(tab_id) {
+            let state = self.tab_states.entry(tab_id).or_default();
+            state.you_posts_loaded = true;
+            state.recalculate_unread_you_count();
+            self.sync_tab_unread_badges(tab_id);
+            return;
+        }
         let Some(kind) = self.tab_tree.nodes.get(&tab_id).map(|n| n.kind.clone()) else {
             return;
         };
@@ -208,17 +215,28 @@ impl IcedApp {
             return;
         };
         let thread_no = thread_no_opt.unwrap_or(post_no);
-        let store = ArchiveStore::new(&self.settings.storage_directory);
         let default_pwd = self.settings.deletion_password.clone();
-        let is_now_you = store.toggle_user_post(&board_code, thread_no, post_no, &default_pwd);
+        let is_private = self.is_tab_private(tab_id);
+        let is_now_you = if is_private {
+            !self
+                .tab_states
+                .entry(tab_id)
+                .or_default()
+                .is_you_post(post_no)
+        } else {
+            let store = ArchiveStore::new(&self.settings.storage_directory);
+            store.toggle_user_post(&board_code, thread_no, post_no, &default_pwd)
+        };
 
         self.tab_states
             .entry(tab_id)
             .or_default()
             .apply_you_post_toggle(post_no, is_now_you, &default_pwd);
-        for (&other_id, state) in &mut self.tab_states {
-            if other_id != tab_id {
-                state.you_posts_loaded = false;
+        if !is_private {
+            for (&other_id, state) in &mut self.tab_states {
+                if other_id != tab_id {
+                    state.you_posts_loaded = false;
+                }
             }
         }
         self.sync_tab_unread_badges(tab_id);
@@ -664,7 +682,7 @@ impl IcedApp {
                             self.settings_modal.sync_cookies(&self.cookie_store);
                         }
 
-                        if outcome.post_no > 0 {
+                        if outcome.post_no > 0 && !self.is_tab_private(tab_id) {
                             let store = ArchiveStore::new(&self.settings.storage_directory);
                             let t_no = if outcome.thread_no > 0 {
                                 outcome.thread_no

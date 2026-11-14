@@ -240,8 +240,25 @@ A thread is marked `is_fully_archived = true` if and only if `thread.json` exist
 ## 8. Command-Line Interface (`src/cli.rs`)
 
 - `rschan` (no args): Launches the GUI application.
+- `rschan -p` / `rschan --private` / `rschan --private-window`: Launches the GUI directly into a **Private Window** (`TabTree::is_private_window = true`) without loading or overwriting `tab_tree_session.json`.
 - `rschan download <TARGET> [-c <FILE>] [-d <DIR>]`:
   - Parses `<TARGET>` (full URL or `board/thread_no` shorthand; rejects board/catalog targets with a descriptive error).
   - Fetches thread JSON, saves `thread.json`, downloads all thumbnails and all original media files concurrently (up to 4 parallel workers), updates `archive.db` with `is_fully_archived = true`, and prints a summary.
 - `rschan rescan [--rebuild] [-c <FILE>] [-d <DIR>]` / `rschan rebuild-db`:
   - Scans `{storage_dir}` for all archived `thread.json` files, verifies thumbnails and full media on disk, and batch-upserts records into `archive.db` within a single SQLite transaction.
+
+---
+
+## 9. Private Tabs & Private Windows
+
+- **Private Tab (`TabNode::is_private = true`):**
+  - Can be opened in any window (`Ctrl+Alt+t` / `AppCommand::NewPrivateTab` or right-click context menu) and is prefixed with `🕶️` in the sidebar.
+  - Child tabs spawned from a Private Tab inherit `is_private = true`.
+  - Fetches pass `storage_dir: None` to `ChanClient`, bypassing all disk writes (`index_page_{N}.json`, `catalog.json`, `thread.json`) and SQLite `archive.db` updates (`threads` and `user_posts`).
+  - Thumbnails, expanded images, and GIFs use `ArchiveStore`'s ephemeral in-memory store (`PRIVATE_MEDIA_ROOT = "__private_media__"`) so media renders in the UI with zero local disk writes.
+- **Private Window (`TabTree::is_private_window = true`):**
+  - Opened via `Ctrl+Alt+n` (`AppCommand::NewPrivateWindow`), right-click context menu, tearing off a Private Tab, or CLI `--private` / `-p`.
+  - Marks all tabs inside it as `is_private = true` and displays `rschan [Private]` in the window title and `🕶️ TABS [PRIVATE]` in the sidebar header.
+- **Ephemeral Private History & Session Sanitization:**
+  - Private closed tabs and windows are stored in in-memory `private_closed_tabs` and `private_closed_windows` stacks (`#[serde(skip)]`) and never written to `tab_tree_session.json`.
+  - When the **last** open Private Window is closed, `private_closed_tabs`, `private_closed_windows`, their `closed_tab_sessions`, and the in-memory private media cache are immediately purged.

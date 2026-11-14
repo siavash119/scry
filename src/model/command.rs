@@ -255,6 +255,8 @@ pub enum AppCommand {
     ScreenshotSelectedPosts,
     ScreenshotThread,
     NewWindow,
+    NewPrivateTab,
+    NewPrivateWindow,
     MoveTabToNewWindow,
     ReopenClosedTab,
     ReopenClosedWindow,
@@ -267,7 +269,9 @@ impl AppCommand {
             title: "TAB TREE & SIDEBAR",
             commands: &[
                 AppCommand::NewTab,
+                AppCommand::NewPrivateTab,
                 AppCommand::NewWindow,
+                AppCommand::NewPrivateWindow,
                 AppCommand::NewContainer,
                 AppCommand::CloseActiveTab,
                 AppCommand::ReopenClosedTab,
@@ -465,6 +469,8 @@ impl AppCommand {
             AppCommand::ScreenshotSelectedPosts,
             AppCommand::ScreenshotThread,
             AppCommand::NewWindow,
+            AppCommand::NewPrivateTab,
+            AppCommand::NewPrivateWindow,
             AppCommand::MoveTabToNewWindow,
             AppCommand::ReopenClosedTab,
             AppCommand::ReopenClosedWindow,
@@ -556,6 +562,8 @@ impl AppCommand {
             AppCommand::ScreenshotSelectedPosts => "screenshot_selected_posts",
             AppCommand::ScreenshotThread => "screenshot_thread",
             AppCommand::NewWindow => "new_window",
+            AppCommand::NewPrivateTab => "new_private_tab",
+            AppCommand::NewPrivateWindow => "new_private_window",
             AppCommand::MoveTabToNewWindow => "move_tab_to_new_window",
             AppCommand::ReopenClosedTab => "reopen_closed_tab",
             AppCommand::ReopenClosedWindow => "reopen_closed_window",
@@ -647,6 +655,8 @@ impl AppCommand {
             AppCommand::ScreenshotSelectedPosts => "Screenshot Focused / Selected Post(s)",
             AppCommand::ScreenshotThread => "Screenshot Entire Thread / Container",
             AppCommand::NewWindow => "New Window",
+            AppCommand::NewPrivateTab => "New Private Tab",
+            AppCommand::NewPrivateWindow => "New Private Window",
             AppCommand::MoveTabToNewWindow => "Move Active Tab to New Window",
             AppCommand::ReopenClosedTab => "Reopen Closed Tab",
             AppCommand::ReopenClosedWindow => "Reopen Closed Window",
@@ -738,6 +748,8 @@ impl AppCommand {
             "screenshot_selected_posts" => Some(AppCommand::ScreenshotSelectedPosts),
             "screenshot_thread" => Some(AppCommand::ScreenshotThread),
             "new_window" => Some(AppCommand::NewWindow),
+            "new_private_tab" => Some(AppCommand::NewPrivateTab),
+            "new_private_window" => Some(AppCommand::NewPrivateWindow),
             "move_tab_to_new_window" => Some(AppCommand::MoveTabToNewWindow),
             "reopen_closed_tab" => Some(AppCommand::ReopenClosedTab),
             "reopen_closed_window" => Some(AppCommand::ReopenClosedWindow),
@@ -903,7 +915,9 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
         vec!["Ctrl+Shift+Tab".to_string(), "Ctrl+PageUp".to_string()],
     );
     m.insert("new_tab".to_string(), vec!["Ctrl+t".to_string()]);
+    m.insert("new_private_tab".to_string(), vec!["Ctrl+Alt+t".to_string()]);
     m.insert("new_window".to_string(), vec!["Ctrl+n".to_string()]);
+    m.insert("new_private_window".to_string(), vec!["Ctrl+Alt+n".to_string()]);
     m.insert(
         "new_container".to_string(),
         vec!["Alt+t".to_string(), "Ctrl+Shift+g".to_string()],

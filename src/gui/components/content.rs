@@ -31,7 +31,13 @@ impl ContentArea {
         let op_comment_max_height = app.settings.effective_op_comment_max_height();
         let post_card_width_mode = app.settings.post_card_width_mode;
         let post_card_max_width = app.settings.effective_post_card_max_width();
-        let storage_dir = app.settings.storage_directory.as_path();
+        let is_private_tab = tab_tree.is_private_window
+            || tab_tree.get_active_tab().is_some_and(|t| t.is_private);
+        let storage_dir: &'a std::path::Path = if is_private_tab {
+            std::path::Path::new(crate::model::archive_store::PRIVATE_MEDIA_ROOT)
+        } else {
+            app.settings.storage_directory.as_path()
+        };
         let gif_cache = &app.gif_cache;
         let elapsed = app.animation_start.elapsed();
         let palette = &app.active_palette;

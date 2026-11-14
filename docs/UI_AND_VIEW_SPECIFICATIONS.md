@@ -71,28 +71,23 @@ All toolbar buttons use `[4, 8]` padding, `12px` font size, `1px` border width, 
 ## 4. Tree Style Tab Sidebar (`Sidebar`)
 
 ### Header Controls
-1. **URL / Shorthand Input (`SIDEBAR_URL_INPUT_ID`):** Focused via `Ctrl+l` (or `Ctrl+t` / `Ctrl+n`). Placeholder `"Open /board/ or URL..."`, paired with a `"→"` submit button (`accent` background). Submitting a URL or opening a Board/Catalog/Thread/Archive while on a childless `TabKind::Blank` ("New Tab") replaces that tab in-place.
+1. **URL / Shorthand Input (`SIDEBAR_URL_INPUT_ID`):** Focused via `Ctrl+l` (or `Ctrl+t` / `Ctrl+Alt+t` / `Ctrl+n` / `Ctrl+Alt+n`). Placeholder `"Open /board/ or URL..."`, paired with a `"→"` submit button (`accent` background). Submitting a URL or opening a Board/Catalog/Thread/Archive while on a childless `TabKind::Blank` ("New Tab") replaces that tab in-place.
 2. **Quick Action Row:** Three equal-width (`FillPortion(1)`) buttons directly below the URL input:
    - `💾 Archive` (opens Local Archive Explorer tab)
-   - `🕓 History` / `🕓 History (N)` (toggles the inline `"RECENTLY CLOSED"` panel listing up to 100 closed windows and 100 closed tabs with one-click reopen, per-entry `✕` delete, and `Clear` / `Clear All` buttons)
+   - `🕓 History` (toggles the inline `"RECENTLY CLOSED"` or `"🕶️ RECENTLY CLOSED PRIVATE"` panel listing up to 100 closed windows and 100 closed tabs with one-click reopen, per-entry `✕` delete, and `Clear` / `Clear All` buttons)
    - `⚙ Settings` (opens Settings Modal)
 
 ### Hierarchical Tab Rows
-Rendered from `tab_tree.flatten_visible()` inside a vertical scrollable:
+Rendered from `tab_tree.flatten_visible()` inside a vertical scrollable (headed by `"TABS"` in regular windows or `"🕶️ TABS [PRIVATE]"` in Private Windows):
 - **Indentation:** `depth * 12px` left spacer.
 - **Row Structure:**
-  - Drag grab handle (`⠿`, `Interaction::Grab`).
-  - Collapse/Expand toggle button (`▶` if collapsed, `▼` if expanded; shown if `has_children || is_container`).
-  - Tab icon (`📁` container, `📌` board, `📋` catalog, `💬` thread, `💾` archive) or red `404` pill if `is_dead`.
-  - Title text (`12px`, single-line with native `Ellipsis::End` truncation).
-  - Unread badge:
-    - Thread tabs with `unread_count > 0`: green pill `+N` (`accent_green`).
-    - Collapsed parent/container tabs with `total_unread_count > 0`: accent pill `[N]`.
-  - Close button (`✕`, `11px`).
+  - Collapse/Expand indicator (`▶` if collapsed, `▼` if expanded; shown if `has_children || is_container`), plus `🕶️ ` prefix when `tab.is_private` is true.
+  - Title text (`13px`, single-line with native `Ellipsis::End` truncation).
+  - Unread badge (`+N` or `+N (M You)`) or red `404` pill if `is_dead`.
 - **Interactions:**
-  - **Left-click:** Selects tab (without resetting scroll position or triggering an automatic network refresh).
-  - **Middle-click:** Closes tab immediately.
-  - **Right-click:** Opens inline context menu (`Rename Tab (F2)`, `Move Up`/`Move Down`, `Indent`/`Outdent`, `↗ Move to New Window`, `Close Tab`).
+  - **Left-click:** Selects tab (without resetting scroll position or triggering an automatic network refresh). Dragging `>= 5px` while holding the left mouse button initiates tab drag-and-drop.
+  - **Middle-click:** Closes tab immediately (selecting next sibling, or parent if no siblings remain).
+  - **Right-click:** Opens inline context menu (`Rename Tab (F2)`, `Move Up`/`Move Down`, `Indent`/`Outdent`, `🕶️ New Private Tab`, `🕶️ New Private Window`, `↗ Move to New Window`, `Close Tab`).
   - **Inline Rename (`F2`):** Replaces title with focused text input (`TAB_RENAME_INPUT_ID`); commits on `Enter`, cancels on `Escape`.
   - **Intra-Window & Cross-Window Drag-and-Drop / Tear-Off:** Shows visual drop indicators (`▲ Insert before`, `▼ Insert after`, `■ Move into folder`), a top drag banner with `"↗ New Win"` and `"Cancel ✕"`, and a root drop zone at the bottom of the list. Dropping onto another open window's sidebar merges the dragged tab subtree into that window's `TabTree`; releasing a dragged tab outside the sidebar tears the subtree off into a newly spawned application window.
   - **Hover Tooltip:** Only displayed when the tab title exceeds available character capacity (calculated from sidebar width minus depth indent and badges).
