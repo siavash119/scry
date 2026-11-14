@@ -1,7 +1,9 @@
 use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Row, Space};
 use iced::{Alignment, Element, Length, Widget};
 
-use crate::gui::components::post_card::{build_thread_post_media, PostCard};
+use crate::gui::components::post_card::{
+    build_thread_post_media, resolve_post_card_width, PostCard, PostCardWidthSpec,
+};
 use crate::gui::components::rich_comment::render_collapsible_op_comment;
 use crate::gui::components::toolbar::{
     toolbar_button, toolbar_button_style, toolbar_toggle_button_style, Toolbar,
@@ -307,9 +309,29 @@ impl ArchiveView {
                             None,
                         );
 
+                        let op_path = vec![thread_no];
+                        let is_comment_expanded = ctx.tab_state.is_comment_expanded(thread_no);
+                        let available_stream_w = (ctx.viewport_width - 24.0).max(240.0);
+                        let (card_len, _) = resolve_post_card_width(
+                            ctx,
+                            available_stream_w,
+                            &PostCardWidthSpec {
+                                post: &post,
+                                font_scale,
+                                is_compact: false,
+                                horizontal_padding: 20.0,
+                                max_outer_width: available_stream_w,
+                                max_thumb_box: 150.0,
+                                is_expanded_media: is_expanded,
+                                show_file_info: false,
+                                replies_count: 0,
+                                clean_comment: None,
+                                extra_header_width: 260.0,
+                                min_inner_width: 420.0,
+                            },
+                        );
+
                         let comment_element = record.comment.as_ref().map(|com| {
-                            let op_path = vec![thread_no];
-                            let is_comment_expanded = ctx.tab_state.is_comment_expanded(thread_no);
                             render_collapsible_op_comment(
                                 ctx,
                                 com,
@@ -355,6 +377,7 @@ impl ArchiveView {
 
                         let mut card = PostCard::new(&post, ctx.storage_dir, visible_idx, palette)
                             .id(archive_thread_card_id(thread_no))
+                            .card_width(card_len)
                             .focused(is_focused)
                             .matched(is_matched)
                             .font_scale(font_scale)

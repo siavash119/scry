@@ -3873,6 +3873,255 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
     }
 }
 
+#[test]
+fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
+    use iced::advanced::Widget;
+    use rschan::gui::app::state::ScreenshotScope;
+    use rschan::gui::components::settings_modal::SettingsMessage;
+    use rschan::gui::screenshot::capture_tab_screenshot;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::settings::{
+        PostCardWidthMode, DEFAULT_POST_CARD_MAX_WIDTH, MIN_POST_CARD_MAX_WIDTH,
+    };
+
+    let mut app = create_test_app();
+    app.settings.screenshot_save_to_archive = false;
+
+    // 1. Default settings must be Tight with 0px (unlimited) max width
+    assert_eq!(app.settings.post_card_width_mode, PostCardWidthMode::Tight);
+    assert_eq!(app.settings.post_card_max_width, 0.0);
+    assert_eq!(DEFAULT_POST_CARD_MAX_WIDTH, 0.0);
+
+    // 2. Test SettingsModal messages: steppers (±40px), custom input, no upper limit, 0 (No Cap), Reset
+    // Stepping up from 0px starts at 800px
+    let _ = app.update(Message::Settings(SettingsMessage::IncreasePostCardMaxWidth));
+    assert_eq!(app.settings.post_card_max_width, 800.0);
+    let _ = app.update(Message::Settings(SettingsMessage::DecreasePostCardMaxWidth));
+    assert_eq!(app.settings.post_card_max_width, 760.0);
+
+    // Entering any arbitrarily large number has no upper limit
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardMaxWidthInputChanged("10000".to_string()),
+    ));
+    assert_eq!(app.settings.post_card_max_width, 10000.0);
+    assert_eq!(app.settings.effective_post_card_max_width(), 10000.0);
+    let _ = app.update(Message::Settings(SettingsMessage::IncreasePostCardMaxWidth));
+    assert_eq!(app.settings.post_card_max_width, 10040.0);
+
+    // Clamping below minimum non-zero width (240px)
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardMaxWidthInputChanged("120".to_string()),
+    ));
+    assert_eq!(app.settings.post_card_max_width, MIN_POST_CARD_MAX_WIDTH);
+
+    // Reset chip restores default 0px (No Cap)
+    let _ = app.update(Message::Settings(SettingsMessage::ResetPostCardMaxWidth));
+    assert_eq!(app.settings.post_card_max_width, 0.0);
+    assert_eq!(app.settings.effective_post_card_max_width(), 0.0);
+
+    // 3. Create a thread with:
+    // - Post #100 (OP): short comment ("Short OP.")
+    // - Post #101: very long single-paragraph comment that wraps across multiple lines
+    // - Post #102: short reply quoting #100
+    let long_sentence = "This is a deliberately long post comment designed to exceed the 800px maximum width cap when unconstrained on a wide 1200px viewport so we can verify Tight mode with and without a cap, Fixed width mode, and Expand full-width mode. ".repeat(4);
+    let thread = Thread {
+        posts: vec![
+            Post {
+                no: 100,
+                resto: 0,
+                time: 1700000100,
+                name: "Anonymous".to_string(),
+                com: Some("Short OP.".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 101,
+                resto: 100,
+                time: 1700000101,
+                name: "Anonymous".to_string(),
+                com: Some(long_sentence.clone()),
+                ..Default::default()
+            },
+            Post {
+                no: 102,
+                resto: 100,
+                time: 1700000102,
+                name: "Anonymous".to_string(),
+                com: Some("<a href=\"#p100\" class=\"quotelink\">&gt;&gt;100</a><br>Short reply.".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let thread_tab = app.tab_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        TabKind::thread("g", 100, "Width Modes Test", "4chan"),
+    );
+    app.tab_tree.select_tab(thread_tab);
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: thread_tab,
+        result: Ok(thread),
+    });
+    if let Some(state) = app.tab_states.get_mut(&thread_tab) {
+        state.viewport_width = 1200.0;
+        state.viewport_height = 800.0;
+    }
+
+    let renderer = iced::futures::executor::block_on(
+        <iced::Renderer as iced::advanced::renderer::Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        ),
+    )
+    .expect("tiny-skia renderer");
+    let limits = iced::advanced::layout::Limits::new(
+        iced::Size::new(1200.0, 800.0),
+        iced::Size::new(1200.0, 800.0),
+    );
+
+    // Helper that runs layout on app.view() and returns (width_100, width_101, width_102)
+    let measure_card_widths = |app: &rschan::gui::app::IcedApp| -> (f32, f32, f32) {
+        let mut elem = app.view();
+        let mut tree = iced::advanced::widget::Tree::empty();
+        tree.diff(&mut elem);
+        elem.layout(&mut tree, &renderer, &limits);
+        let cache = app.tab_states[&thread_tab]
+            .measured_layout_cache
+            .read()
+            .unwrap();
+        (
+            cache.card_widths.get(&100).copied().unwrap_or(0.0),
+            cache.card_widths.get(&101).copied().unwrap_or(0.0),
+            cache.card_widths.get(&102).copied().unwrap_or(0.0),
+        )
+    };
+
+    // Case A: Default Tight mode with `post_card_max_width = 0` (No Cap — hugs content up to viewport width)
+    let (_w100_uncapped, w101_uncapped, w102_uncapped) = measure_card_widths(&app);
+    assert!(
+        (200.0..420.0).contains(&w102_uncapped),
+        "Short reply #102 in Tight (0 = No Cap) mode should hug its content (< 420px), got {}",
+        w102_uncapped
+    );
+    assert!(
+        w101_uncapped > 850.0,
+        "Long reply #101 in Tight (0 = No Cap) mode must expand past 800px up to viewport width, got {}",
+        w101_uncapped
+    );
+
+    // Case B: Tight mode with 800px cap
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardMaxWidthInputChanged("800".to_string()),
+    ));
+    let (w100_tight, w101_tight, w102_tight) = measure_card_widths(&app);
+    assert!(
+        (w102_tight - w102_uncapped).abs() < 1.0,
+        "Short reply #102 in Tight (800px cap) mode should still hug its content ({}), got {}",
+        w102_uncapped,
+        w102_tight
+    );
+    assert!(
+        (750.0..=800.0).contains(&w101_tight),
+        "Long reply #101 in Tight mode with 800px cap should word-wrap cleanly within (750..=800px), got {}",
+        w101_tight
+    );
+    assert!(
+        w100_tight < w101_tight,
+        "Short OP #100 ({}) must be narrower than long reply #101 ({}) in Tight mode",
+        w100_tight,
+        w101_tight
+    );
+
+    // Verify pressing Done in dedicated Settings window after clicking `0 (No Cap)` does NOT revert post width
+    let (main_win_id, _) = iced::window::open(iced::window::Settings::default());
+    let (settings_win_id, _) = iced::window::open(iced::window::Settings::default());
+    app.main_window_id = Some(main_win_id);
+    app.settings_window_id = Some(settings_win_id);
+    app.settings_modal.is_open = true;
+    let _ = app.update(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    let (_, w101_in_settings, _) = measure_card_widths(&app);
+    assert!(w101_in_settings > 850.0);
+
+    // Click Done (`SettingsMessage::Close`) and simulate `iced_winit` deferred close frame on `settings_win_id`
+    let _ = app.update(Message::Settings(SettingsMessage::Close));
+    {
+        let settings_limits = iced::advanced::layout::Limits::new(
+            iced::Size::new(860.0, 640.0),
+            iced::Size::new(860.0, 640.0),
+        );
+        let mut closing_settings_elem = app.view_window(settings_win_id);
+        let mut closing_tree = iced::advanced::widget::Tree::empty();
+        closing_tree.diff(&mut closing_settings_elem);
+        closing_settings_elem.layout(&mut closing_tree, &renderer, &settings_limits);
+    }
+    let _ = app.update(Message::WindowResized {
+        window_id: Some(settings_win_id),
+        width: 860.0,
+        height: 640.0,
+    });
+    let (_, w101_after_done, _) = measure_card_widths(&app);
+    assert!(
+        (w101_after_done - w101_in_settings).abs() < 1.0,
+        "Pressing Done in Settings must NOT revert post width from {} to {}",
+        w101_in_settings,
+        w101_after_done
+    );
+
+    // Case C: Fixed mode with 600px width
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Fixed),
+    ));
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardMaxWidthInputChanged("600".to_string()),
+    ));
+    let (w100_fixed, w101_fixed, w102_fixed) = measure_card_widths(&app);
+    assert!((w100_fixed - 600.0).abs() < 1.0);
+    assert!((w101_fixed - 600.0).abs() < 1.0);
+    assert!((w102_fixed - 600.0).abs() < 1.0);
+
+    // Case D: Fixed mode with `post_card_max_width = 0` behaves like Expand
+    let _ = app.update(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    let (w100_fixed_zero, w101_fixed_zero, w102_fixed_zero) = measure_card_widths(&app);
+    assert!(
+        w100_fixed_zero > 900.0
+            && (w100_fixed_zero - w101_fixed_zero).abs() < 1.0
+            && (w101_fixed_zero - w102_fixed_zero).abs() < 1.0,
+        "Fixed mode with 0 width must expand all cards to full stream width, got ({}, {}, {})",
+        w100_fixed_zero,
+        w101_fixed_zero,
+        w102_fixed_zero
+    );
+
+    // Case E: Expand mode stretches all cards across full stream width regardless of `post_card_max_width`
+    let _ = app.update(Message::Settings(SettingsMessage::ResetPostCardMaxWidth));
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Expand),
+    ));
+    let (w100_expand, w101_expand, w102_expand) = measure_card_widths(&app);
+    assert!((w100_expand - w100_fixed_zero).abs() < 1.0);
+    assert!((w101_expand - w101_fixed_zero).abs() < 1.0);
+    assert!((w102_expand - w102_fixed_zero).abs() < 1.0);
+
+    // 4. Verify single-post offscreen screenshot in Tight mode crops to tight card width (+24px padding)
+    let shot_expand =
+        capture_tab_screenshot(&mut app, thread_tab, ScreenshotScope::SelectedOrFocused)
+            .expect("Expand screenshot");
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
+    ));
+    let shot_tight =
+        capture_tab_screenshot(&mut app, thread_tab, ScreenshotScope::SelectedOrFocused)
+            .expect("Tight screenshot");
+    assert!(
+        shot_tight.width < 550 && shot_tight.width < shot_expand.width,
+        "Single-post screenshot in Tight mode ({}) must crop narrower than Expand mode ({})",
+        shot_tight.width,
+        shot_expand.width
+    );
+}
+
 
 
 

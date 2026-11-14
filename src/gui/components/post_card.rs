@@ -3,6 +3,7 @@ use std::path::Path;
 use iced::widget::{button, column, container, image, mouse_area, row, text, Id, Space};
 use iced::{Alignment, ContentFit, Element, Length};
 
+use crate::gui::components::rich_comment::measure_exact_text_size;
 use crate::gui::components::ViewContext;
 use crate::gui::media::{
     calculate_expanded_image_size, calculate_thumbnail_size, get_existing_thread_media,
@@ -10,6 +11,7 @@ use crate::gui::media::{
 };
 use crate::gui::theme::AppPalette;
 use crate::model::api::post::Post;
+use crate::model::settings::PostCardWidthMode;
 
 /// Unique widget ID for a post's media element to allow accurate viewport targeting and auto-scrolling.
 pub fn post_media_id(path: &[u64]) -> Id {
@@ -249,6 +251,7 @@ pub struct PostCard<'p, 'a, Message> {
     extra_children: Vec<Element<'a, Message>>,
     background_override: Option<iced::Color>,
     padding: iced::Padding,
+    card_width: Length,
     on_press: Option<Message>,
     on_middle_press: Option<Message>,
     show_op_badge: bool,
@@ -292,6 +295,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             extra_children: Vec::new(),
             background_override: None,
             padding: 8.0.into(),
+            card_width: Length::Fill,
             on_press: None,
             on_middle_press: None,
             show_op_badge: false,
@@ -406,6 +410,11 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
 
     pub fn padding(mut self, padding: impl Into<iced::Padding>) -> Self {
         self.padding = padding.into();
+        self
+    }
+
+    pub fn card_width(mut self, width: Length) -> Self {
+        self.card_width = width;
         self
     }
 
@@ -834,7 +843,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
 
         let mut container_widget = container(card_content)
             .padding(outer_padding)
-            .width(Length::Fill)
+            .width(self.card_width)
             .style(move |_theme| iced::widget::container::Style {
                 background: Some(bg.into()),
                 border: iced::Border {
@@ -877,6 +886,197 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             area.boxed()
         } else {
             container_widget.boxed()
+        }
+    }
+}
+
+/// Parameters describing a post card's content and chrome for exact horizontal width computation.
+pub struct PostCardWidthSpec<'a> {
+    pub post: &'a Post,
+    pub font_scale: f32,
+    pub is_compact: bool,
+    pub horizontal_padding: f32,
+    pub max_outer_width: f32,
+    pub max_thumb_box: f32,
+    pub is_expanded_media: bool,
+    pub show_file_info: bool,
+    pub replies_count: usize,
+    pub clean_comment: Option<&'a str>,
+    pub extra_header_width: f32,
+    pub min_inner_width: f32,
+}
+
+/// Computes the exact natural outer width in pixels of a post card in `PostCardWidthMode::Tight`,
+/// measuring the header row, file info line, media + `cosmic_text` wrapped subject/backlinks/comment,
+/// and any extra children / footer minimum inner width, clamped to `[200.0, max_outer_width]`.
+pub fn compute_natural_post_card_width(spec: &PostCardWidthSpec<'_>) -> f32 {
+    let post = spec.post;
+    let scale = spec.font_scale.clamp(0.5, 3.0);
+    let s_body = ((if spec.is_compact { 11.0 } else { 13.0 }) * scale).round();
+    let s_sub = (15.0 * scale).round();
+    let s_meta = ((if spec.is_compact { 10.0 } else { 12.0 }) * scale).round();
+    let max_outer = spec.max_outer_width.max(200.0);
+    let max_inner = (max_outer - spec.horizontal_padding).max(140.0);
+
+    // 1. Header natural width
+    let mut header_w = spec.extra_header_width;
+    let num_name = format!(
+        "#{} {}",
+        post.no,
+        post.clean_name()
+    );
+    header_w += measure_exact_text_size(&num_name, s_body, f32::INFINITY).width + 12.0;
+    if let Some(trip) = &post.trip {
+        header_w += measure_exact_text_size(trip, s_body, f32::INFINITY).width + 8.0;
+    }
+    if let Some(now) = &post.now {
+        header_w += measure_exact_text_size(now, s_meta, f32::INFINITY).width + 8.0;
+    }
+    if post.country.is_some() {
+        header_w += 26.0;
+    }
+    if post.is_op() {
+        header_w += 36.0;
+    }
+    if post.is_sticky() {
+        header_w += 68.0;
+    }
+    if post.is_deleted() {
+        header_w += 76.0;
+    }
+
+    // 2. File info natural width
+    let file_info_w = if spec.show_file_info && post.has_file() {
+        let raw_name = post.clean_filename().unwrap_or_default();
+        let truncated_name = if raw_name.chars().count() > 35 {
+            format!("{}...", raw_name.chars().take(32).collect::<String>())
+        } else {
+            raw_name
+        };
+        let ext = post.ext.as_deref().unwrap_or("");
+        let size_kb = post.fsize.unwrap_or(0) / 1024;
+        let dims = match (post.w, post.h) {
+            (Some(w), Some(h)) => format!(", {}x{}", w, h),
+            _ => String::new(),
+        };
+        let file_label = format!("{}{} ({} KB{})", truncated_name, ext, size_kb, dims);
+        let s_file = (11.0 * scale).round();
+        measure_exact_text_size(&file_label, s_file, max_inner).width + 32.0
+    } else {
+        0.0
+    };
+
+    // 3. Media width and push-down status
+    let (media_w, should_push_down) = if post.has_file() {
+        let (tw, th) = match (post.tn_w, post.tn_h, post.w, post.h) {
+            (_, _, Some(w), Some(h)) if spec.is_expanded_media && w > 0 && h > 0 => {
+                (w as f32, h as f32)
+            }
+            (Some(tw), Some(th), _, _) if tw > 0 && th > 0 => (tw as f32, th as f32),
+            (_, _, Some(w), Some(h)) if w > 0 && h > 0 => (w as f32, h as f32),
+            _ => (spec.max_thumb_box, spec.max_thumb_box * 0.75),
+        };
+        if spec.is_expanded_media {
+            let max_exp_w = (max_inner - 20.0).max(200.0);
+            let scale_f = (max_exp_w / tw.max(1.0)).min(700.0 / th.max(1.0)).min(1.0);
+            ((tw * scale_f).max(48.0), true)
+        } else {
+            let scale_f = (spec.max_thumb_box / tw.max(1.0))
+                .min(spec.max_thumb_box / th.max(1.0))
+                .min(1.0);
+            let w = (tw * scale_f).max(48.0);
+            (w, w > max_inner * 0.45)
+        }
+    } else {
+        (0.0, false)
+    };
+
+    // 4. Right column natural width
+    let col_gap = if spec.is_compact { 6.0 } else { 8.0 };
+    let avail_right_w = if post.has_file() && !should_push_down {
+        (max_inner - media_w - col_gap).max(120.0)
+    } else {
+        max_inner
+    };
+
+    let sub_w = if !spec.is_compact
+        && let Some(sub) = post.clean_sub()
+        && !sub.is_empty()
+    {
+        measure_exact_text_size(&sub, s_sub, avail_right_w).width
+    } else {
+        0.0
+    };
+
+    let replies_w = if spec.replies_count > 0 {
+        (spec.replies_count as f32 * 86.0).min(avail_right_w)
+    } else {
+        0.0
+    };
+
+    let com_w = if post.com.is_some() {
+        let owned_clean;
+        let clean_str = if let Some(c) = spec.clean_comment {
+            c
+        } else {
+            owned_clean = post.clean_com().unwrap_or_default();
+            &owned_clean
+        };
+        if clean_str.is_empty() {
+            0.0
+        } else {
+            measure_exact_text_size(clean_str, s_body, avail_right_w).width + 6.0
+        }
+    } else {
+        0.0
+    };
+
+    let right_col_w = sub_w.max(replies_w).max(com_w);
+    let body_w = if post.has_file() {
+        if should_push_down {
+            media_w.max(right_col_w)
+        } else if right_col_w > 0.0 {
+            media_w + col_gap + right_col_w
+        } else {
+            media_w
+        }
+    } else {
+        right_col_w
+    };
+
+    let inner_w = header_w
+        .max(file_info_w)
+        .max(body_w)
+        .max(spec.min_inner_width);
+    (spec.horizontal_padding + inner_w)
+        .ceil()
+        .clamp(200.0, max_outer)
+}
+
+/// Resolves the `Length` and effective outer pixel width for a `PostCard` according to `ctx.post_card_width_mode`
+/// and `ctx.post_card_max_width`.
+pub fn resolve_post_card_width(
+    ctx: ViewContext<'_, '_>,
+    available_stream_width: f32,
+    spec: &PostCardWidthSpec<'_>,
+) -> (Length, f32) {
+    let avail = available_stream_width.max(200.0);
+    let max_outer = ctx.effective_max_card_width(avail);
+    match ctx.post_card_width_mode {
+        PostCardWidthMode::Expand => (Length::Fill, avail),
+        PostCardWidthMode::Fixed => {
+            if ctx.post_card_max_width > 0.0 {
+                (Length::Fixed(max_outer), max_outer)
+            } else {
+                (Length::Fill, avail)
+            }
+        }
+        PostCardWidthMode::Tight => {
+            let tight_w = compute_natural_post_card_width(&PostCardWidthSpec {
+                max_outer_width: max_outer,
+                ..*spec
+            });
+            (Length::Fixed(tight_w), tight_w)
         }
     }
 }

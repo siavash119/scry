@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use iced::widget::{button, column, container, mouse_area, row, text, Space};
 use iced::{Alignment, Element, Length, Widget};
 
-use crate::gui::components::post_card::build_thread_post_media;
+use crate::gui::components::post_card::{
+    build_thread_post_media, resolve_post_card_width, PostCardWidthSpec,
+};
 use crate::gui::components::rich_comment::{render_selectable_comment, QuoteAction};
 use crate::gui::components::thread_view::{post_body_path_card_id, post_path_card_id};
 use crate::gui::components::{PostStreamMessage, ViewContext};
@@ -23,7 +25,17 @@ pub fn render_nested_replies<'a>(
     replies_map: &HashMap<u64, Vec<u64>>,
     ctx: ViewContext<'a, '_>,
 ) -> Vec<Element<'a, PostStreamMessage>> {
+    render_nested_replies_with_width(current_path, find_post, replies_map, ctx).0
+}
+
+pub fn render_nested_replies_with_width<'a>(
+    current_path: &[u64],
+    find_post: &impl Fn(u64) -> Option<NestedPostInfo<'a>>,
+    replies_map: &HashMap<u64, Vec<u64>>,
+    ctx: ViewContext<'a, '_>,
+) -> (Vec<Element<'a, PostStreamMessage>>, f32) {
     let mut elements: Vec<Element<'a, PostStreamMessage>> = Vec::new();
+    let mut max_row_width = 0.0f32;
     let palette = ctx.palette;
     let p = *palette;
     let scale = ctx.font_scale.clamp(0.5, 3.0);
@@ -31,7 +43,7 @@ pub fn render_nested_replies<'a>(
     let nested_quotes = &ctx.tab_state.nested_quotes;
 
     if nested_quotes.is_empty() {
-        return elements;
+        return (elements, 0.0);
     }
 
     let mut child_posts: Vec<u64> = Vec::new();
@@ -213,7 +225,42 @@ pub fn render_nested_replies<'a>(
             }
 
             // Recursively render deeper nested replies using child_path
-            let deeper_children = render_nested_replies(&child_path, find_post, replies_map, ctx);
+            let (deeper_children, deeper_max_row_w) =
+                render_nested_replies_with_width(&child_path, find_post, replies_map, ctx);
+
+            let max_parent_outer_w = ctx.effective_max_card_width(ctx.viewport_width - 24.0);
+            let depth_indent = (child_path.len().saturating_sub(1) as f32) * 40.0 + 16.0;
+            let avail_nested_outer_w = (max_parent_outer_w - depth_indent).max(200.0);
+            let is_expanded_media = ctx.tab_state.expanded_media.contains(&child_path);
+            let replies_count = replies_map.get(&quoted_post.no).map_or(0, Vec::len);
+            let mut extra_hdr_w = 32.0; // unnest '✕' button + spacing
+            if info.show_board_code {
+                extra_hdr_w += 36.0;
+            }
+            if ctx.tab_state.is_you_post(quoted_post.no)
+                || ctx.tab_state.quotes_you_post(quoted_post)
+            {
+                extra_hdr_w += 52.0;
+            }
+            let (nested_card_len, nested_outer_w) = resolve_post_card_width(
+                ctx,
+                avail_nested_outer_w,
+                &PostCardWidthSpec {
+                    post: quoted_post,
+                    font_scale: ctx.font_scale,
+                    is_compact: true,
+                    horizontal_padding: 16.0,
+                    max_outer_width: avail_nested_outer_w,
+                    max_thumb_box: 110.0,
+                    is_expanded_media,
+                    show_file_info: false,
+                    replies_count,
+                    clean_comment: None,
+                    extra_header_width: extra_hdr_w,
+                    min_inner_width: deeper_max_row_w,
+                },
+            );
+            max_row_width = max_row_width.max(nested_outer_w + 24.0);
 
             let (nested_card_content, nested_outer_padding): (
                 Element<'a, PostStreamMessage>,
@@ -277,7 +324,7 @@ pub fn render_nested_replies<'a>(
             let nested_card = container(nested_card_content)
                 .id(post_path_card_id(&child_path))
                 .padding(nested_outer_padding)
-                .width(Length::Fill)
+                .width(nested_card_len)
                 .style(move |_theme| iced::widget::container::Style {
                     background: Some(nested_bg.into()),
                     border: iced::Border {
@@ -292,16 +339,21 @@ pub fn render_nested_replies<'a>(
                 .on_press(PostStreamMessage::NestedPostFocused(child_path.clone()))
                 .interaction(iced::mouse::Interaction::Pointer);
 
+            let row_len = if matches!(nested_card_len, Length::Fixed(_)) {
+                Length::Shrink
+            } else {
+                Length::Fill
+            };
             let indented_nested = row![
                 Space::new().width(Length::Fixed(20.0)),
                 interactive_card,
             ]
             .spacing(4)
-            .width(Length::Fill);
+            .width(row_len);
 
             elements.push(indented_nested.boxed());
         }
     }
 
-    elements
+    (elements, max_row_width)
 }

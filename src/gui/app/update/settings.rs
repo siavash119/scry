@@ -284,6 +284,45 @@ impl IcedApp {
                 let _ = self.settings.save();
                 Task::none()
             }
+            SettingsMessage::PostCardWidthModeSelected(mode) => {
+                self.settings.post_card_width_mode = mode;
+                let _ = self.settings.save();
+                Task::none()
+            }
+            SettingsMessage::PostCardMaxWidthInputChanged(val) => {
+                self.settings_modal.post_card_max_width_input = val;
+                if self
+                    .settings_modal
+                    .apply_post_card_max_width_input(&mut self.settings)
+                {
+                    let _ = self.settings.save();
+                }
+                Task::none()
+            }
+            SettingsMessage::IncreasePostCardMaxWidth => {
+                self.settings_modal
+                    .step_post_card_max_width(&mut self.settings, 40.0);
+                let _ = self.settings.save();
+                Task::none()
+            }
+            SettingsMessage::DecreasePostCardMaxWidth => {
+                self.settings_modal
+                    .step_post_card_max_width(&mut self.settings, -40.0);
+                let _ = self.settings.save();
+                Task::none()
+            }
+            SettingsMessage::ZeroPostCardMaxWidth => {
+                self.settings_modal
+                    .set_zero_post_card_max_width(&mut self.settings);
+                let _ = self.settings.save();
+                Task::none()
+            }
+            SettingsMessage::ResetPostCardMaxWidth => {
+                self.settings_modal
+                    .reset_post_card_max_width(&mut self.settings);
+                let _ = self.settings.save();
+                Task::none()
+            }
             SettingsMessage::KeybindSearchChanged(val) => {
                 self.settings_modal.keybind_search_input = val;
                 Task::none()

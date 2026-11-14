@@ -46,6 +46,10 @@ _Avoid_: ScrollHistory, BackStack
 A scrollable sequence of post cards (Thread, Merged Container, Board Index preview, or Archive Explorer) sharing focus navigation, selectable comments, inline quote nesting, media expansion, and 2-slice viewport virtualization (`VirtualStreamPlan`) backed by a precomputed `StreamIndexData` cache.
 _Avoid_: PostList, FeedView
 
+**PostCardWidthMode**:
+The user-configurable horizontal sizing rule for post cards across streams (`Tight` shrink-to-fit up to a maximum pixel width or `0` for unlimited viewport width, `Fixed` pixel width, or `Expand` full stream width).
+_Avoid_: CardResizePolicy, HorizontalStretchMode
+
 **SettingsModal**:
 The six-category configuration window and responsive overlay (General, Auth & Posting, Storage, Theme, Keybinds, and Filters) applying preference, theme, keybind, filter, and posting-default edits immediately while staging filesystem path changes and authentication workflows.
 _Avoid_: PreferencesDialog, OptionsPopup

@@ -21,6 +21,8 @@ impl ContentArea {
         let auto_update_interval_secs = app.settings.effective_auto_update_interval_secs();
         let font_scale = app.settings.post_font_scale;
         let op_comment_max_height = app.settings.effective_op_comment_max_height();
+        let post_card_width_mode = app.settings.post_card_width_mode;
+        let post_card_max_width = app.settings.effective_post_card_max_width();
         let storage_dir = app.settings.storage_directory.as_path();
         let gif_cache = &app.gif_cache;
         let elapsed = app.animation_start.elapsed();
@@ -65,6 +67,8 @@ impl ContentArea {
                 highlight_matches,
                 font_scale,
                 op_comment_max_height,
+                post_card_width_mode,
+                post_card_max_width,
                 palette,
                 filters,
                 is_refreshing,

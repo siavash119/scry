@@ -49,6 +49,12 @@ impl IcedApp {
             .map(Message::QuickReply)
             .boxed();
         }
+        if self.main_window_id.is_some() && Some(window_id) != self.main_window_id {
+            return Space::new()
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .boxed();
+        }
         self.view()
     }
 
