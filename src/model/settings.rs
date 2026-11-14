@@ -5,7 +5,12 @@ use crate::model::api::endpoint::ChanSite;
 use crate::model::archive_store::ArchiveStore;
 use crate::model::command::{default_keybinds, CompiledKeybinds, KeybindChord};
 use crate::model::cookie_store::CookieStore;
-use crate::model::session::{CommentContent, ScreenshotPlan};
+pub use crate::model::session::{
+    CommentContent, ScreenshotFilenameConfig, ScreenshotPlan,
+    DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE, DEFAULT_SCREENSHOT_TARGET_FULL_STREAM,
+    DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS, DEFAULT_SCREENSHOT_TARGET_SINGLE_POST,
+    DEFAULT_SCREENSHOT_THREAD_TEMPLATE,
+};
 use crate::model::tab::TabTree;
 
 /// Configures where rendered screenshots are saved on disk.
@@ -165,6 +170,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub screenshot_storage_mode: ScreenshotStorageMode,
     #[serde(default)]
+    pub screenshot_filename_config: ScreenshotFilenameConfig,
+    #[serde(default)]
     pub config_path: Option<PathBuf>,
     #[serde(default)]
     pub session_path: Option<PathBuf>,
@@ -283,6 +290,7 @@ impl Default for AppSettings {
             screenshot_copy_to_clipboard: true,
             screenshots_directory: dirs_screenshots_dir(),
             screenshot_storage_mode: ScreenshotStorageMode::HardPath,
+            screenshot_filename_config: ScreenshotFilenameConfig::default(),
             config_path: None,
             session_path: None,
         }
@@ -437,6 +445,11 @@ pub struct SettingsModalState<C = ()> {
     pub auto_update_interval_input: String,
     pub op_comment_max_height_input: String,
     pub post_card_max_width_input: String,
+    pub screenshot_thread_template_input: String,
+    pub screenshot_container_template_input: String,
+    pub screenshot_target_single_input: String,
+    pub screenshot_target_selected_input: String,
+    pub screenshot_target_full_input: String,
     pub is_authenticating_pass: bool,
     pub active_cookie_names: Vec<String>,
     pub has_active_pass: bool,
@@ -494,6 +507,26 @@ impl<C: CommentContent> SettingsModalState<C> {
                 .to_string(),
             post_card_max_width_input: (settings.effective_post_card_max_width().round() as u32)
                 .to_string(),
+            screenshot_thread_template_input: settings
+                .screenshot_filename_config
+                .effective_thread_template()
+                .to_string(),
+            screenshot_container_template_input: settings
+                .screenshot_filename_config
+                .effective_container_template()
+                .to_string(),
+            screenshot_target_single_input: settings
+                .screenshot_filename_config
+                .effective_target_single_post()
+                .to_string(),
+            screenshot_target_selected_input: settings
+                .screenshot_filename_config
+                .effective_target_selected_posts()
+                .to_string(),
+            screenshot_target_full_input: settings
+                .screenshot_filename_config
+                .effective_target_full_stream()
+                .to_string(),
             is_authenticating_pass: false,
             active_cookie_names: Vec::new(),
             has_active_pass: false,
@@ -511,6 +544,29 @@ impl<C: CommentContent> SettingsModalState<C> {
             .as_ref()
             .map(|t| !t.trim().is_empty())
             .unwrap_or(false);
+    }
+
+    pub fn sync_screenshot_filename_inputs(&mut self, settings: &AppSettings) {
+        self.screenshot_thread_template_input = settings
+            .screenshot_filename_config
+            .effective_thread_template()
+            .to_string();
+        self.screenshot_container_template_input = settings
+            .screenshot_filename_config
+            .effective_container_template()
+            .to_string();
+        self.screenshot_target_single_input = settings
+            .screenshot_filename_config
+            .effective_target_single_post()
+            .to_string();
+        self.screenshot_target_selected_input = settings
+            .screenshot_filename_config
+            .effective_target_selected_posts()
+            .to_string();
+        self.screenshot_target_full_input = settings
+            .screenshot_filename_config
+            .effective_target_full_stream()
+            .to_string();
     }
 
     /// Opens the settings modal and synchronizes all transient text/editor buffers from `settings`.
@@ -536,6 +592,7 @@ impl<C: CommentContent> SettingsModalState<C> {
             (settings.effective_op_comment_max_height().round() as u32).to_string();
         self.post_card_max_width_input =
             (settings.effective_post_card_max_width().round() as u32).to_string();
+        self.sync_screenshot_filename_inputs(settings);
         self.clear_status();
         self.sync_keybind_inputs(settings);
         self.filter_inputs.clear();
@@ -828,12 +885,71 @@ impl<C: CommentContent> SettingsModalState<C> {
         default_path
     }
 
+    /// Builds a normalized [`ScreenshotFilenameConfig`] from the current staged template inputs.
+    pub fn staged_screenshot_filename_config(&self) -> ScreenshotFilenameConfig {
+        let mut cfg = ScreenshotFilenameConfig {
+            thread_template: self.screenshot_thread_template_input.clone(),
+            container_template: self.screenshot_container_template_input.clone(),
+            target_single_post: self.screenshot_target_single_input.clone(),
+            target_selected_posts: self.screenshot_target_selected_input.clone(),
+            target_full_stream: self.screenshot_target_full_input.clone(),
+        };
+        cfg.normalize();
+        cfg
+    }
+
+    /// Returns `true` if any of the staged screenshot filename template inputs differ from `settings.screenshot_filename_config`.
+    pub fn is_screenshot_filename_config_dirty(&self, settings: &AppSettings) -> bool {
+        let active = &settings.screenshot_filename_config;
+        self.screenshot_thread_template_input.trim() != active.effective_thread_template()
+            || self.screenshot_container_template_input.trim()
+                != active.effective_container_template()
+            || self.screenshot_target_single_input.trim() != active.effective_target_single_post()
+            || self.screenshot_target_selected_input.trim()
+                != active.effective_target_selected_posts()
+            || self.screenshot_target_full_input.trim() != active.effective_target_full_stream()
+    }
+
+    /// Commits the staged screenshot filename templates into `settings.screenshot_filename_config`
+    /// and synchronizes the input buffers.
+    pub fn apply_screenshot_filename_config(
+        &mut self,
+        settings: &mut AppSettings,
+    ) -> ScreenshotFilenameConfig {
+        let cfg = self.staged_screenshot_filename_config();
+        settings.screenshot_filename_config = cfg.clone();
+        self.sync_screenshot_filename_inputs(settings);
+        let target_tab = self.active_tab;
+        self.set_status(
+            target_tab,
+            "✓ Screenshot filename templates saved",
+        );
+        cfg
+    }
+
+    /// Resets `settings.screenshot_filename_config` and all 5 template input buffers to defaults.
+    pub fn reset_screenshot_filename_config(
+        &mut self,
+        settings: &mut AppSettings,
+    ) -> ScreenshotFilenameConfig {
+        let cfg = ScreenshotFilenameConfig::default();
+        settings.screenshot_filename_config = cfg.clone();
+        self.sync_screenshot_filename_inputs(settings);
+        let target_tab = self.active_tab;
+        self.set_status(
+            target_tab,
+            "✓ Screenshot filename templates reset to defaults",
+        );
+        cfg
+    }
+
     /// Commits all staged path and posting-default inputs into `settings`.
     pub fn save_all_staged(&mut self, settings: &mut AppSettings) {
         let _ = self.apply_storage_path(settings);
         let _ = self.apply_screenshots_path(settings);
         let _ = self.apply_config_path(settings);
         let _ = self.apply_session_path(settings);
+        let _ = self.apply_screenshot_filename_config(settings);
         self.save_posting_defaults(settings);
     }
 
@@ -1271,6 +1387,7 @@ impl AppSettings {
         if settings.screenshots_directory.as_os_str().is_empty() {
             settings.screenshots_directory = Self::default_screenshots_dir();
         }
+        settings.screenshot_filename_config.normalize();
         Some(settings)
     }
 

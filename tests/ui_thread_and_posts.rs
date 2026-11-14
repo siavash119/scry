@@ -3052,7 +3052,8 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         |app: &mut rschan::gui::app::IcedApp,
          tab_id: rschan::model::tab::TabId,
          cmd: AppCommand,
-         scope: rschan::gui::app::state::ScreenshotScope| {
+         scope: rschan::gui::app::state::ScreenshotScope|
+         -> String {
             let job = rschan::gui::screenshot::prepare_tab_screenshot_job(app, tab_id, scope)
                 .expect("should prepare screenshot job");
             let _ = app.update(Message::CommandTriggered(cmd));
@@ -3070,29 +3071,35 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
             let result = job.execute();
             let _ = app.update(Message::ScreenshotCompleted {
                 tab_id,
-                filename,
+                filename: filename.clone(),
                 copy_to_clipboard,
                 result,
             });
+            filename
         };
 
     // 1. Default HardPath mode: Focused post screenshot saves to configured `screenshots_directory`
     let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostNesting));
-    run_async_screenshot(
+    let single_filename = run_async_screenshot(
         &mut app,
         t_id,
         AppCommand::ScreenshotSelectedPosts,
         rschan::gui::app::state::ScreenshotScope::SelectedOrFocused,
     );
+    assert!(
+        single_filename.ends_with("-g-5000-p5000.png"),
+        "Default single-post screenshot filename must use timestamp + hyphens: {}",
+        single_filename
+    );
 
-    let single_path = hard_screenshots_dir.join("g_5000_p5000.png");
+    let single_path = hard_screenshots_dir.join(&single_filename);
     assert!(
         single_path.exists(),
         "Focused post screenshot PNG should be saved in hard_screenshots_dir by default"
     );
     assert_eq!(
         app.tab_states[&t_id].screenshot_status.as_deref(),
-        Some("📸 Saved & Copied (g_5000_p5000.png)")
+        Some(format!("📸 Saved & Copied ({})", single_filename).as_str())
     );
     assert!(app.tab_states[&t_id].screenshot_status_set_at.is_some());
     let single_bytes = std::fs::read(&single_path).unwrap();
@@ -3119,13 +3126,14 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     let _ = app.update(Message::PostStream(PostStreamMessage::ToggleSelectPost(5002)));
     assert!(app.tab_states[&t_id].is_post_selected(5002));
 
-    run_async_screenshot(
+    let multi_filename = run_async_screenshot(
         &mut app,
         t_id,
         AppCommand::ScreenshotSelectedPosts,
         rschan::gui::app::state::ScreenshotScope::SelectedOrFocused,
     );
-    let multi_path = thread_screenshots_dir.join("g_5000_selected_5000-5002.png");
+    assert!(multi_filename.ends_with("-g-5000-selected-5000-5002.png"));
+    let multi_path = thread_screenshots_dir.join(&multi_filename);
     assert!(
         multi_path.exists(),
         "Multi-post screenshot PNG in RelativeToData mode should be saved in {{thread_folder}}/screenshots/"
@@ -3138,13 +3146,14 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
 
     // 3. Entire thread screenshot in Gallery mode (RelativeToData -> {thread_folder}/screenshots/)
     let _ = app.update(Message::CommandTriggered(AppCommand::ToggleGallery));
-    run_async_screenshot(
+    let gallery_filename = run_async_screenshot(
         &mut app,
         t_id,
         AppCommand::ScreenshotThread,
         rschan::gui::app::state::ScreenshotScope::EntireThread,
     );
-    let gallery_path = thread_screenshots_dir.join("g_5000_gallery.png");
+    assert!(gallery_filename.ends_with("-g-5000-gallery.png"));
+    let gallery_path = thread_screenshots_dir.join(&gallery_filename);
     assert!(
         gallery_path.exists(),
         "Gallery mode thread screenshot PNG should be saved in {{thread_folder}}/screenshots/"
@@ -3188,18 +3197,50 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
             },
         ]),
     });
-    run_async_screenshot(
+    let container_filename = run_async_screenshot(
         &mut app,
         c_id,
         AppCommand::ScreenshotThread,
         rschan::gui::app::state::ScreenshotScope::EntireThread,
     );
+    assert!(container_filename.ends_with("-container-rust-go-all.png"));
     let container_path = archives_dir
         .join("screenshots")
-        .join("container_rust_go_all.png");
+        .join(&container_filename);
     assert!(
         container_path.exists(),
         "Multi-thread container screenshot in RelativeToData mode should save under {{archives_folder}}/screenshots/"
+    );
+
+    // 6. User-configurable screenshot filename templates via SettingsMessage
+    let _ = app.update(Message::Settings(
+        SettingsMessage::ScreenshotContainerTemplateChanged("custom-box-{title}-{target}".to_string()),
+    ));
+    let _ = app.update(Message::Settings(
+        SettingsMessage::ScreenshotTargetFullChanged("view-{mode}".to_string()),
+    ));
+    let _ = app.update(Message::Settings(
+        SettingsMessage::SaveScreenshotFilenameConfig,
+    ));
+    let custom_container_filename = run_async_screenshot(
+        &mut app,
+        c_id,
+        AppCommand::ScreenshotThread,
+        rschan::gui::app::state::ScreenshotScope::EntireThread,
+    );
+    assert_eq!(custom_container_filename, "custom-box-rust-go-view-all.png");
+    assert!(
+        archives_dir
+            .join("screenshots")
+            .join(&custom_container_filename)
+            .exists()
+    );
+    let _ = app.update(Message::Settings(
+        SettingsMessage::ResetScreenshotFilenameConfig,
+    ));
+    assert_eq!(
+        app.settings.screenshot_filename_config,
+        rschan::model::settings::ScreenshotFilenameConfig::default()
     );
 }
 

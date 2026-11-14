@@ -11,7 +11,10 @@ pub use crate::model::filter::{
     count_active_filter_rules, FilterCategoryOption, FilterCategorySpec, FilterField,
 };
 pub use crate::model::settings::{
-    AppSettings, CustomColors, PostCardWidthMode, ScreenshotStorageMode, SettingsTab,
+    AppSettings, CustomColors, PostCardWidthMode, ScreenshotFilenameConfig, ScreenshotStorageMode,
+    SettingsTab, DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE, DEFAULT_SCREENSHOT_TARGET_FULL_STREAM,
+    DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS, DEFAULT_SCREENSHOT_TARGET_SINGLE_POST,
+    DEFAULT_SCREENSHOT_THREAD_TEMPLATE,
 };
 
 pub type SettingsModalState =
@@ -45,6 +48,13 @@ pub enum SettingsMessage {
     SaveScreenshotsDirectory,
     ResetScreenshotsDirectoryToDefault,
     OpenScreenshotsDirectoryInFileManager,
+    ScreenshotThreadTemplateChanged(String),
+    ScreenshotContainerTemplateChanged(String),
+    ScreenshotTargetSingleChanged(String),
+    ScreenshotTargetSelectedChanged(String),
+    ScreenshotTargetFullChanged(String),
+    SaveScreenshotFilenameConfig,
+    ResetScreenshotFilenameConfig,
     AutoUpdateIntervalInputChanged(String),
     IncreaseAutoUpdateInterval,
     DecreaseAutoUpdateInterval,
@@ -687,9 +697,155 @@ impl SettingsModal {
             );
         }
 
+        let staged_fn_cfg = state.staged_screenshot_filename_config();
+        let fn_dirty = state.is_screenshot_filename_config_dirty(settings);
+        let sample_single_thread = ("g".to_string(), 110203754);
+        let preview_post = staged_fn_cfg.format_filename(
+            Some(&sample_single_thread),
+            "/g/ - Tech",
+            crate::model::session::ScreenshotScope::SelectedOrFocused,
+            &[110203754],
+            crate::gui::components::thread_view::ThreadViewMode::All,
+        );
+        let preview_container = staged_fn_cfg.format_filename(
+            None,
+            "Tech Group",
+            crate::model::session::ScreenshotScope::EntireThread,
+            &[110203754, 110203800],
+            crate::gui::components::thread_view::ThreadViewMode::All,
+        );
+
+        let thread_tmpl_input = text_input(
+            DEFAULT_SCREENSHOT_THREAD_TEMPLATE,
+            &state.screenshot_thread_template_input,
+        )
+        .on_input(SettingsMessage::ScreenshotThreadTemplateChanged)
+        .on_submit(SettingsMessage::SaveScreenshotFilenameConfig)
+        .padding([5, 8])
+        .size(11)
+        .width(Length::Fill)
+        .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status))
+        .boxed();
+
+        let container_tmpl_input = text_input(
+            DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE,
+            &state.screenshot_container_template_input,
+        )
+        .on_input(SettingsMessage::ScreenshotContainerTemplateChanged)
+        .on_submit(SettingsMessage::SaveScreenshotFilenameConfig)
+        .padding([5, 8])
+        .size(11)
+        .width(Length::Fill)
+        .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status))
+        .boxed();
+
+        let target_single_input = text_input(
+            DEFAULT_SCREENSHOT_TARGET_SINGLE_POST,
+            &state.screenshot_target_single_input,
+        )
+        .on_input(SettingsMessage::ScreenshotTargetSingleChanged)
+        .on_submit(SettingsMessage::SaveScreenshotFilenameConfig)
+        .padding([5, 8])
+        .size(11)
+        .width(Length::Fill)
+        .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status))
+        .boxed();
+
+        let target_selected_input = text_input(
+            DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS,
+            &state.screenshot_target_selected_input,
+        )
+        .on_input(SettingsMessage::ScreenshotTargetSelectedChanged)
+        .on_submit(SettingsMessage::SaveScreenshotFilenameConfig)
+        .padding([5, 8])
+        .size(11)
+        .width(Length::Fill)
+        .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status))
+        .boxed();
+
+        let target_full_input = text_input(
+            DEFAULT_SCREENSHOT_TARGET_FULL_STREAM,
+            &state.screenshot_target_full_input,
+        )
+        .on_input(SettingsMessage::ScreenshotTargetFullChanged)
+        .on_submit(SettingsMessage::SaveScreenshotFilenameConfig)
+        .padding([5, 8])
+        .size(11)
+        .width(Length::Fill)
+        .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status))
+        .boxed();
+
+        let save_tmpl_btn = Self::save_path_button(
+            "Save Templates",
+            fn_dirty,
+            SettingsMessage::SaveScreenshotFilenameConfig,
+            &p,
+        );
+        let reset_tmpl_btn = Self::reset_chip_button(
+            "Reset Templates",
+            SettingsMessage::ResetScreenshotFilenameConfig,
+            &p,
+        );
+
+        let filename_templates_block = column![
+            Self::setting_row(
+                "Thread Filename Template",
+                Some("Base pattern for single-thread captures ({%Y%m%d%H%M%S}, {board}, {thread}, {target}, {title})."),
+                thread_tmpl_input,
+                detail_width,
+                &p,
+            ),
+            Self::setting_row(
+                "Container Filename Template",
+                Some("Base pattern for multi-thread container captures ({%Y%m%d%H%M%S}, {title}, {target})."),
+                container_tmpl_input,
+                detail_width,
+                &p,
+            ),
+            Self::setting_row(
+                "Single Post {target}",
+                Some("Expansion of {target} when capturing a single focused post ({post})."),
+                target_single_input,
+                detail_width,
+                &p,
+            ),
+            Self::setting_row(
+                "Selected Posts {target}",
+                Some("Expansion of {target} when capturing multiple selected posts ({first}, {last}, {count})."),
+                target_selected_input,
+                detail_width,
+                &p,
+            ),
+            Self::setting_row(
+                "Full Stream {target}",
+                Some("Expansion of {target} when capturing an entire thread or container ({mode})."),
+                target_full_input,
+                detail_width,
+                &p,
+            ),
+            row![
+                text(format!(
+                    "Preview: {}  •  {}",
+                    preview_post, preview_container
+                ))
+                .size(10)
+                .color(p.text_muted),
+                Space::new().width(Length::Fill),
+                save_tmpl_btn,
+                reset_tmpl_btn,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .wrap(),
+        ]
+        .spacing(8)
+        .boxed();
+
+        screenshots_rows = screenshots_rows.push(filename_templates_block);
+
         let screenshots_card = Self::section_card(
             "SCREENSHOTS",
-            Some("Offscreen PNG rendering destinations and directory routing."),
+            Some("Offscreen PNG rendering destinations, directory routing, and filename templates."),
             screenshots_rows.boxed(),
             &p,
         );
