@@ -473,6 +473,285 @@ pub enum ScreenshotScope {
     EntireThread,
 }
 
+pub const DEFAULT_SCREENSHOT_THREAD_TEMPLATE: &str = "{%Y%m%d%H%M%S}-{board}-{thread}-{target}";
+pub const DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE: &str =
+    "{%Y%m%d%H%M%S}-container-{title}-{target}";
+pub const DEFAULT_SCREENSHOT_TARGET_SINGLE_POST: &str = "p{post}";
+pub const DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS: &str = "selected-{first}-{last}";
+pub const DEFAULT_SCREENSHOT_TARGET_FULL_STREAM: &str = "{mode}";
+
+fn default_screenshot_thread_template() -> String {
+    DEFAULT_SCREENSHOT_THREAD_TEMPLATE.to_string()
+}
+
+fn default_screenshot_container_template() -> String {
+    DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE.to_string()
+}
+
+fn default_screenshot_target_single_post() -> String {
+    DEFAULT_SCREENSHOT_TARGET_SINGLE_POST.to_string()
+}
+
+fn default_screenshot_target_selected_posts() -> String {
+    DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS.to_string()
+}
+
+fn default_screenshot_target_full_stream() -> String {
+    DEFAULT_SCREENSHOT_TARGET_FULL_STREAM.to_string()
+}
+
+/// User-configurable filename templates for `PostScreenshot` files, consisting of two base
+/// templates (`thread_template` and `container_template`) and three `{target}` sub-templates
+/// (`target_single_post`, `target_selected_posts`, and `target_full_stream`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenshotFilenameConfig {
+    #[serde(default = "default_screenshot_thread_template")]
+    pub thread_template: String,
+    #[serde(default = "default_screenshot_container_template")]
+    pub container_template: String,
+    #[serde(default = "default_screenshot_target_single_post")]
+    pub target_single_post: String,
+    #[serde(default = "default_screenshot_target_selected_posts")]
+    pub target_selected_posts: String,
+    #[serde(default = "default_screenshot_target_full_stream")]
+    pub target_full_stream: String,
+}
+
+impl Default for ScreenshotFilenameConfig {
+    fn default() -> Self {
+        Self {
+            thread_template: default_screenshot_thread_template(),
+            container_template: default_screenshot_container_template(),
+            target_single_post: default_screenshot_target_single_post(),
+            target_selected_posts: default_screenshot_target_selected_posts(),
+            target_full_stream: default_screenshot_target_full_stream(),
+        }
+    }
+}
+
+impl ScreenshotFilenameConfig {
+    /// Normalizes any empty/whitespace-only template fields back to their defaults.
+    pub fn normalize(&mut self) {
+        if self.thread_template.trim().is_empty() {
+            self.thread_template = default_screenshot_thread_template();
+        } else {
+            self.thread_template = self.thread_template.trim().to_string();
+        }
+        if self.container_template.trim().is_empty() {
+            self.container_template = default_screenshot_container_template();
+        } else {
+            self.container_template = self.container_template.trim().to_string();
+        }
+        if self.target_single_post.trim().is_empty() {
+            self.target_single_post = default_screenshot_target_single_post();
+        } else {
+            self.target_single_post = self.target_single_post.trim().to_string();
+        }
+        if self.target_selected_posts.trim().is_empty() {
+            self.target_selected_posts = default_screenshot_target_selected_posts();
+        } else {
+            self.target_selected_posts = self.target_selected_posts.trim().to_string();
+        }
+        if self.target_full_stream.trim().is_empty() {
+            self.target_full_stream = default_screenshot_target_full_stream();
+        } else {
+            self.target_full_stream = self.target_full_stream.trim().to_string();
+        }
+    }
+
+    pub fn effective_thread_template(&self) -> &str {
+        let t = self.thread_template.trim();
+        if t.is_empty() {
+            DEFAULT_SCREENSHOT_THREAD_TEMPLATE
+        } else {
+            t
+        }
+    }
+
+    pub fn effective_container_template(&self) -> &str {
+        let t = self.container_template.trim();
+        if t.is_empty() {
+            DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE
+        } else {
+            t
+        }
+    }
+
+    pub fn effective_target_single_post(&self) -> &str {
+        let t = self.target_single_post.trim();
+        if t.is_empty() {
+            DEFAULT_SCREENSHOT_TARGET_SINGLE_POST
+        } else {
+            t
+        }
+    }
+
+    pub fn effective_target_selected_posts(&self) -> &str {
+        let t = self.target_selected_posts.trim();
+        if t.is_empty() {
+            DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS
+        } else {
+            t
+        }
+    }
+
+    pub fn effective_target_full_stream(&self) -> &str {
+        let t = self.target_full_stream.trim();
+        if t.is_empty() {
+            DEFAULT_SCREENSHOT_TARGET_FULL_STREAM
+        } else {
+            t
+        }
+    }
+
+    /// Formats a screenshot filename using the current local system time (`chrono::Local::now()`).
+    pub fn format_filename(
+        &self,
+        single_thread: Option<&(String, u64)>,
+        tab_title: &str,
+        scope: ScreenshotScope,
+        post_nos: &[u64],
+        view_mode: ThreadViewMode,
+    ) -> String {
+        self.format_filename_with_timestamp(
+            single_thread,
+            tab_title,
+            scope,
+            post_nos,
+            view_mode,
+            &chrono::Local::now(),
+        )
+    }
+
+    /// Formats a screenshot filename using the provided `chrono::DateTime` via `chrono`'s `strftime` engine.
+    pub fn format_filename_with_timestamp<Tz: chrono::TimeZone>(
+        &self,
+        single_thread: Option<&(String, u64)>,
+        tab_title: &str,
+        scope: ScreenshotScope,
+        post_nos: &[u64],
+        view_mode: ThreadViewMode,
+        now: &chrono::DateTime<Tz>,
+    ) -> String
+    where
+        Tz::Offset: std::fmt::Display,
+    {
+        let clean_board = single_thread
+            .map(|(b, _)| crate::model::archive_store::ArchiveStore::clean_board(b))
+            .unwrap_or_else(|| "container".to_string());
+        let title_slug = sanitize_filename_slug(tab_title);
+        let thread_str = single_thread
+            .map(|(_, t)| t.to_string())
+            .unwrap_or_else(|| title_slug.clone());
+        let first_no = post_nos.first().copied().unwrap_or(0);
+        let last_no = post_nos.last().copied().unwrap_or(0);
+        let count_str = post_nos.len().to_string();
+        let first_str = first_no.to_string();
+        let last_str = last_no.to_string();
+        let post_str = if post_nos.len() <= 1 {
+            first_str.clone()
+        } else {
+            format!("{}-{}", first_no, last_no)
+        };
+        let mode_str = view_mode.slug();
+
+        let target_tmpl = match scope {
+            ScreenshotScope::EntireThread => self.effective_target_full_stream(),
+            ScreenshotScope::SelectedOrFocused => {
+                if single_thread.is_some() && post_nos.len() == 1 {
+                    self.effective_target_single_post()
+                } else {
+                    self.effective_target_selected_posts()
+                }
+            }
+        };
+
+        let expand_tokens = |template: &str, target_expansion: Option<&str>| -> String {
+            let mut out = String::with_capacity(template.len() + 32);
+            let mut rest = template;
+            while let Some(open_idx) = rest.find('{') {
+                out.push_str(&rest[..open_idx]);
+                let after_open = &rest[open_idx + 1..];
+                if let Some(close_idx) = after_open.find('}') {
+                    let token = &after_open[..close_idx];
+                    if token.starts_with('%') {
+                        let mut formatted = String::new();
+                        if std::fmt::Write::write_fmt(
+                            &mut formatted,
+                            format_args!("{}", now.format(token)),
+                        )
+                        .is_ok()
+                        {
+                            out.push_str(&formatted);
+                        } else {
+                            out.push_str(token);
+                        }
+                    } else {
+                        match token {
+                            "board" => out.push_str(&clean_board),
+                            "thread" => out.push_str(&thread_str),
+                            "title" => out.push_str(&title_slug),
+                            "post" => out.push_str(&post_str),
+                            "first" | "first_post" => out.push_str(&first_str),
+                            "last" | "last_post" => out.push_str(&last_str),
+                            "count" => out.push_str(&count_str),
+                            "mode" => out.push_str(mode_str),
+                            "target" => {
+                                if let Some(t_val) = target_expansion {
+                                    out.push_str(t_val);
+                                }
+                            }
+                            _ => {
+                                out.push('{');
+                                out.push_str(token);
+                                out.push('}');
+                            }
+                        }
+                    }
+                    rest = &after_open[close_idx + 1..];
+                } else {
+                    out.push('{');
+                    out.push_str(after_open);
+                    rest = "";
+                }
+            }
+            out.push_str(rest);
+            out
+        };
+
+        let expanded_target = expand_tokens(target_tmpl, None);
+        let base_tmpl = if single_thread.is_some() {
+            self.effective_thread_template()
+        } else {
+            self.effective_container_template()
+        };
+        let raw_name = expand_tokens(base_tmpl, Some(&expanded_target));
+        let sanitized: String = raw_name
+            .chars()
+            .map(|c| {
+                if matches!(c, '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+                    || c.is_control()
+                {
+                    '-'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let trimmed = sanitized.trim().trim_matches('.');
+        let stem = if trimmed.is_empty() {
+            "screenshot".to_string()
+        } else {
+            trimmed.to_string()
+        };
+        if stem.to_ascii_lowercase().ends_with(".png") {
+            stem
+        } else {
+            format!("{}.png", stem)
+        }
+    }
+}
+
 /// Resolved plan for rendering and saving a `PostScreenshot`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreenshotPlan {
@@ -482,19 +761,19 @@ pub struct ScreenshotPlan {
     pub view_mode: ThreadViewMode,
 }
 
-fn sanitize_filename_slug(raw: &str) -> String {
+pub fn sanitize_filename_slug(raw: &str) -> String {
     let mut slug = String::new();
-    let mut prev_underscore = false;
+    let mut prev_hyphen = false;
     for ch in raw.chars() {
         if ch.is_ascii_alphanumeric() {
             slug.push(ch.to_ascii_lowercase());
-            prev_underscore = false;
-        } else if !prev_underscore && !slug.is_empty() {
-            slug.push('_');
-            prev_underscore = true;
+            prev_hyphen = false;
+        } else if !prev_hyphen && !slug.is_empty() {
+            slug.push('-');
+            prev_hyphen = true;
         }
     }
-    let trimmed = slug.trim_matches('_');
+    let trimmed = slug.trim_matches('-');
     if trimmed.is_empty() {
         "container".to_string()
     } else {
@@ -2673,13 +2952,32 @@ impl<C: CommentContent> TabSession<C> {
     }
 
     /// Resolves the ordered list of post numbers, target thread metadata, and output filename
-    /// for a `PostScreenshot` in `Thread` or `Container` views.
+    /// for a `PostScreenshot` in `Thread` or `Container` views using `ScreenshotFilenameConfig::default()`.
     pub fn resolve_screenshot_request(
         &self,
         tab_kind: &TabKind,
         tab_title: &str,
         filters: &[FilterRule],
         scope: ScreenshotScope,
+    ) -> Option<ScreenshotPlan> {
+        self.resolve_screenshot_request_with_config(
+            tab_kind,
+            tab_title,
+            filters,
+            scope,
+            &ScreenshotFilenameConfig::default(),
+        )
+    }
+
+    /// Resolves the ordered list of post numbers, target thread metadata, and output filename
+    /// for a `PostScreenshot` in `Thread` or `Container` views using the specified `filename_config`.
+    pub fn resolve_screenshot_request_with_config(
+        &self,
+        tab_kind: &TabKind,
+        tab_title: &str,
+        filters: &[FilterRule],
+        scope: ScreenshotScope,
+        filename_config: &ScreenshotFilenameConfig,
     ) -> Option<ScreenshotPlan> {
         let stream = self.post_stream(tab_kind)?;
         let visible_items: Vec<(u64, String, u64)> = stream
@@ -2744,37 +3042,13 @@ impl<C: CommentContent> TabSession<C> {
             _ => None,
         };
 
-        let filename = match (&single_thread, scope) {
-            (Some((board_code, thread_no)), ScreenshotScope::EntireThread) => {
-                let clean_board = crate::model::archive_store::ArchiveStore::clean_board(board_code);
-                format!("{}_{}_{}.png", clean_board, thread_no, self.view_mode.slug())
-            }
-            (Some((board_code, thread_no)), ScreenshotScope::SelectedOrFocused) => {
-                let clean_board = crate::model::archive_store::ArchiveStore::clean_board(board_code);
-                if post_nos.len() == 1 {
-                    format!("{}_{}_p{}.png", clean_board, thread_no, post_nos[0])
-                } else {
-                    format!(
-                        "{}_{}_selected_{}-{}.png",
-                        clean_board,
-                        thread_no,
-                        post_nos.first().unwrap_or(&0),
-                        post_nos.last().unwrap_or(&0)
-                    )
-                }
-            }
-            (None, ScreenshotScope::EntireThread) => format!(
-                "container_{}_{}.png",
-                sanitize_filename_slug(tab_title),
-                self.view_mode.slug()
-            ),
-            (None, ScreenshotScope::SelectedOrFocused) => format!(
-                "container_{}_selected_{}-{}.png",
-                sanitize_filename_slug(tab_title),
-                post_nos.first().unwrap_or(&0),
-                post_nos.last().unwrap_or(&0)
-            ),
-        };
+        let filename = filename_config.format_filename(
+            single_thread.as_ref(),
+            tab_title,
+            scope,
+            &post_nos,
+            self.view_mode,
+        );
 
         Some(ScreenshotPlan {
             post_nos,
@@ -2814,6 +3088,31 @@ impl<C: CommentContent> TabSession<C> {
         expand_images: bool,
         width: f32,
     ) -> Result<(Self, TabKind, ScreenshotPlan), String> {
+        Self::from_cli_screenshot_request_with_config(
+            board,
+            thread_no,
+            thread,
+            posts,
+            mode,
+            expand_images,
+            width,
+            &ScreenshotFilenameConfig::default(),
+        )
+    }
+
+    /// Constructs a `TabSession`, `TabKind::Thread`, and resolved `ScreenshotPlan` from CLI screenshot arguments
+    /// using the provided `filename_config`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_cli_screenshot_request_with_config(
+        board: &str,
+        thread_no: u64,
+        thread: Thread,
+        posts: &[u64],
+        mode: ThreadViewMode,
+        expand_images: bool,
+        width: f32,
+        filename_config: &ScreenshotFilenameConfig,
+    ) -> Result<(Self, TabKind, ScreenshotPlan), String> {
         let mut session = Self {
             view_mode: mode,
             viewport_width: width,
@@ -2847,7 +3146,7 @@ impl<C: CommentContent> TabSession<C> {
         };
 
         let plan = session
-            .resolve_screenshot_request(&tab_kind, "", &[], scope)
+            .resolve_screenshot_request_with_config(&tab_kind, "", &[], scope, filename_config)
             .ok_or_else(|| "No matching posts found in thread for screenshot".to_string())?;
 
         Ok((session, tab_kind, plan))
@@ -5165,7 +5464,13 @@ mod tests {
             .expect("should resolve focused post screenshot plan");
         assert_eq!(plan_focused.post_nos, vec![101]);
         assert_eq!(plan_focused.single_thread, Some(("g".to_string(), 100)));
-        assert_eq!(plan_focused.filename, "g_100_p101.png");
+        assert!(
+            plan_focused.filename.ends_with("-g-100-p101.png"),
+            "Expected default single-post filename to end with '-g-100-p101.png', got '{}'",
+            plan_focused.filename
+        );
+        assert_eq!(plan_focused.filename.len(), 14 + "-g-100-p101.png".len());
+        assert!(plan_focused.filename[..14].chars().all(|c| c.is_ascii_digit()));
 
         // 2. Multi-post selection preserves visible stream order even if marked out-of-order
         assert!(session.toggle_post_selection(103));
@@ -5178,7 +5483,11 @@ mod tests {
             .expect("should resolve multi-post screenshot plan");
         assert_eq!(plan_selected.post_nos, vec![101, 103]);
         assert_eq!(plan_selected.single_thread, Some(("g".to_string(), 100)));
-        assert_eq!(plan_selected.filename, "g_100_selected_101-103.png");
+        assert!(
+            plan_selected.filename.ends_with("-g-100-selected-101-103.png"),
+            "Got '{}'",
+            plan_selected.filename
+        );
         // Selection remains intact after resolving screenshot
         assert_eq!(session.selected_posts.len(), 2);
 
@@ -5186,14 +5495,14 @@ mod tests {
         let plan_all_thread = session
             .resolve_screenshot_request(&thread_kind, "/g/ - OP", &[], ScreenshotScope::EntireThread)
             .expect("should resolve entire thread screenshot plan in All mode");
-        assert_eq!(plan_all_thread.filename, "g_100_all.png");
+        assert!(plan_all_thread.filename.ends_with("-g-100-all.png"));
 
         session.view_mode = ThreadViewMode::ImagesOnly;
         let plan_images_thread = session
             .resolve_screenshot_request(&thread_kind, "/g/ - OP", &[], ScreenshotScope::EntireThread)
             .expect("should resolve entire thread screenshot plan");
         assert_eq!(plan_images_thread.post_nos, vec![100, 102, 103]);
-        assert_eq!(plan_images_thread.filename, "g_100_images.png");
+        assert!(plan_images_thread.filename.ends_with("-g-100-images.png"));
 
         // 4. Multi-thread Container resolves single_thread = None when posts span multiple threads
         let mut t2 = sample_thread();
@@ -5221,7 +5530,80 @@ mod tests {
             )
             .expect("should resolve container screenshot plan");
         assert_eq!(container_plan.single_thread, None);
-        assert_eq!(container_plan.filename, "container_tech_vidya_gallery.png");
+        assert!(
+            container_plan.filename.ends_with("-container-tech-vidya-gallery.png"),
+            "Got '{}'",
+            container_plan.filename
+        );
+
+        // 4b. Custom ScreenshotFilenameConfig templates and deterministic timestamp formatting
+        let custom_cfg = ScreenshotFilenameConfig {
+            thread_template: "{board}-{thread}-{target}-{%Y-%m-%d}".to_string(),
+            container_template: "group-{title}-{target}".to_string(),
+            target_single_post: "post-{post}".to_string(),
+            target_selected_posts: "range-{first}-to-{last}-({count})".to_string(),
+            target_full_stream: "full-{mode}".to_string(),
+        };
+        // In ImagesOnly mode, only post 103 is visible from {101, 103}, exercising target_single_post:
+        let custom_single_plan = session
+            .resolve_screenshot_request_with_config(
+                &thread_kind,
+                "/g/ - OP",
+                &[],
+                ScreenshotScope::SelectedOrFocused,
+                &custom_cfg,
+            )
+            .unwrap();
+        assert!(
+            custom_single_plan
+                .filename
+                .starts_with("g-100-post-103-"),
+            "Got '{}'",
+            custom_single_plan.filename
+        );
+        // Switch back to All mode so both 101 and 103 are visible, exercising target_selected_posts:
+        session.view_mode = ThreadViewMode::All;
+        let custom_sel_plan = session
+            .resolve_screenshot_request_with_config(
+                &thread_kind,
+                "/g/ - OP",
+                &[],
+                ScreenshotScope::SelectedOrFocused,
+                &custom_cfg,
+            )
+            .unwrap();
+        assert!(
+            custom_sel_plan
+                .filename
+                .starts_with("g-100-range-101-to-103-(2)-"),
+            "Got '{}'",
+            custom_sel_plan.filename
+        );
+        let custom_cont_plan = container_session
+            .resolve_screenshot_request_with_config(
+                &TabKind::Container,
+                "Tech & Vidya",
+                &[],
+                ScreenshotScope::EntireThread,
+                &custom_cfg,
+            )
+            .unwrap();
+        assert_eq!(
+            custom_cont_plan.filename,
+            "group-tech-vidya-full-gallery.png"
+        );
+        let fixed_dt = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        assert_eq!(
+            ScreenshotFilenameConfig::default().format_filename_with_timestamp(
+                Some(&("g".to_string(), 100)),
+                "/g/ - OP",
+                ScreenshotScope::SelectedOrFocused,
+                &[101],
+                ThreadViewMode::All,
+                &fixed_dt,
+            ),
+            "20231114221320-g-100-p101.png"
+        );
 
         // 5. Escape (clear_active_overlays) clears selected_posts before expanded_media
         session.expanded_media.push(vec![100]);

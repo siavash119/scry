@@ -5,6 +5,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [dependencies]
+chrono = "0.4"
 httpdate = "1.0.3"
 iced = { git = "https://github.com/iced-rs/iced", branch="master", features = ["image", "tokio", "svg", "advanced", "advanced-shaping"]}
 image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg", "webp"] }

@@ -213,6 +213,38 @@ impl IcedApp {
                 }
                 Task::none()
             }
+            SettingsMessage::ScreenshotThreadTemplateChanged(val) => {
+                self.settings_modal.screenshot_thread_template_input = val;
+                Task::none()
+            }
+            SettingsMessage::ScreenshotContainerTemplateChanged(val) => {
+                self.settings_modal.screenshot_container_template_input = val;
+                Task::none()
+            }
+            SettingsMessage::ScreenshotTargetSingleChanged(val) => {
+                self.settings_modal.screenshot_target_single_input = val;
+                Task::none()
+            }
+            SettingsMessage::ScreenshotTargetSelectedChanged(val) => {
+                self.settings_modal.screenshot_target_selected_input = val;
+                Task::none()
+            }
+            SettingsMessage::ScreenshotTargetFullChanged(val) => {
+                self.settings_modal.screenshot_target_full_input = val;
+                Task::none()
+            }
+            SettingsMessage::SaveScreenshotFilenameConfig => {
+                self.settings_modal
+                    .apply_screenshot_filename_config(&mut self.settings);
+                let _ = self.settings.save();
+                Task::none()
+            }
+            SettingsMessage::ResetScreenshotFilenameConfig => {
+                self.settings_modal
+                    .reset_screenshot_filename_config(&mut self.settings);
+                let _ = self.settings.save();
+                Task::none()
+            }
             SettingsMessage::AutoUpdateIntervalInputChanged(val) => {
                 self.settings_modal.auto_update_interval_input = val;
                 if self

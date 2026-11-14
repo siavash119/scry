@@ -551,15 +551,17 @@ pub async fn prepare_cli_screenshot(args: CliArgs) -> Result<PreparedScreenshotI
     let op_time = thread.op().map(|op| op.time).unwrap_or(0);
     let thread_dir = store.resolve_thread_dir(&clean_board, op_time, thread_no);
 
-    let (session, tab_kind, plan) = crate::model::session::TabSession::<()>::from_cli_screenshot_request(
-        &clean_board,
-        thread_no,
-        thread.clone(),
-        &posts,
-        mode,
-        expand_images,
-        width as f32,
-    )?;
+    let (session, tab_kind, plan) =
+        crate::model::session::TabSession::<()>::from_cli_screenshot_request_with_config(
+            &clean_board,
+            thread_no,
+            thread.clone(),
+            &posts,
+            mode,
+            expand_images,
+            width as f32,
+            &settings.screenshot_filename_config,
+        )?;
 
     for post in session.required_media_posts(&tab_kind, &plan) {
         let tim = post.tim.unwrap_or(post.no);

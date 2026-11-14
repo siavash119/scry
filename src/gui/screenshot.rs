@@ -178,7 +178,13 @@ impl ScreenshotRenderJob {
         let palette = app.active_palette;
         let state = app.tab_states.entry(tab_id).or_default();
         let plan = state
-            .resolve_screenshot_request(&tab_kind, &tab_title, &app.compiled_filters, scope)
+            .resolve_screenshot_request_with_config(
+                &tab_kind,
+                &tab_title,
+                &app.compiled_filters,
+                scope,
+                &app.settings.screenshot_filename_config,
+            )
             .ok_or_else(|| "No visible posts to screenshot".to_string())?;
 
         let fallback_op_time = state
@@ -248,7 +254,7 @@ impl ScreenshotRenderJob {
         let op_time = prep.thread.op().map(|op| op.time).unwrap_or(0);
 
         let (session, tab_kind, plan) =
-            crate::model::session::TabSession::<()>::from_cli_screenshot_request(
+            crate::model::session::TabSession::<()>::from_cli_screenshot_request_with_config(
                 &prep.board,
                 prep.thread_no,
                 prep.thread.clone(),
@@ -256,6 +262,7 @@ impl ScreenshotRenderJob {
                 prep.mode,
                 prep.expand_images,
                 render_width,
+                &prep.settings.screenshot_filename_config,
             )?;
 
         let save_dest = Some(prep.output.clone().unwrap_or_else(|| {

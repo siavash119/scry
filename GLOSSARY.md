@@ -46,6 +46,10 @@ _Avoid_: CheckedPosts, MarkedItems, HighlightSet
 An offscreen-rendered PNG image of a single focused post (with its inline nested replies), a `PostSelection`, or an entire Thread or Merged Container stream in its active view mode (`All`, `ImagesOnly`, or `Gallery`) without viewport chrome or focus borders.
 _Avoid_: WindowCapture, ScreenGrab, Snapshot
 
+**ScreenshotFilenameConfig**:
+The user-configurable set of filename templates for `PostScreenshot` files, consisting of two base templates (`Thread` and `Container`) and three `{target}` sub-templates (`SinglePost`, `SelectedPosts`, and `FullStream`) supporting `strftime` timestamp tokens (`{%Y%m%d%H%M%S}`) and domain placeholders (`{board}`, `{thread}`, `{title}`, `{target}`, `{post}`, `{first}`, `{last}`, `{count}`, `{mode}`).
+_Avoid_: ScreenshotNamingRule, ImageFilenamePattern
+
 **PostDraft**:
 The per-tab reply or new-thread composition state owning author fields, file attachment options, preview mode, and interactive CAPTCHA challenge progress.
 _Avoid_: ReplyForm, ComposerState, DraftModel
