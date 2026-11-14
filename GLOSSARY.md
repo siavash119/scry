@@ -11,11 +11,15 @@ The hierarchical Tree Style Tab workspace owning root and nested child tabs, Con
 _Avoid_: TabManager, TabWorkspace, SidebarState
 
 **TabSession**:
-The per-tab browsing state holding loaded board, thread, catalog, or archive data, post focus, multi-post selection, inline nested reply expansion paths, expanded media and OP comment state, unread and `(You)` post counters, per-thread auto-refresh toggle state, and jump history.
+The per-tab browsing state holding loaded board, thread, catalog, or archive data, `PostFocus`, `PostSelection`, inline nested reply expansion paths, expanded media and OP comment state, unread and `(You)` post counters, per-thread auto-refresh toggle state, and jump history.
 _Avoid_: TabViewState, TabContext, ViewModel
 
+**PostFocus**:
+The per-tab active post or thread cursor (`TabSession::focused_idx` and optional `NestedReplyPath`) targeted by single-post keyboard actions (`j`/`k`, `c`/`C`, `e`, `q`, `y`, `p`, `Enter`) and kept clamped inside the active viewport during keyboard page/arrow scrolling and mouse/scrollbar scrolling.
+_Avoid_: SelectedPost, ActiveCard, CursorIndex
+
 **PostSelection**:
-A per-tab set of user-marked root post numbers within a Thread or Merged Container stream targeted for batch actions such as multi-post screenshot capture.
+A per-tab set of user-marked root post numbers (`TabSession::selected_posts`) within a Thread or Merged Container stream targeted for batch actions such as multi-post screenshot capture.
 _Avoid_: CheckedPosts, MarkedItems, HighlightSet
 
 **PostScreenshot**:

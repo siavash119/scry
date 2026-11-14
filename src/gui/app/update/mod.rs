@@ -25,9 +25,27 @@ use crate::model::tab::TabKind;
 
 impl IcedApp {
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        let prev_tree = self.tab_tree.clone();
+        let may_mutate_tree = !matches!(
+            &message,
+            Message::PostStream(crate::gui::components::PostStreamMessage::Scrolled(_))
+                | Message::Board(crate::gui::components::board_view::BoardMessage::Scrolled(_))
+                | Message::Archive(crate::gui::components::archive_view::ArchiveMessage::Scrolled(
+                    _
+                ))
+                | Message::PostBoundsResolved { .. }
+                | Message::ScrollSelectedToTopResolved { .. }
+                | Message::ScrollSelectedToBottomResolved { .. }
+                | Message::ExpandBoundsResolved { .. }
+                | Message::CollapseBoundsResolved { .. }
+                | Message::MediaExpandedBoundsResolved(_)
+                | Message::AnimationTick
+                | Message::ModifiersChanged(_)
+        );
+        let prev_tree = may_mutate_tree.then(|| self.tab_tree.clone());
         let task = self.update_inner(message);
-        if self.tab_tree != prev_tree {
+        if let Some(prev_tree) = prev_tree
+            && self.tab_tree != prev_tree
+        {
             let _ = self.tab_tree.save_session();
         }
         task
@@ -851,15 +869,32 @@ impl IcedApp {
             ArchiveMessage::Scrolled(viewport) => {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let active_kind = self.tab_tree.get_active_tab().map(|t| t.kind.clone());
+                    let font_scale = self.settings.post_font_scale;
                     let (realign_nav, view_mode) = {
                         let state = self.tab_states.entry(id).or_default();
-                        state.scroll_y = viewport.absolute_offset().y;
+                        let new_y = viewport.absolute_offset().y;
+                        let y_unchanged = (state.scroll_y - new_y).abs() < 0.5;
+                        let suppress_clamp =
+                            std::mem::take(&mut state.suppress_next_scroll_focus_clamp);
+                        state.scroll_y = new_y;
                         state.viewport_y = viewport.bounds.y;
                         state.viewport_height = viewport.bounds.height;
                         state.viewport_width = viewport.bounds.width;
                         state.content_height = viewport.content.height;
                         let inserted = state.ensure_comment_contents_for_scroll();
                         let nav = state.pending_scroll_realign.take().filter(|_| inserted);
+                        if !suppress_clamp
+                            && !y_unchanged
+                            && nav.is_none()
+                            && state.pending_scroll_realign.is_none()
+                            && let Some(ref kind) = active_kind
+                        {
+                            state.clamp_focus_to_viewport(
+                                kind,
+                                &self.compiled_filters,
+                                font_scale,
+                            );
+                        }
                         (nav, state.view_mode)
                     };
                     if let (Some(kind), Some(nav)) = (active_kind, realign_nav) {
@@ -883,7 +918,27 @@ impl IcedApp {
         {
             if let Some(id) = self.tab_tree.active_tab_id {
                 let state = self.tab_states.entry(id).or_default();
-                state.scroll_y = (state.scroll_y + delta).max(0.0);
+                if let Ok(guard) = state.measured_layout_cache.read()
+                    && guard.total_content_height > 0.0
+                {
+                    state.content_height = guard.total_content_height;
+                }
+                let max_scroll = (state.content_height - state.viewport_height).max(0.0);
+                let base_y = if state.content_height > 0.0 && state.scroll_y >= state.content_height
+                {
+                    max_scroll
+                } else {
+                    state.scroll_y
+                };
+                state.scroll_y = if max_scroll > 0.0 && delta > 0.0 {
+                    (base_y + delta).clamp(0.0, max_scroll)
+                } else {
+                    (base_y + delta).max(0.0)
+                };
+                if clear_realign {
+                    state.pending_scroll_realign = None;
+                }
+                state.suppress_next_scroll_focus_clamp = true;
             }
             return scroll_by(
                 scroller_id,
@@ -892,7 +947,9 @@ impl IcedApp {
             );
         }
         if clear_realign && let Some(id) = self.tab_tree.active_tab_id {
-            self.tab_states.entry(id).or_default().pending_scroll_realign = None;
+            let state = self.tab_states.entry(id).or_default();
+            state.pending_scroll_realign = None;
+            state.suppress_next_scroll_focus_clamp = false;
         }
         Task::none()
     }

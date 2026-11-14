@@ -43,7 +43,11 @@ impl ContentArea {
                 },
                 None => "",
             };
-            let matches = tab_state.matching_visible_post_indices(board_code, filters);
+            let matches = if tab_state.in_page_search_highlight || is_search_open {
+                tab_state.matching_visible_post_indices(board_code, filters)
+            } else {
+                Vec::new()
+            };
             let highlight_matches = if tab_state.in_page_search_highlight {
                 Some(matches.as_slice())
             } else {

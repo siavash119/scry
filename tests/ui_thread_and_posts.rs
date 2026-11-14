@@ -3526,4 +3526,354 @@ fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance()
     );
 }
 
+#[test]
+fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::command::AppCommand;
+
+    let mut app = create_test_app();
+    let thread_tab = app.tab_tree.add_tab(
+        None,
+        "/g/ - #5000".to_string(),
+        TabKind::thread("g", 5000, "Viewport Focus Clamp", "4chan"),
+    );
+    app.tab_tree.select_tab(thread_tab);
+
+    let posts: Vec<Post> = (0..25u64)
+        .map(|i| Post {
+            no: 5000 + i,
+            resto: if i == 0 { 0 } else { 5000 },
+            com: Some(format!("Post #{} body line 1\nline 2\nline 3", 5000 + i)),
+            tim: Some(1700005000 + i),
+            ext: Some(".jpg".to_string()),
+            tn_w: Some(150),
+            tn_h: Some(150),
+            w: Some(800),
+            h: Some(800),
+            ..Default::default()
+        })
+        .collect();
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: thread_tab,
+        result: Ok(Thread { posts }),
+    });
+    assert_eq!(app.tab_states[&thread_tab].focused_idx, 0);
+
+    // 1. Small ArrowDown scroll (+80px): post 0 remains substantially visible in the 700px viewport.
+    let _ = app.update(Message::CommandTriggered(AppCommand::ScrollViewDown));
+    assert_eq!(app.tab_states[&thread_tab].scroll_y, 80.0);
+    assert_eq!(
+        app.tab_states[&thread_tab].focused_idx, 0,
+        "Small 80px scroll must keep post 0 focused while it remains substantially visible"
+    );
+
+    // 2. PageDown (Ctrl+d / PageDown): scrolls down by 0.8 * 700 = 560px (scroll_y = 620px).
+    // Post 0 is now above the viewport -> focused_idx clamps to the topmost visible post in [620, 1320].
+    let _ = app.update(Message::CommandTriggered(AppCommand::ScrollViewPageDown));
+    let after_pagedown_idx = app.tab_states[&thread_tab].focused_idx;
+    assert!(
+        after_pagedown_idx >= 2,
+        "PageDown must clamp focused_idx into the new viewport (got {})",
+        after_pagedown_idx
+    );
+
+    // 3. Pressing 'j' (NavigateNext) after PageDown advances smoothly from `after_pagedown_idx` to `after_pagedown_idx + 1`
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNext));
+    assert_eq!(
+        app.tab_states[&thread_tab].focused_idx,
+        after_pagedown_idx + 1,
+        "j after PageDown must advance from the viewport-clamped post rather than snapping back to post #1"
+    );
+
+    // 4. Scroll down several more pages: focused_idx advances with the viewport
+    for _ in 0..3 {
+        let _ = app.update(Message::CommandTriggered(AppCommand::ScrollViewPageDown));
+    }
+    let deep_idx = app.tab_states[&thread_tab].focused_idx;
+    assert!(
+        deep_idx > after_pagedown_idx + 1,
+        "Further PageDown scrolls must advance focused_idx into the lower viewport (got {})",
+        deep_idx
+    );
+
+    // 5. PageUp back to the top: clamps focused_idx to the bottommost substantially visible post in the upper viewport
+    for _ in 0..5 {
+        let _ = app.update(Message::CommandTriggered(AppCommand::ScrollViewPageUp));
+    }
+    let after_pageup_idx = app.tab_states[&thread_tab].focused_idx;
+    assert!(
+        (1..=4).contains(&after_pageup_idx),
+        "Scrolling up past the focused post must clamp focused_idx to the bottommost visible post in the upper viewport (got {})",
+        after_pageup_idx
+    );
+}
+
+#[test]
+fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass() {
+    use rschan::gui::components::PostStreamMessage;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::command::AppCommand;
+    use rschan::model::session::compute_virtual_stream_plan;
+
+    let mut app = create_test_app();
+    let thread_tab = app.tab_tree.add_tab(
+        None,
+        "/g/ - #9000".to_string(),
+        TabKind::thread("g", 9000, "NavigateBottom Redraw Stability", "4chan"),
+    );
+    app.tab_tree.select_tab(thread_tab);
+
+    let posts: Vec<Post> = (0..200u64)
+        .map(|i| Post {
+            no: 9000 + i,
+            resto: if i == 0 { 0 } else { 9000 },
+            com: Some(format!("Post #{} line 1<br>line 2<br>line 3", 9000 + i)),
+            ..Default::default()
+        })
+        .collect();
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: thread_tab,
+        result: Ok(Thread { posts }),
+    });
+    {
+        let state = app.tab_states.get_mut(&thread_tab).unwrap();
+        state.scroll_y = 0.0;
+        state.content_height = 24000.0;
+        state.viewport_height = 700.0;
+    }
+
+    // 1. User presses 'G' (NavigateBottom) while scrolled at the top (scroll_y = 0.0).
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateBottom));
+
+    let (comment_count_before_scroll, vplan_before_scroll) = {
+        let state = &app.tab_states[&thread_tab];
+        assert_eq!(state.focused_idx, 199);
+        assert!(
+            state.scroll_y >= state.content_height,
+            "NavigateBottom must immediately advance scroll_y to the bottom before AboutToWait builds the UI"
+        );
+        // All bottom-window posts [152..200] must already be hydrated before RedrawRequested Pass 1
+        for post_no in 9152..9200 {
+            assert!(
+                state.comment_contents.contains_key(&vec![post_no]),
+                "Post #{post_no} must be pre-hydrated during NavigateBottom so Scrolled does not swap text->text_editor"
+            );
+        }
+        let est_heights: Vec<f32> = (0..200).map(|_| 120.0).collect();
+        let eff_scroll = if state.content_height > 0.0
+            && state.scroll_y + state.viewport_height + 60.0 >= state.content_height
+        {
+            f32::MAX
+        } else {
+            state.scroll_y
+        };
+        (
+            state.comment_contents.len(),
+            compute_virtual_stream_plan(
+                &est_heights,
+                eff_scroll,
+                state.viewport_height,
+                Some(state.focused_idx),
+            ),
+        )
+    };
+    let _ = app.view();
+
+    // 2. Simulate RedrawRequested Pass 1: Scrollable snaps to RelativeOffset::END and emits Scrolled(viewport)
+    let _ = app.update(Message::PostStream(PostStreamMessage::Scrolled(
+        iced::widget::scrollable::Viewport {
+            x: iced::widget::scrollable::Offset::Absolute(0.0),
+            y: iced::widget::scrollable::Offset::Relative(1.0),
+            bounds: iced::Rectangle {
+                x: 0.0,
+                y: 0.0,
+                width: 900.0,
+                height: 700.0,
+            },
+            content: iced::Size::new(900.0, 23850.0),
+        },
+    )));
+
+    let (comment_count_after_scroll, vplan_after_scroll) = {
+        let state = &app.tab_states[&thread_tab];
+        let est_heights: Vec<f32> = (0..200).map(|_| 120.0).collect();
+        let eff_scroll = if state.content_height > 0.0
+            && state.scroll_y + state.viewport_height + 60.0 >= state.content_height
+        {
+            f32::MAX
+        } else {
+            state.scroll_y
+        };
+        (
+            state.comment_contents.len(),
+            compute_virtual_stream_plan(
+                &est_heights,
+                eff_scroll,
+                state.viewport_height,
+                Some(state.focused_idx),
+            ),
+        )
+    };
+
+    assert_eq!(
+        comment_count_after_scroll, comment_count_before_scroll,
+        "Scrolled after NavigateBottom must not hydrate additional comments that would change post heights in Pass 2"
+    );
+    assert_eq!(
+        vplan_after_scroll, vplan_before_scroll,
+        "VirtualStreamPlan must remain identical between AboutToWait and RedrawRequested Pass 1 so scrollable content height does not invalidate a 3rd redraw"
+    );
+}
+
+#[tokio::test]
+async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_invalidation() {
+    use iced::advanced::layout;
+    use iced::advanced::renderer::{self, Headless};
+    use iced::advanced::widget::tree::Tree;
+    use iced::advanced::Widget;
+    use iced::Size;
+    use rschan::gui::components::PostStreamMessage;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::command::AppCommand;
+
+    let renderer = <iced::Renderer as Headless>::new(
+        renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("headless renderer");
+
+    let mut app = create_test_app();
+
+    let thread_tab = app.tab_tree.add_tab(
+        None,
+        "/g/ - Thread #9500".to_string(),
+        TabKind::thread(
+            "g".to_string(),
+            9500,
+            "Thread".to_string(),
+            "4chan".to_string(),
+        ),
+    );
+    app.tab_tree.select_tab(thread_tab);
+
+    let posts: Vec<Post> = (0..220)
+        .map(|i| Post {
+            no: 9500 + i,
+            resto: if i == 0 { 0 } else { 9500 },
+            sub: if i == 0 {
+                Some("Large Virtualized Thread".to_string())
+            } else {
+                None
+            },
+            com: Some(format!("Post body #{i}<br>>greentext line<br>>>9500")),
+            ..Default::default()
+        })
+        .collect();
+
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: thread_tab,
+        result: Ok(Thread { posts }),
+    });
+    {
+        let state = app.tab_states.entry(thread_tab).or_default();
+        state.viewport_width = 960.0;
+        state.viewport_height = 700.0;
+        state.content_height = 22000.0;
+    }
+
+    // 1. Jump to bottom via G (`NavigateBottom`) and run a full layout pass
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateBottom));
+    {
+        let mut elem = app.view();
+        let mut tree = Tree::empty();
+        tree.diff(&mut elem);
+        let limits = layout::Limits::new(Size::ZERO, Size::new(1200.0, 800.0));
+        elem.layout(&mut tree, &renderer, &limits);
+    }
+
+    {
+        let state = &app.tab_states[&thread_tab];
+        assert_eq!(state.focused_idx, 219);
+        let cache = state.measured_layout_cache.read().unwrap();
+        assert!(
+            !cache.card_heights.is_empty(),
+            "Exact post heights must be populated in measured_layout_cache during layout"
+        );
+        assert!(
+            cache.total_content_height > 0.0,
+            "KeyedPostColumn::layout must record exact total_content_height"
+        );
+    }
+
+    // 2. Immediately hold down `k` (`NavigatePrev`) before any `Scrolled` event arrives:
+    // `scroll_y` is still at the `1_000_000.0` sentinel from `NavigateBottom`.
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigatePrev));
+    let _ = app.update(Message::ProcessPendingFrameLifecycle);
+    let _ = app.update(Message::PostBoundsResolved {
+        placement: Some(rschan::gui::operation::WidgetPlacement {
+            card_screen_bounds: iced::Rectangle {
+                x: 12.0,
+                y: -80.0,
+                width: 936.0,
+                height: 110.0,
+            },
+            viewport_screen_bounds: iced::Rectangle {
+                x: 0.0,
+                y: 0.0,
+                width: 960.0,
+                height: 700.0,
+            },
+        }),
+        scroller_id: iced::widget::Id::new(
+            rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID,
+        ),
+        is_nav_down: false,
+    });
+
+    let (expected_scroll_y, expected_content_height) = {
+        let state = &app.tab_states[&thread_tab];
+        assert_eq!(state.focused_idx, 218);
+        assert!(
+            state.pending_scroll_realign.is_none(),
+            "PostBoundsResolved must clear pending_scroll_realign even when scrolling by delta"
+        );
+        assert!(
+            state.scroll_y <= state.content_height - state.viewport_height,
+            "PostBoundsResolved after NavigateBottom must normalize scroll_y from the sentinel instead of leaving ~999,908.0"
+        );
+        (state.scroll_y, state.content_height)
+    };
+
+    // 3. Simulate RedrawRequested Pass 1 where Scrollable reports that exact scroll offset:
+    // It must be a complete no-op (`Task::none()`, no focus clamp, no realign task).
+    let _ = app.update(Message::PostStream(PostStreamMessage::Scrolled(
+        iced::widget::scrollable::Viewport {
+            x: iced::widget::scrollable::Offset::Absolute(0.0),
+            y: iced::widget::scrollable::Offset::Absolute(expected_scroll_y),
+            bounds: iced::Rectangle {
+                x: 0.0,
+                y: 0.0,
+                width: 960.0,
+                height: 700.0,
+            },
+            content: iced::Size::new(960.0, expected_content_height),
+        },
+    )));
+
+    {
+        let state = &app.tab_states[&thread_tab];
+        assert_eq!(state.focused_idx, 218);
+        assert!((state.scroll_y - expected_scroll_y).abs() < 0.5);
+    }
+}
+
+
+
+
 

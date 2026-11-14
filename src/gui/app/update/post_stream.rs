@@ -153,6 +153,24 @@ impl IcedApp {
     }
 
     pub fn update_container_unread_counts(&mut self, container_id: TabId) {
+        let child_threads = self.tab_tree.collect_child_threads(container_id);
+        let any_child_unread = child_threads.iter().any(|child_info| {
+            let child_id = child_info.tab_id;
+            let node_unread = self
+                .tab_tree
+                .nodes
+                .get(&child_id)
+                .is_some_and(|n| n.unread_count > 0 || n.unread_you_count > 0);
+            let state_unread = self
+                .tab_states
+                .get(&child_id)
+                .is_some_and(|s| s.unread_count > 0 || s.unread_you_count > 0);
+            node_unread || state_unread
+        });
+        if !any_child_unread {
+            return;
+        }
+
         let Some(progress) = self
             .tab_states
             .get(&container_id)
@@ -161,7 +179,6 @@ impl IcedApp {
             return;
         };
 
-        let child_threads = self.tab_tree.collect_child_threads(container_id);
         for child_info in child_threads {
             let key = (child_info.board_code.clone(), child_info.thread_no);
             let child_id = child_info.tab_id;
@@ -261,12 +278,15 @@ impl IcedApp {
             }
             PostStreamMessage::Scrolled(viewport) => {
                 if let Some(id) = active_id {
+                    let font_scale = self.settings.post_font_scale;
                     let (realign_nav, view_mode, changed) = {
                         let state = self.tab_states.entry(id).or_default();
                         let new_y = viewport.absolute_offset().y;
                         let new_content_h = viewport.content.height;
                         let y_unchanged = (state.scroll_y - new_y).abs() < 0.5;
                         let h_unchanged = (state.content_height - new_content_h).abs() < 1.0;
+                        let suppress_clamp =
+                            std::mem::take(&mut state.suppress_next_scroll_focus_clamp);
                         state.scroll_y = new_y;
                         state.viewport_y = viewport.bounds.y;
                         state.viewport_height = viewport.bounds.height;
@@ -276,7 +296,22 @@ impl IcedApp {
                             (None, state.view_mode, false)
                         } else {
                             let inserted = state.ensure_comment_contents_for_scroll();
-                            let nav = state.pending_scroll_realign.take().filter(|_| inserted);
+                            let nav = state
+                                .pending_scroll_realign
+                                .take()
+                                .filter(|_| inserted && !suppress_clamp);
+                            if !suppress_clamp
+                                && !y_unchanged
+                                && nav.is_none()
+                                && state.pending_scroll_realign.is_none()
+                                && let Some(ref kind) = active_kind
+                            {
+                                state.clamp_focus_to_viewport(
+                                    kind,
+                                    &self.compiled_filters,
+                                    font_scale,
+                                );
+                            }
                             (nav, state.view_mode, true)
                         }
                     };

@@ -115,12 +115,16 @@ impl IcedApp {
                 NavTarget::SnapStart => {
                     let state = self.tab_states.entry(active_id).or_default();
                     state.hydrate_nav_target(tab_kind, &nav);
+                    state.scroll_y = 0.0;
                     state.pending_scroll_realign = None;
+                    state.suppress_next_scroll_focus_clamp = true;
                 }
                 NavTarget::SnapEnd => {
                     let state = self.tab_states.entry(active_id).or_default();
+                    state.scroll_y = state.content_height.max(1_000_000.0);
                     state.hydrate_nav_target(tab_kind, &nav);
                     state.pending_scroll_realign = None;
+                    state.suppress_next_scroll_focus_clamp = true;
                     if matches!(tab_kind, TabKind::Container) {
                         self.update_container_unread_counts(active_id);
                     } else if matches!(tab_kind, TabKind::Thread { .. }) {
@@ -134,6 +138,7 @@ impl IcedApp {
                         let state = self.tab_states.entry(active_id).or_default();
                         state.hydrate_nav_target(tab_kind, &nav);
                         state.pending_scroll_realign = Some(nav.clone());
+                        state.suppress_next_scroll_focus_clamp = true;
                     }
                     if matches!(tab_kind, TabKind::Container) {
                         self.update_container_unread_counts(active_id);
@@ -250,16 +255,17 @@ impl IcedApp {
         let Some(active_id) = self.tab_tree.active_tab_id else {
             return Task::none();
         };
-        let Some(scroller_id) = self
-            .tab_tree
-            .get_active_tab()
-            .and_then(|t| Self::scroller_id_for_kind(&t.kind))
-        else {
+        let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone()) else {
+            return Task::none();
+        };
+        let Some(scroller_id) = Self::scroller_id_for_kind(&tab_kind) else {
             return Task::none();
         };
 
+        let font_scale = self.settings.post_font_scale;
         if let Some(state) = self.tab_states.get_mut(&active_id) {
             state.scroll_y = (state.scroll_y + delta).max(0.0);
+            state.clamp_focus_to_viewport(&tab_kind, &self.compiled_filters, font_scale);
         }
         self.update_thread_unread_count(active_id);
         self.update_container_unread_counts(active_id);
