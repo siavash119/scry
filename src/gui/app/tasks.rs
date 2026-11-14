@@ -50,25 +50,34 @@ pub fn load_media_clipboard_content(path: &std::path::Path) -> Result<iced::clip
         })
         .unwrap_or(false);
 
-    if is_raster
-        && let Ok(dyn_img) = image::open(path)
-    {
-        let rgba = dyn_img.to_rgba8();
-        let width = rgba.width();
-        let height = rgba.height();
-        let raw_pixels = rgba.into_raw();
-        if let iced::advanced::image::Handle::Rgba {
-            pixels,
-            width,
-            height,
-            ..
-        } = iced::advanced::image::Handle::from_rgba(width, height, raw_pixels)
-        {
-            return Ok(iced::clipboard::Content::Image(iced::clipboard::Image {
-                rgba: pixels,
-                size: iced::Size::new(width, height),
-            }));
+    if is_raster {
+        let decoded = if let Some(bytes) = ArchiveStore::get_private_media_bytes(path) {
+            image::load_from_memory(&bytes).ok()
+        } else {
+            image::open(path).ok()
+        };
+        if let Some(dyn_img) = decoded {
+            let rgba = dyn_img.to_rgba8();
+            let width = rgba.width();
+            let height = rgba.height();
+            let raw_pixels = rgba.into_raw();
+            if let iced::advanced::image::Handle::Rgba {
+                pixels,
+                width,
+                height,
+                ..
+            } = iced::advanced::image::Handle::from_rgba(width, height, raw_pixels)
+            {
+                return Ok(iced::clipboard::Content::Image(iced::clipboard::Image {
+                    rgba: pixels,
+                    size: iced::Size::new(width, height),
+                }));
+            }
         }
+    }
+
+    if ArchiveStore::is_private_path(path) {
+        return Err("Cannot copy private non-raster media file path to clipboard".to_string());
     }
 
     Ok(iced::clipboard::Content::Files(vec![path.to_path_buf()]))
@@ -125,13 +134,18 @@ pub async fn download_and_open_video(
     }
 }
 
-pub fn fetch_board(tab_id: TabId, board_code: &str, page: u32, storage_dir: PathBuf) -> Task<Message> {
+pub fn fetch_board(
+    tab_id: TabId,
+    board_code: &str,
+    page: u32,
+    storage_dir: Option<PathBuf>,
+) -> Task<Message> {
     let b = board_code.to_string();
     Task::perform(
         async move {
             let client = ChanClient::new(ChanSite::four_chan());
             client
-                .fetch_index_page(&b, page, Some(&storage_dir))
+                .fetch_index_page(&b, page, storage_dir.as_deref())
                 .await
                 .map_err(|e| e.to_string())
         },
@@ -139,13 +153,17 @@ pub fn fetch_board(tab_id: TabId, board_code: &str, page: u32, storage_dir: Path
     )
 }
 
-pub fn fetch_catalog(tab_id: TabId, board_code: &str, storage_dir: PathBuf) -> Task<Message> {
+pub fn fetch_catalog(
+    tab_id: TabId,
+    board_code: &str,
+    storage_dir: Option<PathBuf>,
+) -> Task<Message> {
     let b = board_code.to_string();
     Task::perform(
         async move {
             let client = ChanClient::new(ChanSite::four_chan());
             client
-                .fetch_catalog(&b, Some(&storage_dir))
+                .fetch_catalog(&b, storage_dir.as_deref())
                 .await
                 .map_err(|e| e.to_string())
         },
@@ -153,13 +171,18 @@ pub fn fetch_catalog(tab_id: TabId, board_code: &str, storage_dir: PathBuf) -> T
     )
 }
 
-pub fn fetch_thread(tab_id: TabId, board_code: &str, thread_no: u64, storage_dir: PathBuf) -> Task<Message> {
+pub fn fetch_thread(
+    tab_id: TabId,
+    board_code: &str,
+    thread_no: u64,
+    storage_dir: Option<PathBuf>,
+) -> Task<Message> {
     let b = board_code.to_string();
     Task::perform(
         async move {
             let client = ChanClient::new(ChanSite::four_chan());
             client
-                .fetch_thread(&b, thread_no, Some(&storage_dir))
+                .fetch_thread(&b, thread_no, storage_dir.as_deref())
                 .await
                 .map_err(|e| e.to_string())
         },
@@ -171,7 +194,7 @@ pub fn fetch_container(
     target_tab_id: TabId,
     tab_tree: &TabTree,
     container_id: TabId,
-    storage_dir: PathBuf,
+    storage_dir: Option<PathBuf>,
 ) -> Task<Message> {
     let threads = tab_tree.collect_child_threads(container_id);
     Task::perform(
@@ -179,9 +202,13 @@ pub fn fetch_container(
             let client = ChanClient::new(ChanSite::four_chan());
             let futs = threads.into_iter().map(|t| {
                 let c = client.clone();
-                let s_dir = storage_dir.clone();
+                let s_dir = if t.is_private {
+                    None
+                } else {
+                    storage_dir.clone()
+                };
                 async move {
-                    c.fetch_thread(&t.board_code, t.thread_no, Some(&s_dir))
+                    c.fetch_thread(&t.board_code, t.thread_no, s_dir.as_deref())
                         .await
                         .ok()
                         .map(|thread| (t.board_code, t.thread_no, thread))

@@ -91,6 +91,7 @@ impl IcedApp {
                     .collect();
 
                 for (tab_id, board_code, thread_no) in candidates {
+                    let is_private = self.is_tab_private(tab_id);
                     let state = self.tab_states.entry(tab_id).or_default();
                     if !state.is_auto_update_due(global_default, interval_secs, now) {
                         continue;
@@ -99,12 +100,16 @@ impl IcedApp {
                     state.is_auto_updating = true;
                     let b = board_code;
                     let t_no = thread_no;
-                    let s_dir = storage_dir.clone();
+                    let s_dir = if is_private {
+                        None
+                    } else {
+                        Some(storage_dir.clone())
+                    };
                     tasks.push(Task::perform(
                         async move {
                             let client = ChanClient::new(ChanSite::four_chan());
                             let res = client
-                                .fetch_thread(&b, t_no, Some(&s_dir))
+                                .fetch_thread(&b, t_no, s_dir.as_deref())
                                 .await
                                 .map_err(|e| e.to_string());
                             (tab_id, b, t_no, res)
@@ -803,19 +808,21 @@ impl IcedApp {
                 if Some(id) == self.main_window_id {
                     if self.app_windows.is_empty() {
                         self.sync_and_save_session();
+                        self.clear_all_private_history_and_media();
                         return iced::exit();
                     }
+                    let was_private_win = self.tab_tree.is_private_window;
                     let snapshot = self.tab_tree.to_window_snapshot(
                         self.window_width as u32,
                         self.window_height as u32,
                         self.sidebar_visible,
                     );
                     let removed_ids: Vec<_> = self.tab_tree.nodes.keys().copied().collect();
-                    for tid in removed_ids {
-                        if let Some(session) = self.tab_states.remove(&tid) {
-                            self.closed_tab_sessions.insert(tid, session);
+                    for tid in &removed_ids {
+                        if let Some(session) = self.tab_states.remove(tid) {
+                            self.closed_tab_sessions.insert(*tid, session);
                         }
-                        if self.quick_reply_window.pinned_tab_id == Some(tid) {
+                        if self.quick_reply_window.pinned_tab_id == Some(*tid) {
                             self.quick_reply_window.pinned_tab_id = None;
                         }
                     }
@@ -829,13 +836,18 @@ impl IcedApp {
                         self.focus_app_window(next_id);
                         self.app_windows.remove(&id);
                         self.app_window_order.retain(|&w| w != id);
-                        self.tab_tree.push_closed_window(snapshot);
-                        self.prune_closed_tab_sessions();
+                        if was_private_win && !self.has_any_open_private_window() {
+                            self.cleanup_private_history_if_last_private_window_closed();
+                        } else {
+                            self.tab_tree.push_closed_window(snapshot);
+                            self.prune_closed_tab_sessions();
+                        }
                         self.sync_and_save_session();
                     }
                     return Task::none();
                 }
                 if let Some(closed_win) = self.app_windows.remove(&id) {
+                    let was_private_win = closed_win.tab_tree.is_private_window;
                     self.app_window_order.retain(|&w| w != id);
                     for &tid in closed_win.tab_tree.nodes.keys() {
                         if let Some(session) = self.tab_states.remove(&tid) {
@@ -845,13 +857,17 @@ impl IcedApp {
                             self.quick_reply_window.pinned_tab_id = None;
                         }
                     }
-                    let snapshot = closed_win.tab_tree.to_window_snapshot(
-                        closed_win.window_width as u32,
-                        closed_win.window_height as u32,
-                        closed_win.sidebar_visible,
-                    );
-                    self.tab_tree.push_closed_window(snapshot);
-                    self.prune_closed_tab_sessions();
+                    if was_private_win && !self.has_any_open_private_window() {
+                        self.cleanup_private_history_if_last_private_window_closed();
+                    } else {
+                        let snapshot = closed_win.tab_tree.to_window_snapshot(
+                            closed_win.window_width as u32,
+                            closed_win.window_height as u32,
+                            closed_win.sidebar_visible,
+                        );
+                        self.tab_tree.push_closed_window(snapshot);
+                        self.prune_closed_tab_sessions();
+                    }
                     self.sync_and_save_session();
                 }
                 Task::none()
@@ -1393,8 +1409,8 @@ impl IcedApp {
             self.trigger_tab_blink(tab_id);
             Task::none()
         } else {
-            let storage_dir = self.settings.storage_directory.clone();
-            crate::gui::app::tasks::fetch_thread(tab_id, &clean_board, thread_no, storage_dir)
+            let fetch_dir = self.fetch_storage_dir_for_tab(tab_id);
+            crate::gui::app::tasks::fetch_thread(tab_id, &clean_board, thread_no, fetch_dir)
         }
     }
 }

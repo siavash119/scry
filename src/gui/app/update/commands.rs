@@ -58,11 +58,33 @@ impl IcedApp {
                 self.sidebar_visible = true;
                 return focus(Id::new(SIDEBAR_URL_INPUT_ID));
             }
+            AppCommand::NewPrivateTab => {
+                let parent_id = self.tab_tree.active_tab_id;
+                let tab_id = self.tab_tree.add_private_tab(
+                    parent_id,
+                    "New Tab".to_string(),
+                    TabKind::Blank,
+                );
+                self.tab_tree.select_tab(tab_id);
+                self.sidebar_visible = true;
+                return focus(Id::new(SIDEBAR_URL_INPUT_ID));
+            }
             AppCommand::NewWindow => {
                 let next_id = self.max_next_tab_id();
                 let mut new_tree = crate::model::tab::TabTree::new();
                 new_tree.bump_next_id(next_id);
                 let tab_id = new_tree.add_tab(None, "New Tab".to_string(), TabKind::Blank);
+                new_tree.select_tab(tab_id);
+                let w = self.window_width;
+                let h = self.window_height;
+                let (_win_id, open_task) = self.spawn_new_window_with_tree(new_tree, w, h, true);
+                return Task::batch([open_task, focus(Id::new(SIDEBAR_URL_INPUT_ID))]);
+            }
+            AppCommand::NewPrivateWindow => {
+                let next_id = self.max_next_tab_id();
+                let mut new_tree = crate::model::tab::TabTree::new_private_window();
+                new_tree.bump_next_id(next_id);
+                let tab_id = new_tree.add_private_tab(None, "New Tab".to_string(), TabKind::Blank);
                 new_tree.select_tab(tab_id);
                 let w = self.window_width;
                 let h = self.window_height;
@@ -75,17 +97,31 @@ impl IcedApp {
                 }
             }
             AppCommand::ReopenClosedTab => {
-                if let Some(entry) = self.tab_tree.pop_closed_tab() {
+                let entry_opt = if self.is_active_context_private() {
+                    self.tab_tree.pop_private_closed_tab()
+                } else {
+                    self.tab_tree.pop_closed_tab()
+                };
+                if let Some(entry) = entry_opt {
                     return self.restore_closed_tab_entry(entry);
                 }
             }
             AppCommand::ReopenClosedWindow => {
-                if let Some(entry) = self.tab_tree.pop_closed_window() {
+                let entry_opt = if self.is_active_context_private() {
+                    self.tab_tree.pop_private_closed_window()
+                } else {
+                    self.tab_tree.pop_closed_window()
+                };
+                if let Some(entry) = entry_opt {
                     return self.restore_closed_window_entry(entry);
                 }
             }
             AppCommand::ClearClosedHistory => {
-                self.tab_tree.clear_all_closed_history();
+                if self.is_active_context_private() {
+                    self.tab_tree.clear_all_private_closed_history();
+                } else {
+                    self.tab_tree.clear_all_closed_history();
+                }
                 self.prune_closed_tab_sessions();
                 self.sync_and_save_session();
             }
@@ -366,7 +402,8 @@ impl IcedApp {
                             },
                         ));
                     }
-                    let storage_dir = self.settings.storage_directory.clone();
+                    let storage_dir = self.media_storage_dir_for_tab(id);
+                    let state = self.tab_states.entry(id).or_default();
                     match state.activate_external_or_origin(&tab_kind, &self.compiled_filters) {
                         ExternalAction::None => {}
                         ExternalAction::VisitOriginThread {
@@ -420,9 +457,11 @@ impl IcedApp {
                 }
             }
             AppCommand::OpenFileExplorer => {
-                let target_dir = self.active_target_archive_dir();
-                let _ = std::fs::create_dir_all(&target_dir);
-                let _ = crate::gui::video::open_native_player(&target_dir.to_string_lossy());
+                if !self.is_active_context_private() {
+                    let target_dir = self.active_target_archive_dir();
+                    let _ = std::fs::create_dir_all(&target_dir);
+                    let _ = crate::gui::video::open_native_player(&target_dir.to_string_lossy());
+                }
             }
             AppCommand::ToggleImagesOnly => {
                 if let Some(id) = active_id {
@@ -495,8 +534,8 @@ impl IcedApp {
             }
             AppCommand::ToggleAllInlineExpand => {
                 if let Some(id) = active_id {
+                    let storage_dir = self.media_storage_dir_for_tab(id);
                     let state = self.tab_states.entry(id).or_default();
-                    let storage_dir = self.settings.storage_directory.clone();
                     if let Some(tab) = self.tab_tree.get_active_tab() {
                         let to_download = state.toggle_all_inline_media(&tab.kind);
                         if !to_download.is_empty() {
@@ -886,7 +925,7 @@ impl IcedApp {
                     });
 
                     if let Some((post, thread_no, board_code)) = target {
-                        let storage_dir = self.settings.storage_directory.clone();
+                        let storage_dir = self.media_storage_dir_for_tab(id);
                         let store = crate::model::archive_store::ArchiveStore::new(&storage_dir);
 
                         if let Some(target_path) = store.get_existing_thread_media(&board_code, thread_no, &post) {

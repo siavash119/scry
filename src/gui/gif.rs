@@ -28,10 +28,16 @@ impl std::fmt::Debug for GifAnimation {
 
 impl GifAnimation {
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
-        let file = File::open(path).map_err(|e| e.to_string())?;
-        let reader = BufReader::new(file);
-        let decoder = GifDecoder::new(reader).map_err(|e| e.to_string())?;
-        let raw_frames = decoder.into_frames().collect_frames().map_err(|e| e.to_string())?;
+        let raw_frames = if let Some(bytes) = crate::model::archive_store::ArchiveStore::get_private_media_bytes(path) {
+            let cursor = std::io::Cursor::new(bytes);
+            let decoder = GifDecoder::new(cursor).map_err(|e| e.to_string())?;
+            decoder.into_frames().collect_frames().map_err(|e| e.to_string())?
+        } else {
+            let file = File::open(path).map_err(|e| e.to_string())?;
+            let reader = BufReader::new(file);
+            let decoder = GifDecoder::new(reader).map_err(|e| e.to_string())?;
+            decoder.into_frames().collect_frames().map_err(|e| e.to_string())?
+        };
 
         let mut frames = Vec::with_capacity(raw_frames.len());
         let mut total_duration = Duration::ZERO;

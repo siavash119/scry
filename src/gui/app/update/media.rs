@@ -38,7 +38,7 @@ impl IcedApp {
                 thread_no,
                 board_code,
             } => {
-                let s_dir = self.settings.storage_directory.clone();
+                let s_dir = self.media_storage_dir_for_tab(tab_id);
                 Task::perform(
                     download_and_open_video(s_dir, board_code, thread_no, post),
                     move |(p_no, result)| Message::OriginalMediaDownloaded {
@@ -53,7 +53,7 @@ impl IcedApp {
                 thread_no,
                 board_code,
             } => {
-                let s_dir = self.settings.storage_directory.clone();
+                let s_dir = self.media_storage_dir_for_tab(tab_id);
                 Task::perform(
                     download_thread_post_original(s_dir, board_code, thread_no, post),
                     move |(p_no, result)| Message::OriginalMediaDownloaded {

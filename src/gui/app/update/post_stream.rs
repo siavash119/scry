@@ -118,13 +118,14 @@ impl IcedApp {
                 }
             }
             Err(err_msg) => {
+                let is_private = self.is_tab_private(tab_id);
                 let fallback_kind = self.find_node_any_window(tab_id).map(|n| n.kind.clone());
                 let state = self.tab_states.entry(tab_id).or_default();
                 state.is_auto_updating = false;
                 state.reset_refresh_timer();
                 if err_msg.contains("404") || err_msg.contains("Not Found") {
                     state.is_dead = true;
-                    if state.thread_data.is_none() {
+                    if !is_private && state.thread_data.is_none() {
                         let store = crate::model::archive_store::ArchiveStore::new(
                             &self.settings.storage_directory,
                         );
@@ -373,11 +374,12 @@ impl IcedApp {
                         return self.switch_to_active_tab();
                     }
                     self.is_refreshing = true;
+                    let fetch_dir = self.fetch_storage_dir_for_tab(tab_id);
                     return fetch_board(
                         tab_id,
                         &board_code,
                         1,
-                        self.settings.storage_directory.clone(),
+                        fetch_dir,
                     );
                 }
                 Task::none()
@@ -416,8 +418,8 @@ impl IcedApp {
             }
             PostStreamMessage::OpenMediaExternal(post_no) => {
                 if let (Some(id), Some(kind)) = (active_id, active_kind) {
+                    let storage_dir = self.media_storage_dir_for_tab(id);
                     let state = self.tab_states.entry(id).or_default();
-                    let storage_dir = self.settings.storage_directory.clone();
                     if let Some((post, thread_no, board_code)) =
                         state.post_with_context_by_no(&kind, post_no)
                         && post.has_file()

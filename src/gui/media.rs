@@ -56,8 +56,16 @@ pub fn cached_image_handle(path: impl AsRef<Path>) -> iced::widget::image::Handl
         return existing.clone();
     }
 
-    let Ok(dyn_img) = image::open(path_ref) else {
-        return fallback_transparent_handle();
+    let dyn_img = if let Some(bytes) = ArchiveStore::get_private_media_bytes(path_ref) {
+        let Ok(img) = image::load_from_memory(&bytes) else {
+            return fallback_transparent_handle();
+        };
+        img
+    } else {
+        let Ok(img) = image::open(path_ref) else {
+            return fallback_transparent_handle();
+        };
+        img
     };
     let handle = rgba_image_handle_capped(dyn_img.into_rgba8());
     if let Ok(mut guard) = image_handle_cache().write() {
@@ -67,6 +75,14 @@ pub fn cached_image_handle(path: impl AsRef<Path>) -> iced::widget::image::Handl
         guard.insert(path_ref.to_path_buf(), handle.clone());
     }
     handle
+}
+
+/// Clears all ephemeral private media bytes and their decoded image handles from memory.
+pub fn clear_private_media_cache() {
+    ArchiveStore::clear_private_media();
+    if let Ok(mut guard) = image_handle_cache().write() {
+        guard.retain(|p, _| !ArchiveStore::is_private_path(p));
+    }
 }
 
 /// Resolves the local thumbnail path (`{tim}s.jpg`) for a post in a thread.

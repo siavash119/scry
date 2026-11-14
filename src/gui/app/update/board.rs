@@ -150,8 +150,9 @@ impl IcedApp {
                             state.scroll_y = 0.0;
                             self.ensure_focused_item_visible(active_id);
                             self.is_refreshing = true;
+                            let fetch_dir = self.fetch_storage_dir_for_tab(active_id);
                             let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                            let fetch_task = fetch_board(active_id, &b, next_page, self.settings.storage_directory.clone());
+                            let fetch_task = fetch_board(active_id, &b, next_page, fetch_dir);
                             return Task::batch(vec![scroll_task, fetch_task]);
                         }
                     }
@@ -182,8 +183,9 @@ impl IcedApp {
                                 state.scroll_y = 0.0;
                                 self.ensure_focused_item_visible(active_id);
                                 self.is_refreshing = true;
+                                let fetch_dir = self.fetch_storage_dir_for_tab(active_id);
                                 let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                                let fetch_task = fetch_board(active_id, &b, prev_page, self.settings.storage_directory.clone());
+                                let fetch_task = fetch_board(active_id, &b, prev_page, fetch_dir);
                                 return Task::batch(vec![scroll_task, fetch_task]);
                             }
                         }

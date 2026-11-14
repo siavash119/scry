@@ -173,6 +173,8 @@ impl ScreenshotRenderJob {
             return Err("Screenshots are only supported in Thread and Container views".to_string());
         }
 
+        let is_private = app.is_tab_private(tab_id);
+        let storage_dir = app.media_storage_dir_for_tab(tab_id);
         let palette = app.active_palette;
         let state = app.tab_states.entry(tab_id).or_default();
         let plan = state
@@ -197,7 +199,7 @@ impl ScreenshotRenderJob {
             900.0
         };
 
-        let save_dest = if app.settings.screenshot_save_to_archive {
+        let save_dest = if !is_private && app.settings.screenshot_save_to_archive {
             Some(resolve_screenshot_output_path(
                 &app.settings,
                 &plan,
@@ -224,7 +226,7 @@ impl ScreenshotRenderJob {
             plan,
             session,
             compiled_filters: app.compiled_filters.clone(),
-            storage_dir: app.settings.storage_directory.clone(),
+            storage_dir,
             render_width,
             render_height,
             font_scale: app.settings.post_font_scale,
@@ -505,6 +507,7 @@ mod tests {
             }),
             config_file: None,
             directory: Some(sandbox.path().to_path_buf()),
+            private: false,
         };
 
         let summary = execute_cli_screenshot(args).await.expect("CLI screenshot should succeed");

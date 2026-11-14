@@ -98,8 +98,37 @@ impl IcedApp {
         Self::new_with_tree(TabTree::load_or_default())
     }
 
+    pub fn new_private() -> (Self, Task<Message>) {
+        let mut tree = TabTree::new_private_window();
+        tree.add_private_tab(None, "New Tab".to_string(), TabKind::Blank);
+        Self::new_with_tree(tree)
+    }
+
     pub fn boot_daemon() -> (Self, Task<Message>) {
         let (mut app, initial_task) = Self::new();
+        let mut tasks = vec![initial_task];
+        if app.main_window_id.is_none() {
+            let (main_id, open_task) = iced::window::open(iced::window::Settings {
+                size: iced::Size::new(1280.0, 840.0),
+                position: iced::window::Position::Centered,
+                #[cfg(target_os = "linux")]
+                platform_specific: iced::window::settings::PlatformSpecific {
+                    application_id: "rschan".to_string(),
+                    override_redirect: false,
+                },
+                ..Default::default()
+            });
+            app.main_window_id = Some(main_id);
+            if !app.app_window_order.contains(&main_id) {
+                app.app_window_order.insert(0, main_id);
+            }
+            tasks.insert(0, open_task.map(Message::MainWindowOpened));
+        }
+        (app, Task::batch(tasks))
+    }
+
+    pub fn boot_daemon_private() -> (Self, Task<Message>) {
+        let (mut app, initial_task) = Self::new_private();
         let mut tasks = vec![initial_task];
         if app.main_window_id.is_none() {
             let (main_id, open_task) = iced::window::open(iced::window::Settings {
@@ -127,19 +156,25 @@ impl IcedApp {
     ) -> Task<Message> {
         if let Some(tab) = tab_tree.get_active_tab() {
             let tab_id = tab.id;
+            let is_private = tab_tree.is_private_window || tab.is_private;
+            let fetch_dir = if is_private {
+                None
+            } else {
+                Some(storage_dir.clone())
+            };
             match &tab.kind {
                 TabKind::Board {
                     board_code, page, ..
-                } => fetch_board(tab_id, board_code, *page, storage_dir),
+                } => fetch_board(tab_id, board_code, *page, fetch_dir),
                 TabKind::Catalog { board_code, .. } => {
-                    fetch_catalog(tab_id, board_code, storage_dir)
+                    fetch_catalog(tab_id, board_code, fetch_dir)
                 }
                 TabKind::Thread {
                     board_code,
                     thread_no,
                     ..
-                } => fetch_thread(tab_id, board_code, *thread_no, storage_dir),
-                TabKind::Container => fetch_container(tab_id, tab_tree, tab.id, storage_dir),
+                } => fetch_thread(tab_id, board_code, *thread_no, fetch_dir),
+                TabKind::Container => fetch_container(tab_id, tab_tree, tab.id, fetch_dir),
                 TabKind::Archive { board_code } => {
                     fetch_archive_threads(tab_id, board_code.clone(), storage_dir)
                 }
@@ -398,6 +433,75 @@ impl IcedApp {
             .is_some_and(|w| w.tab_tree.can_move_to_new_window(id))
     }
 
+    pub fn is_tab_private(&self, tab_id: TabId) -> bool {
+        if let Some(node) = self.tab_tree.get_node(tab_id) {
+            return self.tab_tree.is_private_window || node.is_private;
+        }
+        for w in self.app_windows.values() {
+            if let Some(node) = w.tab_tree.get_node(tab_id) {
+                return w.tab_tree.is_private_window || node.is_private;
+            }
+        }
+        self.tab_tree.is_private_window
+    }
+
+    pub fn is_active_context_private(&self) -> bool {
+        self.tab_tree.is_private_window
+            || self
+                .tab_tree
+                .get_active_tab()
+                .is_some_and(|t| t.is_private)
+    }
+
+    pub fn fetch_storage_dir_for_tab(&self, tab_id: TabId) -> Option<PathBuf> {
+        if self.is_tab_private(tab_id) {
+            None
+        } else {
+            Some(self.settings.storage_directory.clone())
+        }
+    }
+
+    pub fn media_storage_dir_for_tab(&self, tab_id: TabId) -> PathBuf {
+        if self.is_tab_private(tab_id) {
+            PathBuf::from(crate::model::archive_store::PRIVATE_MEDIA_ROOT)
+        } else {
+            self.settings.storage_directory.clone()
+        }
+    }
+
+    pub fn has_any_open_private_window(&self) -> bool {
+        self.tab_tree.is_private_window
+            || self.app_windows.values().any(|w| w.tab_tree.is_private_window)
+    }
+
+    pub fn has_any_open_private_tab_or_window(&self) -> bool {
+        self.has_any_open_private_window()
+            || self.tab_tree.nodes.values().any(|n| n.is_private)
+            || self
+                .app_windows
+                .values()
+                .any(|w| w.tab_tree.nodes.values().any(|n| n.is_private))
+    }
+
+    pub fn clear_all_private_history_and_media(&mut self) {
+        self.tab_tree.clear_all_private_closed_history();
+        for w in self.app_windows.values_mut() {
+            w.tab_tree.clear_all_private_closed_history();
+        }
+        self.prune_closed_tab_sessions();
+        if !self.has_any_open_private_tab_or_window() {
+            crate::gui::media::clear_private_media_cache();
+            self.gif_cache
+                .retain(|p, _| !crate::model::archive_store::ArchiveStore::is_private_path(p));
+        }
+    }
+
+    pub fn cleanup_private_history_if_last_private_window_closed(&mut self) {
+        if !self.has_any_open_private_window() {
+            self.clear_all_private_history_and_media();
+        }
+    }
+
     /// Switches active application window state to `target_window_id`, swapping the previously
     /// active window into `self.app_windows` while keeping shared closed-history stacks and
     /// monotonic `TabId` allocation on `self.tab_tree`.
@@ -411,6 +515,8 @@ impl IcedApp {
         let next_id = self.max_next_tab_id();
         let closed_tabs = std::mem::take(&mut self.tab_tree.closed_tabs);
         let closed_windows = std::mem::take(&mut self.tab_tree.closed_windows);
+        let private_closed_tabs = std::mem::take(&mut self.tab_tree.private_closed_tabs);
+        let private_closed_windows = std::mem::take(&mut self.tab_tree.private_closed_windows);
         let session_path = self.tab_tree.session_path.clone();
 
         if let Some(old_main_id) = self.main_window_id {
@@ -437,6 +543,8 @@ impl IcedApp {
 
         target_state.tab_tree.closed_tabs = closed_tabs;
         target_state.tab_tree.closed_windows = closed_windows;
+        target_state.tab_tree.private_closed_tabs = private_closed_tabs;
+        target_state.tab_tree.private_closed_windows = private_closed_windows;
         target_state.tab_tree.session_path = session_path;
         target_state.tab_tree.bump_next_id(next_id);
 
@@ -456,31 +564,72 @@ impl IcedApp {
     }
 
     pub fn sync_and_save_session(&mut self) {
-        let mut secondary = Vec::new();
-        for &win_id in &self.app_window_order {
-            if Some(win_id) != self.main_window_id
-                && let Some(w) = self.app_windows.get(&win_id)
+        self.sync_global_next_tab_id();
+        if !self.tab_tree.is_private_window {
+            let mut secondary = Vec::new();
+            for &win_id in &self.app_window_order {
+                if Some(win_id) != self.main_window_id
+                    && let Some(w) = self.app_windows.get(&win_id)
+                    && !w.tab_tree.is_private_window
+                {
+                    secondary.push(w.tab_tree.to_window_snapshot(
+                        w.window_width as u32,
+                        w.window_height as u32,
+                        w.sidebar_visible,
+                    ));
+                }
+            }
+            self.tab_tree.secondary_windows = secondary;
+            let _ = self.tab_tree.save_session();
+        } else {
+            let mut regular_win_ids = self.app_window_order.iter().copied().filter(|&wid| {
+                Some(wid) != self.main_window_id
+                    && self
+                        .app_windows
+                        .get(&wid)
+                        .is_some_and(|w| !w.tab_tree.is_private_window)
+            });
+            if let Some(first_reg_id) = regular_win_ids.next()
+                && let Some(first_reg) = self.app_windows.get(&first_reg_id)
             {
-                secondary.push(w.tab_tree.to_window_snapshot(
-                    w.window_width as u32,
-                    w.window_height as u32,
-                    w.sidebar_visible,
-                ));
+                let mut save_tree = first_reg.tab_tree.clone();
+                save_tree.session_path = self.tab_tree.session_path.clone();
+                save_tree.closed_tabs = self.tab_tree.closed_tabs.clone();
+                save_tree.closed_windows = self.tab_tree.closed_windows.clone();
+                let mut secondary = Vec::new();
+                for wid in regular_win_ids {
+                    if let Some(w) = self.app_windows.get(&wid) {
+                        secondary.push(w.tab_tree.to_window_snapshot(
+                            w.window_width as u32,
+                            w.window_height as u32,
+                            w.sidebar_visible,
+                        ));
+                    }
+                }
+                save_tree.secondary_windows = secondary;
+                let _ = save_tree.save_session();
             }
         }
-        self.tab_tree.secondary_windows = secondary;
-        self.sync_global_next_tab_id();
-        let _ = self.tab_tree.save_session();
     }
 
     pub fn prune_closed_tab_sessions(&mut self) {
         let mut retained = std::collections::HashSet::new();
-        for entry in &self.tab_tree.closed_tabs {
+        for entry in self
+            .tab_tree
+            .closed_tabs
+            .iter()
+            .chain(self.tab_tree.private_closed_tabs.iter())
+        {
             for node in &entry.subtree.nodes {
                 retained.insert(node.id);
             }
         }
-        for entry in &self.tab_tree.closed_windows {
+        for entry in self
+            .tab_tree
+            .closed_windows
+            .iter()
+            .chain(self.tab_tree.private_closed_windows.iter())
+        {
             for &id in entry.window.nodes.keys() {
                 retained.insert(id);
             }
@@ -597,13 +746,21 @@ impl IcedApp {
             return "rschan — Quick Reply".to_string();
         }
         if let Some(win) = self.app_windows.get(&window_id) {
+            let prefix = if win.tab_tree.is_private_window {
+                "rschan [Private]"
+            } else {
+                "rschan"
+            };
             if let Some(tab) = win.tab_tree.get_active_tab() {
                 let tab_title = tab.title.trim();
                 if !tab_title.is_empty() {
-                    return format!("rschan - {}", tab_title);
+                    if tab.is_private && !win.tab_tree.is_private_window {
+                        return format!("{} - 🕶️ {}", prefix, tab_title);
+                    }
+                    return format!("{} - {}", prefix, tab_title);
                 }
             }
-            return "rschan".to_string();
+            return prefix.to_string();
         }
         self.title()
     }
@@ -617,15 +774,22 @@ impl IcedApp {
     }
 
     pub fn title(&self) -> String {
+        let prefix = if self.tab_tree.is_private_window {
+            "rschan [Private]"
+        } else {
+            "rschan"
+        };
         if let Some(tab) = self.tab_tree.get_active_tab() {
             let tab_title = tab.title.trim();
             if tab_title.is_empty() {
-                "rschan".to_string()
+                prefix.to_string()
+            } else if tab.is_private && !self.tab_tree.is_private_window {
+                format!("{} - 🕶️ {}", prefix, tab_title)
             } else {
-                format!("rschan - {}", tab_title)
+                format!("{} - {}", prefix, tab_title)
             }
         } else {
-            "rschan".to_string()
+            prefix.to_string()
         }
     }
 

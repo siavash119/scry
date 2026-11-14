@@ -45,6 +45,8 @@ pub enum SidebarMessage {
     OpenArchives,
     OpenSettings,
     ToggleHistory,
+    NewPrivateTab(Option<TabId>),
+    NewPrivateWindow,
     ReopenClosedTab(usize),
     DeleteClosedTab(usize),
     ClearClosedTabs,
@@ -349,7 +351,7 @@ impl Sidebar {
             let is_dragging = dragged_tab.is_some();
             let is_renaming = renaming_tab == Some(id);
 
-            let prefix = if tab.is_container {
+            let tree_prefix = if tab.is_container {
                 if tab.is_collapsed { "📁 ▶ " } else { "📁 ▼ " }
             } else if tab.has_children {
                 if tab.is_collapsed { "▶ " } else { "▼ " }
@@ -357,6 +359,11 @@ impl Sidebar {
                 "↳ "
             } else {
                 ""
+            };
+            let prefix = if tab.is_private {
+                format!("{}🕶️ ", tree_prefix)
+            } else {
+                tree_prefix.to_string()
             };
 
             let is_cut_off = is_tab_title_cut_off(
@@ -846,6 +853,58 @@ impl Sidebar {
                     menu_items = menu_items.push(outdent_btn);
                 }
 
+                // New Private Tab
+                let new_priv_tab_btn = button(
+                    row![
+                        text("🕶️").size(11).color(p.accent),
+                        text("New Private Tab").size(11).color(p.text_primary),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .style(move |_theme, status| iced::widget::button::Style {
+                    background: if matches!(status, iced::widget::button::Status::Hovered) {
+                        Some(p.bg_input.into())
+                    } else {
+                        None
+                    },
+                    border: iced::Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .on_press(SidebarMessage::NewPrivateTab(Some(id)));
+                menu_items = menu_items.push(new_priv_tab_btn);
+
+                // New Private Window
+                let new_priv_win_btn = button(
+                    row![
+                        text("🕶️").size(11).color(p.accent),
+                        text("New Private Window").size(11).color(p.text_primary),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .padding([4, 8])
+                .style(move |_theme, status| iced::widget::button::Style {
+                    background: if matches!(status, iced::widget::button::Status::Hovered) {
+                        Some(p.bg_input.into())
+                    } else {
+                        None
+                    },
+                    border: iced::Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .on_press(SidebarMessage::NewPrivateWindow);
+                menu_items = menu_items.push(new_priv_win_btn);
+
                 // Move to New Window
                 let can_move_win = tab_tree.can_move_to_new_window(id);
                 let move_win_btn = button(
@@ -967,13 +1026,26 @@ impl Sidebar {
         let mut content = column![nav_box, top_actions].spacing(6).padding(8);
 
         if is_history_open {
-            let closed_tabs = &app.tab_tree.closed_tabs;
-            let closed_windows = &app.tab_tree.closed_windows;
+            let is_private_history = tab_tree.is_private_window
+                || tab_tree.get_active_tab().is_some_and(|t| t.is_private);
+            let (closed_tabs, closed_windows, hist_header) = if is_private_history {
+                (
+                    &app.tab_tree.private_closed_tabs,
+                    &app.tab_tree.private_closed_windows,
+                    "🕶️ RECENTLY CLOSED PRIVATE",
+                )
+            } else {
+                (
+                    &app.tab_tree.closed_tabs,
+                    &app.tab_tree.closed_windows,
+                    "RECENTLY CLOSED",
+                )
+            };
             let mut hist_col: iced::widget::Column<Element<'_, SidebarMessage>> =
                 column![].spacing(4);
 
             let mut header_row = row![
-                text("RECENTLY CLOSED").size(10).color(p.accent),
+                text(hist_header).size(10).color(p.accent),
                 Space::new().width(Length::Fill),
             ]
             .spacing(4)
@@ -1171,10 +1243,15 @@ impl Sidebar {
             content = content.push(hist_panel.boxed());
         }
 
+        let tabs_header_label = if tab_tree.is_private_window {
+            "🕶️ TABS [PRIVATE]"
+        } else {
+            "TABS"
+        };
         content = content
             .push(Space::new().height(Length::Fixed(6.0)).boxed())
             .push(
-                container(text("TABS").size(10).color(p.text_muted))
+                container(text(tabs_header_label).size(10).color(p.text_muted))
                     .height(Length::Fixed(TABS_HEADER_HEIGHT))
                     .align_y(Alignment::Center)
                     .boxed(),

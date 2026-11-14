@@ -10,6 +10,7 @@ pub struct CliArgs {
     pub command: Option<CliCommand>,
     pub config_file: Option<PathBuf>,
     pub directory: Option<PathBuf>,
+    pub private: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +82,7 @@ impl CliArgs {
         let mut config_file = None;
         let mut directory = None;
         let mut command = None;
+        let mut private = false;
         let mut rebuild = false;
         let mut posts: Vec<u64> = Vec::new();
         let mut mode = ThreadViewMode::All;
@@ -125,7 +127,10 @@ impl CliArgs {
                     command: Some(CliCommand::Help),
                     config_file,
                     directory,
+                    private,
                 });
+            } else if arg == "-p" || arg == "--private" || arg == "--private-window" {
+                private = true;
             } else if arg == "--rebuild" {
                 rebuild = true;
             } else if arg == "--expand-images" {
@@ -229,6 +234,7 @@ impl CliArgs {
             command,
             config_file,
             directory,
+            private,
         })
     }
 }
@@ -255,6 +261,7 @@ COMMANDS:
     help, -h, --help     Print this help message
 
 OPTIONS:
+    -p, --private             Launch the GUI directly in a Private Window (no local files or archive saved)
     --posts <P1,P2,...>       Comma-separated post numbers to include in screenshot
     --mode <all|images|gallery> View mode for screenshot rendering (default: all)
     --expand-images           Expand full-size images inline when rendering screenshot
@@ -625,8 +632,24 @@ mod tests {
                 }),
                 config_file: None,
                 directory: None,
+                private: false,
             }
         );
+    }
+
+    #[test]
+    fn test_parse_cli_private_window_flag() {
+        let parsed_short = CliArgs::parse(["rschan", "-p"]).unwrap();
+        assert_eq!(parsed_short.command, None);
+        assert!(parsed_short.private);
+
+        let parsed_long = CliArgs::parse(["rschan", "--private"]).unwrap();
+        assert_eq!(parsed_long.command, None);
+        assert!(parsed_long.private);
+
+        let parsed_alias = CliArgs::parse(["rschan", "--private-window"]).unwrap();
+        assert_eq!(parsed_alias.command, None);
+        assert!(parsed_alias.private);
     }
 
     #[test]
@@ -739,6 +762,7 @@ mod tests {
             }),
             config_file: None,
             directory: Some(temp_dir.path().to_path_buf()),
+            private: false,
         };
 
         let summary = run_cli_download(args).await.unwrap();
@@ -776,6 +800,7 @@ mod tests {
             }),
             config_file: Some(config_file),
             directory: None, // Will use custom_archive_dir from config_file
+            private: false,
         };
 
         let summary = run_cli_download(args).await.unwrap();
@@ -792,6 +817,7 @@ mod tests {
             }),
             config_file: None,
             directory: None,
+            private: false,
         };
 
         let err = run_cli_download(args).await.unwrap_err();
@@ -860,6 +886,7 @@ mod tests {
             command: Some(CliCommand::Rescan { rebuild: false }),
             config_file: None,
             directory: Some(temp_dir.path().to_path_buf()),
+            private: false,
         };
 
         let report = run_cli_rescan(args).expect("run_cli_rescan should succeed");
@@ -882,6 +909,7 @@ mod tests {
             command: Some(CliCommand::Rescan { rebuild: true }),
             config_file: None,
             directory: Some(temp_dir.path().to_path_buf()),
+            private: false,
         };
         let report2 = run_cli_rescan(rebuild_args).expect("rebuild should succeed");
         assert_eq!(report2.threads_found, 1);

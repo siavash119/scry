@@ -277,6 +277,8 @@ impl IcedApp {
     pub(crate) fn switch_to_active_tab(&mut self) -> Task<Message> {
         let storage_dir = self.settings.storage_directory.clone();
         if let Some((tab_id, tab_kind)) = self.tab_tree.get_active_tab().map(|t| (t.id, t.kind.clone())) {
+            let is_private = self.is_tab_private(tab_id);
+            let fetch_dir = self.fetch_storage_dir_for_tab(tab_id);
             self.load_you_posts_for_tab(tab_id);
             let node_unread = self.tab_tree.nodes.get(&tab_id).map(|n| n.unread_count).unwrap_or(0);
             let node_unread_you = self.tab_tree.nodes.get(&tab_id).map(|n| n.unread_you_count).unwrap_or(0);
@@ -293,18 +295,20 @@ impl IcedApp {
                         let scroll_y = state.scroll_y;
                         return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
                     }
-                    let store = ArchiveStore::new(&storage_dir);
-                    if let Some(cached_text) = store.load_cached_file(board_code, &format!("index_page_{}.json", page))
-                        && let Ok(index) = parse_index_page(&cached_text) {
-                            state.board_data = Some(index);
-                            state.ensure_comment_contents();
-                            let scroll_y = state.scroll_y;
-                            self.is_refreshing = false;
-                            self.ensure_focused_item_visible(tab_id);
-                            return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
-                        }
+                    if !is_private {
+                        let store = ArchiveStore::new(&storage_dir);
+                        if let Some(cached_text) = store.load_cached_file(board_code, &format!("index_page_{}.json", page))
+                            && let Ok(index) = parse_index_page(&cached_text) {
+                                state.board_data = Some(index);
+                                state.ensure_comment_contents();
+                                let scroll_y = state.scroll_y;
+                                self.is_refreshing = false;
+                                self.ensure_focused_item_visible(tab_id);
+                                return scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
+                            }
+                    }
                     self.is_refreshing = true;
-                    return fetch_board(tab_id, board_code, *page, storage_dir);
+                    return fetch_board(tab_id, board_code, *page, fetch_dir);
                 }
                 TabKind::Thread { board_code, thread_no, .. } => {
                     if let Some(thread) = &state.thread_data {
@@ -329,42 +333,44 @@ impl IcedApp {
                         let scroll_y = state.scroll_y;
                         return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
                     }
-                    let store = ArchiveStore::new(&storage_dir);
-                    if let Some(thread) = store.load_thread(board_code, *thread_no) {
-                            if thread.is_dead() {
-                                state.is_dead = true;
-                                if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-                                    node.is_dead = true;
+                    if !is_private {
+                        let store = ArchiveStore::new(&storage_dir);
+                        if let Some(thread) = store.load_thread(board_code, *thread_no) {
+                                if thread.is_dead() {
+                                    state.is_dead = true;
+                                    if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
+                                        node.is_dead = true;
+                                    }
                                 }
-                            }
-                            state.thread_data = Some(thread);
-                            state.ensure_comment_contents();
-                            self.is_refreshing = false;
+                                state.thread_data = Some(thread);
+                                state.ensure_comment_contents();
+                                self.is_refreshing = false;
 
-                            if let Some(target_post) = state.pending_target_post.take()
-                                && let Some(thread) = &state.thread_data
-                                && let Some(idx) = thread.posts.iter().position(|p| p.no == target_post) {
-                                    state.focused_idx = idx;
-                                    state.ensure_comment_content_at(idx);
-                                    state.pending_scroll_realign = Some(NavTarget::FocusCard {
-                                        item_no: target_post,
-                                        nested_path: None,
-                                        is_down: false,
-                                    });
-                                    let target_id = post_card_id(target_post);
-                                    return iced::advanced::widget::operate(find_bounds(target_id))
-                                        .map(|placement| Message::PostBoundsResolved {
-                                            placement,
-                                            is_nav_down: false,
-                                            scroller_id: Id::new(THREAD_SCROLLABLE_ID),
+                                if let Some(target_post) = state.pending_target_post.take()
+                                    && let Some(thread) = &state.thread_data
+                                    && let Some(idx) = thread.posts.iter().position(|p| p.no == target_post) {
+                                        state.focused_idx = idx;
+                                        state.ensure_comment_content_at(idx);
+                                        state.pending_scroll_realign = Some(NavTarget::FocusCard {
+                                            item_no: target_post,
+                                            nested_path: None,
+                                            is_down: false,
                                         });
-                                }
+                                        let target_id = post_card_id(target_post);
+                                        return iced::advanced::widget::operate(find_bounds(target_id))
+                                            .map(|placement| Message::PostBoundsResolved {
+                                                placement,
+                                                is_nav_down: false,
+                                                scroller_id: Id::new(THREAD_SCROLLABLE_ID),
+                                            });
+                                    }
 
-                            let scroll_y = state.scroll_y;
-                            return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
-                        }
+                                let scroll_y = state.scroll_y;
+                                return scroll_to(Id::new(THREAD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
+                            }
+                    }
                     self.is_refreshing = true;
-                    return fetch_thread(tab_id, board_code, *thread_no, storage_dir);
+                    return fetch_thread(tab_id, board_code, *thread_no, fetch_dir);
                 }
                 TabKind::Catalog { board_code, .. } => {
                     if state.catalog_data.is_some() {
@@ -372,16 +378,18 @@ impl IcedApp {
                         let scroll_y = state.scroll_y;
                         return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
                     }
-                    let store = ArchiveStore::new(&storage_dir);
-                    if let Some(cached_text) = store.load_cached_file(board_code, "catalog.json")
-                        && let Ok(catalog) = parse_catalog(&cached_text) {
-                            state.catalog_data = Some(catalog.all_threads().into_iter().cloned().collect());
-                            let scroll_y = state.scroll_y;
-                            self.is_refreshing = false;
-                            return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
-                        }
+                    if !is_private {
+                        let store = ArchiveStore::new(&storage_dir);
+                        if let Some(cached_text) = store.load_cached_file(board_code, "catalog.json")
+                            && let Ok(catalog) = parse_catalog(&cached_text) {
+                                state.catalog_data = Some(catalog.all_threads().into_iter().cloned().collect());
+                                let scroll_y = state.scroll_y;
+                                self.is_refreshing = false;
+                                return scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: scroll_y }, iced::widget::operation::Animation::Instant);
+                            }
+                    }
                     self.is_refreshing = true;
-                    return fetch_catalog(tab_id, board_code, storage_dir);
+                    return fetch_catalog(tab_id, board_code, fetch_dir);
                 }
                 TabKind::Container => {
                     let current_child_threads = self.tab_tree.collect_child_threads(tab_id);
@@ -408,7 +416,10 @@ impl IcedApp {
                             cached_threads.push((child.board_code.clone(), child.thread_no, t));
                         } else {
                             all_loaded_in_memory = false;
-                            if let Some(t) = store.load_thread(&child.board_code, child.thread_no) {
+                            if !is_private
+                                && !child.is_private
+                                && let Some(t) = store.load_thread(&child.board_code, child.thread_no)
+                            {
                                 cached_threads.push((child.board_code.clone(), child.thread_no, t));
                             }
                         }
@@ -431,7 +442,7 @@ impl IcedApp {
                     }
 
                     self.is_refreshing = true;
-                    return fetch_container(tab_id, &self.tab_tree, tab_id, storage_dir);
+                    return fetch_container(tab_id, &self.tab_tree, tab_id, fetch_dir);
                 }
                 TabKind::Archive { board_code } => {
                     if state.archive_threads.is_some() {
@@ -503,10 +514,11 @@ impl IcedApp {
             return self.switch_to_active_tab();
         }
 
+        let fetch_dir = self.fetch_storage_dir_for_tab(tab_id);
         let state = self.tab_states.entry(tab_id).or_default();
         state.pending_target_post = Some(target_post);
         self.is_refreshing = true;
-        fetch_thread(tab_id, &clean_board, thread_no, self.settings.storage_directory.clone())
+        fetch_thread(tab_id, &clean_board, thread_no, fetch_dir)
     }
 
     pub(crate) fn open_cross_board_tab(&mut self, board_code: String) -> Task<Message> {
@@ -520,13 +532,15 @@ impl IcedApp {
             return self.switch_to_active_tab();
         }
         self.is_refreshing = true;
-        fetch_board(tab_id, &clean_board, 1, self.settings.storage_directory.clone())
+        let fetch_dir = self.fetch_storage_dir_for_tab(tab_id);
+        fetch_board(tab_id, &clean_board, 1, fetch_dir)
     }
 
     /// Triggers an explicit manual refresh from the network for the active tab.
     pub(crate) fn manual_refresh_active_tab(&mut self) -> Task<Message> {
         let storage_dir = self.settings.storage_directory.clone();
         if let Some((tab_id, tab_kind)) = self.tab_tree.get_active_tab().map(|t| (t.id, t.kind.clone())) {
+            let fetch_dir = self.fetch_storage_dir_for_tab(tab_id);
             match &tab_kind {
                 TabKind::Board { board_code, page, .. } => {
                     self.is_refreshing = true;
@@ -536,7 +550,7 @@ impl IcedApp {
                     }
                     self.ensure_focused_item_visible(tab_id);
                     let scroll_task = scroll_to(Id::new(BOARD_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                    let fetch_task = fetch_board(tab_id, board_code, *page, storage_dir);
+                    let fetch_task = fetch_board(tab_id, board_code, *page, fetch_dir);
                     return Task::batch(vec![scroll_task, fetch_task]);
                 }
                 TabKind::Thread { board_code, thread_no, .. } => {
@@ -544,7 +558,7 @@ impl IcedApp {
                     let state = self.tab_states.entry(tab_id).or_default();
                     state.reset_refresh_timer();
                     state.is_auto_updating = false;
-                    return fetch_thread(tab_id, board_code, *thread_no, storage_dir);
+                    return fetch_thread(tab_id, board_code, *thread_no, fetch_dir);
                 }
                 TabKind::Catalog { board_code, .. } => {
                     self.is_refreshing = true;
@@ -554,7 +568,7 @@ impl IcedApp {
                     }
                     self.ensure_focused_item_visible(tab_id);
                     let scroll_task = scroll_to(Id::new(CATALOG_SCROLLABLE_ID), AbsoluteOffset { x: 0.0, y: 0.0 }, iced::widget::operation::Animation::Instant);
-                    let fetch_task = fetch_catalog(tab_id, board_code, storage_dir);
+                    let fetch_task = fetch_catalog(tab_id, board_code, fetch_dir);
                     return Task::batch(vec![scroll_task, fetch_task]);
                 }
                 TabKind::Container => {
@@ -564,7 +578,7 @@ impl IcedApp {
                         child_state.reset_refresh_timer();
                         child_state.is_auto_updating = false;
                     }
-                    return fetch_container(tab_id, &self.tab_tree, tab_id, storage_dir);
+                    return fetch_container(tab_id, &self.tab_tree, tab_id, fetch_dir);
                 }
                 TabKind::Archive { board_code } => {
                     self.is_refreshing = true;
@@ -609,6 +623,7 @@ impl IcedApp {
             .collect();
 
         for (tab_id, board_code, thread_no) in thread_targets {
+            let is_private = self.is_tab_private(tab_id);
             let state = self.tab_states.entry(tab_id).or_default();
             if state.is_dead() {
                 continue;
@@ -617,14 +632,18 @@ impl IcedApp {
             state.is_auto_updating = true;
             let b = board_code;
             let t_no = thread_no;
-            let s_dir = storage_dir.clone();
+            let s_dir = if is_private {
+                None
+            } else {
+                Some(storage_dir.clone())
+            };
             tasks.push(Task::perform(
                 async move {
                     let client = crate::model::api::ChanClient::new(
                         crate::model::api::ChanSite::four_chan(),
                     );
                     let res = client
-                        .fetch_thread(&b, t_no, Some(&s_dir))
+                        .fetch_thread(&b, t_no, s_dir.as_deref())
                         .await
                         .map_err(|e| e.to_string());
                     (tab_id, b, t_no, res)

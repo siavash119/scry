@@ -1525,3 +1525,140 @@ fn test_multi_window_new_window_tear_off_cross_window_drag_and_closed_history() 
     );
     let _ = app.update(Message::Sidebar(SidebarMessage::CancelDrag));
 }
+
+#[test]
+fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup() {
+    use iced::keyboard::key::Code;
+    use iced::keyboard::{Key, Modifiers};
+    use rschan::gui::app::key_press_input_from_iced;
+    use rschan::gui::components::sidebar::SidebarMessage;
+    use rschan::model::archive_store::{ArchiveStore, PRIVATE_MEDIA_ROOT};
+    use rschan::model::command::{parse_key_command, AppCommand};
+
+    // 1. Verify default keybinds:
+    // - Ctrl+Alt+t -> NewPrivateTab
+    // - Ctrl+Alt+n -> NewPrivateWindow
+    let ctrl_alt = Modifiers::CTRL | Modifiers::ALT;
+    assert_eq!(
+        parse_key_command(
+            &key_press_input_from_iced(&Key::Character("t".into()), &Code::KeyT, &ctrl_alt),
+            false
+        ),
+        Some(AppCommand::NewPrivateTab)
+    );
+    assert_eq!(
+        parse_key_command(
+            &key_press_input_from_iced(&Key::Character("n".into()), &Code::KeyN, &ctrl_alt),
+            false
+        ),
+        Some(AppCommand::NewPrivateWindow)
+    );
+
+    let mut app = create_test_app();
+    let reg_win_id = app.ensure_primary_window_id();
+
+    // 2. Open a Private Tab in a regular window via Ctrl+Alt+t (AppCommand::NewPrivateTab)
+    let _ = app.update(Message::CommandTriggered(AppCommand::NewPrivateTab));
+    let priv_tab_id = app.tab_tree.active_tab_id.unwrap();
+    assert!(app.is_tab_private(priv_tab_id));
+    assert!(app.is_active_context_private());
+    assert_eq!(app.fetch_storage_dir_for_tab(priv_tab_id), None);
+    assert_eq!(
+        app.media_storage_dir_for_tab(priv_tab_id),
+        std::path::PathBuf::from(PRIVATE_MEDIA_ROOT)
+    );
+
+    // Navigate the private tab to /g/110203754
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged(
+        "/g/110203754".to_string(),
+    )));
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
+    assert_eq!(app.tab_tree.active_tab_id, Some(priv_tab_id));
+    assert!(app.tab_tree.get_node(priv_tab_id).unwrap().is_private);
+    assert_eq!(app.title(), "rschan - 🕶️ /g/ - #110203754");
+
+    // Render view with private tab (including context menu)
+    let _ = app.update(Message::Sidebar(SidebarMessage::TabContextMenu(priv_tab_id)));
+    let _ = app.view();
+    let _ = app.update(Message::Sidebar(SidebarMessage::CloseContextMenu));
+
+    // 3. Verify private media store writes only to RAM (`PRIVATE_MEDIA_BYTES`) and never to disk
+    let priv_store = ArchiveStore::new(PRIVATE_MEDIA_ROOT);
+    assert!(priv_store.is_private());
+    let fake_jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
+    let priv_thumb_path = std::path::PathBuf::from(PRIVATE_MEDIA_ROOT)
+        .join("g")
+        .join("thumbnails")
+        .join("99999s.jpg");
+    ArchiveStore::write_atomic(&priv_thumb_path, &fake_jpeg).unwrap();
+    assert!(ArchiveStore::is_real_media_file(&priv_thumb_path));
+    assert!(!priv_thumb_path.exists(), "Private media must not exist on disk");
+
+    // 4. Close the private tab -> goes to `private_closed_tabs`, NOT `closed_tabs`
+    let _ = app.update(Message::CommandTriggered(AppCommand::CloseActiveTab));
+    assert!(app.tab_tree.closed_tabs.is_empty());
+    assert_eq!(app.tab_tree.private_closed_tabs.len(), 1);
+
+    // 5. Open a Private Window via Ctrl+Alt+n (AppCommand::NewPrivateWindow)
+    let _ = app.update(Message::CommandTriggered(AppCommand::NewPrivateWindow));
+    let priv_win1_id = app.main_window_id.unwrap();
+    assert_ne!(reg_win_id, priv_win1_id);
+    assert!(app.tab_tree.is_private_window);
+    assert!(app.title().starts_with("rschan [Private]"));
+    let _ = app.view();
+
+    // Reopen the closed private tab inside the Private Window via Ctrl+Shift+t
+    let _ = app.update(Message::CommandTriggered(AppCommand::ReopenClosedTab));
+    assert!(app.tab_tree.private_closed_tabs.is_empty());
+    assert!(app.tab_tree.nodes.contains_key(&priv_tab_id));
+
+    // Open a second Private Window
+    let _ = app.update(Message::CommandTriggered(AppCommand::NewPrivateWindow));
+    let priv_win2_id = app.main_window_id.unwrap();
+    assert_ne!(priv_win1_id, priv_win2_id);
+    let w2_tab = app.tab_tree.active_tab_id.unwrap();
+    app.tab_tree.replace_tab_in_place(
+        w2_tab,
+        "/a/ - Anime".to_string(),
+        TabKind::board("a", "4chan"),
+    );
+
+    // Close priv_win2_id while priv_win1_id is still open -> recorded in `private_closed_windows`!
+    let _ = app.update(Message::WindowClosed(priv_win2_id));
+    assert!(app.has_any_open_private_window());
+    assert_eq!(app.tab_tree.private_closed_windows.len(), 1);
+    assert!(app.tab_tree.closed_windows.is_empty());
+
+    // Close a private tab inside priv_win1_id so `private_closed_tabs` is also non-empty
+    let extra_priv = app.tab_tree.add_private_tab(
+        None,
+        "/v/ - Video Games".to_string(),
+        TabKind::board("v", "4chan"),
+    );
+    app.tab_tree.select_tab(extra_priv);
+    let _ = app.update(Message::CommandTriggered(AppCommand::CloseActiveTab));
+    assert_eq!(app.tab_tree.private_closed_tabs.len(), 1);
+
+    // 6. Now close the LAST open Private Window (`priv_win1_id`) ->
+    // ALL private closed tabs, private closed windows, and in-memory private media are cleared!
+    let _ = app.update(Message::WindowClosed(priv_win1_id));
+    assert!(!app.has_any_open_private_window());
+    assert!(
+        app.tab_tree.private_closed_tabs.is_empty(),
+        "Closing the last private window must clear private_closed_tabs"
+    );
+    assert!(
+        app.tab_tree.private_closed_windows.is_empty(),
+        "Closing the last private window must clear private_closed_windows"
+    );
+    assert!(
+        !ArchiveStore::is_real_media_file(&priv_thumb_path),
+        "Closing the last private window must purge in-memory private media cache"
+    );
+
+    // 7. Test launching directly in Private Window mode (`IcedApp::new_private`)
+    let (priv_app, _) = rschan::gui::app::IcedApp::new_private();
+    assert!(priv_app.tab_tree.is_private_window);
+    assert!(priv_app.title().starts_with("rschan [Private]"));
+    assert!(priv_app.tab_tree.nodes.values().all(|n| n.is_private));
+}

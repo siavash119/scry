@@ -33,7 +33,8 @@ impl IcedApp {
                             );
                             self.tab_states_reset_for_replaced_tab(tab_id);
                             self.is_refreshing = true;
-                            return fetch_board(tab_id, &board_code, 1, self.settings.storage_directory.clone());
+                            let fetch_dir = self.fetch_storage_dir_for_tab(tab_id);
+                            return fetch_board(tab_id, &board_code, 1, fetch_dir);
                         }
                         ParsedTarget::Catalog { board_code } => {
                             let tab_id = self.tab_tree.open_or_replace_blank(
@@ -46,7 +47,8 @@ impl IcedApp {
                             );
                             self.tab_states_reset_for_replaced_tab(tab_id);
                             self.is_refreshing = true;
-                            return fetch_catalog(tab_id, &board_code, self.settings.storage_directory.clone());
+                            let fetch_dir = self.fetch_storage_dir_for_tab(tab_id);
+                            return fetch_catalog(tab_id, &board_code, fetch_dir);
                         }
                         ParsedTarget::Thread { board_code, thread_no } => {
                             let tab_id = self.tab_tree.open_or_replace_blank(
@@ -56,7 +58,8 @@ impl IcedApp {
                             );
                             self.tab_states_reset_for_replaced_tab(tab_id);
                             self.is_refreshing = true;
-                            return fetch_thread(tab_id, &board_code, thread_no, self.settings.storage_directory.clone());
+                            let fetch_dir = self.fetch_storage_dir_for_tab(tab_id);
+                            return fetch_thread(tab_id, &board_code, thread_no, fetch_dir);
                         }
                         ParsedTarget::Archive { board_code } => {
                             let clean = board_code.as_deref().map(|b| b.trim_matches('/').to_lowercase());
@@ -86,46 +89,95 @@ impl IcedApp {
                 self.is_history_open = !self.is_history_open;
                 Task::none()
             }
+            SidebarMessage::NewPrivateTab(parent_opt) => {
+                self.context_menu_tab = None;
+                let parent_id = parent_opt.or(self.tab_tree.active_tab_id);
+                let tab_id = self.tab_tree.add_private_tab(
+                    parent_id,
+                    "New Tab".to_string(),
+                    TabKind::Blank,
+                );
+                self.tab_tree.select_tab(tab_id);
+                self.sidebar_visible = true;
+                self.sync_and_save_session();
+                focus(Id::new(crate::gui::components::sidebar::SIDEBAR_URL_INPUT_ID))
+            }
+            SidebarMessage::NewPrivateWindow => {
+                self.context_menu_tab = None;
+                self.handle_command(crate::model::command::AppCommand::NewPrivateWindow)
+            }
             SidebarMessage::ReopenClosedTab(index) => {
-                if let Some(entry) = self.tab_tree.remove_closed_tab_at(index) {
+                let entry_opt = if self.is_active_context_private() {
+                    self.tab_tree.remove_private_closed_tab_at(index)
+                } else {
+                    self.tab_tree.remove_closed_tab_at(index)
+                };
+                if let Some(entry) = entry_opt {
                     return self.restore_closed_tab_entry(entry);
                 }
                 Task::none()
             }
             SidebarMessage::DeleteClosedTab(index) => {
-                if self.tab_tree.remove_closed_tab_at(index).is_some() {
+                let removed = if self.is_active_context_private() {
+                    self.tab_tree.remove_private_closed_tab_at(index).is_some()
+                } else {
+                    self.tab_tree.remove_closed_tab_at(index).is_some()
+                };
+                if removed {
                     self.prune_closed_tab_sessions();
                     self.sync_and_save_session();
                 }
                 Task::none()
             }
             SidebarMessage::ClearClosedTabs => {
-                self.tab_tree.clear_closed_tabs();
+                if self.is_active_context_private() {
+                    self.tab_tree.clear_private_closed_tabs();
+                } else {
+                    self.tab_tree.clear_closed_tabs();
+                }
                 self.prune_closed_tab_sessions();
                 self.sync_and_save_session();
                 Task::none()
             }
             SidebarMessage::ReopenClosedWindow(index) => {
-                if let Some(entry) = self.tab_tree.remove_closed_window_at(index) {
+                let entry_opt = if self.is_active_context_private() {
+                    self.tab_tree.remove_private_closed_window_at(index)
+                } else {
+                    self.tab_tree.remove_closed_window_at(index)
+                };
+                if let Some(entry) = entry_opt {
                     return self.restore_closed_window_entry(entry);
                 }
                 Task::none()
             }
             SidebarMessage::DeleteClosedWindow(index) => {
-                if self.tab_tree.remove_closed_window_at(index).is_some() {
+                let removed = if self.is_active_context_private() {
+                    self.tab_tree.remove_private_closed_window_at(index).is_some()
+                } else {
+                    self.tab_tree.remove_closed_window_at(index).is_some()
+                };
+                if removed {
                     self.prune_closed_tab_sessions();
                     self.sync_and_save_session();
                 }
                 Task::none()
             }
             SidebarMessage::ClearClosedWindows => {
-                self.tab_tree.clear_closed_windows();
+                if self.is_active_context_private() {
+                    self.tab_tree.clear_private_closed_windows();
+                } else {
+                    self.tab_tree.clear_closed_windows();
+                }
                 self.prune_closed_tab_sessions();
                 self.sync_and_save_session();
                 Task::none()
             }
             SidebarMessage::ClearAllHistory => {
-                self.tab_tree.clear_all_closed_history();
+                if self.is_active_context_private() {
+                    self.tab_tree.clear_all_private_closed_history();
+                } else {
+                    self.tab_tree.clear_all_closed_history();
+                }
                 self.prune_closed_tab_sessions();
                 self.sync_and_save_session();
                 Task::none()
@@ -264,6 +316,7 @@ impl IcedApp {
                         if src_empty {
                             self.app_windows.remove(&src_wid);
                             self.app_window_order.retain(|&w| w != src_wid);
+                            self.cleanup_private_history_if_last_private_window_closed();
                             tasks.push(iced::window::close(src_wid));
                         }
                         self.invalidate_all_container_caches();
@@ -416,6 +469,7 @@ impl IcedApp {
             if let Some(cid) = closing_id {
                 self.app_windows.remove(&cid);
                 self.app_window_order.retain(|&w| w != cid);
+                self.cleanup_private_history_if_last_private_window_closed();
                 self.sync_and_save_session();
                 return iced::window::close(cid);
             }
@@ -431,7 +485,9 @@ impl IcedApp {
             return Task::none();
         }
 
+        let mut src_is_private_win = false;
         let subtree_opt = if self.tab_tree.nodes.contains_key(&id) {
+            src_is_private_win = self.tab_tree.is_private_window;
             self.tab_tree.extract_subtree(id)
         } else {
             let src_wid = self
@@ -440,16 +496,24 @@ impl IcedApp {
                 .find_map(|(&wid, w)| w.tab_tree.nodes.contains_key(&id).then_some(wid));
             src_wid
                 .and_then(|wid| self.app_windows.get_mut(&wid))
-                .and_then(|w| w.tab_tree.extract_subtree(id))
+                .and_then(|w| {
+                    src_is_private_win = w.tab_tree.is_private_window;
+                    w.tab_tree.extract_subtree(id)
+                })
         };
 
         let Some(subtree) = subtree_opt else {
             return Task::none();
         };
 
+        let make_private_win = src_is_private_win || subtree.is_private();
         self.invalidate_all_container_caches();
         let next_id = self.max_next_tab_id();
-        let mut new_tree = crate::model::tab::TabTree::new();
+        let mut new_tree = if make_private_win {
+            crate::model::tab::TabTree::new_private_window()
+        } else {
+            crate::model::tab::TabTree::new()
+        };
         new_tree.bump_next_id(next_id);
         new_tree.insert_subtree(subtree, None, None);
         new_tree.select_tab(id);

@@ -46,6 +46,10 @@ impl TabSubtree {
         self.nodes.len().saturating_sub(1)
     }
 
+    pub fn is_private(&self) -> bool {
+        self.nodes.first().is_some_and(|n| n.is_private)
+    }
+
     /// Returns `false` for a single childless `TabKind::Blank` ("New Tab") so empty tabs do not
     /// clutter closed-tab history.
     pub fn should_record_in_history(&self) -> bool {
@@ -71,6 +75,10 @@ impl ClosedTabEntry {
     pub fn descendant_count(&self) -> usize {
         self.subtree.descendant_count()
     }
+
+    pub fn is_private(&self) -> bool {
+        self.subtree.is_private()
+    }
 }
 
 /// A serialized snapshot of an application window's tab tree and dimensions.
@@ -85,9 +93,15 @@ pub struct WindowTreeSnapshot {
     pub height: u32,
     #[serde(default = "default_sidebar_visible")]
     pub sidebar_visible: bool,
+    #[serde(default)]
+    pub is_private_window: bool,
 }
 
 impl WindowTreeSnapshot {
+    pub fn is_private(&self) -> bool {
+        self.is_private_window || self.nodes.values().any(|n| n.is_private)
+    }
+
     pub fn has_meaningful_tabs(&self) -> bool {
         if self.nodes.is_empty() {
             return false;
@@ -132,6 +146,10 @@ impl ClosedWindowEntry {
     pub fn display_title(&self) -> String {
         self.window.display_title()
     }
+
+    pub fn is_private(&self) -> bool {
+        self.window.is_private()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +187,8 @@ pub struct ChildThreadInfo {
     pub thread_no: u64,
     pub title: String,
     pub site: String,
+    #[serde(default)]
+    pub is_private: bool,
 }
 
 impl TabKind {
@@ -231,6 +251,8 @@ pub struct TabNode {
     pub unread_you_count: usize,
     #[serde(default)]
     pub is_dead: bool,
+    #[serde(default)]
+    pub is_private: bool,
 }
 
 impl TabNode {
@@ -245,6 +267,7 @@ impl TabNode {
             unread_count: 0,
             unread_you_count: 0,
             is_dead: false,
+            is_private: false,
         }
     }
 
@@ -274,6 +297,7 @@ pub struct FlatTabItem {
     pub unread_you_count: usize,
     pub total_unread_you_count: usize,
     pub is_dead: bool,
+    pub is_private: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,6 +314,12 @@ pub struct TabTree {
     pub closed_windows: Vec<ClosedWindowEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secondary_windows: Vec<WindowTreeSnapshot>,
+    #[serde(default)]
+    pub is_private_window: bool,
+    #[serde(skip)]
+    pub private_closed_tabs: Vec<ClosedTabEntry>,
+    #[serde(skip)]
+    pub private_closed_windows: Vec<ClosedWindowEntry>,
 }
 
 impl Default for TabTree {
@@ -309,7 +339,16 @@ impl TabTree {
             closed_tabs: Vec::new(),
             closed_windows: Vec::new(),
             secondary_windows: Vec::new(),
+            is_private_window: false,
+            private_closed_tabs: Vec::new(),
+            private_closed_windows: Vec::new(),
         }
+    }
+
+    pub fn new_private_window() -> Self {
+        let mut tree = Self::new();
+        tree.is_private_window = true;
+        tree
     }
 
     pub fn next_id_value(&self) -> u64 {
@@ -320,11 +359,13 @@ impl TabTree {
             .chain(
                 self.closed_tabs
                     .iter()
+                    .chain(self.private_closed_tabs.iter())
                     .flat_map(|e| e.subtree.nodes.iter().map(|n| n.id)),
             )
             .chain(
                 self.closed_windows
                     .iter()
+                    .chain(self.private_closed_windows.iter())
                     .flat_map(|w| w.window.nodes.keys().copied()),
             )
             .chain(
@@ -357,6 +398,7 @@ impl TabTree {
             width: width.max(320),
             height: height.max(240),
             sidebar_visible,
+            is_private_window: self.is_private_window,
         }
     }
 
@@ -371,6 +413,9 @@ impl TabTree {
             closed_tabs: Vec::new(),
             closed_windows: Vec::new(),
             secondary_windows: Vec::new(),
+            is_private_window: snapshot.is_private_window,
+            private_closed_tabs: Vec::new(),
+            private_closed_windows: Vec::new(),
         }
     }
 
@@ -470,12 +515,69 @@ impl TabTree {
         Self::default_session_file_path()
     }
 
-    /// Serializes and saves tab tree state to the specified file path.
+    /// Returns a copy of this `TabTree` stripped of all private tabs, private secondary windows,
+    /// and private closed-tab/window history so private browsing state is never persisted to disk.
+    pub fn sanitized_for_session_save(&self) -> Self {
+        let mut copy = self.clone();
+        copy.private_closed_tabs.clear();
+        copy.private_closed_windows.clear();
+        copy.closed_tabs.retain(|e| !e.is_private());
+        copy.closed_windows.retain(|e| !e.is_private());
+
+        if copy.is_private_window {
+            copy.nodes.clear();
+            copy.root_tabs.clear();
+            copy.active_tab_id = None;
+            copy.is_private_window = false;
+        } else {
+            let private_ids: Vec<TabId> = copy
+                .nodes
+                .iter()
+                .filter_map(|(&id, node)| node.is_private.then_some(id))
+                .collect();
+            for id in private_ids {
+                copy.remove_tab(id);
+            }
+        }
+
+        let next_id = copy.next_id_value();
+        copy.secondary_windows = copy
+            .secondary_windows
+            .into_iter()
+            .filter_map(|snap| {
+                if snap.is_private_window {
+                    return None;
+                }
+                let w = snap.width;
+                let h = snap.height;
+                let sb = snap.sidebar_visible;
+                let mut sub_tree = Self::from_window_snapshot(snap, next_id);
+                let priv_ids: Vec<TabId> = sub_tree
+                    .nodes
+                    .iter()
+                    .filter_map(|(&id, node)| node.is_private.then_some(id))
+                    .collect();
+                for id in priv_ids {
+                    sub_tree.remove_tab(id);
+                }
+                if sub_tree.nodes.is_empty() {
+                    None
+                } else {
+                    Some(sub_tree.to_window_snapshot(w, h, sb))
+                }
+            })
+            .collect();
+
+        copy
+    }
+
+    /// Serializes and saves tab tree state to the specified file path, stripping any private tabs/windows.
     pub fn save_session_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let json = serde_json::to_string_pretty(self)
+        let sanitized = self.sanitized_for_session_save();
+        let json = serde_json::to_string_pretty(&sanitized)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         std::fs::write(path, json)
     }
@@ -510,13 +612,19 @@ impl TabTree {
     }
 
     /// Adds a new tab into the tree without focusing/selecting it.
+    /// Automatically inherits `is_private = true` if this is a private window or if `parent_id` is a private tab.
     pub fn add_tab_unfocused(&mut self, parent_id: Option<TabId>, title: String, kind: TabKind) -> TabId {
         let single_line_title = title.replace("\r\n", " ").replace(['\n', '\r'], " ");
         let clean_title = single_line_title.split_whitespace().collect::<Vec<_>>().join(" ");
         let id = self.next_id();
         let valid_parent = parent_id.filter(|pid| self.nodes.contains_key(pid));
+        let inherit_private = self.is_private_window
+            || valid_parent
+                .and_then(|pid| self.nodes.get(&pid))
+                .is_some_and(|p| p.is_private);
 
-        let node = TabNode::new(id, valid_parent, clean_title, kind);
+        let mut node = TabNode::new(id, valid_parent, clean_title, kind);
+        node.is_private = inherit_private;
         self.nodes.insert(id, node);
 
         if let Some(pid) = valid_parent {
@@ -537,6 +645,32 @@ impl TabTree {
         let id = self.add_tab_unfocused(parent_id, title, kind);
         self.active_tab_id = Some(id);
         id
+    }
+
+    /// Adds an explicitly private tab (`is_private = true`) into the tree and selects it.
+    pub fn add_private_tab(
+        &mut self,
+        parent_id: Option<TabId>,
+        title: String,
+        kind: TabKind,
+    ) -> TabId {
+        let id = self.add_tab_unfocused(parent_id, title, kind);
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.is_private = true;
+        }
+        self.active_tab_id = Some(id);
+        id
+    }
+
+    /// Marks `id` and all of its recursive descendants as private (`is_private = true`).
+    pub fn mark_subtree_private(&mut self, id: TabId) {
+        let mut all_ids = vec![id];
+        self.collect_descendants(id, &mut all_ids);
+        for node_id in all_ids {
+            if let Some(node) = self.nodes.get_mut(&node_id) {
+                node.is_private = true;
+            }
+        }
     }
 
     pub fn get_node(&self, id: TabId) -> Option<&TabNode> {
@@ -673,6 +807,14 @@ impl TabTree {
             target.children.push(dragged_id);
             target.is_collapsed = false; // Automatically uncollapse so new child is visible
         }
+        if self.is_private_window
+            || self
+                .nodes
+                .get(&target_parent_id)
+                .is_some_and(|p| p.is_private)
+        {
+            self.mark_subtree_private(dragged_id);
+        }
         true
     }
 
@@ -711,6 +853,13 @@ impl TabTree {
         } else {
             self.root_tabs.push(dragged_id);
         }
+        if self.is_private_window
+            || target_parent
+                .and_then(|pid| self.nodes.get(&pid))
+                .is_some_and(|p| p.is_private)
+        {
+            self.mark_subtree_private(dragged_id);
+        }
         true
     }
 
@@ -748,6 +897,13 @@ impl TabTree {
             self.root_tabs.insert(pos + 1, dragged_id);
         } else {
             self.root_tabs.push(dragged_id);
+        }
+        if self.is_private_window
+            || target_parent
+                .and_then(|pid| self.nodes.get(&pid))
+                .is_some_and(|p| p.is_private)
+        {
+            self.mark_subtree_private(dragged_id);
         }
         true
     }
@@ -1007,10 +1163,18 @@ impl TabTree {
         }
 
         let valid_parent = parent_id.filter(|pid| self.nodes.contains_key(pid));
+        let force_private = self.is_private_window
+            || valid_parent
+                .and_then(|pid| self.nodes.get(&pid))
+                .is_some_and(|p| p.is_private)
+            || subtree.is_private();
 
         for mut node in subtree.nodes {
             if node.id == root_id {
                 node.parent_id = valid_parent;
+            }
+            if force_private {
+                node.is_private = true;
             }
             self.nodes.insert(node.id, node);
         }
@@ -1036,17 +1200,32 @@ impl TabTree {
         Some(root_id)
     }
 
-    /// Pushes a closed tab subtree onto the bounded LIFO `closed_tabs` stack (up to [`MAX_CLOSED_TABS`]).
-    /// Skips childless `TabKind::Blank` tabs.
+    /// Pushes a closed tab subtree onto the bounded LIFO `closed_tabs` (or `private_closed_tabs` for private tabs)
+    /// stack (up to [`MAX_CLOSED_TABS`]). Skips childless `TabKind::Blank` tabs.
     pub fn push_closed_tab(&mut self, subtree: TabSubtree) {
         if !subtree.should_record_in_history() {
             return;
         }
-        self.closed_tabs
-            .retain(|entry| entry.subtree.root_id != subtree.root_id);
-        self.closed_tabs.push(ClosedTabEntry { subtree });
-        while self.closed_tabs.len() > MAX_CLOSED_TABS {
-            self.closed_tabs.remove(0);
+        if subtree.is_private() || self.is_private_window {
+            let mut priv_subtree = subtree;
+            for node in &mut priv_subtree.nodes {
+                node.is_private = true;
+            }
+            self.private_closed_tabs
+                .retain(|entry| entry.subtree.root_id != priv_subtree.root_id);
+            self.private_closed_tabs.push(ClosedTabEntry {
+                subtree: priv_subtree,
+            });
+            while self.private_closed_tabs.len() > MAX_CLOSED_TABS {
+                self.private_closed_tabs.remove(0);
+            }
+        } else {
+            self.closed_tabs
+                .retain(|entry| entry.subtree.root_id != subtree.root_id);
+            self.closed_tabs.push(ClosedTabEntry { subtree });
+            while self.closed_tabs.len() > MAX_CLOSED_TABS {
+                self.closed_tabs.remove(0);
+            }
         }
     }
 
@@ -1054,9 +1233,21 @@ impl TabTree {
         self.closed_tabs.pop()
     }
 
+    pub fn pop_private_closed_tab(&mut self) -> Option<ClosedTabEntry> {
+        self.private_closed_tabs.pop()
+    }
+
     pub fn remove_closed_tab_at(&mut self, index: usize) -> Option<ClosedTabEntry> {
         if index < self.closed_tabs.len() {
             Some(self.closed_tabs.remove(index))
+        } else {
+            None
+        }
+    }
+
+    pub fn remove_private_closed_tab_at(&mut self, index: usize) -> Option<ClosedTabEntry> {
+        if index < self.private_closed_tabs.len() {
+            Some(self.private_closed_tabs.remove(index))
         } else {
             None
         }
@@ -1074,12 +1265,20 @@ impl TabTree {
     }
 
     pub fn reopen_last_closed_tab(&mut self) -> Option<TabId> {
-        let entry = self.pop_closed_tab()?;
+        let entry = if self.is_private_window {
+            self.pop_private_closed_tab()
+        } else {
+            self.pop_closed_tab()
+        }?;
         self.restore_closed_tab_entry(entry)
     }
 
     pub fn reopen_closed_tab_at(&mut self, index: usize) -> Option<TabId> {
-        let entry = self.remove_closed_tab_at(index)?;
+        let entry = if self.is_private_window {
+            self.remove_private_closed_tab_at(index)
+        } else {
+            self.remove_closed_tab_at(index)
+        }?;
         self.restore_closed_tab_entry(entry)
     }
 
@@ -1087,19 +1286,37 @@ impl TabTree {
         self.closed_tabs.clear();
     }
 
-    /// Pushes a closed window snapshot onto the bounded LIFO `closed_windows` stack (up to [`MAX_CLOSED_WINDOWS`]).
+    pub fn clear_private_closed_tabs(&mut self) {
+        self.private_closed_tabs.clear();
+    }
+
+    /// Pushes a closed window snapshot onto the bounded LIFO `closed_windows` (or `private_closed_windows`)
+    /// stack (up to [`MAX_CLOSED_WINDOWS`]).
     pub fn push_closed_window(&mut self, snapshot: WindowTreeSnapshot) {
         if !snapshot.has_meaningful_tabs() {
             return;
         }
-        self.closed_windows.push(ClosedWindowEntry { window: snapshot });
-        while self.closed_windows.len() > MAX_CLOSED_WINDOWS {
-            self.closed_windows.remove(0);
+        if snapshot.is_private() {
+            self.private_closed_windows
+                .push(ClosedWindowEntry { window: snapshot });
+            while self.private_closed_windows.len() > MAX_CLOSED_WINDOWS {
+                self.private_closed_windows.remove(0);
+            }
+        } else {
+            self.closed_windows
+                .push(ClosedWindowEntry { window: snapshot });
+            while self.closed_windows.len() > MAX_CLOSED_WINDOWS {
+                self.closed_windows.remove(0);
+            }
         }
     }
 
     pub fn pop_closed_window(&mut self) -> Option<ClosedWindowEntry> {
         self.closed_windows.pop()
+    }
+
+    pub fn pop_private_closed_window(&mut self) -> Option<ClosedWindowEntry> {
+        self.private_closed_windows.pop()
     }
 
     pub fn remove_closed_window_at(&mut self, index: usize) -> Option<ClosedWindowEntry> {
@@ -1110,13 +1327,30 @@ impl TabTree {
         }
     }
 
+    pub fn remove_private_closed_window_at(&mut self, index: usize) -> Option<ClosedWindowEntry> {
+        if index < self.private_closed_windows.len() {
+            Some(self.private_closed_windows.remove(index))
+        } else {
+            None
+        }
+    }
+
     pub fn clear_closed_windows(&mut self) {
         self.closed_windows.clear();
+    }
+
+    pub fn clear_private_closed_windows(&mut self) {
+        self.private_closed_windows.clear();
     }
 
     pub fn clear_all_closed_history(&mut self) {
         self.closed_tabs.clear();
         self.closed_windows.clear();
+    }
+
+    pub fn clear_all_private_closed_history(&mut self) {
+        self.private_closed_tabs.clear();
+        self.private_closed_windows.clear();
     }
 
     /// Removes a tab and all its recursive descendants cleanly.
@@ -1175,6 +1409,11 @@ impl TabTree {
     pub fn collect_child_threads(&self, container_id: TabId) -> Vec<ChildThreadInfo> {
         let mut desc_ids = Vec::new();
         self.collect_descendants(container_id, &mut desc_ids);
+        let container_is_private = self.is_private_window
+            || self
+                .nodes
+                .get(&container_id)
+                .is_some_and(|n| n.is_private);
         let mut threads = Vec::new();
         for id in desc_ids {
             if let Some(node) = self.nodes.get(&id)
@@ -1186,10 +1425,19 @@ impl TabTree {
                     thread_no: *thread_no,
                     title: title.clone(),
                     site: site.clone(),
+                    is_private: container_is_private || node.is_private,
                 });
             }
         }
         threads
+    }
+
+    pub fn is_private_context(&self, parent_id: Option<TabId>) -> bool {
+        self.is_private_window
+            || parent_id
+                .or(self.active_tab_id)
+                .and_then(|pid| self.nodes.get(&pid))
+                .is_some_and(|p| p.is_private)
     }
 
     /// Finds an existing `TabKind::Thread` tab matching `(board_code, thread_no)` (case-insensitive board code).
@@ -1207,6 +1455,30 @@ impl TabTree {
         })
     }
 
+    pub fn find_thread_tab_with_privacy(
+        &self,
+        board_code: &str,
+        thread_no: u64,
+        is_private: bool,
+    ) -> Option<TabId> {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        self.nodes.iter().find_map(|(tid, node)| {
+            if (self.is_private_window || node.is_private) != is_private {
+                return None;
+            }
+            match &node.kind {
+                TabKind::Thread {
+                    board_code: b,
+                    thread_no: t,
+                    ..
+                } if b.trim_matches('/').eq_ignore_ascii_case(&clean_board) && *t == thread_no => {
+                    Some(*tid)
+                }
+                _ => None,
+            }
+        })
+    }
+
     /// Finds an existing `TabKind::Board` tab matching `board_code`.
     pub fn find_board_tab(&self, board_code: &str) -> Option<TabId> {
         let clean_board = board_code.trim_matches('/').to_lowercase();
@@ -1217,6 +1489,23 @@ impl TabTree {
                 Some(*tid)
             }
             _ => None,
+        })
+    }
+
+    pub fn find_board_tab_with_privacy(&self, board_code: &str, is_private: bool) -> Option<TabId> {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        self.nodes.iter().find_map(|(tid, node)| {
+            if (self.is_private_window || node.is_private) != is_private {
+                return None;
+            }
+            match &node.kind {
+                TabKind::Board { board_code: b, .. }
+                    if b.trim_matches('/').eq_ignore_ascii_case(&clean_board) =>
+                {
+                    Some(*tid)
+                }
+                _ => None,
+            }
         })
     }
 
@@ -1233,6 +1522,27 @@ impl TabTree {
         })
     }
 
+    pub fn find_catalog_tab_with_privacy(
+        &self,
+        board_code: &str,
+        is_private: bool,
+    ) -> Option<TabId> {
+        let clean_board = board_code.trim_matches('/').to_lowercase();
+        self.nodes.iter().find_map(|(tid, node)| {
+            if (self.is_private_window || node.is_private) != is_private {
+                return None;
+            }
+            match &node.kind {
+                TabKind::Catalog { board_code: b, .. }
+                    if b.trim_matches('/').eq_ignore_ascii_case(&clean_board) =>
+                {
+                    Some(*tid)
+                }
+                _ => None,
+            }
+        })
+    }
+
     /// Finds an existing `TabKind::Archive` tab matching `board_code`.
     pub fn find_archive_tab(&self, board_code: Option<&str>) -> Option<TabId> {
         let clean_board = board_code.map(|b| b.trim_matches('/').to_lowercase());
@@ -1242,6 +1552,26 @@ impl TabTree {
                 (node_clean == clean_board).then_some(*tid)
             }
             _ => None,
+        })
+    }
+
+    pub fn find_archive_tab_with_privacy(
+        &self,
+        board_code: Option<&str>,
+        is_private: bool,
+    ) -> Option<TabId> {
+        let clean_board = board_code.map(|b| b.trim_matches('/').to_lowercase());
+        self.nodes.iter().find_map(|(tid, node)| {
+            if (self.is_private_window || node.is_private) != is_private {
+                return None;
+            }
+            match &node.kind {
+                TabKind::Archive { board_code: bc } => {
+                    let node_clean = bc.as_deref().map(|b| b.trim_matches('/').to_lowercase());
+                    (node_clean == clean_board).then_some(*tid)
+                }
+                _ => None,
+            }
         })
     }
 
@@ -1272,7 +1602,8 @@ impl TabTree {
         site: &str,
     ) -> (TabId, bool) {
         let clean_board = board_code.trim_matches('/').to_lowercase();
-        if let Some(existing_id) = self.find_board_tab(&clean_board) {
+        let want_private = self.is_private_context(parent_id);
+        if let Some(existing_id) = self.find_board_tab_with_privacy(&clean_board, want_private) {
             self.select_tab(existing_id);
             (existing_id, true)
         } else {
@@ -1281,6 +1612,9 @@ impl TabTree {
                 format!("/{}/ - Board", clean_board),
                 TabKind::board(clean_board, site.to_string()),
             );
+            if want_private && let Some(node) = self.nodes.get_mut(&tab_id) {
+                node.is_private = true;
+            }
             (tab_id, false)
         }
     }
@@ -1295,7 +1629,8 @@ impl TabTree {
         site: &str,
     ) -> (TabId, bool) {
         let clean_board = board_code.trim_matches('/').to_lowercase();
-        if let Some(existing_id) = self.find_catalog_tab(&clean_board) {
+        let want_private = self.is_private_context(parent_id);
+        if let Some(existing_id) = self.find_catalog_tab_with_privacy(&clean_board, want_private) {
             self.select_tab(existing_id);
             (existing_id, true)
         } else {
@@ -1307,6 +1642,9 @@ impl TabTree {
                     site: site.to_string(),
                 },
             );
+            if want_private && let Some(node) = self.nodes.get_mut(&tab_id) {
+                node.is_private = true;
+            }
             (tab_id, false)
         }
     }
@@ -1320,7 +1658,10 @@ impl TabTree {
         board_code: Option<&str>,
     ) -> (TabId, bool) {
         let clean_board = board_code.map(|b| b.trim_matches('/').to_lowercase());
-        if let Some(existing_id) = self.find_archive_tab(clean_board.as_deref()) {
+        let want_private = self.is_private_context(parent_id);
+        if let Some(existing_id) =
+            self.find_archive_tab_with_privacy(clean_board.as_deref(), want_private)
+        {
             self.select_tab(existing_id);
             (existing_id, true)
         } else {
@@ -1336,6 +1677,9 @@ impl TabTree {
                     board_code: clean_board,
                 },
             );
+            if want_private && let Some(node) = self.nodes.get_mut(&tab_id) {
+                node.is_private = true;
+            }
             (tab_id, false)
         }
     }
@@ -1353,7 +1697,10 @@ impl TabTree {
         focus: bool,
     ) -> (TabId, bool) {
         let clean_board = board_code.trim_matches('/').to_lowercase();
-        if let Some(existing_id) = self.find_thread_tab(&clean_board, thread_no) {
+        let want_private = self.is_private_context(parent_id);
+        if let Some(existing_id) =
+            self.find_thread_tab_with_privacy(&clean_board, thread_no, want_private)
+        {
             if focus {
                 self.select_tab(existing_id);
             }
@@ -1365,6 +1712,9 @@ impl TabTree {
             } else {
                 self.add_tab_unfocused(parent_id, title, kind)
             };
+            if want_private && let Some(node) = self.nodes.get_mut(&tab_id) {
+                node.is_private = true;
+            }
             (tab_id, false)
         }
     }
@@ -1432,6 +1782,7 @@ impl TabTree {
             let unread_you_count = node.unread_you_count;
             let total_unread_you_count = self.total_unread_you_count(id);
             let is_dead = node.is_dead;
+            let is_private = self.is_private_window || node.is_private;
 
             list.push(FlatTabItem {
                 id: node.id,
@@ -1449,6 +1800,7 @@ impl TabTree {
                 unread_you_count,
                 total_unread_you_count,
                 is_dead,
+                is_private,
             });
 
             // If not collapsed, recursively add children
@@ -2348,5 +2700,71 @@ mod tests {
         tree.clear_all_closed_history();
         assert!(tree.closed_tabs.is_empty());
         assert!(tree.closed_windows.is_empty());
+    }
+
+    #[test]
+    fn test_private_tabs_and_private_windows_inheritance_history_and_session_sanitization() {
+        let sandbox = crate::model::settings::TestSandbox::new("private_tabs_session");
+        let session_file = sandbox.join("tab_tree_session.json");
+
+        let mut tree = TabTree::new();
+        tree.session_path = Some(session_file.clone());
+
+        // 1. Add regular tab and private tab
+        let reg_id = tree.add_tab(None, "/g/ - Regular".to_string(), TabKind::board("g", "4chan"));
+        let priv_id = tree.add_private_tab(
+            None,
+            "/v/ - Private".to_string(),
+            TabKind::board("v", "4chan"),
+        );
+        assert!(!tree.get_node(reg_id).unwrap().is_private);
+        assert!(tree.get_node(priv_id).unwrap().is_private);
+
+        // 2. Child of private tab automatically inherits is_private = true
+        let child_of_priv = tree.add_tab(
+            Some(priv_id),
+            "/v/ - #123".to_string(),
+            TabKind::thread("v", 123, "Sub", "4chan"),
+        );
+        assert!(tree.get_node(child_of_priv).unwrap().is_private);
+
+        // 3. Dropping a regular tab into a private tab marks it private
+        let reg_thread = tree.add_tab(
+            Some(reg_id),
+            "/g/ - #456".to_string(),
+            TabKind::thread("g", 456, "RegChild", "4chan"),
+        );
+        assert!(!tree.get_node(reg_thread).unwrap().is_private);
+        assert!(tree.drop_into(reg_thread, priv_id));
+        assert!(tree.get_node(reg_thread).unwrap().is_private);
+
+        // 4. Closing a private tab records in private_closed_tabs, NOT closed_tabs
+        let priv_sub = tree.extract_subtree(priv_id).unwrap();
+        tree.push_closed_tab(priv_sub);
+        assert!(tree.closed_tabs.is_empty());
+        assert_eq!(tree.private_closed_tabs.len(), 1);
+
+        // 5. Closing a private window records in private_closed_windows, NOT closed_windows
+        let mut priv_win = TabTree::new_private_window();
+        priv_win.add_tab(None, "/a/ - Anime".to_string(), TabKind::board("a", "4chan"));
+        let priv_snap = priv_win.to_window_snapshot(1280, 840, true);
+        assert!(priv_snap.is_private_window);
+        tree.push_closed_window(priv_snap.clone());
+        assert!(tree.closed_windows.is_empty());
+        assert_eq!(tree.private_closed_windows.len(), 1);
+
+        // 6. Session save excludes private tabs, private windows, and private history
+        let popped_priv = tree.pop_private_closed_tab().unwrap();
+        let _reopened_priv = tree.restore_closed_tab_entry(popped_priv);
+        tree.secondary_windows.push(priv_snap);
+        tree.save_session_to(&session_file).unwrap();
+
+        let loaded = TabTree::load_session_from(&session_file).unwrap();
+        assert_eq!(loaded.nodes.len(), 1);
+        assert!(loaded.nodes.contains_key(&reg_id));
+        assert!(loaded.nodes.values().all(|n| !n.is_private));
+        assert!(loaded.secondary_windows.is_empty());
+        assert!(loaded.private_closed_tabs.is_empty());
+        assert!(loaded.private_closed_windows.is_empty());
     }
 }

@@ -9,9 +9,11 @@ fn main() -> iced::Result {
         .init();
 
     let raw_args: Vec<String> = std::env::args().collect();
+    let mut launch_private = false;
     if raw_args.len() > 1 {
         match rschan::cli::CliArgs::parse(raw_args) {
             Ok(cli_args) => {
+                launch_private = cli_args.private;
                 if let Some(cmd) = cli_args.command {
                     match cmd {
                         rschan::cli::CliCommand::Help => {
@@ -27,6 +29,7 @@ fn main() -> iced::Result {
                                 command: Some(rschan::cli::CliCommand::Download { target }),
                                 config_file: cli_args.config_file,
                                 directory: cli_args.directory,
+                                private: false,
                             };
                             match rt.block_on(rschan::cli::run_cli_download(download_args)) {
                                 Ok(summary) => {
@@ -72,6 +75,7 @@ fn main() -> iced::Result {
                                 }),
                                 config_file: cli_args.config_file,
                                 directory: cli_args.directory,
+                                private: false,
                             };
                             match rt.block_on(rschan::gui::screenshot::execute_cli_screenshot(
                                 shot_args,
@@ -98,6 +102,7 @@ fn main() -> iced::Result {
                                 command: Some(rschan::cli::CliCommand::Rescan { rebuild }),
                                 config_file: cli_args.config_file,
                                 directory: cli_args.directory,
+                                private: false,
                             };
                             match rschan::cli::run_cli_rescan(rescan_args) {
                                 Ok(report) => {
@@ -146,13 +151,25 @@ fn main() -> iced::Result {
         tracing::error!(location = %loc, message = %msg, "rschan caught panic");
     }));
 
-    iced::daemon(
-        IcedApp::boot_daemon,
-        IcedApp::update,
-        IcedApp::view_window,
-    )
-    .title(IcedApp::window_title)
-    .theme(IcedApp::theme)
-    .subscription(IcedApp::subscription)
-    .run()
+    if launch_private {
+        iced::daemon(
+            IcedApp::boot_daemon_private,
+            IcedApp::update,
+            IcedApp::view_window,
+        )
+        .title(IcedApp::window_title)
+        .theme(IcedApp::theme)
+        .subscription(IcedApp::subscription)
+        .run()
+    } else {
+        iced::daemon(
+            IcedApp::boot_daemon,
+            IcedApp::update,
+            IcedApp::view_window,
+        )
+        .title(IcedApp::window_title)
+        .theme(IcedApp::theme)
+        .subscription(IcedApp::subscription)
+        .run()
+    }
 }
