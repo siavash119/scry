@@ -31,6 +31,21 @@ pub struct TabBlinkState {
     pub start_time: std::time::Instant,
 }
 
+#[derive(Debug, Clone)]
+pub struct AppWindowState {
+    pub window_id: iced::window::Id,
+    pub tab_tree: TabTree,
+    pub sidebar_url_input: String,
+    pub sidebar_visible: bool,
+    pub is_search_open: bool,
+    pub is_history_open: bool,
+    pub context_menu_tab: Option<TabId>,
+    pub renaming_tab: Option<TabId>,
+    pub renaming_title: String,
+    pub window_width: f32,
+    pub window_height: f32,
+}
+
 pub struct IcedApp {
     pub tab_tree: TabTree,
     pub settings: AppSettings,
@@ -41,11 +56,15 @@ pub struct IcedApp {
     pub is_refreshing: bool,
     pub sidebar_visible: bool,
     pub is_search_open: bool,
+    pub is_history_open: bool,
     pub video_player: Option<VideoPlayer>,
     pub gif_cache: HashMap<PathBuf, crate::gui::gif::GifAnimation>,
     pub animation_start: std::time::Instant,
     pub dragged_tab: Option<TabId>,
+    pub dragged_source_window: Option<iced::window::Id>,
     pub drop_target: Option<DropTarget>,
+    pub drop_target_window: Option<iced::window::Id>,
+    pub drag_outside_sidebar: bool,
     pub is_resizing_sidebar: bool,
     pub context_menu_tab: Option<TabId>,
     pub renaming_tab: Option<TabId>,
@@ -65,6 +84,9 @@ pub struct IcedApp {
     pub settings_window_width: f32,
     pub settings_window_height: f32,
     pub main_window_id: Option<iced::window::Id>,
+    pub app_windows: HashMap<iced::window::Id, AppWindowState>,
+    pub app_window_order: Vec<iced::window::Id>,
+    pub closed_tab_sessions: HashMap<TabId, TabSession>,
 }
 
 impl IcedApp {
@@ -74,21 +96,54 @@ impl IcedApp {
 
     pub fn boot_daemon() -> (Self, Task<Message>) {
         let (mut app, initial_task) = Self::new();
-        let (main_id, open_task) = iced::window::open(iced::window::Settings {
-            size: iced::Size::new(1280.0, 840.0),
-            position: iced::window::Position::Centered,
-            #[cfg(target_os = "linux")]
-            platform_specific: iced::window::settings::PlatformSpecific {
-                application_id: "rschan".to_string(),
-                override_redirect: false,
-            },
-            ..Default::default()
-        });
-        app.main_window_id = Some(main_id);
-        (
-            app,
-            Task::batch(vec![open_task.map(Message::MainWindowOpened), initial_task]),
-        )
+        let mut tasks = vec![initial_task];
+        if app.main_window_id.is_none() {
+            let (main_id, open_task) = iced::window::open(iced::window::Settings {
+                size: iced::Size::new(1280.0, 840.0),
+                position: iced::window::Position::Centered,
+                #[cfg(target_os = "linux")]
+                platform_specific: iced::window::settings::PlatformSpecific {
+                    application_id: "rschan".to_string(),
+                    override_redirect: false,
+                },
+                ..Default::default()
+            });
+            app.main_window_id = Some(main_id);
+            if !app.app_window_order.contains(&main_id) {
+                app.app_window_order.insert(0, main_id);
+            }
+            tasks.insert(0, open_task.map(Message::MainWindowOpened));
+        }
+        (app, Task::batch(tasks))
+    }
+
+    fn initial_fetch_task_for_tree(
+        tab_tree: &TabTree,
+        storage_dir: PathBuf,
+    ) -> Task<Message> {
+        if let Some(tab) = tab_tree.get_active_tab() {
+            let tab_id = tab.id;
+            match &tab.kind {
+                TabKind::Board {
+                    board_code, page, ..
+                } => fetch_board(tab_id, board_code, *page, storage_dir),
+                TabKind::Catalog { board_code, .. } => {
+                    fetch_catalog(tab_id, board_code, storage_dir)
+                }
+                TabKind::Thread {
+                    board_code,
+                    thread_no,
+                    ..
+                } => fetch_thread(tab_id, board_code, *thread_no, storage_dir),
+                TabKind::Container => fetch_container(tab_id, tab_tree, tab.id, storage_dir),
+                TabKind::Archive { board_code } => {
+                    fetch_archive_threads(tab_id, board_code.clone(), storage_dir)
+                }
+                _ => Task::none(),
+            }
+        } else {
+            Task::none()
+        }
     }
 
     pub fn new_with_tree(mut tab_tree: TabTree) -> (Self, Task<Message>) {
@@ -107,20 +162,12 @@ impl IcedApp {
         let compiled_filters = settings.compile_filters();
         let compiled_keybinds = settings.compile_keybinds();
 
+        let secondary_snapshots = std::mem::take(&mut tab_tree.secondary_windows);
         let has_active_tab = tab_tree.get_active_tab().is_some();
-        let initial_task = if let Some(tab) = tab_tree.get_active_tab() {
-            let tab_id = tab.id;
-            match &tab.kind {
-                TabKind::Board { board_code, page, .. } => fetch_board(tab_id, board_code, *page, storage_dir),
-                TabKind::Catalog { board_code, .. } => fetch_catalog(tab_id, board_code, storage_dir),
-                TabKind::Thread { board_code, thread_no, .. } => fetch_thread(tab_id, board_code, *thread_no, storage_dir),
-                TabKind::Container => fetch_container(tab_id, &tab_tree, tab.id, storage_dir),
-                TabKind::Archive { board_code } => fetch_archive_threads(tab_id, board_code.clone(), storage_dir),
-                _ => Task::none(),
-            }
-        } else {
-            Task::none()
-        };
+        let mut tasks = vec![Self::initial_fetch_task_for_tree(
+            &tab_tree,
+            storage_dir.clone(),
+        )];
 
         let mut tab_states = HashMap::new();
         for (&id, node) in &tab_tree.nodes {
@@ -137,11 +184,11 @@ impl IcedApp {
             }
         }
 
-            let quick_reply_window = crate::gui::components::quick_reply::QuickReplyWindowState {
-                width: settings.quick_reply_width.max(320.0),
-                height: settings.quick_reply_height.max(240.0),
-                ..Default::default()
-            };
+        let quick_reply_window = crate::gui::components::quick_reply::QuickReplyWindowState {
+            width: settings.quick_reply_width.max(320.0),
+            height: settings.quick_reply_height.max(240.0),
+            ..Default::default()
+        };
         let settings_window_width = settings.settings_window_width.max(540.0);
         let settings_window_height = settings.settings_window_height.max(420.0);
         let mut app = Self {
@@ -158,11 +205,15 @@ impl IcedApp {
             is_refreshing: has_active_tab,
             sidebar_visible: true,
             is_search_open: false,
+            is_history_open: false,
             video_player,
             gif_cache: HashMap::new(),
             animation_start: std::time::Instant::now(),
             dragged_tab: None,
+            dragged_source_window: None,
             drop_target: None,
+            drop_target_window: None,
+            drag_outside_sidebar: false,
             is_resizing_sidebar: false,
             context_menu_tab: None,
             renaming_tab: None,
@@ -182,11 +233,278 @@ impl IcedApp {
             settings_window_width,
             settings_window_height,
             main_window_id: None,
+            app_windows: HashMap::new(),
+            app_window_order: Vec::new(),
+            closed_tab_sessions: HashMap::new(),
         };
         if let Some(active_id) = app.tab_tree.active_tab_id {
             app.load_you_posts_for_tab(active_id);
         }
-        (app, initial_task)
+
+        if !secondary_snapshots.is_empty() {
+            let (main_id, main_open_task) = iced::window::open(iced::window::Settings {
+                size: iced::Size::new(1280.0, 840.0),
+                position: iced::window::Position::Centered,
+                #[cfg(target_os = "linux")]
+                platform_specific: iced::window::settings::PlatformSpecific {
+                    application_id: "rschan".to_string(),
+                    override_redirect: false,
+                },
+                ..Default::default()
+            });
+            app.main_window_id = Some(main_id);
+            app.app_window_order.push(main_id);
+            tasks.insert(0, main_open_task.map(Message::MainWindowOpened));
+
+            for snap in secondary_snapshots {
+                let next_id = app.max_next_tab_id();
+                let w_width = (snap.width as f32).max(480.0);
+                let w_height = (snap.height as f32).max(360.0);
+                let w_sidebar = snap.sidebar_visible;
+                let sec_tree = TabTree::from_window_snapshot(snap, next_id);
+                for (&id, node) in &sec_tree.nodes {
+                    if node.unread_count > 0 || node.unread_you_count > 0 || node.is_dead {
+                        app.tab_states.insert(
+                            id,
+                            TabSession {
+                                unread_count: node.unread_count,
+                                unread_you_count: node.unread_you_count,
+                                is_dead: node.is_dead,
+                                viewport_width: (w_width - 250.0).max(400.0),
+                                viewport_height: (w_height - 80.0).max(300.0),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
+                if let Some(active_id) = sec_tree.active_tab_id {
+                    app.load_you_posts_for_tab(active_id);
+                }
+                tasks.push(Self::initial_fetch_task_for_tree(
+                    &sec_tree,
+                    storage_dir.clone(),
+                ));
+                let (sec_id, sec_open_task) = iced::window::open(iced::window::Settings {
+                    size: iced::Size::new(w_width, w_height),
+                    position: iced::window::Position::Default,
+                    #[cfg(target_os = "linux")]
+                    platform_specific: iced::window::settings::PlatformSpecific {
+                        application_id: "rschan".to_string(),
+                        override_redirect: false,
+                    },
+                    ..Default::default()
+                });
+                tasks.push(sec_open_task.map(Message::AppWindowOpened));
+                app.app_window_order.push(sec_id);
+                app.app_windows.insert(
+                    sec_id,
+                    AppWindowState {
+                        window_id: sec_id,
+                        tab_tree: sec_tree,
+                        sidebar_url_input: String::new(),
+                        sidebar_visible: w_sidebar,
+                        is_search_open: false,
+                        is_history_open: false,
+                        context_menu_tab: None,
+                        renaming_tab: None,
+                        renaming_title: String::new(),
+                        window_width: w_width,
+                        window_height: w_height,
+                    },
+                );
+            }
+            app.sync_global_next_tab_id();
+        }
+
+        (app, Task::batch(tasks))
+    }
+
+    pub fn open_app_window_count(&self) -> usize {
+        (usize::from(self.main_window_id.is_some()) + self.app_windows.len()).max(1)
+    }
+
+    pub fn is_app_window(&self, window_id: iced::window::Id) -> bool {
+        self.main_window_id == Some(window_id) || self.app_windows.contains_key(&window_id)
+    }
+
+    pub fn ensure_primary_window_id(&mut self) -> iced::window::Id {
+        if let Some(id) = self.main_window_id {
+            if !self.app_window_order.contains(&id) {
+                self.app_window_order.insert(0, id);
+            }
+            id
+        } else {
+            let (id, _) = iced::window::open(iced::window::Settings::default());
+            self.main_window_id = Some(id);
+            self.app_window_order.insert(0, id);
+            id
+        }
+    }
+
+    pub fn max_next_tab_id(&self) -> u64 {
+        let mut next = self.tab_tree.next_id_value();
+        for w in self.app_windows.values() {
+            next = next.max(w.tab_tree.next_id_value());
+        }
+        next
+    }
+
+    pub fn sync_global_next_tab_id(&mut self) {
+        let next = self.max_next_tab_id();
+        self.tab_tree.bump_next_id(next);
+        for w in self.app_windows.values_mut() {
+            w.tab_tree.bump_next_id(next);
+        }
+    }
+
+    pub fn find_node_any_window(&self, id: TabId) -> Option<&crate::model::tab::TabNode> {
+        self.tab_tree
+            .get_node(id)
+            .or_else(|| self.app_windows.values().find_map(|w| w.tab_tree.get_node(id)))
+    }
+
+    pub fn can_move_tab_to_new_window_any_window(&self, id: TabId) -> bool {
+        if self.tab_tree.nodes.contains_key(&id) {
+            return self.tab_tree.can_move_to_new_window(id);
+        }
+        self.app_windows
+            .values()
+            .find(|w| w.tab_tree.nodes.contains_key(&id))
+            .is_some_and(|w| w.tab_tree.can_move_to_new_window(id))
+    }
+
+    /// Switches active application window state to `target_window_id`, swapping the previously
+    /// active window into `self.app_windows` while keeping shared closed-history stacks and
+    /// monotonic `TabId` allocation on `self.tab_tree`.
+    pub fn focus_app_window(&mut self, target_window_id: iced::window::Id) -> bool {
+        if self.main_window_id == Some(target_window_id) {
+            return true;
+        }
+        let Some(mut target_state) = self.app_windows.remove(&target_window_id) else {
+            return false;
+        };
+        let next_id = self.max_next_tab_id();
+        let closed_tabs = std::mem::take(&mut self.tab_tree.closed_tabs);
+        let closed_windows = std::mem::take(&mut self.tab_tree.closed_windows);
+        let session_path = self.tab_tree.session_path.clone();
+
+        if let Some(old_main_id) = self.main_window_id {
+            let mut old_tree = std::mem::take(&mut self.tab_tree);
+            old_tree.bump_next_id(next_id);
+            self.app_windows.insert(
+                old_main_id,
+                AppWindowState {
+                    window_id: old_main_id,
+                    tab_tree: old_tree,
+                    sidebar_url_input: std::mem::take(&mut self.sidebar_url_input),
+                    sidebar_visible: self.sidebar_visible,
+                    is_search_open: self.is_search_open,
+                    is_history_open: self.is_history_open,
+                    context_menu_tab: self.context_menu_tab.take(),
+                    renaming_tab: self.renaming_tab.take(),
+                    renaming_title: std::mem::take(&mut self.renaming_title),
+                    window_width: self.window_width,
+                    window_height: self.window_height,
+                },
+            );
+        }
+
+        target_state.tab_tree.closed_tabs = closed_tabs;
+        target_state.tab_tree.closed_windows = closed_windows;
+        target_state.tab_tree.session_path = session_path;
+        target_state.tab_tree.bump_next_id(next_id);
+
+        self.tab_tree = target_state.tab_tree;
+        self.sidebar_url_input = target_state.sidebar_url_input;
+        self.sidebar_visible = target_state.sidebar_visible;
+        self.is_search_open = target_state.is_search_open;
+        self.is_history_open = target_state.is_history_open;
+        self.context_menu_tab = target_state.context_menu_tab;
+        self.renaming_tab = target_state.renaming_tab;
+        self.renaming_title = target_state.renaming_title;
+        self.window_width = target_state.window_width;
+        self.window_height = target_state.window_height;
+        self.main_window_id = Some(target_window_id);
+        true
+    }
+
+    pub fn sync_and_save_session(&mut self) {
+        let mut secondary = Vec::new();
+        for &win_id in &self.app_window_order {
+            if Some(win_id) != self.main_window_id
+                && let Some(w) = self.app_windows.get(&win_id)
+            {
+                secondary.push(w.tab_tree.to_window_snapshot(
+                    w.window_width as u32,
+                    w.window_height as u32,
+                    w.sidebar_visible,
+                ));
+            }
+        }
+        self.tab_tree.secondary_windows = secondary;
+        self.sync_global_next_tab_id();
+        let _ = self.tab_tree.save_session();
+    }
+
+    pub fn prune_closed_tab_sessions(&mut self) {
+        let mut retained = std::collections::HashSet::new();
+        for entry in &self.tab_tree.closed_tabs {
+            for node in &entry.subtree.nodes {
+                retained.insert(node.id);
+            }
+        }
+        for entry in &self.tab_tree.closed_windows {
+            for &id in entry.window.nodes.keys() {
+                retained.insert(id);
+            }
+        }
+        self.closed_tab_sessions.retain(|id, _| retained.contains(id));
+    }
+
+    pub fn spawn_new_window_with_tree(
+        &mut self,
+        mut tree: TabTree,
+        width: f32,
+        height: f32,
+        sidebar_visible: bool,
+    ) -> (iced::window::Id, Task<Message>) {
+        self.ensure_primary_window_id();
+        let next_id = self.max_next_tab_id();
+        tree.bump_next_id(next_id);
+
+        let w = width.max(480.0);
+        let h = height.max(360.0);
+        let (win_id, open_task) = iced::window::open(iced::window::Settings {
+            size: iced::Size::new(w, h),
+            position: iced::window::Position::Default,
+            #[cfg(target_os = "linux")]
+            platform_specific: iced::window::settings::PlatformSpecific {
+                application_id: "rschan".to_string(),
+                override_redirect: false,
+            },
+            ..Default::default()
+        });
+
+        self.app_window_order.push(win_id);
+        self.app_windows.insert(
+            win_id,
+            AppWindowState {
+                window_id: win_id,
+                tab_tree: tree,
+                sidebar_url_input: String::new(),
+                sidebar_visible,
+                is_search_open: false,
+                is_history_open: false,
+                context_menu_tab: None,
+                renaming_tab: None,
+                renaming_title: String::new(),
+                window_width: w,
+                window_height: h,
+            },
+        );
+        self.focus_app_window(win_id);
+        self.sync_and_save_session();
+        (win_id, open_task.map(Message::AppWindowOpened))
     }
 
     pub fn window_title(&self, window_id: iced::window::Id) -> String {
@@ -195,7 +513,7 @@ impl IcedApp {
         }
         if Some(window_id) == self.quick_reply_window.detached_window_id {
             if let Some(target_id) = self.quick_reply_target_tab_id()
-                && let Some(node) = self.tab_tree.nodes.get(&target_id)
+                && let Some(node) = self.find_node_any_window(target_id)
             {
                 return format!(
                     "rschan — {}",
@@ -203,6 +521,15 @@ impl IcedApp {
                 );
             }
             return "rschan — Quick Reply".to_string();
+        }
+        if let Some(win) = self.app_windows.get(&window_id) {
+            if let Some(tab) = win.tab_tree.get_active_tab() {
+                let tab_title = tab.title.trim();
+                if !tab_title.is_empty() {
+                    return format!("rschan - {}", tab_title);
+                }
+            }
+            return "rschan".to_string();
         }
         self.title()
     }
@@ -277,6 +604,9 @@ impl IcedApp {
 
     pub fn subscription(&self) -> Subscription<Message> {
         let window_sub = iced::event::listen_with(|event, status, window_id| match event {
+            iced::Event::Window(iced::window::Event::Focused) => {
+                Some(Message::WindowFocused(window_id))
+            }
             iced::Event::Window(iced::window::Event::Resized(size)) => {
                 Some(Message::WindowResized {
                     window_id: Some(window_id),
@@ -333,9 +663,18 @@ impl IcedApp {
         let mut subs = vec![window_sub];
 
         if self.dragged_tab.is_some() {
-            subs.push(iced::event::listen_with(|event, _status, _window_id| match event {
+            subs.push(iced::event::listen_with(|event, _status, window_id| match event {
                 iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
                     Some(Message::Sidebar(SidebarMessage::Drop))
+                }
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                    Some(Message::DragCursorMoved {
+                        window_id,
+                        position,
+                    })
+                }
+                iced::Event::Mouse(iced::mouse::Event::CursorLeft) => {
+                    Some(Message::DragCursorLeftWindow(window_id))
                 }
                 _ => None,
             }));
@@ -371,15 +710,24 @@ impl IcedApp {
             }));
         }
 
-        let has_auto_updating_threads = self.tab_tree.nodes.iter().any(|(&id, node)| {
-            !node.is_dead
-                && matches!(node.kind, TabKind::Thread { .. })
-                && self
-                    .tab_states
-                    .get(&id)
-                    .map(|s| s.is_auto_update_enabled(self.settings.auto_update_threads))
-                    .unwrap_or(self.settings.auto_update_threads)
-        });
+        let has_auto_updating_threads = self
+            .tab_tree
+            .nodes
+            .iter()
+            .chain(
+                self.app_windows
+                    .values()
+                    .flat_map(|w| w.tab_tree.nodes.iter()),
+            )
+            .any(|(&id, node)| {
+                !node.is_dead
+                    && matches!(node.kind, TabKind::Thread { .. })
+                    && self
+                        .tab_states
+                        .get(&id)
+                        .map(|s| s.is_auto_update_enabled(self.settings.auto_update_threads))
+                        .unwrap_or(self.settings.auto_update_threads)
+            });
         if has_auto_updating_threads {
             subs.push(
                 iced::time::every(std::time::Duration::from_secs(1)).map(|_| Message::AutoUpdateTick),

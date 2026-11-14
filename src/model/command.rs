@@ -254,6 +254,11 @@ pub enum AppCommand {
     TogglePostSelection,
     ScreenshotSelectedPosts,
     ScreenshotThread,
+    NewWindow,
+    MoveTabToNewWindow,
+    ReopenClosedTab,
+    ReopenClosedWindow,
+    ClearClosedHistory,
 }
 
 impl AppCommand {
@@ -262,8 +267,13 @@ impl AppCommand {
             title: "TAB TREE & SIDEBAR",
             commands: &[
                 AppCommand::NewTab,
+                AppCommand::NewWindow,
                 AppCommand::NewContainer,
                 AppCommand::CloseActiveTab,
+                AppCommand::ReopenClosedTab,
+                AppCommand::ReopenClosedWindow,
+                AppCommand::ClearClosedHistory,
+                AppCommand::MoveTabToNewWindow,
                 AppCommand::RenameActiveTab,
                 AppCommand::SelectNextTab,
                 AppCommand::SelectPrevTab,
@@ -454,6 +464,11 @@ impl AppCommand {
             AppCommand::TogglePostSelection,
             AppCommand::ScreenshotSelectedPosts,
             AppCommand::ScreenshotThread,
+            AppCommand::NewWindow,
+            AppCommand::MoveTabToNewWindow,
+            AppCommand::ReopenClosedTab,
+            AppCommand::ReopenClosedWindow,
+            AppCommand::ClearClosedHistory,
         ]
     }
 
@@ -540,6 +555,11 @@ impl AppCommand {
             AppCommand::TogglePostSelection => "toggle_post_selection",
             AppCommand::ScreenshotSelectedPosts => "screenshot_selected_posts",
             AppCommand::ScreenshotThread => "screenshot_thread",
+            AppCommand::NewWindow => "new_window",
+            AppCommand::MoveTabToNewWindow => "move_tab_to_new_window",
+            AppCommand::ReopenClosedTab => "reopen_closed_tab",
+            AppCommand::ReopenClosedWindow => "reopen_closed_window",
+            AppCommand::ClearClosedHistory => "clear_closed_history",
         }
     }
 
@@ -626,6 +646,11 @@ impl AppCommand {
             AppCommand::TogglePostSelection => "Mark / Unmark Post for Screenshot",
             AppCommand::ScreenshotSelectedPosts => "Screenshot Focused / Selected Post(s)",
             AppCommand::ScreenshotThread => "Screenshot Entire Thread / Container",
+            AppCommand::NewWindow => "New Window",
+            AppCommand::MoveTabToNewWindow => "Move Active Tab to New Window",
+            AppCommand::ReopenClosedTab => "Reopen Closed Tab",
+            AppCommand::ReopenClosedWindow => "Reopen Closed Window",
+            AppCommand::ClearClosedHistory => "Clear Closed Tab / Window History",
         }
     }
 
@@ -712,6 +737,11 @@ impl AppCommand {
             "toggle_post_selection" => Some(AppCommand::TogglePostSelection),
             "screenshot_selected_posts" => Some(AppCommand::ScreenshotSelectedPosts),
             "screenshot_thread" => Some(AppCommand::ScreenshotThread),
+            "new_window" => Some(AppCommand::NewWindow),
+            "move_tab_to_new_window" => Some(AppCommand::MoveTabToNewWindow),
+            "reopen_closed_tab" => Some(AppCommand::ReopenClosedTab),
+            "reopen_closed_window" => Some(AppCommand::ReopenClosedWindow),
+            "clear_closed_history" => Some(AppCommand::ClearClosedHistory),
             _ => None,
         }
     }
@@ -873,11 +903,28 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
         vec!["Ctrl+Shift+Tab".to_string(), "Ctrl+PageUp".to_string()],
     );
     m.insert("new_tab".to_string(), vec!["Ctrl+t".to_string()]);
-    m.insert("new_container".to_string(), vec!["Ctrl+Shift+t".to_string(), "Ctrl+n".to_string()]);
+    m.insert("new_window".to_string(), vec!["Ctrl+n".to_string()]);
+    m.insert(
+        "new_container".to_string(),
+        vec!["Alt+t".to_string(), "Ctrl+Shift+g".to_string()],
+    );
     m.insert(
         "close_active_tab".to_string(),
         vec!["Ctrl+w".to_string(), "x".to_string()],
     );
+    m.insert(
+        "reopen_closed_tab".to_string(),
+        vec!["Ctrl+Shift+t".to_string()],
+    );
+    m.insert(
+        "reopen_closed_window".to_string(),
+        vec!["Ctrl+Shift+n".to_string()],
+    );
+    m.insert(
+        "move_tab_to_new_window".to_string(),
+        vec!["Ctrl+Shift+w".to_string(), "Alt+w".to_string()],
+    );
+    m.insert("clear_closed_history".to_string(), Vec::new());
     m.insert("toggle_sidebar".to_string(), vec!["Ctrl+b".to_string()]);
     m.insert(
         "move_tab_up".to_string(),

@@ -4,6 +4,136 @@ use std::path::{Path, PathBuf};
 
 pub type TabId = u64;
 
+pub const MAX_CLOSED_TABS: usize = 100;
+pub const MAX_CLOSED_WINDOWS: usize = 100;
+
+fn default_window_width_u32() -> u32 {
+    1280
+}
+
+fn default_window_height_u32() -> u32 {
+    840
+}
+
+fn default_sidebar_visible() -> bool {
+    true
+}
+
+/// A self-contained, detached subtree of tabs (a root tab and all of its recursive descendants).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabSubtree {
+    pub root_id: TabId,
+    /// All nodes in the subtree (root first, followed by descendants in pre-order).
+    pub nodes: Vec<TabNode>,
+    /// Former parent tab ID before detachment or closure, if any.
+    pub old_parent_id: Option<TabId>,
+    /// Former sibling index within `parent.children` or `root_tabs`.
+    pub old_sibling_index: usize,
+}
+
+impl TabSubtree {
+    pub fn root_node(&self) -> Option<&TabNode> {
+        self.nodes.first()
+    }
+
+    pub fn title(&self) -> &str {
+        self.root_node()
+            .map(|n| n.title.as_str())
+            .unwrap_or("Closed Tab")
+    }
+
+    pub fn descendant_count(&self) -> usize {
+        self.nodes.len().saturating_sub(1)
+    }
+
+    /// Returns `false` for a single childless `TabKind::Blank` ("New Tab") so empty tabs do not
+    /// clutter closed-tab history.
+    pub fn should_record_in_history(&self) -> bool {
+        !(self.nodes.len() == 1
+            && self
+                .nodes
+                .first()
+                .is_some_and(|n| matches!(n.kind, TabKind::Blank)))
+    }
+}
+
+/// An entry in the bounded LIFO closed-tabs history stack (`Ctrl+Shift+t`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClosedTabEntry {
+    pub subtree: TabSubtree,
+}
+
+impl ClosedTabEntry {
+    pub fn title(&self) -> &str {
+        self.subtree.title()
+    }
+
+    pub fn descendant_count(&self) -> usize {
+        self.subtree.descendant_count()
+    }
+}
+
+/// A serialized snapshot of an application window's tab tree and dimensions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowTreeSnapshot {
+    pub nodes: HashMap<TabId, TabNode>,
+    pub root_tabs: Vec<TabId>,
+    pub active_tab_id: Option<TabId>,
+    #[serde(default = "default_window_width_u32")]
+    pub width: u32,
+    #[serde(default = "default_window_height_u32")]
+    pub height: u32,
+    #[serde(default = "default_sidebar_visible")]
+    pub sidebar_visible: bool,
+}
+
+impl WindowTreeSnapshot {
+    pub fn has_meaningful_tabs(&self) -> bool {
+        if self.nodes.is_empty() {
+            return false;
+        }
+        if self.nodes.len() == 1 {
+            return self
+                .nodes
+                .values()
+                .next()
+                .is_some_and(|n| !matches!(n.kind, TabKind::Blank));
+        }
+        true
+    }
+
+    pub fn display_title(&self) -> String {
+        let primary_title = self
+            .active_tab_id
+            .and_then(|id| self.nodes.get(&id))
+            .or_else(|| self.root_tabs.first().and_then(|id| self.nodes.get(id)))
+            .map(|n| n.title.as_str())
+            .unwrap_or("Window");
+        let extra = self.nodes.len().saturating_sub(1);
+        if extra > 0 {
+            format!("{} (+{} tabs)", primary_title, extra)
+        } else {
+            primary_title.to_string()
+        }
+    }
+}
+
+/// An entry in the bounded LIFO closed-windows history stack (`Ctrl+Shift+n`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClosedWindowEntry {
+    pub window: WindowTreeSnapshot,
+}
+
+impl ClosedWindowEntry {
+    pub fn tab_count(&self) -> usize {
+        self.window.nodes.len()
+    }
+
+    pub fn display_title(&self) -> String {
+        self.window.display_title()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TabKind {
     Container,
@@ -154,6 +284,12 @@ pub struct TabTree {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_path: Option<PathBuf>,
     next_id: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed_tabs: Vec<ClosedTabEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed_windows: Vec<ClosedWindowEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary_windows: Vec<WindowTreeSnapshot>,
 }
 
 impl Default for TabTree {
@@ -170,6 +306,99 @@ impl TabTree {
             active_tab_id: None,
             session_path: None,
             next_id: 1,
+            closed_tabs: Vec::new(),
+            closed_windows: Vec::new(),
+            secondary_windows: Vec::new(),
+        }
+    }
+
+    pub fn next_id_value(&self) -> u64 {
+        let max_existing = self
+            .nodes
+            .keys()
+            .copied()
+            .chain(
+                self.closed_tabs
+                    .iter()
+                    .flat_map(|e| e.subtree.nodes.iter().map(|n| n.id)),
+            )
+            .chain(
+                self.closed_windows
+                    .iter()
+                    .flat_map(|w| w.window.nodes.keys().copied()),
+            )
+            .chain(
+                self.secondary_windows
+                    .iter()
+                    .flat_map(|w| w.nodes.keys().copied()),
+            )
+            .max()
+            .map(|m| m + 1)
+            .unwrap_or(1);
+        self.next_id.max(max_existing)
+    }
+
+    pub fn bump_next_id(&mut self, min_next_id: u64) {
+        if min_next_id > self.next_id {
+            self.next_id = min_next_id;
+        }
+    }
+
+    pub fn to_window_snapshot(
+        &self,
+        width: u32,
+        height: u32,
+        sidebar_visible: bool,
+    ) -> WindowTreeSnapshot {
+        WindowTreeSnapshot {
+            nodes: self.nodes.clone(),
+            root_tabs: self.root_tabs.clone(),
+            active_tab_id: self.active_tab_id,
+            width: width.max(320),
+            height: height.max(240),
+            sidebar_visible,
+        }
+    }
+
+    pub fn from_window_snapshot(snapshot: WindowTreeSnapshot, next_id: u64) -> Self {
+        let max_node_id = snapshot.nodes.keys().copied().max().unwrap_or(0);
+        Self {
+            nodes: snapshot.nodes,
+            root_tabs: snapshot.root_tabs,
+            active_tab_id: snapshot.active_tab_id,
+            session_path: None,
+            next_id: next_id.max(max_node_id + 1),
+            closed_tabs: Vec::new(),
+            closed_windows: Vec::new(),
+            secondary_windows: Vec::new(),
+        }
+    }
+
+    /// Returns `true` if `id` is a `TabKind::Blank` ("New Tab") with no children, which should
+    /// be replaced in-place when navigating rather than becoming an empty parent node.
+    pub fn is_replaceable_blank_tab(&self, id: TabId) -> bool {
+        self.nodes
+            .get(&id)
+            .is_some_and(|n| matches!(n.kind, TabKind::Blank) && n.children.is_empty())
+    }
+
+    /// Replaces the `title` and `kind` of tab `id` in-place and selects it.
+    pub fn replace_tab_in_place(&mut self, id: TabId, title: String, kind: TabKind) -> bool {
+        let single_line_title = title.replace("\r\n", " ").replace(['\n', '\r'], " ");
+        let clean_title = single_line_title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.title = clean_title;
+            node.kind = kind;
+            node.unread_count = 0;
+            node.unread_you_count = 0;
+            node.is_dead = false;
+            self.active_tab_id = Some(id);
+            true
+        } else {
+            false
         }
     }
 
@@ -585,6 +814,19 @@ impl TabTree {
         self.nodes.get(&id).and_then(|n| n.parent_id).is_some()
     }
 
+    /// Checks if a tab subtree can be detached into a new window (true unless it is already the sole root tab).
+    pub fn can_move_to_new_window(&self, id: TabId) -> bool {
+        if !self.nodes.contains_key(&id) {
+            return false;
+        }
+        self.root_tabs.len() > 1
+            || self
+                .nodes
+                .get(&id)
+                .and_then(|n| n.parent_id)
+                .is_some()
+    }
+
     /// Increases indentation of `id` by making it a child of its immediate preceding sibling.
     pub fn increase_indent(&mut self, id: TabId) -> bool {
         if !self.nodes.contains_key(&id) {
@@ -621,28 +863,34 @@ impl TabTree {
         self.drop_after(id, parent_id)
     }
 
-    /// Removes a tab and all its recursive descendants cleanly.
-    /// Safely updates active_tab_id and root_tabs, returning `(removed_node, all_removed_ids)`.
-    pub fn remove_tab_with_removed_ids(&mut self, id: TabId) -> Option<(TabNode, Vec<TabId>)> {
+    /// Extracts a tab and all its recursive descendants as a [`TabSubtree`], detaching it from the tree
+    /// and safely updating `active_tab_id` and `root_tabs`.
+    pub fn extract_subtree(&mut self, id: TabId) -> Option<TabSubtree> {
         if !self.nodes.contains_key(&id) {
             return None;
         }
 
-        // Gather all descendants to remove
-        let mut to_remove = Vec::new();
-        self.collect_descendants(id, &mut to_remove);
-        to_remove.push(id);
+        let mut desc_ids = Vec::new();
+        self.collect_descendants(id, &mut desc_ids);
+        let mut all_ids = Vec::with_capacity(1 + desc_ids.len());
+        all_ids.push(id);
+        all_ids.extend(desc_ids);
 
-        // Determine next active tab if current active is being deleted
-        let is_active_being_deleted = self
+        let is_active_being_removed = self
             .active_tab_id
-            .map(|active| to_remove.contains(&active))
-            .unwrap_or(false);
+            .is_some_and(|active| all_ids.contains(&active));
 
-        let parent_id = self.nodes.get(&id).and_then(|n| n.parent_id);
+        let old_parent_id = self.nodes.get(&id).and_then(|n| n.parent_id);
+        let old_sibling_index = if let Some(pid) = old_parent_id {
+            self.nodes
+                .get(&pid)
+                .and_then(|p| p.children.iter().position(|&c| c == id))
+                .unwrap_or(0)
+        } else {
+            self.root_tabs.iter().position(|&r| r == id).unwrap_or(0)
+        };
 
-        // Remove from parent's children list or root_tabs
-        if let Some(pid) = parent_id {
+        if let Some(pid) = old_parent_id {
             if let Some(parent) = self.nodes.get_mut(&pid) {
                 parent.children.retain(|&child_id| child_id != id);
             }
@@ -650,15 +898,18 @@ impl TabTree {
             self.root_tabs.retain(|&root_id| root_id != id);
         }
 
-        // Remove all collected nodes from HashMap
-        let target_node = self.nodes.remove(&id)?;
-        for desc_id in &to_remove {
-            self.nodes.remove(desc_id);
+        let mut nodes = Vec::with_capacity(all_ids.len());
+        for (i, &node_id) in all_ids.iter().enumerate() {
+            if let Some(mut node) = self.nodes.remove(&node_id) {
+                if i == 0 {
+                    node.parent_id = None;
+                }
+                nodes.push(node);
+            }
         }
 
-        // Safely determine new active tab if needed
-        if is_active_being_deleted {
-            self.active_tab_id = if let Some(pid) = parent_id {
+        if is_active_being_removed {
+            self.active_tab_id = if let Some(pid) = old_parent_id {
                 if self.nodes.contains_key(&pid) {
                     Some(pid)
                 } else {
@@ -669,7 +920,159 @@ impl TabTree {
             };
         }
 
-        Some((target_node, to_remove))
+        Some(TabSubtree {
+            root_id: id,
+            nodes,
+            old_parent_id,
+            old_sibling_index,
+        })
+    }
+
+    /// Inserts a [`TabSubtree`] into this tree under `parent_id` (if valid in this tree, else at root)
+    /// at `sibling_index` (or at the end of siblings if `None`), selecting the subtree's root tab.
+    pub fn insert_subtree(
+        &mut self,
+        subtree: TabSubtree,
+        parent_id: Option<TabId>,
+        sibling_index: Option<usize>,
+    ) -> Option<TabId> {
+        if subtree.nodes.is_empty() {
+            return None;
+        }
+        let root_id = subtree.root_id;
+        for node in &subtree.nodes {
+            if node.id >= self.next_id {
+                self.next_id = node.id + 1;
+            }
+        }
+
+        let valid_parent = parent_id.filter(|pid| self.nodes.contains_key(pid));
+
+        for mut node in subtree.nodes {
+            if node.id == root_id {
+                node.parent_id = valid_parent;
+            }
+            self.nodes.insert(node.id, node);
+        }
+
+        if let Some(pid) = valid_parent {
+            if let Some(parent) = self.nodes.get_mut(&pid) {
+                parent.children.retain(|&c| c != root_id);
+                let idx = sibling_index
+                    .unwrap_or(parent.children.len())
+                    .min(parent.children.len());
+                parent.children.insert(idx, root_id);
+                parent.is_collapsed = false;
+            }
+        } else {
+            self.root_tabs.retain(|&r| r != root_id);
+            let idx = sibling_index
+                .unwrap_or(self.root_tabs.len())
+                .min(self.root_tabs.len());
+            self.root_tabs.insert(idx, root_id);
+        }
+
+        self.active_tab_id = Some(root_id);
+        Some(root_id)
+    }
+
+    /// Pushes a closed tab subtree onto the bounded LIFO `closed_tabs` stack (up to [`MAX_CLOSED_TABS`]).
+    /// Skips childless `TabKind::Blank` tabs.
+    pub fn push_closed_tab(&mut self, subtree: TabSubtree) {
+        if !subtree.should_record_in_history() {
+            return;
+        }
+        self.closed_tabs
+            .retain(|entry| entry.subtree.root_id != subtree.root_id);
+        self.closed_tabs.push(ClosedTabEntry { subtree });
+        while self.closed_tabs.len() > MAX_CLOSED_TABS {
+            self.closed_tabs.remove(0);
+        }
+    }
+
+    pub fn pop_closed_tab(&mut self) -> Option<ClosedTabEntry> {
+        self.closed_tabs.pop()
+    }
+
+    pub fn remove_closed_tab_at(&mut self, index: usize) -> Option<ClosedTabEntry> {
+        if index < self.closed_tabs.len() {
+            Some(self.closed_tabs.remove(index))
+        } else {
+            None
+        }
+    }
+
+    /// Restores a [`ClosedTabEntry`] into this tree (re-attaching under `old_parent_id` if present
+    /// in this tree, or as a root tab otherwise) and selects it.
+    pub fn restore_closed_tab_entry(&mut self, entry: ClosedTabEntry) -> Option<TabId> {
+        let parent_id = entry
+            .subtree
+            .old_parent_id
+            .filter(|pid| self.nodes.contains_key(pid));
+        let sibling_idx = Some(entry.subtree.old_sibling_index);
+        self.insert_subtree(entry.subtree, parent_id, sibling_idx)
+    }
+
+    pub fn reopen_last_closed_tab(&mut self) -> Option<TabId> {
+        let entry = self.pop_closed_tab()?;
+        self.restore_closed_tab_entry(entry)
+    }
+
+    pub fn reopen_closed_tab_at(&mut self, index: usize) -> Option<TabId> {
+        let entry = self.remove_closed_tab_at(index)?;
+        self.restore_closed_tab_entry(entry)
+    }
+
+    pub fn clear_closed_tabs(&mut self) {
+        self.closed_tabs.clear();
+    }
+
+    /// Pushes a closed window snapshot onto the bounded LIFO `closed_windows` stack (up to [`MAX_CLOSED_WINDOWS`]).
+    pub fn push_closed_window(&mut self, snapshot: WindowTreeSnapshot) {
+        if !snapshot.has_meaningful_tabs() {
+            return;
+        }
+        self.closed_windows.push(ClosedWindowEntry { window: snapshot });
+        while self.closed_windows.len() > MAX_CLOSED_WINDOWS {
+            self.closed_windows.remove(0);
+        }
+    }
+
+    pub fn pop_closed_window(&mut self) -> Option<ClosedWindowEntry> {
+        self.closed_windows.pop()
+    }
+
+    pub fn remove_closed_window_at(&mut self, index: usize) -> Option<ClosedWindowEntry> {
+        if index < self.closed_windows.len() {
+            Some(self.closed_windows.remove(index))
+        } else {
+            None
+        }
+    }
+
+    pub fn clear_closed_windows(&mut self) {
+        self.closed_windows.clear();
+    }
+
+    pub fn clear_all_closed_history(&mut self) {
+        self.closed_tabs.clear();
+        self.closed_windows.clear();
+    }
+
+    /// Removes a tab and all its recursive descendants cleanly.
+    /// Safely updates active_tab_id and root_tabs, returning `(removed_node, all_removed_ids)`.
+    pub fn remove_tab_with_removed_ids(&mut self, id: TabId) -> Option<(TabNode, Vec<TabId>)> {
+        let mut subtree = self.extract_subtree(id)?;
+        let all_ids: Vec<TabId> = subtree
+            .nodes
+            .iter()
+            .skip(1)
+            .map(|n| n.id)
+            .chain(std::iter::once(id))
+            .collect();
+        let mut target_node = subtree.nodes.remove(0);
+        target_node.parent_id = subtree.old_parent_id;
+        Some((target_node, all_ids))
     }
 
     /// Removes a tab and all its recursive descendants cleanly.
@@ -782,7 +1185,25 @@ impl TabTree {
         })
     }
 
-    /// Selects an existing `TabKind::Board` tab matching `board_code`, or creates and selects a new one under `parent_id`.
+    /// If `parent_id` is a childless `TabKind::Blank` tab, replaces it in-place with `(title, kind)`
+    /// and selects it; otherwise adds a new tab under `parent_id` and selects it.
+    pub fn open_or_replace_blank(
+        &mut self,
+        parent_id: Option<TabId>,
+        title: String,
+        kind: TabKind,
+    ) -> TabId {
+        if let Some(pid) = parent_id
+            && self.is_replaceable_blank_tab(pid)
+            && self.replace_tab_in_place(pid, title.clone(), kind.clone())
+        {
+            return pid;
+        }
+        self.add_tab(parent_id, title, kind)
+    }
+
+    /// Selects an existing `TabKind::Board` tab matching `board_code`, or creates and selects a new one under `parent_id`
+    /// (replacing `parent_id` in-place if it is a childless `TabKind::Blank` tab).
     /// Returns `(tab_id, was_existing)`.
     pub fn open_or_select_board(
         &mut self,
@@ -795,7 +1216,7 @@ impl TabTree {
             self.select_tab(existing_id);
             (existing_id, true)
         } else {
-            let tab_id = self.add_tab(
+            let tab_id = self.open_or_replace_blank(
                 parent_id,
                 format!("/{}/ - Board", clean_board),
                 TabKind::board(clean_board, site.to_string()),
@@ -804,7 +1225,8 @@ impl TabTree {
         }
     }
 
-    /// Selects an existing `TabKind::Catalog` tab matching `board_code`, or creates and selects a new one under `parent_id`.
+    /// Selects an existing `TabKind::Catalog` tab matching `board_code`, or creates and selects a new one under `parent_id`
+    /// (replacing `parent_id` in-place if it is a childless `TabKind::Blank` tab).
     /// Returns `(tab_id, was_existing)`.
     pub fn open_or_select_catalog(
         &mut self,
@@ -817,7 +1239,7 @@ impl TabTree {
             self.select_tab(existing_id);
             (existing_id, true)
         } else {
-            let tab_id = self.add_tab(
+            let tab_id = self.open_or_replace_blank(
                 parent_id,
                 format!("/{}/ - Catalog", clean_board),
                 TabKind::Catalog {
@@ -829,7 +1251,8 @@ impl TabTree {
         }
     }
 
-    /// Selects an existing `TabKind::Archive` tab matching `board_code`, or creates and selects a new one under `parent_id`.
+    /// Selects an existing `TabKind::Archive` tab matching `board_code`, or creates and selects a new one under `parent_id`
+    /// (replacing `parent_id` in-place if it is a childless `TabKind::Blank` tab).
     /// Returns `(tab_id, was_existing)`.
     pub fn open_or_select_archive(
         &mut self,
@@ -846,7 +1269,7 @@ impl TabTree {
             } else {
                 "Local Archive".to_string()
             };
-            let tab_id = self.add_tab(
+            let tab_id = self.open_or_replace_blank(
                 parent_id,
                 title,
                 TabKind::Archive {
@@ -858,7 +1281,8 @@ impl TabTree {
     }
 
     /// Finds an existing `TabKind::Thread` tab matching `(board_code, thread_no)` (selecting it if `focus` is true),
-    /// or creates a new one under `parent_id`. Returns `(tab_id, was_existing)`.
+    /// or creates a new one under `parent_id` (replacing `parent_id` in-place if `focus` is true and `parent_id` is a childless `Blank` tab).
+    /// Returns `(tab_id, was_existing)`.
     pub fn open_or_select_thread(
         &mut self,
         parent_id: Option<TabId>,
@@ -877,7 +1301,7 @@ impl TabTree {
         } else {
             let kind = TabKind::thread(clean_board, thread_no, String::new(), site.to_string());
             let tab_id = if focus {
-                self.add_tab(parent_id, title, kind)
+                self.open_or_replace_blank(parent_id, title, kind)
             } else {
                 self.add_tab_unfocused(parent_id, title, kind)
             };
@@ -1765,5 +2189,78 @@ mod tests {
         let (_, removed_ids) = tree.remove_tab_with_removed_ids(b_id).unwrap();
         assert!(removed_ids.contains(&b_id));
         assert!(removed_ids.contains(&t_id));
+    }
+
+    #[test]
+    fn test_blank_tab_in_place_replacement_and_closed_history_limits() {
+        let mut tree = TabTree::new();
+
+        // 1. Childless Blank tab is replaced in-place by open_or_replace_blank and open_or_select_*
+        let blank_id = tree.add_tab(None, "New Tab".to_string(), TabKind::Blank);
+        assert!(tree.is_replaceable_blank_tab(blank_id));
+        let (board_id, was_existing) = tree.open_or_select_board(Some(blank_id), "g", "4chan");
+        assert!(!was_existing);
+        assert_eq!(board_id, blank_id, "Blank tab must be replaced in-place");
+        assert_eq!(tree.nodes.len(), 1);
+        assert_eq!(tree.get_node(board_id).unwrap().title, "/g/ - Board");
+
+        // 2. Childless Blank tab is NOT recorded in closed_tabs when extracted
+        let blank2 = tree.add_tab(None, "New Tab".to_string(), TabKind::Blank);
+        let blank_sub = tree.extract_subtree(blank2).unwrap();
+        tree.push_closed_tab(blank_sub);
+        assert!(
+            tree.closed_tabs.is_empty(),
+            "Childless Blank tabs must not clutter closed tab history"
+        );
+
+        // 3. Closed tabs cap at MAX_CLOSED_TABS (100) and preserve subtree hierarchy on restore
+        for i in 1..=105 {
+            let parent = tree.add_tab(
+                None,
+                format!("/g/ - #{}", i),
+                TabKind::thread("g", i, format!("Thread {}", i), "4chan"),
+            );
+            let _child = tree.add_tab(
+                Some(parent),
+                format!("/g/ - #{}", i * 1000),
+                TabKind::thread("g", i * 1000, "Child", "4chan"),
+            );
+            let subtree = tree.extract_subtree(parent).unwrap();
+            tree.push_closed_tab(subtree);
+        }
+        assert_eq!(tree.closed_tabs.len(), MAX_CLOSED_TABS);
+        assert_eq!(tree.closed_tabs.first().unwrap().title(), "/g/ - #6");
+        assert_eq!(tree.closed_tabs.last().unwrap().title(), "/g/ - #105");
+        assert_eq!(tree.closed_tabs.last().unwrap().descendant_count(), 1);
+
+        let reopened_root = tree.reopen_last_closed_tab().unwrap();
+        assert_eq!(tree.closed_tabs.len(), 99);
+        assert_eq!(tree.get_node(reopened_root).unwrap().title, "/g/ - #105");
+        assert_eq!(tree.get_node(reopened_root).unwrap().children.len(), 1);
+
+        // 4. Closed windows cap at MAX_CLOSED_WINDOWS (100)
+        for i in 1..=105 {
+            let mut win_tree = TabTree::new();
+            win_tree.add_tab(
+                None,
+                format!("Win {}", i),
+                TabKind::board("v", "4chan"),
+            );
+            tree.push_closed_window(win_tree.to_window_snapshot(1280, 840, true));
+        }
+        assert_eq!(tree.closed_windows.len(), MAX_CLOSED_WINDOWS);
+        assert_eq!(tree.closed_windows.first().unwrap().display_title(), "Win 6");
+        assert_eq!(
+            tree.closed_windows.last().unwrap().display_title(),
+            "Win 105"
+        );
+
+        let popped_win = tree.pop_closed_window().unwrap();
+        assert_eq!(popped_win.display_title(), "Win 105");
+        assert_eq!(tree.closed_windows.len(), 99);
+
+        tree.clear_all_closed_history();
+        assert!(tree.closed_tabs.is_empty());
+        assert!(tree.closed_windows.is_empty());
     }
 }

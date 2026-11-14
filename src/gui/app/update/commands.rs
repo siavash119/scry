@@ -58,6 +58,37 @@ impl IcedApp {
                 self.sidebar_visible = true;
                 return focus(Id::new(SIDEBAR_URL_INPUT_ID));
             }
+            AppCommand::NewWindow => {
+                let next_id = self.max_next_tab_id();
+                let mut new_tree = crate::model::tab::TabTree::new();
+                new_tree.bump_next_id(next_id);
+                let tab_id = new_tree.add_tab(None, "New Tab".to_string(), TabKind::Blank);
+                new_tree.select_tab(tab_id);
+                let w = self.window_width;
+                let h = self.window_height;
+                let (_win_id, open_task) = self.spawn_new_window_with_tree(new_tree, w, h, true);
+                return Task::batch([open_task, focus(Id::new(SIDEBAR_URL_INPUT_ID))]);
+            }
+            AppCommand::MoveTabToNewWindow => {
+                if let Some(id) = self.tab_tree.active_tab_id {
+                    return self.move_tab_subtree_to_new_window(id);
+                }
+            }
+            AppCommand::ReopenClosedTab => {
+                if let Some(entry) = self.tab_tree.pop_closed_tab() {
+                    return self.restore_closed_tab_entry(entry);
+                }
+            }
+            AppCommand::ReopenClosedWindow => {
+                if let Some(entry) = self.tab_tree.pop_closed_window() {
+                    return self.restore_closed_window_entry(entry);
+                }
+            }
+            AppCommand::ClearClosedHistory => {
+                self.tab_tree.clear_all_closed_history();
+                self.prune_closed_tab_sessions();
+                self.sync_and_save_session();
+            }
             AppCommand::NewContainer => {
                 let parent_id = self.tab_tree.active_tab_id;
                 let tab_id = self.tab_tree.add_container(parent_id, "Container".to_string());
@@ -83,6 +114,9 @@ impl IcedApp {
                     };
 
                     self.remove_tab_and_sessions(id);
+                    if self.tab_tree.nodes.is_empty() && !self.app_windows.is_empty() {
+                        return self.close_current_window_if_empty();
+                    }
                     if let Some(next_id) = next_tab_id {
                         self.tab_tree.select_tab(next_id);
                         return self.switch_to_active_tab();

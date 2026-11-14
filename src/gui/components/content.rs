@@ -6,7 +6,7 @@ use crate::gui::components::board_view::BoardView;
 use crate::gui::components::container_merged_view::ContainerMergedView;
 use crate::gui::components::thread_view::ThreadView;
 use crate::gui::components::ViewContext;
-use crate::model::tab::TabKind;
+use crate::model::tab::{TabKind, TabTree};
 
 pub struct ContentArea;
 
@@ -15,7 +15,15 @@ impl ContentArea {
         app: &'a IcedApp,
         tab_state: &'a TabSession,
     ) -> Element<'a, Message> {
-        let tab_tree = &app.tab_tree;
+        Self::view_for_tree(app, &app.tab_tree, app.is_search_open, tab_state)
+    }
+
+    pub fn view_for_tree<'a>(
+        app: &'a IcedApp,
+        tab_tree: &'a TabTree,
+        is_search_open: bool,
+        tab_state: &'a TabSession,
+    ) -> Element<'a, Message> {
         let is_refreshing = app.is_refreshing;
         let auto_update_threads = app.settings.auto_update_threads;
         let auto_update_interval_secs = app.settings.effective_auto_update_interval_secs();
@@ -26,7 +34,6 @@ impl ContentArea {
         let storage_dir = app.settings.storage_directory.as_path();
         let gif_cache = &app.gif_cache;
         let elapsed = app.animation_start.elapsed();
-        let is_search_open = app.is_search_open;
         let palette = &app.active_palette;
         let filters = app.compiled_filters.as_slice();
         let p = *palette;

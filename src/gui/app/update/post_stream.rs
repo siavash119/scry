@@ -14,16 +14,22 @@ use crate::model::api::Thread;
 use crate::model::tab::{TabId, TabKind};
 
 impl IcedApp {
-    /// Removes `id` and all its recursive descendants from `self.tab_tree`, pruning their
-    /// corresponding `TabSession` entries from `self.tab_states` and clearing `pinned_tab_id` if needed.
+    /// Removes `id` and all its recursive descendants from `self.tab_tree`, recording the closed
+    /// subtree in `closed_tabs` (unless it is a childless `TabKind::Blank` tab), moving their
+    /// `TabSession` entries into `self.closed_tab_sessions`, and clearing `pinned_tab_id` if needed.
     pub(crate) fn remove_tab_and_sessions(&mut self, id: TabId) {
-        if let Some((_, removed_ids)) = self.tab_tree.remove_tab_with_removed_ids(id) {
-            for removed_id in removed_ids {
-                self.tab_states.remove(&removed_id);
+        if let Some(subtree) = self.tab_tree.extract_subtree(id) {
+            for node in &subtree.nodes {
+                let removed_id = node.id;
+                if let Some(session) = self.tab_states.remove(&removed_id) {
+                    self.closed_tab_sessions.insert(removed_id, session);
+                }
                 if self.quick_reply_window.pinned_tab_id == Some(removed_id) {
                     self.quick_reply_window.pinned_tab_id = None;
                 }
             }
+            self.tab_tree.push_closed_tab(subtree);
+            self.prune_closed_tab_sessions();
         }
     }
 
@@ -37,6 +43,10 @@ impl IcedApp {
         let is_dead = state.is_dead();
         self.tab_tree
             .sync_tab_badges(tab_id, unread, unread_you, is_dead);
+        for w in self.app_windows.values_mut() {
+            w.tab_tree
+                .sync_tab_badges(tab_id, unread, unread_you, is_dead);
+        }
     }
 
     /// Unified handler for manual (`ThreadLoaded`) and background (`ThreadAutoUpdated`) thread fetch results,
@@ -53,11 +63,13 @@ impl IcedApp {
         match result {
             Ok(remote_thread) => {
                 self.load_you_posts_for_tab(tab_id);
-                let is_active = self.tab_tree.active_tab_id == Some(tab_id);
+                let is_active = self.tab_tree.active_tab_id == Some(tab_id)
+                    || self
+                        .app_windows
+                        .values()
+                        .any(|w| w.tab_tree.active_tab_id == Some(tab_id));
                 let node_unread = self
-                    .tab_tree
-                    .nodes
-                    .get(&tab_id)
+                    .find_node_any_window(tab_id)
                     .map(|n| n.unread_count)
                     .unwrap_or(0);
 
@@ -106,6 +118,7 @@ impl IcedApp {
                 }
             }
             Err(err_msg) => {
+                let fallback_kind = self.find_node_any_window(tab_id).map(|n| n.kind.clone());
                 let state = self.tab_states.entry(tab_id).or_default();
                 state.is_auto_updating = false;
                 state.reset_refresh_timer();
@@ -115,12 +128,11 @@ impl IcedApp {
                         let store = crate::model::archive_store::ArchiveStore::new(
                             &self.settings.storage_directory,
                         );
-                        if let Some(node) = self.tab_tree.nodes.get(&tab_id)
-                            && let TabKind::Thread {
-                                board_code,
-                                thread_no,
-                                ..
-                            } = &node.kind
+                        if let Some(TabKind::Thread {
+                            board_code,
+                            thread_no,
+                            ..
+                        }) = fallback_kind.as_ref()
                             && let Some(cached_thread) = store.load_thread(board_code, *thread_no)
                         {
                             state.thread_data = Some(cached_thread);

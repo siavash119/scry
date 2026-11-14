@@ -93,14 +93,19 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | `next_page` | `NextPage` | `["L", "Shift+l"]` | Advances to next board index page |
 | `prev_page` | `PrevPage` | `["H", "Shift+h"]` | Returns to previous board index page |
 
-### Tab Tree & Hierarchy Management
+### Tab Tree, Multi-Window & Hierarchy Management
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
 | :--- | :--- | :--- | :--- |
 | `select_next_tab` | `SelectNextTab` | `["Ctrl+Tab", "Ctrl+PageDown"]` | Switches to next visible tab in flattened tree order (wraps around) |
 | `select_prev_tab` | `SelectPrevTab` | `["Ctrl+Shift+Tab", "Ctrl+PageUp"]` | Switches to previous visible tab in flattened tree order (wraps around) |
-| `new_tab` | `NewTab` | `["Ctrl+t"]` | Creates a new blank tab and focuses the URL input |
-| `new_container` | `NewContainer` | `["Ctrl+Shift+t", "Ctrl+n"]` | Creates a new Container folder tab |
-| `close_active_tab` | `CloseActiveTab` | `["Ctrl+w", "x"]` | Closes the active tab (and its subtree) |
+| `new_tab` | `NewTab` | `["Ctrl+t"]` | Creates a new blank tab and focuses the URL input (navigating on a childless blank tab replaces it in-place) |
+| `new_window` | `NewWindow` | `["Ctrl+n"]` | Opens a new application window with a fresh blank tab and focuses its URL input |
+| `move_tab_to_new_window` | `MoveTabToNewWindow` | `["Ctrl+Shift+w", "Alt+w"]` | Detaches the active tab and its descendant subtree into a newly opened application window (no-op if already the sole root tab) |
+| `reopen_closed_tab` | `ReopenClosedTab` | `["Ctrl+Shift+t"]` | Reopens the most recently closed tab subtree into the currently focused window (up to 100 entries) |
+| `reopen_closed_window` | `ReopenClosedWindow` | `["Ctrl+Shift+n"]` | Reopens the most recently closed application window and its tab tree (up to 100 entries) |
+| `clear_closed_history` | `ClearClosedHistory` | `[]` | Clears all closed tab and closed window history entries |
+| `new_container` | `NewContainer` | `["Alt+t", "Ctrl+Shift+g"]` | Creates a new Container folder tab |
+| `close_active_tab` | `CloseActiveTab` | `["Ctrl+w", "x"]` | Closes the active tab (and its subtree), recording it in closed-tab history; auto-closes the window if it becomes empty while other app windows remain open |
 | `toggle_sidebar` | `ToggleSidebar` | `["Ctrl+b"]` | Shows/hides the left Tree Style Tab sidebar |
 | `rename_active_tab` | `RenameActiveTab` | `["F2"]` | Starts inline renaming of the active tab |
 | `collapse_active_tab` | `CollapseActiveTab` | `["h", "ArrowLeft", "Left"]` | Collapses active tab's children (or selects parent if already collapsed/leaf) |

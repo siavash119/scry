@@ -46,7 +46,7 @@ impl IcedApp {
         if let Some(prev_tree) = prev_tree
             && self.tab_tree != prev_tree
         {
-            let _ = self.tab_tree.save_session();
+            self.sync_and_save_session();
         }
         task
     }
@@ -60,36 +60,58 @@ impl IcedApp {
                 let now = std::time::Instant::now();
                 let mut tasks = Vec::new();
 
-                for (&tab_id, node) in &self.tab_tree.nodes {
-                    if node.is_dead {
+                let candidates: Vec<(crate::model::tab::TabId, String, u64)> = self
+                    .tab_tree
+                    .nodes
+                    .iter()
+                    .chain(
+                        self.app_windows
+                            .values()
+                            .flat_map(|w| w.tab_tree.nodes.iter()),
+                    )
+                    .filter_map(|(&tab_id, node)| {
+                        if node.is_dead {
+                            return None;
+                        }
+                        if let TabKind::Thread {
+                            board_code,
+                            thread_no,
+                            ..
+                        } = &node.kind
+                        {
+                            Some((tab_id, board_code.clone(), *thread_no))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+
+                for (tab_id, board_code, thread_no) in candidates {
+                    let state = self.tab_states.entry(tab_id).or_default();
+                    if !state.is_auto_update_due(global_default, interval_secs, now) {
                         continue;
                     }
-                    if let TabKind::Thread { board_code, thread_no, .. } = &node.kind {
-                        let state = self.tab_states.entry(tab_id).or_default();
-                        if !state.is_auto_update_due(global_default, interval_secs, now) {
-                            continue;
-                        }
-                        state.reset_refresh_timer();
-                        state.is_auto_updating = true;
-                        let b = board_code.clone();
-                        let t_no = *thread_no;
-                        let s_dir = storage_dir.clone();
-                        tasks.push(Task::perform(
-                            async move {
-                                let client = ChanClient::new(ChanSite::four_chan());
-                                let res = client.fetch_thread(&b, t_no, Some(&s_dir)).await.map_err(|e| e.to_string());
-                                (tab_id, b, t_no, res)
-                            },
-                            |(tab_id, board_code, thread_no, result)| {
-                                Message::ThreadAutoUpdated {
-                                    tab_id,
-                                    board_code,
-                                    thread_no,
-                                    result,
-                                }
-                            },
-                        ));
-                    }
+                    state.reset_refresh_timer();
+                    state.is_auto_updating = true;
+                    let b = board_code;
+                    let t_no = thread_no;
+                    let s_dir = storage_dir.clone();
+                    tasks.push(Task::perform(
+                        async move {
+                            let client = ChanClient::new(ChanSite::four_chan());
+                            let res = client
+                                .fetch_thread(&b, t_no, Some(&s_dir))
+                                .await
+                                .map_err(|e| e.to_string());
+                            (tab_id, b, t_no, res)
+                        },
+                        |(tab_id, board_code, thread_no, result)| Message::ThreadAutoUpdated {
+                            tab_id,
+                            board_code,
+                            thread_no,
+                            result,
+                        },
+                    ));
                 }
 
                 Task::batch(tasks)
@@ -478,11 +500,21 @@ impl IcedApp {
                 Task::none()
             }
             Message::OpenCatalog { board_code } => {
-                self.tab_tree.open_or_select_catalog(None, &board_code, "4chan");
+                let replace_target = self
+                    .tab_tree
+                    .active_tab_id
+                    .filter(|&id| self.tab_tree.is_replaceable_blank_tab(id));
+                self.tab_tree
+                    .open_or_select_catalog(replace_target, &board_code, "4chan");
                 self.switch_to_active_tab()
             }
             Message::OpenArchive { board_code } => {
-                self.tab_tree.open_or_select_archive(None, board_code.as_deref());
+                let replace_target = self
+                    .tab_tree
+                    .active_tab_id
+                    .filter(|&id| self.tab_tree.is_replaceable_blank_tab(id));
+                self.tab_tree
+                    .open_or_select_archive(replace_target, board_code.as_deref());
                 self.switch_to_active_tab()
             }
             Message::ArchiveThreadsLoaded { tab_id, result } => {
@@ -529,6 +561,53 @@ impl IcedApp {
             Message::QuickReply(qr_msg) => self.handle_quick_reply_message(qr_msg),
             Message::MainWindowOpened(id) => {
                 self.main_window_id = Some(id);
+                if !self.app_window_order.contains(&id) {
+                    self.app_window_order.insert(0, id);
+                }
+                Task::none()
+            }
+            Message::AppWindowOpened(_id) => Task::none(),
+            Message::WindowFocused(window_id) => {
+                if self.is_app_window(window_id) && self.main_window_id != Some(window_id) {
+                    self.focus_app_window(window_id);
+                }
+                Task::none()
+            }
+            Message::WindowScoped(window_id, inner_msg) => {
+                if self.is_app_window(window_id) && self.main_window_id != Some(window_id) {
+                    self.focus_app_window(window_id);
+                }
+                self.update(*inner_msg)
+            }
+            Message::DragCursorMoved {
+                window_id,
+                position,
+            } => {
+                if self.dragged_tab.is_some() && self.is_app_window(window_id) {
+                    let sidebar_vis = if Some(window_id) == self.main_window_id {
+                        self.sidebar_visible
+                    } else if let Some(w) = self.app_windows.get(&window_id) {
+                        w.sidebar_visible
+                    } else {
+                        true
+                    };
+                    let sidebar_w = if sidebar_vis {
+                        self.settings.sidebar_width.max(100.0)
+                    } else {
+                        0.0
+                    };
+                    if !sidebar_vis || position.x > sidebar_w + 16.0 {
+                        self.drop_target = None;
+                        self.drag_outside_sidebar = true;
+                    }
+                }
+                Task::none()
+            }
+            Message::DragCursorLeftWindow(window_id) => {
+                if self.dragged_tab.is_some() && self.is_app_window(window_id) {
+                    self.drop_target = None;
+                    self.drag_outside_sidebar = true;
+                }
                 Task::none()
             }
             Message::QuickReplyWindowOpened(id) => {
@@ -542,12 +621,10 @@ impl IcedApp {
                 Task::none()
             }
             Message::WindowClosed(id) => {
-                if Some(id) == self.main_window_id {
-                    return iced::exit();
-                }
                 if Some(id) == self.settings_window_id {
                     self.settings_window_id = None;
                     self.settings_modal.close();
+                    return Task::none();
                 }
                 if Some(id) == self.quick_reply_window.detached_window_id {
                     self.quick_reply_window.detached_window_id = None;
@@ -555,6 +632,61 @@ impl IcedApp {
                         self.tab_states.entry(target_id).or_default().draft.is_open = false;
                     }
                     self.quick_reply_window.pinned_tab_id = None;
+                    return Task::none();
+                }
+                if Some(id) == self.main_window_id {
+                    if self.app_windows.is_empty() {
+                        self.sync_and_save_session();
+                        return iced::exit();
+                    }
+                    let snapshot = self.tab_tree.to_window_snapshot(
+                        self.window_width as u32,
+                        self.window_height as u32,
+                        self.sidebar_visible,
+                    );
+                    let removed_ids: Vec<_> = self.tab_tree.nodes.keys().copied().collect();
+                    for tid in removed_ids {
+                        if let Some(session) = self.tab_states.remove(&tid) {
+                            self.closed_tab_sessions.insert(tid, session);
+                        }
+                        if self.quick_reply_window.pinned_tab_id == Some(tid) {
+                            self.quick_reply_window.pinned_tab_id = None;
+                        }
+                    }
+                    let next_win_id = self
+                        .app_window_order
+                        .iter()
+                        .copied()
+                        .find(|wid| *wid != id && self.app_windows.contains_key(wid))
+                        .or_else(|| self.app_windows.keys().next().copied());
+                    if let Some(next_id) = next_win_id {
+                        self.focus_app_window(next_id);
+                        self.app_windows.remove(&id);
+                        self.app_window_order.retain(|&w| w != id);
+                        self.tab_tree.push_closed_window(snapshot);
+                        self.prune_closed_tab_sessions();
+                        self.sync_and_save_session();
+                    }
+                    return Task::none();
+                }
+                if let Some(closed_win) = self.app_windows.remove(&id) {
+                    self.app_window_order.retain(|&w| w != id);
+                    for &tid in closed_win.tab_tree.nodes.keys() {
+                        if let Some(session) = self.tab_states.remove(&tid) {
+                            self.closed_tab_sessions.insert(tid, session);
+                        }
+                        if self.quick_reply_window.pinned_tab_id == Some(tid) {
+                            self.quick_reply_window.pinned_tab_id = None;
+                        }
+                    }
+                    let snapshot = closed_win.tab_tree.to_window_snapshot(
+                        closed_win.window_width as u32,
+                        closed_win.window_height as u32,
+                        closed_win.sidebar_visible,
+                    );
+                    self.tab_tree.push_closed_window(snapshot);
+                    self.prune_closed_tab_sessions();
+                    self.sync_and_save_session();
                 }
                 Task::none()
             }
@@ -605,6 +737,13 @@ impl IcedApp {
                         self.settings.quick_reply_height = h;
                         let _ = self.settings.save();
                     }
+                    return Task::none();
+                }
+                if let Some(wid) = window_id
+                    && let Some(win) = self.app_windows.get_mut(&wid)
+                {
+                    win.window_width = width;
+                    win.window_height = height;
                     return Task::none();
                 }
                 if self.main_window_id.is_some()
