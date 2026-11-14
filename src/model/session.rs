@@ -866,13 +866,14 @@ pub struct StreamIndexData {
     pub post_index_by_no: HashMap<u64, usize>,
 }
 
-/// Exact laid-out pixel height cache for rendered post cards in a `TabSession`, keyed by `post_no`
+/// Exact laid-out pixel height and width cache for rendered post cards in a `TabSession`, keyed by `post_no`
 /// and invalidated when layout geometry (`viewport_width`, `font_scale`, `is_container`,
-/// `expanded_media`, `nested_quotes`, or `delete_confirm`) changes.
+/// `post_card_width_mode`, `post_card_max_width`, `expanded_media`, `nested_quotes`, or `delete_confirm`) changes.
 #[derive(Debug, Clone, Default)]
 pub struct MeasuredPostLayoutCache {
     pub geometry_key: (u32, u32, bool, u64),
     pub card_heights: HashMap<u64, f32>,
+    pub card_widths: HashMap<u64, f32>,
     pub card_y_offsets: HashMap<u64, f32>,
     pub total_content_height: f32,
 }
@@ -1369,15 +1370,36 @@ impl<C: CommentContent> TabSession<C> {
 
     /// Computes a lightweight geometry key for `measured_layout_cache` invalidation.
     pub fn layout_geometry_key(&self, is_container: bool, font_scale: f32) -> (u32, u32, bool, u64) {
+        self.layout_geometry_key_with_card_width(
+            self.viewport_width,
+            is_container,
+            font_scale,
+            crate::model::settings::PostCardWidthMode::Tight,
+            crate::model::settings::DEFAULT_POST_CARD_MAX_WIDTH,
+        )
+    }
+
+    /// Computes a lightweight geometry key for `measured_layout_cache` invalidation, including
+    /// the live `viewport_width`, `width_mode`, and `max_card_width`.
+    pub fn layout_geometry_key_with_card_width(
+        &self,
+        viewport_width: f32,
+        is_container: bool,
+        font_scale: f32,
+        width_mode: crate::model::settings::PostCardWidthMode,
+        max_card_width: f32,
+    ) -> (u32, u32, bool, u64) {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.expanded_media.hash(&mut hasher);
         self.nested_quotes.hash(&mut hasher);
+        width_mode.hash(&mut hasher);
+        (max_card_width.round() as u32).hash(&mut hasher);
         if let Some(ref d) = self.delete_confirm {
             d.post_no.hash(&mut hasher);
         }
         (
-            self.viewport_width.round() as u32,
+            viewport_width.round() as u32,
             (font_scale.clamp(0.5, 3.0) * 1000.0).round() as u32,
             is_container,
             hasher.finish(),
@@ -1495,9 +1517,12 @@ impl<C: CommentContent> TabSession<C> {
         font_scale: f32,
     ) -> f32 {
         let post = item.post;
-        let geom_key = self.layout_geometry_key(is_container, font_scale);
+        let vp_key = self.viewport_width.round() as u32;
+        let fs_key = (font_scale.clamp(0.5, 3.0) * 1000.0).round() as u32;
         if let Ok(guard) = self.measured_layout_cache.read()
-            && guard.geometry_key == geom_key
+            && guard.geometry_key.0 == vp_key
+            && guard.geometry_key.1 == fs_key
+            && guard.geometry_key.2 == is_container
             && let Some(&measured_h) = guard.card_heights.get(&post.no)
         {
             return measured_h;

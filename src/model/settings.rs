@@ -22,6 +22,21 @@ pub enum ScreenshotStorageMode {
     RelativeToData,
 }
 
+/// Configures how post cards are horizontally sized across streams (`Tight`, `Fixed`, or `Expand`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostCardWidthMode {
+    /// Shrink-to-fit post card width around its content up to `post_card_max_width`
+    /// (or up to the available viewport width when `post_card_max_width <= 0.0`).
+    #[default]
+    Tight,
+    /// Fixed pixel width (`post_card_max_width`), clamped to the available viewport width
+    /// (when `post_card_max_width <= 0.0`, expands to fill the available stream width).
+    Fixed,
+    /// Stretch every post card across 100% of the available stream width (`Length::Fill`).
+    Expand,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CustomColors {
     pub bg_base: String,
@@ -115,6 +130,10 @@ pub struct AppSettings {
     pub post_font_scale: f32,
     #[serde(default = "default_op_comment_max_height")]
     pub op_comment_max_height: f32,
+    #[serde(default)]
+    pub post_card_width_mode: PostCardWidthMode,
+    #[serde(default = "default_post_card_max_width")]
+    pub post_card_max_width: f32,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f32,
     #[serde(default = "default_keybinds")]
@@ -167,6 +186,10 @@ pub const DEFAULT_OP_COMMENT_MAX_HEIGHT: f32 = 180.0;
 pub const MIN_OP_COMMENT_MAX_HEIGHT: f32 = 60.0;
 pub const MAX_OP_COMMENT_MAX_HEIGHT: f32 = 2000.0;
 
+pub const DEFAULT_POST_CARD_MAX_WIDTH: f32 = 0.0;
+pub const MIN_POST_CARD_MAX_WIDTH: f32 = 240.0;
+pub const STEP_START_POST_CARD_MAX_WIDTH: f32 = 800.0;
+
 pub const DEFAULT_POST_FONT_SCALE: f32 = 1.0;
 pub const MIN_POST_FONT_SCALE: f32 = 0.6;
 pub const MAX_POST_FONT_SCALE: f32 = 2.5;
@@ -181,6 +204,10 @@ fn default_post_font_scale() -> f32 {
 
 fn default_op_comment_max_height() -> f32 {
     DEFAULT_OP_COMMENT_MAX_HEIGHT
+}
+
+fn default_post_card_max_width() -> f32 {
+    DEFAULT_POST_CARD_MAX_WIDTH
 }
 
 fn default_sidebar_width() -> f32 {
@@ -239,6 +266,8 @@ impl Default for AppSettings {
             auto_update_interval_secs: DEFAULT_AUTO_UPDATE_INTERVAL_SECS,
             post_font_scale: DEFAULT_POST_FONT_SCALE,
             op_comment_max_height: DEFAULT_OP_COMMENT_MAX_HEIGHT,
+            post_card_width_mode: PostCardWidthMode::Tight,
+            post_card_max_width: DEFAULT_POST_CARD_MAX_WIDTH,
             sidebar_width: 250.0,
             keybinds: default_keybinds(),
             post_filters: HashMap::new(),
@@ -289,6 +318,21 @@ impl AppSettings {
     /// Returns the effective OP post comment max height in pixels (`0.0` if unlimited, or `[60.0, 2000.0]`).
     pub fn effective_op_comment_max_height(&self) -> f32 {
         Self::clamp_op_comment_max_height(self.op_comment_max_height)
+    }
+
+    /// Clamps a post card max/fixed width (in pixels) to `>= 240.0` with no upper limit,
+    /// or `0.0` (unlimited / viewport width) when `<= 0.0` or non-finite.
+    pub fn clamp_post_card_max_width(px: f32) -> f32 {
+        if !px.is_finite() || px <= 0.0 {
+            0.0
+        } else {
+            px.max(MIN_POST_CARD_MAX_WIDTH)
+        }
+    }
+
+    /// Returns the effective post card max/fixed width in pixels (`0.0` if unlimited/expand, or `>= 240.0` with no upper cap).
+    pub fn effective_post_card_max_width(&self) -> f32 {
+        Self::clamp_post_card_max_width(self.post_card_max_width)
     }
 
     /// Steps `post_font_scale` by `delta` (e.g. `0.1` or `-0.1`), clamping to `[0.6, 2.5]` at 0.1 increments.
@@ -392,6 +436,7 @@ pub struct SettingsModalState<C = ()> {
     pub deletion_password_input: String,
     pub auto_update_interval_input: String,
     pub op_comment_max_height_input: String,
+    pub post_card_max_width_input: String,
     pub is_authenticating_pass: bool,
     pub active_cookie_names: Vec<String>,
     pub has_active_pass: bool,
@@ -447,6 +492,8 @@ impl<C: CommentContent> SettingsModalState<C> {
             auto_update_interval_input: settings.effective_auto_update_interval_secs().to_string(),
             op_comment_max_height_input: (settings.effective_op_comment_max_height().round() as u32)
                 .to_string(),
+            post_card_max_width_input: (settings.effective_post_card_max_width().round() as u32)
+                .to_string(),
             is_authenticating_pass: false,
             active_cookie_names: Vec::new(),
             has_active_pass: false,
@@ -487,6 +534,8 @@ impl<C: CommentContent> SettingsModalState<C> {
         self.auto_update_interval_input = settings.effective_auto_update_interval_secs().to_string();
         self.op_comment_max_height_input =
             (settings.effective_op_comment_max_height().round() as u32).to_string();
+        self.post_card_max_width_input =
+            (settings.effective_post_card_max_width().round() as u32).to_string();
         self.clear_status();
         self.sync_keybind_inputs(settings);
         self.filter_inputs.clear();
@@ -599,6 +648,53 @@ impl<C: CommentContent> SettingsModalState<C> {
     pub fn apply_op_comment_max_height_input(&mut self, settings: &mut AppSettings) -> bool {
         if let Ok(parsed) = self.op_comment_max_height_input.trim().parse::<f32>() {
             settings.op_comment_max_height = AppSettings::clamp_op_comment_max_height(parsed);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Steps `settings.post_card_max_width` by `delta` pixels (e.g. `+40.0` or `-40.0`),
+    /// clamping to `>= 240.0` (with no upper limit) and syncing `self.post_card_max_width_input`.
+    pub fn step_post_card_max_width(&mut self, settings: &mut AppSettings, delta: f32) {
+        let cur = settings.effective_post_card_max_width();
+        let next = if delta > 0.0 {
+            if cur <= 0.0 {
+                STEP_START_POST_CARD_MAX_WIDTH
+            } else {
+                AppSettings::clamp_post_card_max_width(cur + delta)
+            }
+        } else if cur <= 0.0 {
+            0.0
+        } else if cur <= MIN_POST_CARD_MAX_WIDTH {
+            MIN_POST_CARD_MAX_WIDTH
+        } else {
+            AppSettings::clamp_post_card_max_width(cur + delta)
+        };
+        settings.post_card_max_width = next;
+        self.post_card_max_width_input = (next.round() as u32).to_string();
+    }
+
+    /// Resets `settings.post_card_max_width` to `DEFAULT_POST_CARD_MAX_WIDTH` (`0.0`)
+    /// and syncs `self.post_card_max_width_input`.
+    pub fn reset_post_card_max_width(&mut self, settings: &mut AppSettings) {
+        let next = DEFAULT_POST_CARD_MAX_WIDTH;
+        settings.post_card_max_width = next;
+        self.post_card_max_width_input = (next.round() as u32).to_string();
+    }
+
+    /// Sets `settings.post_card_max_width` to `0.0` (unlimited / viewport width)
+    /// and syncs `self.post_card_max_width_input`.
+    pub fn set_zero_post_card_max_width(&mut self, settings: &mut AppSettings) {
+        settings.post_card_max_width = 0.0;
+        self.post_card_max_width_input = "0".to_string();
+    }
+
+    /// Parses `self.post_card_max_width_input` and updates `settings.post_card_max_width`
+    /// if valid, returning `true` when `settings` was updated.
+    pub fn apply_post_card_max_width_input(&mut self, settings: &mut AppSettings) -> bool {
+        if let Ok(parsed) = self.post_card_max_width_input.trim().parse::<f32>() {
+            settings.post_card_max_width = AppSettings::clamp_post_card_max_width(parsed);
             true
         } else {
             false

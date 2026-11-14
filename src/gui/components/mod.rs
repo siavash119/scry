@@ -31,6 +31,7 @@ use crate::model::api::post::QuoteTarget;
 use crate::model::archive_store::ArchiveStore;
 use crate::model::filter::FilterRule;
 use crate::model::session::ThreadViewMode;
+use crate::model::settings::PostCardWidthMode;
 
 /// Shared rendering context passed across all view components (`ThreadView`, `ContainerMergedView`,
 /// `BoardView`, `CatalogView`, `ArchiveView`, `nested_replies`, and `post_card`).
@@ -46,6 +47,8 @@ pub struct ViewContext<'a, 'h> {
     pub highlight_matches: Option<&'h [usize]>,
     pub font_scale: f32,
     pub op_comment_max_height: f32,
+    pub post_card_width_mode: PostCardWidthMode,
+    pub post_card_max_width: f32,
     pub palette: &'a AppPalette,
     pub filters: &'a [FilterRule],
     pub is_refreshing: bool,
@@ -65,6 +68,21 @@ impl<'a, 'h> ViewContext<'a, 'h> {
         Self {
             max_thumbnail_size,
             ..self
+        }
+    }
+
+    /// Returns the maximum outer width in pixels for a post card inside an available stream width.
+    pub fn effective_max_card_width(&self, available_stream_width: f32) -> f32 {
+        let avail = available_stream_width.max(180.0);
+        match self.post_card_width_mode {
+            PostCardWidthMode::Expand => avail,
+            PostCardWidthMode::Tight | PostCardWidthMode::Fixed => {
+                if self.post_card_max_width > 0.0 {
+                    self.post_card_max_width.min(avail).max(180.0)
+                } else {
+                    avail
+                }
+            }
         }
     }
 }

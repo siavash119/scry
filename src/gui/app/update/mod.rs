@@ -607,6 +607,12 @@ impl IcedApp {
                     }
                     return Task::none();
                 }
+                if self.main_window_id.is_some()
+                    && window_id.is_some()
+                    && window_id != self.main_window_id
+                {
+                    return Task::none();
+                }
                 self.window_width = width;
                 self.window_height = height;
                 let sidebar_w = if self.sidebar_visible { self.settings.sidebar_width } else { 0.0 };

@@ -49,8 +49,19 @@ impl RenderedScreenshot {
 /// Renders an arbitrary `Element<'_, PostStreamMessage>` offscreen at `width` using Iced's
 /// CPU `tiny-skia` [`Headless`] renderer and encodes the resulting RGBA buffer as a PNG image.
 pub fn render_element_to_png(
+    root: Element<'_, PostStreamMessage>,
+    width: f32,
+    palette: &AppPalette,
+) -> Result<(u32, u32, Vec<u8>, Vec<u8>), String> {
+    render_element_to_png_with_mode(root, width, false, palette)
+}
+
+/// Renders an `Element<'_, PostStreamMessage>` offscreen, optionally cropping the output width
+/// to the natural layout width when `crop_to_content_width` is `true`.
+pub fn render_element_to_png_with_mode(
     mut root: Element<'_, PostStreamMessage>,
     width: f32,
+    crop_to_content_width: bool,
     palette: &AppPalette,
 ) -> Result<(u32, u32, Vec<u8>, Vec<u8>), String> {
     let mut renderer = iced::futures::executor::block_on(
@@ -62,13 +73,18 @@ pub fn render_element_to_png(
     .ok_or_else(|| "Failed to initialize headless tiny-skia renderer".to_string())?;
 
     let clamped_width = width.clamp(240.0, 4096.0);
+    let min_width = if crop_to_content_width {
+        0.0
+    } else {
+        clamped_width
+    };
     let mut tree = iced::advanced::widget::Tree::empty();
     tree.diff(&mut root);
     root.layout(
         &mut tree,
         &renderer,
         &Limits::new(
-            Size::new(clamped_width, 0.0),
+            Size::new(min_width, 0.0),
             Size::new(clamped_width, 100_000.0),
         ),
     );
@@ -131,6 +147,9 @@ pub struct ScreenshotRenderJob {
     pub render_height: f32,
     pub font_scale: f32,
     pub op_comment_max_height: f32,
+    pub post_card_width_mode: crate::model::settings::PostCardWidthMode,
+    pub post_card_max_width: f32,
+    pub crop_to_content_width: bool,
     pub palette: AppPalette,
     pub save_dest: Option<PathBuf>,
     pub copy_to_clipboard: bool,
@@ -193,6 +212,12 @@ impl ScreenshotRenderJob {
         session.viewport_width = render_width;
         session.viewport_height = render_height;
 
+        let post_card_width_mode = app.settings.post_card_width_mode;
+        let post_card_max_width = app.settings.effective_post_card_max_width();
+        let crop_to_content_width =
+            post_card_width_mode != crate::model::settings::PostCardWidthMode::Expand
+                && plan.view_mode != crate::gui::app::state::ThreadViewMode::Gallery;
+
         Ok(Self {
             tab_id,
             tab_kind,
@@ -204,6 +229,9 @@ impl ScreenshotRenderJob {
             render_height,
             font_scale: app.settings.post_font_scale,
             op_comment_max_height: app.settings.op_comment_max_height,
+            post_card_width_mode,
+            post_card_max_width,
+            crop_to_content_width,
             palette,
             save_dest,
             copy_to_clipboard: app.settings.screenshot_copy_to_clipboard,
@@ -243,6 +271,9 @@ impl ScreenshotRenderJob {
             render_height: 900.0,
             font_scale,
             op_comment_max_height: 0.0,
+            post_card_width_mode: crate::model::settings::PostCardWidthMode::Expand,
+            post_card_max_width: render_width,
+            crop_to_content_width: false,
             palette,
             save_dest,
             copy_to_clipboard: prep.clipboard,
@@ -270,6 +301,8 @@ impl ScreenshotRenderJob {
             highlight_matches: None,
             font_scale: self.font_scale,
             op_comment_max_height: self.op_comment_max_height,
+            post_card_width_mode: self.post_card_width_mode,
+            post_card_max_width: self.post_card_max_width,
             palette: &self.palette,
             filters: &self.compiled_filters,
             is_refreshing: false,
@@ -296,8 +329,12 @@ impl ScreenshotRenderJob {
             }
         };
 
-        let (width, height, rgba, png_bytes) =
-            render_element_to_png(element, self.render_width, &self.palette)?;
+        let (width, height, rgba, png_bytes) = render_element_to_png_with_mode(
+            element,
+            self.render_width,
+            self.crop_to_content_width,
+            &self.palette,
+        )?;
 
         let mut saved_path = None;
         if let Some(dest) = self.save_dest {

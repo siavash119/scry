@@ -41,10 +41,10 @@ impl ChanHighlighter {
     }
 }
 
-/// Measures the exact wrapped layout height of `text_str` using `iced`'s own `cosmic_text`
-/// paragraph shaper with the identical `LineHeight::default()`, `Font::DEFAULT`, and
-/// `Wrapping::WordOrGlyph` used by `TextEditor` and `Text` widgets.
-pub fn measure_exact_text_height(text_str: &str, font_size: f32, max_width: f32) -> f32 {
+/// Measures the exact wrapped layout bounds (`Size { width, height }`) of `text_str` using
+/// `iced`'s own `cosmic_text` paragraph shaper with the identical `LineHeight::default()`,
+/// `Font::DEFAULT`, and `Wrapping::WordOrGlyph` used by `TextEditor` and `Text` widgets.
+pub fn measure_exact_text_size(text_str: &str, font_size: f32, max_width: f32) -> iced::Size {
     use iced::advanced::text::Paragraph as _;
     let paragraph = <iced::Renderer as iced::advanced::text::Renderer>::Paragraph::with_text(
         iced::advanced::Text {
@@ -61,7 +61,14 @@ pub fn measure_exact_text_height(text_str: &str, font_size: f32, max_width: f32)
             hint_factor: None,
         },
     );
-    paragraph.min_bounds().height
+    paragraph.min_bounds()
+}
+
+/// Measures the exact wrapped layout height of `text_str` using `iced`'s own `cosmic_text`
+/// paragraph shaper with the identical `LineHeight::default()`, `Font::DEFAULT`, and
+/// `Wrapping::WordOrGlyph` used by `TextEditor` and `Text` widgets.
+pub fn measure_exact_text_height(text_str: &str, font_size: f32, max_width: f32) -> f32 {
+    measure_exact_text_size(text_str, font_size, max_width).height
 }
 
 impl iced::advanced::text::parser::Parser for ChanHighlighter {

@@ -11,7 +11,7 @@ pub use crate::model::filter::{
     count_active_filter_rules, FilterCategoryOption, FilterCategorySpec, FilterField,
 };
 pub use crate::model::settings::{
-    AppSettings, CustomColors, ScreenshotStorageMode, SettingsTab,
+    AppSettings, CustomColors, PostCardWidthMode, ScreenshotStorageMode, SettingsTab,
 };
 
 pub type SettingsModalState =
@@ -56,6 +56,12 @@ pub enum SettingsMessage {
     IncreaseOpCommentMaxHeight,
     DecreaseOpCommentMaxHeight,
     ResetOpCommentMaxHeight,
+    PostCardWidthModeSelected(PostCardWidthMode),
+    PostCardMaxWidthInputChanged(String),
+    IncreasePostCardMaxWidth,
+    DecreasePostCardMaxWidth,
+    ZeroPostCardMaxWidth,
+    ResetPostCardMaxWidth,
     KeybindSearchChanged(String),
     ResetKeybindsToDefault,
     ResetSingleActionKeybind(String),
@@ -431,14 +437,80 @@ impl SettingsModal {
         .align_y(Alignment::Center)
         .wrap();
 
+        let width_mode = settings.post_card_width_mode;
+        let width_mode_tight = Self::segmented_choice_button(
+            width_mode == PostCardWidthMode::Tight,
+            "Tight (Hug Content)",
+            SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
+            &p,
+        );
+        let width_mode_fixed = Self::segmented_choice_button(
+            width_mode == PostCardWidthMode::Fixed,
+            "Fixed Width",
+            SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Fixed),
+            &p,
+        );
+        let width_mode_expand = Self::segmented_choice_button(
+            width_mode == PostCardWidthMode::Expand,
+            "Expand (Full Width)",
+            SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Expand),
+            &p,
+        );
+        let width_mode_controls = row![width_mode_tight, width_mode_fixed, width_mode_expand]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .wrap();
+
+        let effective_card_w = settings.effective_post_card_max_width();
+        let card_w_status = match (width_mode, effective_card_w > 0.0) {
+            (PostCardWidthMode::Expand, _) => "Full Stream Width".to_string(),
+            (PostCardWidthMode::Tight, true) => format!("Max {:.0}px", effective_card_w),
+            (PostCardWidthMode::Tight, false) => "0px (Unlimited)".to_string(),
+            (PostCardWidthMode::Fixed, true) => format!("Fixed {:.0}px", effective_card_w),
+            (PostCardWidthMode::Fixed, false) => "0px (Expand)".to_string(),
+        };
+
+        let card_w_input = text_input("0", &state.post_card_max_width_input)
+            .on_input(SettingsMessage::PostCardMaxWidthInputChanged)
+            .padding([3, 6])
+            .size(11)
+            .width(Length::Fixed(68.0))
+            .style(move |_theme, status| crate::gui::theme::text_input_style(&p, status));
+
+        let card_width_controls = row![
+            text(card_w_status).size(11).color(p.text_muted),
+            card_w_input,
+            Self::stepper_button("－40px", SettingsMessage::DecreasePostCardMaxWidth, &p),
+            Self::stepper_button("＋40px", SettingsMessage::IncreasePostCardMaxWidth, &p),
+            Self::reset_chip_button("0 (No Cap)", SettingsMessage::ZeroPostCardMaxWidth, &p),
+            Self::reset_chip_button("Reset", SettingsMessage::ResetPostCardMaxWidth, &p),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .wrap();
+
         let appearance_card = Self::section_card(
             "BROWSING & APPEARANCE",
-            Some("Typography scale and OP post preview height in Board Index & Archive views."),
+            Some("Typography scale, post card horizontal width layout, and OP post preview height."),
             column![
                 Self::setting_row(
                     "Post Font Scale",
                     Some("Scales post comments, headers, and inline nested replies (0.6x – 2.5x)."),
                     font_controls.boxed(),
+                    detail_width,
+                    &p,
+                ),
+                Self::setting_row(
+                    "Post Card Width Mode",
+                    Some("Tight shrinks post cards horizontally to fit content up to max width; Fixed forces exact width; Expand stretches to full stream width."),
+                    width_mode_controls.boxed(),
+                    detail_width,
+                    &p,
+                ),
+                Self::setting_row(
+                    "Post Card Max / Fixed Width",
+                    Some("Width in px for Tight max width or Fixed width (0 = unlimited / expand, or >= 240px with no upper limit)."),
+                    card_width_controls.boxed(),
                     detail_width,
                     &p,
                 ),

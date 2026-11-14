@@ -2,7 +2,9 @@ use iced::Widget;
 use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Space};
 use iced::{Element, Length};
 
-use crate::gui::components::post_card::{build_thread_post_media, PostCard};
+use crate::gui::components::post_card::{
+    build_thread_post_media, resolve_post_card_width, PostCard, PostCardWidthSpec,
+};
 use crate::gui::components::rich_comment::{
     render_collapsible_op_comment, render_selectable_comment_static,
 };
@@ -124,6 +126,7 @@ impl BoardView {
             .view();
 
         let mut thread_list = column![].spacing(12).padding(12);
+        let available_stream_w = (ctx.viewport_width - 24.0).max(240.0);
 
         if let Some(index) = index_page {
             for (idx, thread) in index.threads.iter().enumerate() {
@@ -213,14 +216,35 @@ impl BoardView {
                         );
                     }
 
+                    let mut max_reply_row_w = 0.0_f32;
                     for reply in thread.replies() {
-                        let indented_reply =
+                        let (indented_reply, reply_row_w) =
                             Self::view_board_reply(reply, board_code, op.no, idx, ctx);
+                        max_reply_row_w = max_reply_row_w.max(reply_row_w);
                         extra_children.push(indented_reply);
                     }
 
                     let op_path = vec![op.no];
                     let is_comment_expanded = ctx.tab_state.is_comment_expanded(op.no);
+                    let is_media_expanded = ctx.tab_state.expanded_media.contains(&op_path);
+                    let (op_card_len, _) = resolve_post_card_width(
+                        ctx,
+                        available_stream_w,
+                        &PostCardWidthSpec {
+                            post: op,
+                            font_scale: ctx.font_scale,
+                            is_compact: false,
+                            horizontal_padding: 24.0,
+                            max_outer_width: available_stream_w,
+                            max_thumb_box: 175.0,
+                            is_expanded_media: is_media_expanded,
+                            show_file_info: true,
+                            replies_count: 0,
+                            clean_comment: None,
+                            extra_header_width: 210.0,
+                            min_inner_width: max_reply_row_w,
+                        },
+                    );
                     let comment_element: Option<Element<'a, BoardMessage>> =
                         op.com.as_ref().map(|com| {
                             render_collapsible_op_comment(
@@ -259,6 +283,7 @@ impl BoardView {
                     let mut op_card = PostCard::new(op, ctx.storage_dir, idx, palette)
                         .id(thread_card_id(op.no))
                         .body_id(board_op_card_id(op.no))
+                        .card_width(op_card_len)
                         .focused(is_root_focused)
                         .matched(is_matched)
                         .is_you(is_you)
@@ -325,7 +350,7 @@ impl BoardView {
         thread_no: u64,
         thread_idx: usize,
         ctx: ViewContext<'a, '_>,
-    ) -> Element<'a, BoardMessage> {
+    ) -> (Element<'a, BoardMessage>, f32) {
         let palette = ctx.palette;
         let p = *palette;
         let reply_card_path = vec![thread_no, reply.no];
@@ -335,9 +360,30 @@ impl BoardView {
         let indent_offset = 48.0;
         let nested_available_w = (ctx.viewport_width - indent_offset).max(200.0);
         let available_h = (ctx.viewport_height - 110.0).max(200.0);
+        let reply_ctx = ctx.with_layout(nested_available_w, available_h, 90.0);
+        let reply_path = vec![reply.no];
+        let is_media_expanded = ctx.tab_state.expanded_media.contains(&reply_path);
+        let (reply_card_len, reply_outer_w) = resolve_post_card_width(
+            reply_ctx,
+            nested_available_w,
+            &PostCardWidthSpec {
+                post: reply,
+                font_scale: ctx.font_scale,
+                is_compact: true,
+                horizontal_padding: 16.0,
+                max_outer_width: nested_available_w,
+                max_thumb_box: 90.0,
+                is_expanded_media: is_media_expanded,
+                show_file_info: true,
+                replies_count: 0,
+                clean_comment: None,
+                extra_header_width: 0.0,
+                min_inner_width: 0.0,
+            },
+        );
 
         let (reply_file_info, reply_media, should_push_down) = build_thread_post_media(
-            ctx.with_layout(nested_available_w, available_h, 90.0),
+            reply_ctx,
             board_code,
             thread_no,
             reply,
@@ -346,7 +392,6 @@ impl BoardView {
             None,
         );
 
-        let reply_path = vec![reply.no];
         let reply_comment = reply.com.as_ref().map(|com| {
             render_selectable_comment_static(
                 ctx,
@@ -364,6 +409,7 @@ impl BoardView {
 
         let reply_card = PostCard::new(reply, ctx.storage_dir, 0, palette)
             .id(crate::gui::components::thread_view::post_path_card_id(&reply_card_path))
+            .card_width(reply_card_len)
             .compact(true)
             .focused(is_reply_focused)
             .font_scale(ctx.font_scale)
@@ -380,9 +426,15 @@ impl BoardView {
             })
             .view();
 
-        row![Space::new().width(Length::Fixed(24.0)), reply_card]
+        let row_width = if matches!(reply_card_len, Length::Fixed(_)) {
+            Length::Shrink
+        } else {
+            Length::Fill
+        };
+        let row_elem = row![Space::new().width(Length::Fixed(24.0)), reply_card]
             .spacing(4)
-            .width(Length::Fill)
-            .boxed()
+            .width(row_width)
+            .boxed();
+        (row_elem, reply_outer_w + 28.0)
     }
 }
