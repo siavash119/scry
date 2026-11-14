@@ -40,6 +40,10 @@ impl IcedApp {
                 | Message::MediaExpandedBoundsResolved(_)
                 | Message::AnimationTick
                 | Message::ModifiersChanged(_)
+                | Message::WindowResized { .. }
+                | Message::DragCursorMoved { .. }
+                | Message::DragCursorLeftWindow(_)
+                | Message::SidebarResized(_)
         );
         let prev_tree = may_mutate_tree.then(|| self.tab_tree.clone());
         let task = self.update_inner(message);
@@ -813,6 +817,23 @@ impl IcedApp {
                 {
                     win.window_width = width;
                     win.window_height = height;
+                    let sidebar_w = if win.sidebar_visible {
+                        if self.settings.sidebar_width < 100.0 {
+                            250.0
+                        } else {
+                            self.settings.sidebar_width
+                        }
+                    } else {
+                        0.0
+                    };
+                    let vp_w = (width - sidebar_w).max(400.0);
+                    let vp_h = (height - 80.0).max(300.0);
+                    for &tid in win.tab_tree.nodes.keys() {
+                        if let Some(state) = self.tab_states.get_mut(&tid) {
+                            state.viewport_width = vp_w;
+                            state.viewport_height = vp_h;
+                        }
+                    }
                     return Task::none();
                 }
                 if self.main_window_id.is_some()
@@ -823,12 +844,29 @@ impl IcedApp {
                 }
                 self.window_width = width;
                 self.window_height = height;
-                let sidebar_w = if self.sidebar_visible { self.settings.sidebar_width } else { 0.0 };
+                let sidebar_w = if self.sidebar_visible {
+                    if self.settings.sidebar_width < 100.0 {
+                        250.0
+                    } else {
+                        self.settings.sidebar_width
+                    }
+                } else {
+                    0.0
+                };
                 let vp_w = (width - sidebar_w).max(400.0);
                 let vp_h = (height - 80.0).max(300.0);
-                for state in self.tab_states.values_mut() {
-                    state.viewport_width = vp_w;
-                    state.viewport_height = vp_h;
+                if self.app_windows.is_empty() {
+                    for state in self.tab_states.values_mut() {
+                        state.viewport_width = vp_w;
+                        state.viewport_height = vp_h;
+                    }
+                } else {
+                    for &tid in self.tab_tree.nodes.keys() {
+                        if let Some(state) = self.tab_states.get_mut(&tid) {
+                            state.viewport_width = vp_w;
+                            state.viewport_height = vp_h;
+                        }
+                    }
                 }
                 self.default_state.viewport_width = vp_w;
                 self.default_state.viewport_height = vp_h;

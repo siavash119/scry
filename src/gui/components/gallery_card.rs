@@ -174,7 +174,7 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
         // 2. Thumbnail
         let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, 150.0);
         let thumb_element: Element<'a, Message> = if let Some(thumb_path) = resolve_thread_thumbnail(self.storage_dir, self.board_code, self.thread_no, post) {
-            let img = image(thumb_path)
+            let img = image(crate::gui::media::cached_image_handle(&thumb_path))
                 .width(t_w)
                 .height(t_h)
                 .content_fit(iced::ContentFit::Contain);

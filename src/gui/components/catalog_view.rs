@@ -128,7 +128,7 @@ impl CatalogView {
                         150.0,
                     );
                     container(
-                        image(path.to_string_lossy().to_string())
+                        image(crate::gui::media::cached_image_handle(path))
                             .width(tw)
                             .height(th)
                             .content_fit(ContentFit::Contain),

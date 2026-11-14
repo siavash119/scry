@@ -178,7 +178,7 @@ pub fn render_flag_badge<'a, Message: 'a>(
     let label = country_name.unwrap_or(country_code).to_string();
 
     let flag_content: Element<'a, Message> = if has_image {
-        image(flag_path)
+        image(crate::gui::media::cached_image_handle(&flag_path))
             .width(Length::Fixed(16.0))
             .height(Length::Fixed(11.0))
             .boxed()

@@ -1,10 +1,73 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
 use iced::Length;
 
 use crate::model::api::client::spawn_background_media_download;
 use crate::model::api::endpoint::ChanSite;
 use crate::model::api::post::Post;
 use crate::model::archive_store::ArchiveStore;
+
+/// Maximum RGBA pixel count (`width * height`) that fits strictly below `iced_wgpu`'s
+/// `MAX_SYNC_SIZE` (`2 * 1024 * 1024` bytes = `524_288` RGBA pixels).
+///
+/// Keeping all `iced::widget::image::Handle`s as `Handle::Rgba` under this threshold guarantees
+/// synchronous main-thread texture uploads and prevents `iced_wgpu`'s background `image-worker`
+/// thread from calling `Queue::submit` concurrently with `Surface::configure` during window resize
+/// (which otherwise triggers `wgpu`'s `ConfigureSurfaceError::GpuWaitTimeout` panic).
+pub const MAX_SYNC_RGBA_PIXELS: usize = 512_000;
+
+const MAX_CACHED_IMAGE_HANDLES: usize = 2048;
+
+fn image_handle_cache() -> &'static RwLock<HashMap<PathBuf, iced::widget::image::Handle>> {
+    static CACHE: OnceLock<RwLock<HashMap<PathBuf, iced::widget::image::Handle>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn fallback_transparent_handle() -> iced::widget::image::Handle {
+    static FALLBACK: OnceLock<iced::widget::image::Handle> = OnceLock::new();
+    FALLBACK
+        .get_or_init(|| iced::widget::image::Handle::from_rgba(1, 1, vec![0, 0, 0, 0]))
+        .clone()
+}
+
+/// Converts an [`image::RgbaImage`] into an [`iced::widget::image::Handle::Rgba`] whose byte size
+/// is strictly below `iced_wgpu`'s `MAX_SYNC_SIZE` (`2 MiB`) so uploads never race with `Surface::configure`.
+pub fn rgba_image_handle_capped(mut rgba: image::RgbaImage) -> iced::widget::image::Handle {
+    let w = rgba.width().max(1);
+    let h = rgba.height().max(1);
+    let pixels = (w as usize).saturating_mul(h as usize);
+    if pixels > MAX_SYNC_RGBA_PIXELS {
+        let scale = (MAX_SYNC_RGBA_PIXELS as f64 / pixels as f64).sqrt();
+        let new_w = ((w as f64 * scale).floor() as u32).max(1);
+        let new_h = ((h as f64 * scale).floor() as u32).max(1);
+        rgba = image::imageops::resize(&rgba, new_w, new_h, image::imageops::FilterType::Triangle);
+    }
+    iced::widget::image::Handle::from_rgba(rgba.width(), rgba.height(), rgba.into_raw())
+}
+
+/// Decodes an image file on disk into a cached [`iced::widget::image::Handle::Rgba`] capped below
+/// `MAX_SYNC_SIZE` so `iced_wgpu` never dispatches background `Queue::submit` calls across threads.
+pub fn cached_image_handle(path: impl AsRef<Path>) -> iced::widget::image::Handle {
+    let path_ref = path.as_ref();
+    if let Ok(guard) = image_handle_cache().read()
+        && let Some(existing) = guard.get(path_ref)
+    {
+        return existing.clone();
+    }
+
+    let Ok(dyn_img) = image::open(path_ref) else {
+        return fallback_transparent_handle();
+    };
+    let handle = rgba_image_handle_capped(dyn_img.into_rgba8());
+    if let Ok(mut guard) = image_handle_cache().write() {
+        if guard.len() >= MAX_CACHED_IMAGE_HANDLES {
+            guard.clear();
+        }
+        guard.insert(path_ref.to_path_buf(), handle.clone());
+    }
+    handle
+}
 
 /// Resolves the local thumbnail path (`{tim}s.jpg`) for a post in a thread.
 /// Checks `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/thumbnails/{tim}s.jpg` (and promotes
@@ -140,4 +203,27 @@ pub fn calculate_expanded_image_size(
     let final_h = (h * scale).round().max(1.0);
 
     (Length::Fixed(final_w), Length::Fixed(final_h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_rgba_image_handle_capped_stays_below_iced_wgpu_sync_limit() {
+        let large = image::RgbaImage::from_pixel(1920, 1080, image::Rgba([10, 20, 30, 255]));
+        let handle = rgba_image_handle_capped(large);
+        match handle {
+            iced::advanced::image::Handle::Rgba {
+                width,
+                height,
+                pixels,
+                ..
+            } => {
+                assert!((width as usize) * (height as usize) <= MAX_SYNC_RGBA_PIXELS);
+                assert!(pixels.len() < 2 * 1024 * 1024);
+            }
+            other => panic!("Expected Handle::Rgba, got {:?}", other),
+        }
+    }
 }
