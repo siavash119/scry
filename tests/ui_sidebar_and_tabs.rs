@@ -733,6 +733,64 @@ fn test_middle_click_on_tab_closes_it() {
     assert!(!app.tab_tree.nodes.contains_key(&t3), "t3 must be removed");
     assert_eq!(app.tab_tree.nodes.len(), 0);
 
+    // 4. Closing child tabs transitions to: next sibling -> previous sibling -> parent
+    // (even when another root tab follows the parent in flatten_visible)
+    let parent = app.tab_tree.add_tab(
+        None,
+        "/g/ - Parent Board".to_string(),
+        TabKind::board("g".to_string(), "4chan".to_string()),
+    );
+    let c1 = app.tab_tree.add_tab(
+        Some(parent),
+        "/g/ - Child 1".to_string(),
+        TabKind::thread("g".to_string(), 101, "".to_string(), "4chan".to_string()),
+    );
+    let c2 = app.tab_tree.add_tab(
+        Some(parent),
+        "/g/ - Child 2".to_string(),
+        TabKind::thread("g".to_string(), 102, "".to_string(), "4chan".to_string()),
+    );
+    let c3 = app.tab_tree.add_tab(
+        Some(parent),
+        "/g/ - Child 3".to_string(),
+        TabKind::thread("g".to_string(), 103, "".to_string(), "4chan".to_string()),
+    );
+    let _later_root = app.tab_tree.add_tab(
+        None,
+        "/v/ - Later Root".to_string(),
+        TabKind::board("v".to_string(), "4chan".to_string()),
+    );
+
+    // Select c1 (first child) and close via CloseActiveTab -> goes to next sibling c2
+    app.tab_tree.select_tab(c1);
+    let _ = app.update(Message::CommandTriggered(
+        rschan::model::command::AppCommand::CloseActiveTab,
+    ));
+    assert_eq!(
+        app.tab_tree.active_tab_id,
+        Some(c2),
+        "Closing tab with a next sibling must select the next sibling"
+    );
+
+    // Select c3 (last child) and close via CloseActiveTab -> goes to previous sibling c2 (NOT later_root)
+    app.tab_tree.select_tab(c3);
+    let _ = app.update(Message::CommandTriggered(
+        rschan::model::command::AppCommand::CloseActiveTab,
+    ));
+    assert_eq!(
+        app.tab_tree.active_tab_id,
+        Some(c2),
+        "Closing last sibling must select the previous sibling, not a later root tab"
+    );
+
+    // Close sole remaining child c2 via SidebarMessage::CloseTab -> goes to parent (NOT later_root)
+    let _ = app.update(Message::Sidebar(SidebarMessage::CloseTab(c2)));
+    assert_eq!(
+        app.tab_tree.active_tab_id,
+        Some(parent),
+        "Closing tab with no siblings must select its parent"
+    );
+
     let _ = app.view();
 }
 

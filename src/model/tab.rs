@@ -1119,13 +1119,21 @@ impl TabTree {
                     parent
                         .children
                         .get(old_sibling_index)
-                        .or_else(|| parent.children.last())
+                        .or_else(|| {
+                            old_sibling_index
+                                .checked_sub(1)
+                                .and_then(|prev_idx| parent.children.get(prev_idx))
+                        })
                         .copied()
                 })
             } else {
                 self.root_tabs
                     .get(old_sibling_index)
-                    .or_else(|| self.root_tabs.last())
+                    .or_else(|| {
+                        old_sibling_index
+                            .checked_sub(1)
+                            .and_then(|prev_idx| self.root_tabs.get(prev_idx))
+                    })
                     .copied()
             };
 

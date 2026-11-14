@@ -394,17 +394,15 @@ impl IcedApp {
                     self.drop_target_window = None;
                     self.drag_outside_sidebar = false;
                 }
-                let was_active = self.tab_tree.active_tab_id == Some(id);
+                let prev_active = self.tab_tree.active_tab_id;
                 self.remove_tab_and_sessions(id);
                 if self.tab_tree.nodes.is_empty() && !self.app_windows.is_empty() {
                     return self.close_current_window_if_empty();
                 }
                 self.sync_and_save_session();
-                if was_active
-                    && let Some(next_tab) = self.tab_tree.flatten_visible().first()
+                if self.tab_tree.active_tab_id != prev_active
+                    && self.tab_tree.active_tab_id.is_some()
                 {
-                    let next_id = next_tab.id;
-                    self.tab_tree.select_tab(next_id);
                     return self.switch_to_active_tab();
                 }
                 Task::none()
