@@ -53,6 +53,7 @@ pub struct IcedApp {
     pub active_palette: crate::gui::theme::AppPalette,
     pub settings_modal: SettingsModalState,
     pub compiled_filters: Vec<crate::model::filter::FilterRule>,
+    pub compiled_keybinds: crate::model::command::CompiledKeybinds,
     pub window_width: f32,
     pub window_height: f32,
     pub tab_blink: Option<TabBlinkState>,
@@ -101,6 +102,7 @@ impl IcedApp {
         let mut settings_modal = SettingsModalState::new(&settings);
         settings_modal.sync_cookies(&cookie_store);
         let compiled_filters = settings.compile_filters();
+        let compiled_keybinds = settings.compile_keybinds();
 
         let has_active_tab = tab_tree.get_active_tab().is_some();
         let initial_task = if let Some(tab) = tab_tree.get_active_tab() {
@@ -163,6 +165,7 @@ impl IcedApp {
             active_palette,
             settings_modal,
             compiled_filters,
+            compiled_keybinds,
             window_width: 1280.0,
             window_height: 840.0,
             tab_blink: None,
@@ -422,6 +425,120 @@ impl IcedApp {
         }
 
         Subscription::batch(subs)
+    }
+}
+
+/// Converts an `iced::keyboard` key event into the `iced`-free [`crate::model::command::KeyPressInput`] domain struct.
+pub fn key_press_input_from_iced(
+    key: &iced::keyboard::Key,
+    code: &iced::keyboard::key::Code,
+    modifiers: &iced::keyboard::Modifiers,
+) -> crate::model::command::KeyPressInput {
+    use crate::model::command::{DomainKey, DomainKeyCode, DomainNamedKey, KeyPressInput};
+    use iced::keyboard::key::{Code, Named};
+    use iced::keyboard::Key;
+
+    let domain_key = match key {
+        Key::Character(s) => DomainKey::Character(s.to_string()),
+        Key::Named(named) => DomainKey::Named(match named {
+            Named::Tab => DomainNamedKey::Tab,
+            Named::Escape => DomainNamedKey::Escape,
+            Named::Enter => DomainNamedKey::Enter,
+            Named::Space => DomainNamedKey::Space,
+            Named::Backspace => DomainNamedKey::Backspace,
+            Named::Delete => DomainNamedKey::Delete,
+            Named::ArrowUp => DomainNamedKey::ArrowUp,
+            Named::ArrowDown => DomainNamedKey::ArrowDown,
+            Named::ArrowLeft => DomainNamedKey::ArrowLeft,
+            Named::ArrowRight => DomainNamedKey::ArrowRight,
+            Named::PageUp => DomainNamedKey::PageUp,
+            Named::PageDown => DomainNamedKey::PageDown,
+            Named::Home => DomainNamedKey::Home,
+            Named::End => DomainNamedKey::End,
+            Named::F2 => DomainNamedKey::F2,
+            _ => DomainNamedKey::Other,
+        }),
+        Key::Unidentified => DomainKey::Unidentified,
+    };
+
+    let domain_code = match code {
+        Code::KeyA => DomainKeyCode::KeyA,
+        Code::KeyB => DomainKeyCode::KeyB,
+        Code::KeyC => DomainKeyCode::KeyC,
+        Code::KeyD => DomainKeyCode::KeyD,
+        Code::KeyE => DomainKeyCode::KeyE,
+        Code::KeyF => DomainKeyCode::KeyF,
+        Code::KeyG => DomainKeyCode::KeyG,
+        Code::KeyH => DomainKeyCode::KeyH,
+        Code::KeyI => DomainKeyCode::KeyI,
+        Code::KeyJ => DomainKeyCode::KeyJ,
+        Code::KeyK => DomainKeyCode::KeyK,
+        Code::KeyL => DomainKeyCode::KeyL,
+        Code::KeyM => DomainKeyCode::KeyM,
+        Code::KeyN => DomainKeyCode::KeyN,
+        Code::KeyO => DomainKeyCode::KeyO,
+        Code::KeyP => DomainKeyCode::KeyP,
+        Code::KeyQ => DomainKeyCode::KeyQ,
+        Code::KeyR => DomainKeyCode::KeyR,
+        Code::KeyS => DomainKeyCode::KeyS,
+        Code::KeyT => DomainKeyCode::KeyT,
+        Code::KeyU => DomainKeyCode::KeyU,
+        Code::KeyV => DomainKeyCode::KeyV,
+        Code::KeyW => DomainKeyCode::KeyW,
+        Code::KeyX => DomainKeyCode::KeyX,
+        Code::KeyY => DomainKeyCode::KeyY,
+        Code::KeyZ => DomainKeyCode::KeyZ,
+        Code::Digit0 => DomainKeyCode::Digit0,
+        Code::Digit1 => DomainKeyCode::Digit1,
+        Code::Digit2 => DomainKeyCode::Digit2,
+        Code::Digit3 => DomainKeyCode::Digit3,
+        Code::Digit4 => DomainKeyCode::Digit4,
+        Code::Digit5 => DomainKeyCode::Digit5,
+        Code::Digit6 => DomainKeyCode::Digit6,
+        Code::Digit7 => DomainKeyCode::Digit7,
+        Code::Digit8 => DomainKeyCode::Digit8,
+        Code::Digit9 => DomainKeyCode::Digit9,
+        Code::Numpad0 => DomainKeyCode::Numpad0,
+        Code::Numpad1 => DomainKeyCode::Numpad1,
+        Code::Numpad2 => DomainKeyCode::Numpad2,
+        Code::Numpad3 => DomainKeyCode::Numpad3,
+        Code::Numpad4 => DomainKeyCode::Numpad4,
+        Code::Numpad5 => DomainKeyCode::Numpad5,
+        Code::Numpad6 => DomainKeyCode::Numpad6,
+        Code::Numpad7 => DomainKeyCode::Numpad7,
+        Code::Numpad8 => DomainKeyCode::Numpad8,
+        Code::Numpad9 => DomainKeyCode::Numpad9,
+        Code::NumpadAdd => DomainKeyCode::NumpadAdd,
+        Code::NumpadSubtract => DomainKeyCode::NumpadSubtract,
+        Code::Equal => DomainKeyCode::Equal,
+        Code::Minus => DomainKeyCode::Minus,
+        Code::BracketLeft => DomainKeyCode::BracketLeft,
+        Code::BracketRight => DomainKeyCode::BracketRight,
+        Code::Slash => DomainKeyCode::Slash,
+        Code::Comma => DomainKeyCode::Comma,
+        Code::Tab => DomainKeyCode::Tab,
+        Code::Escape => DomainKeyCode::Escape,
+        Code::Enter => DomainKeyCode::Enter,
+        Code::Space => DomainKeyCode::Space,
+        Code::Backspace => DomainKeyCode::Backspace,
+        Code::Delete => DomainKeyCode::Delete,
+        Code::ArrowUp => DomainKeyCode::ArrowUp,
+        Code::ArrowDown => DomainKeyCode::ArrowDown,
+        Code::ArrowLeft => DomainKeyCode::ArrowLeft,
+        Code::ArrowRight => DomainKeyCode::ArrowRight,
+        Code::PageUp => DomainKeyCode::PageUp,
+        Code::PageDown => DomainKeyCode::PageDown,
+        Code::F2 => DomainKeyCode::F2,
+        _ => DomainKeyCode::Other,
+    };
+
+    KeyPressInput {
+        key: domain_key,
+        code: domain_code,
+        ctrl: modifiers.control(),
+        shift: modifiers.shift(),
+        alt: modifiers.alt(),
+        command: modifiers.command(),
     }
 }
 

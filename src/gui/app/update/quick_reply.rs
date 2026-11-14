@@ -11,8 +11,8 @@ use crate::gui::components::quick_reply::{
 };
 use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::ChanSite;
-use crate::model::api::posting::{DeletePostRequest, PostSubmissionRequest};
 use crate::model::archive_store::ArchiveStore;
+use crate::model::session::PostDraft;
 use crate::model::tab::{TabId, TabKind};
 
 impl IcedApp {
@@ -201,24 +201,10 @@ impl IcedApp {
         let default_pwd = self.settings.deletion_password.clone();
         let is_now_you = store.toggle_user_post(&board_code, thread_no, post_no, &default_pwd);
 
-        {
-            let state = self.tab_states.entry(tab_id).or_default();
-            if is_now_you {
-                state.you_posts.insert(post_no, default_pwd);
-            } else {
-                state.you_posts.remove(&post_no);
-                if state
-                    .delete_confirm
-                    .as_ref()
-                    .map(|d| d.post_no == post_no)
-                    .unwrap_or(false)
-                {
-                    state.delete_confirm = None;
-                }
-            }
-            state.recalculate_unread_you_count();
-            state.rebuild_comment_contents();
-        }
+        self.tab_states
+            .entry(tab_id)
+            .or_default()
+            .apply_you_post_toggle(post_no, is_now_you, &default_pwd);
         self.sync_tab_unread_badges(tab_id);
     }
 
@@ -509,35 +495,19 @@ impl IcedApp {
                 else {
                     return Task::none();
                 };
-                // Enforce 30-second reload cooldown when a valid (non-expired) CAPTCHA is already loaded
                 let now = std::time::Instant::now();
-                let cooldown_rem = {
-                    let state = self.tab_states.entry(target_id).or_default();
-                    if state.draft.captcha_challenge.is_some()
-                        && !state.draft.is_captcha_expired(now)
-                    {
-                        state.draft.captcha_reload_cooldown_remaining(now)
-                    } else {
-                        0
-                    }
-                };
-                if cooldown_rem > 0 {
-                    {
-                        let state = self.tab_states.entry(target_id).or_default();
-                        state.draft.status_info = Some(format!(
-                            "⏳ Wait {}s before reloading CAPTCHA (continuing current challenge).",
-                            cooldown_rem
-                        ));
-                    }
+                if self
+                    .tab_states
+                    .entry(target_id)
+                    .or_default()
+                    .draft
+                    .begin_captcha_load(now)
+                    .is_err()
+                {
                     return self.set_captcha_focus_for_tab(target_id, true);
                 }
 
                 let thread_no = thread_no_opt.unwrap_or(0);
-                {
-                    let state = self.tab_states.entry(target_id).or_default();
-                    state.draft.is_loading_captcha = true;
-                    state.draft.status_error = None;
-                }
                 let cookie_header = self.cookie_store.cookie_header_value();
                 let ticket = self.cookie_store.captcha_ticket.clone();
                 let ua = self.settings.user_agent.clone();
@@ -561,80 +531,41 @@ impl IcedApp {
                 )
             }
             QuickReplyMessage::CaptchaLoaded { tab_id, result } => {
-                match result {
-                    Ok(challenge) => {
-                        self.cookie_store.update_captcha_ticket(
-                            challenge.ticket.as_deref(),
-                            challenge.remove_ticket,
-                        );
-                        if !challenge.set_cookies.is_empty() {
-                            self.cookie_store
-                                .ingest_response_cookies(&challenge.set_cookies, true);
-                        }
-                        let _ = self.cookie_store.save();
-                        self.settings_modal.sync_cookies(&self.cookie_store);
-
-                        if let Some(cd_msg) = challenge.cooldown_msg.clone() {
-                            let wait_secs = challenge.cooldown_secs;
-                            let has_ticket = self.cookie_store.captcha_ticket.is_some();
-                            let ticket_note = if has_ticket {
-                                "ticket saved"
-                            } else {
-                                "no ticket"
-                            };
-                            let state = self.tab_states.entry(tab_id).or_default();
-                            state.draft.is_loading_captcha = false;
-                            state.draft.captcha_challenge = None;
-                            state.draft.captcha_loaded_at = None;
-                            if wait_secs > 0 {
-                                state.draft.status_error = Some(format!(
-                                    "⏳ {} (waiting {}s — {}, auto-retrying...)",
-                                    cd_msg, wait_secs, ticket_note
-                                ));
-                                return Task::perform(
-                                    async move {
-                                        tokio::time::sleep(std::time::Duration::from_secs(
-                                            wait_secs + 1,
-                                        ))
-                                        .await;
-                                    },
-                                    |_| Message::QuickReply(QuickReplyMessage::LoadCaptcha),
-                                );
-                            } else {
-                                state.draft.status_error = Some(format!(
-                                    "⏳ {} ({} — wait ~60s and click Load CAPTCHA, or verify email)",
-                                    cd_msg, ticket_note
-                                ));
-                                return Task::none();
-                            }
-                        }
-
+                if let Ok(ref challenge) = result {
+                    self.cookie_store.update_captcha_ticket(
+                        challenge.ticket.as_deref(),
+                        challenge.remove_ticket,
+                    );
+                    if !challenge.set_cookies.is_empty() {
+                        self.cookie_store
+                            .ingest_response_cookies(&challenge.set_cookies, true);
+                    }
+                    let _ = self.cookie_store.save();
+                    self.settings_modal.sync_cookies(&self.cookie_store);
+                    if challenge.cooldown_msg.is_none() {
                         let _ = self
                             .quick_reply_window
-                            .get_or_build_captcha_handles(&challenge);
-                        {
-                            let state = self.tab_states.entry(tab_id).or_default();
-                            state.draft.is_loading_captcha = false;
-                            state.draft.status_error = None;
-                            state.draft.status_info = None;
-                            state.draft.captcha_task_selections =
-                                vec![None; challenge.tasks.len()];
-                            state.draft.captcha_challenge = Some(challenge);
-                            state.draft.captcha_loaded_at = Some(std::time::Instant::now());
-                            state.draft.active_captcha_task_idx = 0;
-                            state.draft.focused_captcha_item_idx = 0;
-                            state.draft.captcha_response.clear();
-                            state.draft.captcha_slider_offset = 0.0;
-                        }
-                        return self.set_captcha_focus_for_tab(tab_id, true);
-                    }
-                    Err(err) => {
-                        let state = self.tab_states.entry(tab_id).or_default();
-                        state.draft.is_loading_captcha = false;
-                        state.draft.status_error = Some(format!("Captcha: {}", err));
+                            .get_or_build_captcha_handles(challenge);
                     }
                 }
-                Task::none()
+                let has_ticket = self.cookie_store.captcha_ticket.is_some();
+                let now = std::time::Instant::now();
+                let outcome = self
+                    .tab_states
+                    .entry(tab_id)
+                    .or_default()
+                    .draft
+                    .apply_captcha_loaded(result, has_ticket, now);
+                match outcome {
+                    Ok(Some(wait_secs)) if wait_secs > 0 => Task::perform(
+                        async move {
+                            tokio::time::sleep(std::time::Duration::from_secs(wait_secs + 1)).await;
+                        },
+                        |_| Message::QuickReply(QuickReplyMessage::LoadCaptcha),
+                    ),
+                    Ok(None) => self.set_captcha_focus_for_tab(tab_id, true),
+                    _ => Task::none(),
+                }
             }
             QuickReplyMessage::CaptchaTaskItemClicked { task_idx, item_idx } => {
                 self.tab_states
@@ -666,61 +597,16 @@ impl IcedApp {
                     return Task::none();
                 };
                 let is_new_thread = thread_no_opt.is_none();
-                let resto = thread_no_opt.unwrap_or(0);
                 let pwd = self.settings.deletion_password.clone();
 
-                let (req, subject_copy, comment_copy) = {
-                    let state = self.tab_states.entry(target_id).or_default();
-                    let draft = &mut state.draft;
-                    if draft.is_submitting {
-                        return Task::none();
-                    }
-                    if draft.comment.trim().is_empty()
-                        && draft.file_path.is_none()
-                        && draft.clipboard_image_png.is_none()
-                    {
-                        draft.status_error =
-                            Some("Please enter a comment or attach a file.".to_string());
-                        return Task::none();
-                    }
-                    if is_new_thread
-                        && draft.file_path.is_none()
-                        && draft.clipboard_image_png.is_none()
-                    {
-                        draft.status_error =
-                            Some("New threads require a file attachment.".to_string());
-                        return Task::none();
-                    }
-                    let challenge_id = draft
-                        .captcha_challenge
-                        .as_ref()
-                        .map(|c| c.challenge.clone())
-                        .unwrap_or_default();
-                    let subject_val = if is_new_thread || draft.show_subject {
-                        draft.subject.clone()
-                    } else {
-                        String::new()
-                    };
-                    let req = PostSubmissionRequest {
-                        board: board_code.trim_matches('/').to_string(),
-                        resto,
-                        name: draft.name.clone(),
-                        options: draft.options.clone(),
-                        subject: subject_val.clone(),
-                        comment: draft.comment.clone(),
-                        password: pwd.clone(),
-                        spoiler: draft.spoiler,
-                        randomize_filename: draft.randomize_filename,
-                        file_path: draft.file_path.clone(),
-                        clipboard_image_png: draft.clipboard_image_png.clone(),
-                        captcha_challenge: challenge_id,
-                        captcha_response: draft.captcha_response.clone(),
-                    };
-                    let comment_val = draft.comment.clone();
-                    draft.is_submitting = true;
-                    draft.status_error = None;
-                    draft.status_info = None;
-                    (req, subject_val, comment_val)
+                let Some((req, subject_copy, comment_copy)) = self
+                    .tab_states
+                    .entry(target_id)
+                    .or_default()
+                    .draft
+                    .prepare_submission(&board_code, thread_no_opt, &pwd)
+                else {
+                    return Task::none();
                 };
 
                 let cookie_header = self.cookie_store.cookie_header_value();
@@ -778,21 +664,10 @@ impl IcedApp {
                         }
 
                         let is_pinned = self.quick_reply_window.pinned_tab_id.is_some();
-                        {
-                            let state = self.tab_states.entry(tab_id).or_default();
-                            if outcome.post_no > 0 {
-                                state.you_posts.insert(outcome.post_no, password);
-                                state.rebuild_comment_contents();
-                            }
-                            state.draft.clear_after_submit();
-                            state.draft.is_open = is_pinned;
-                            state.sync_draft_comment_editor();
-                            state.draft.status_info = if outcome.post_no > 0 {
-                                Some(format!("✓ Posted #{}!", outcome.post_no))
-                            } else {
-                                Some("✓ Post submitted!".to_string())
-                            };
-                        }
+                        self.tab_states
+                            .entry(tab_id)
+                            .or_default()
+                            .apply_submission_outcome(Ok(&outcome), &password, is_pinned);
 
                         let mut post_tasks = Vec::new();
                         if !is_pinned
@@ -802,15 +677,12 @@ impl IcedApp {
                         }
 
                         if is_new_thread && outcome.thread_no > 0 {
-                            let clean_sub = subject.trim();
-                            let title = if !clean_sub.is_empty() {
-                                format!("/{}/ - {}", outcome.board, clean_sub)
-                            } else if !comment.trim().is_empty() {
-                                let preview: String = comment.trim().chars().take(36).collect();
-                                format!("/{}/ - {}", outcome.board, preview)
-                            } else {
-                                format!("/{}/ - #{}", outcome.board, outcome.thread_no)
-                            };
+                            let title = PostDraft::format_submitted_thread_title(
+                                &outcome.board,
+                                outcome.thread_no,
+                                &subject,
+                                &comment,
+                            );
                             post_tasks.push(self.open_child_thread_tab(
                                 outcome.board,
                                 outcome.thread_no,
@@ -822,9 +694,10 @@ impl IcedApp {
                         Task::batch(post_tasks)
                     }
                     Err(err) => {
-                        let state = self.tab_states.entry(tab_id).or_default();
-                        state.draft.is_submitting = false;
-                        state.draft.status_error = Some(err);
+                        self.tab_states
+                            .entry(tab_id)
+                            .or_default()
+                            .apply_submission_outcome(Err(err), &password, false);
                         Task::none()
                     }
                 }
@@ -1027,22 +900,13 @@ impl IcedApp {
                 Task::none()
             }
             QuickReplyMessage::ConfirmDelete { image_only } => {
-                let req = {
-                    let state = self.tab_states.entry(target_id).or_default();
-                    let Some(ref mut del) = state.delete_confirm else {
-                        return Task::none();
-                    };
-                    if del.is_deleting {
-                        return Task::none();
-                    }
-                    del.is_deleting = true;
-                    del.error = None;
-                    DeletePostRequest {
-                        board: del.board_code.clone(),
-                        post_no: del.post_no,
-                        password: del.password.clone(),
-                        image_only: image_only && del.has_file,
-                    }
+                let Some(req) = self
+                    .tab_states
+                    .entry(target_id)
+                    .or_default()
+                    .prepare_delete_request(image_only)
+                else {
+                    return Task::none();
                 };
                 let post_no = req.post_no;
                 let board_code = req.board.clone();
@@ -1075,37 +939,13 @@ impl IcedApp {
                 image_only,
                 result,
             } => {
-                match result {
-                    Ok(()) => {
-                        let state = self.tab_states.entry(tab_id).or_default();
-                        state.delete_confirm = None;
-                        if let Some(ref mut thread) = state.thread_data
-                            && let Some(post) = thread.posts.iter_mut().find(|p| p.no == post_no)
-                        {
-                            if image_only {
-                                post.filedeleted = Some(1);
-                            } else {
-                                post.deleted = Some(1);
-                            }
-                        }
-                        if let Some(item) =
-                            state.merged_posts.iter_mut().find(|i| i.post.no == post_no)
-                        {
-                            if image_only {
-                                item.post.filedeleted = Some(1);
-                            } else {
-                                item.post.deleted = Some(1);
-                            }
-                        }
-                        return self.manual_refresh_active_tab();
-                    }
-                    Err(err) => {
-                        let state = self.tab_states.entry(tab_id).or_default();
-                        if let Some(ref mut del) = state.delete_confirm {
-                            del.is_deleting = false;
-                            del.error = Some(err);
-                        }
-                    }
+                if self
+                    .tab_states
+                    .entry(tab_id)
+                    .or_default()
+                    .apply_delete_outcome(post_no, image_only, result)
+                {
+                    return self.manual_refresh_active_tab();
                 }
                 Task::none()
             }

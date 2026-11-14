@@ -1304,38 +1304,47 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
     );
 
     // 13. Keybind configuration parsing checks
+    use rschan::gui::app::key_press_input_from_iced;
     assert_eq!(
         rschan::model::command::parse_key_command(
-            &iced::keyboard::Key::Character("J".into()),
-            &iced::keyboard::key::Code::KeyJ,
-            &iced::keyboard::Modifiers::SHIFT,
+            &key_press_input_from_iced(
+                &iced::keyboard::Key::Character("J".into()),
+                &iced::keyboard::key::Code::KeyJ,
+                &iced::keyboard::Modifiers::SHIFT,
+            ),
             false,
         ),
         Some(rschan::model::command::AppCommand::NavigateNextNested)
     );
     assert_eq!(
         rschan::model::command::parse_key_command(
-            &iced::keyboard::Key::Character("K".into()),
-            &iced::keyboard::key::Code::KeyK,
-            &iced::keyboard::Modifiers::SHIFT,
+            &key_press_input_from_iced(
+                &iced::keyboard::Key::Character("K".into()),
+                &iced::keyboard::key::Code::KeyK,
+                &iced::keyboard::Modifiers::SHIFT,
+            ),
             false,
         ),
         Some(rschan::model::command::AppCommand::NavigatePrevNested)
     );
     assert_eq!(
         rschan::model::command::parse_key_command(
-            &iced::keyboard::Key::Character("C".into()),
-            &iced::keyboard::key::Code::KeyC,
-            &iced::keyboard::Modifiers::SHIFT,
+            &key_press_input_from_iced(
+                &iced::keyboard::Key::Character("C".into()),
+                &iced::keyboard::key::Code::KeyC,
+                &iced::keyboard::Modifiers::SHIFT,
+            ),
             false,
         ),
         Some(rschan::model::command::AppCommand::ToggleSubNesting)
     );
     assert_eq!(
         rschan::model::command::parse_key_command(
-            &iced::keyboard::Key::Character("c".into()),
-            &iced::keyboard::key::Code::KeyC,
-            &iced::keyboard::Modifiers::empty(),
+            &key_press_input_from_iced(
+                &iced::keyboard::Key::Character("c".into()),
+                &iced::keyboard::key::Code::KeyC,
+                &iced::keyboard::Modifiers::empty(),
+            ),
             false,
         ),
         Some(rschan::model::command::AppCommand::TogglePostNesting)
@@ -1451,20 +1460,25 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
     assert_eq!(app.tab_states[&t_id].focused_idx, 0, "Mouse Back button must return to post 100");
 
     // 3. Keybinding chord parsing checks
+    use rschan::gui::app::key_press_input_from_iced;
     assert_eq!(
         rschan::model::command::parse_key_command(
-            &iced::keyboard::Key::Character("o".into()),
-            &iced::keyboard::key::Code::KeyO,
-            &iced::keyboard::Modifiers::CTRL,
+            &key_press_input_from_iced(
+                &iced::keyboard::Key::Character("o".into()),
+                &iced::keyboard::key::Code::KeyO,
+                &iced::keyboard::Modifiers::CTRL,
+            ),
             false,
         ),
         Some(AppCommand::JumpBackward)
     );
     assert_eq!(
         rschan::model::command::parse_key_command(
-            &iced::keyboard::Key::Character("i".into()),
-            &iced::keyboard::key::Code::KeyI,
-            &iced::keyboard::Modifiers::CTRL,
+            &key_press_input_from_iced(
+                &iced::keyboard::Key::Character("i".into()),
+                &iced::keyboard::key::Code::KeyI,
+                &iced::keyboard::Modifiers::CTRL,
+            ),
             false,
         ),
         Some(AppCommand::JumpForward)
@@ -2835,20 +2849,25 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
     app.settings.auto_update_interval_secs = 30;
 
     // 1. Verify 'R' / 'Shift+r' maps to AppCommand::RefreshAllThreads and 'Alt+r' maps to ArchiveRescan
+    use rschan::gui::app::key_press_input_from_iced;
     assert_eq!(
         parse_key_command(
-            &Key::Character("R".into()),
-            &Code::KeyR,
-            &Modifiers::SHIFT,
+            &key_press_input_from_iced(
+                &Key::Character("R".into()),
+                &Code::KeyR,
+                &Modifiers::SHIFT,
+            ),
             false
         ),
         Some(AppCommand::RefreshAllThreads)
     );
     assert_eq!(
         parse_key_command(
-            &Key::Character("r".into()),
-            &Code::KeyR,
-            &Modifiers::ALT,
+            &key_press_input_from_iced(
+                &Key::Character("r".into()),
+                &Code::KeyR,
+                &Modifiers::ALT,
+            ),
             false
         ),
         Some(AppCommand::ArchiveRescan)

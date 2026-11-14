@@ -7,7 +7,7 @@ use crate::model::api::Thread;
 use crate::model::archive_store::ArchiveStore;
 
 /// Represents a single archived thread indexed in the local SQLite database.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ArchivedThreadRecord {
     pub board: String,
     pub thread_no: u64,
@@ -36,6 +36,15 @@ pub struct ArchivedThreadRecord {
     pub scanned_at: u64,
 }
 
+/// Formats a Unix epoch timestamp (seconds) into an HTTP-date string (`httpdate::fmt_http_date`).
+pub fn format_unix_timestamp(ts: u64) -> String {
+    if let Some(dt) = UNIX_EPOCH.checked_add(Duration::from_secs(ts)) {
+        httpdate::fmt_http_date(dt)
+    } else {
+        ts.to_string()
+    }
+}
+
 impl ArchivedThreadRecord {
     /// Constructs a simulated OP `Post` model from this archived thread record.
     pub fn to_op_post(&self) -> crate::model::api::post::Post {
@@ -43,6 +52,7 @@ impl ArchivedThreadRecord {
             no: self.thread_no,
             resto: 0,
             time: self.op_time,
+            now: Some(format_unix_timestamp(self.op_time)),
             name: self.author.clone().unwrap_or_else(|| "Anonymous".to_string()),
             trip: self.tripcode.clone(),
             sub: self.subject.clone(),

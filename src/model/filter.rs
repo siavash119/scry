@@ -20,18 +20,53 @@ pub enum FilterField {
     MD5,
 }
 
+/// Metadata specification for a 4chan X filter category in the domain and settings UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilterCategorySpec {
+    pub field: FilterField,
+    pub key: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub placeholder: &'static str,
+}
+
+/// Option item pairing a [`FilterField`] category with its active rule count for UI pickers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilterCategoryOption {
+    pub category: FilterField,
+    pub rule_count: usize,
+}
+
+impl std::fmt::Display for FilterCategoryOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.rule_count > 0 {
+            write!(f, "{} ({} active)", self.category.label(), self.rule_count)
+        } else {
+            write!(f, "{}", self.category.label())
+        }
+    }
+}
+
+/// Counts non-empty, non-comment (`#`) filter rule lines in a filter text block.
+pub fn count_active_filter_rules(text: &str) -> usize {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .count()
+}
+
 impl std::str::FromStr for FilterField {
     type Err = ();
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
             "general" => Ok(Self::General),
-            "postid" | "post" | "postnumber" | "no" => Ok(Self::PostID),
+            "postid" | "post_number" | "post" | "postnumber" | "no" => Ok(Self::PostID),
             "name" => Ok(Self::Name),
-            "uniqueid" | "id" => Ok(Self::UniqueID),
+            "uniqueid" | "unique_id" | "id" => Ok(Self::UniqueID),
             "tripcode" | "trip" => Ok(Self::Tripcode),
             "capcode" => Ok(Self::Capcode),
-            "pass" => Ok(Self::Pass),
+            "pass" | "email" => Ok(Self::Pass),
             "subject" | "sub" => Ok(Self::Subject),
             "comment" | "com" => Ok(Self::Comment),
             "flag" => Ok(Self::Flag),
@@ -45,8 +80,189 @@ impl std::str::FromStr for FilterField {
 }
 
 impl FilterField {
+    pub const ALL: [Self; 14] = [
+        Self::General,
+        Self::Comment,
+        Self::Subject,
+        Self::Name,
+        Self::Tripcode,
+        Self::UniqueID,
+        Self::PostID,
+        Self::Pass,
+        Self::Capcode,
+        Self::Flag,
+        Self::Filename,
+        Self::Dimensions,
+        Self::Filesize,
+        Self::MD5,
+    ];
+
+    pub const SPECS: &'static [FilterCategorySpec] = &[
+        FilterCategorySpec {
+            field: Self::General,
+            key: "general",
+            label: "General (Subject, Name, Comment, Filename)",
+            description: "Match across subject, author name, comment text, or filename.",
+            placeholder: "/pattern/i; boards:g,v; op:only;",
+        },
+        FilterCategorySpec {
+            field: Self::Comment,
+            key: "comment",
+            label: "Comment",
+            description: "Match post comment body text.",
+            placeholder: "/spam|raid/i; boards:g;",
+        },
+        FilterCategorySpec {
+            field: Self::Subject,
+            key: "subject",
+            label: "Subject",
+            description: "Match thread subject / title.",
+            placeholder: "/general/i; boards:v,vg; op:only;",
+        },
+        FilterCategorySpec {
+            field: Self::Name,
+            key: "name",
+            label: "Name",
+            description: "Match poster name.",
+            placeholder: "/^Anonymous$/;",
+        },
+        FilterCategorySpec {
+            field: Self::Tripcode,
+            key: "tripcode",
+            label: "Tripcode",
+            description: "Match poster tripcode.",
+            placeholder: "/!tripcode/;",
+        },
+        FilterCategorySpec {
+            field: Self::UniqueID,
+            key: "id",
+            label: "Unique ID",
+            description: "Match poster Unique ID string or regex.",
+            placeholder: "AbCdEfGh; boards:pol;",
+        },
+        FilterCategorySpec {
+            field: Self::PostID,
+            key: "postid",
+            label: "Post Number",
+            description: "Match exact post number or regex.",
+            placeholder: "110203754; boards:g;",
+        },
+        FilterCategorySpec {
+            field: Self::Pass,
+            key: "pass",
+            label: "Pass Date",
+            description: "Match 4chan Pass year (`since4pass`).",
+            placeholder: "/^202[0-6]$/;",
+        },
+        FilterCategorySpec {
+            field: Self::Capcode,
+            key: "capcode",
+            label: "Capcode",
+            description: "Match moderator / admin capcode.",
+            placeholder: "/^(mod|admin)$/; highlight;",
+        },
+        FilterCategorySpec {
+            field: Self::Flag,
+            key: "flag",
+            label: "Country Flag",
+            description: "Match ISO country code or flag name.",
+            placeholder: "/^(US|GB)$/i; boards:int;",
+        },
+        FilterCategorySpec {
+            field: Self::Filename,
+            key: "filename",
+            label: "Filename",
+            description: "Match original uploaded attachment filename.",
+            placeholder: "/^(image|screenshot)/i;",
+        },
+        FilterCategorySpec {
+            field: Self::Dimensions,
+            key: "dimensions",
+            label: "Image Dimensions",
+            description: "Match attachment pixel dimensions (`WxH`).",
+            placeholder: "/^1920x1080$/;",
+        },
+        FilterCategorySpec {
+            field: Self::Filesize,
+            key: "filesize",
+            label: "Filesize",
+            description: "Match attachment size in bytes.",
+            placeholder: "/^[0-9]{7,}$/;",
+        },
+        FilterCategorySpec {
+            field: Self::MD5,
+            key: "md5",
+            label: "Image MD5",
+            description: "Match exact 24-character base64 MD5 hash.",
+            placeholder: "u3Y8w9abc123def456==;",
+        },
+    ];
+
     pub fn parse(s: &str) -> Option<Self> {
         s.parse().ok()
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        Self::parse(key).unwrap_or(Self::Comment)
+    }
+
+    pub fn as_key(&self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Comment => "comment",
+            Self::Subject => "subject",
+            Self::Name => "name",
+            Self::Tripcode => "tripcode",
+            Self::UniqueID => "id",
+            Self::PostID => "postid",
+            Self::Pass => "pass",
+            Self::Capcode => "capcode",
+            Self::Flag => "flag",
+            Self::Filename => "filename",
+            Self::Dimensions => "dimensions",
+            Self::Filesize => "filesize",
+            Self::MD5 => "md5",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::General => "General (Subject, Name, Comment, Filename)",
+            Self::Comment => "Comment",
+            Self::Subject => "Subject",
+            Self::Name => "Name",
+            Self::Tripcode => "Tripcode",
+            Self::UniqueID => "Unique ID",
+            Self::PostID => "Post Number",
+            Self::Pass => "Pass Date",
+            Self::Capcode => "Capcode",
+            Self::Flag => "Country Flag",
+            Self::Filename => "Filename",
+            Self::Dimensions => "Image Dimensions",
+            Self::Filesize => "Filesize",
+            Self::MD5 => "Image MD5",
+        }
+    }
+
+    pub fn spec(&self) -> &'static FilterCategorySpec {
+        Self::SPECS
+            .iter()
+            .find(|s| s.field == *self)
+            .unwrap_or(&Self::SPECS[1])
+    }
+
+    pub fn description(&self) -> &'static str {
+        self.spec().description
+    }
+
+    pub fn placeholder(&self) -> &'static str {
+        self.spec().placeholder
+    }
+}
+
+impl std::fmt::Display for FilterField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.label())
     }
 }
 
@@ -320,5 +536,17 @@ mod tests {
             ..Default::default()
         };
         assert!(!rule.matches(&post2, "pol"));
+    }
+
+    #[test]
+    fn test_filter_field_metadata_and_roundtrip() {
+        assert_eq!(FilterField::ALL.len(), FilterField::SPECS.len());
+        for &field in &FilterField::ALL {
+            let key = field.as_key();
+            assert_eq!(FilterField::from_key(key), field);
+            assert!(!field.label().is_empty());
+            assert!(!field.description().is_empty());
+            assert!(!field.placeholder().is_empty());
+        }
     }
 }

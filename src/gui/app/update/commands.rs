@@ -82,7 +82,7 @@ impl IcedApp {
                         None
                     };
 
-                    self.tab_tree.remove_tab(id);
+                    self.remove_tab_and_sessions(id);
                     if let Some(next_id) = next_tab_id {
                         self.tab_tree.select_tab(next_id);
                         return self.switch_to_active_tab();
@@ -613,16 +613,14 @@ impl IcedApp {
                     }
             }
             AppCommand::CloseOverlay => {
-                if let Some(id) = active_id {
-                    let state = self.tab_states.entry(id).or_default();
-                    if state.delete_confirm.is_some() {
-                        state.delete_confirm = None;
-                        return Task::none();
-                    }
-                    if state.archive_board_picker_open {
-                        state.archive_board_picker_open = false;
-                        return Task::none();
-                    }
+                if let Some(id) = active_id
+                    && self
+                        .tab_states
+                        .entry(id)
+                        .or_default()
+                        .dismiss_modal_overlay()
+                {
+                    return Task::none();
                 }
                 if self.settings_modal.is_open {
                     self.settings_modal.close();
@@ -659,48 +657,29 @@ impl IcedApp {
                     let _ = player.stop();
                 }
                 if let Some(id) = active_id {
-                    let focus_expanded_comment = self.tab_tree.get_active_tab().and_then(|tab| {
-                        let state = self.tab_states.get(&id)?;
-                        if state.expanded_comments.is_empty() {
-                            return None;
-                        }
-                        state
-                            .focused_post_with_context(&tab.kind, &self.compiled_filters)
-                            .map(|(p, _, _)| p.no)
-                            .filter(|no| state.expanded_comments.contains(no))
-                            .or_else(|| state.expanded_comments.last().copied())
-                    });
+                    let tab_kind = self
+                        .tab_tree
+                        .get_active_tab()
+                        .map(|t| t.kind.clone())
+                        .unwrap_or(TabKind::Blank);
                     let state = self.tab_states.entry(id).or_default();
-                    state.in_page_search_highlight = false;
-                    state.screenshot_status = None;
-                    if !was_search_open {
-                        if !state.selected_posts.is_empty() {
-                            state.clear_post_selection();
-                            return Task::none();
-                        }
-                        state.expanded_media.clear();
-                        state.expanded_comments.clear();
-                        if let Some(no) = focus_expanded_comment {
-                            state.pending_collapse_check_path = Some(vec![no]);
-                        }
-                        if state.view_mode != ThreadViewMode::All {
-                            state.view_mode = ThreadViewMode::All;
-                        }
-                    }
+                    state.clear_active_overlays(
+                        &tab_kind,
+                        &self.compiled_filters,
+                        was_search_open,
+                    );
                 }
             }
             AppCommand::IncreaseFontSize => {
-                let cur = self.settings.post_font_scale;
-                self.settings.post_font_scale = ((cur + 0.1).min(2.5) * 10.0).round() / 10.0;
+                self.settings.step_font_scale(0.1);
                 let _ = self.settings.save();
             }
             AppCommand::DecreaseFontSize => {
-                let cur = self.settings.post_font_scale;
-                self.settings.post_font_scale = ((cur - 0.1).max(0.6) * 10.0).round() / 10.0;
+                self.settings.step_font_scale(-0.1);
                 let _ = self.settings.save();
             }
             AppCommand::ResetFontSize => {
-                self.settings.post_font_scale = 1.0;
+                self.settings.reset_font_scale();
                 let _ = self.settings.save();
             }
             AppCommand::TogglePostNesting => {

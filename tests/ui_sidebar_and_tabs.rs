@@ -614,22 +614,32 @@ fn test_tab_tooltip_when_title_cut_off_and_cutoff_calculation() {
 fn test_ctrl_l_keybind_focuses_board_url_input() {
     use iced::keyboard::key::Code;
     use iced::keyboard::{Key, Modifiers};
+    use rschan::gui::app::key_press_input_from_iced;
     use rschan::model::command::{parse_key_command, AppCommand};
 
     // 1. Verify Ctrl+l and Ctrl+L parse to FocusUrlInput
     let ctrl = Modifiers::CTRL;
     assert_eq!(
-        parse_key_command(&Key::Character("l".into()), &Code::KeyL, &ctrl, false),
+        parse_key_command(
+            &key_press_input_from_iced(&Key::Character("l".into()), &Code::KeyL, &ctrl),
+            false
+        ),
         Some(AppCommand::FocusUrlInput)
     );
     assert_eq!(
-        parse_key_command(&Key::Character("L".into()), &Code::KeyL, &ctrl, false),
+        parse_key_command(
+            &key_press_input_from_iced(&Key::Character("L".into()), &Code::KeyL, &ctrl),
+            false
+        ),
         Some(AppCommand::FocusUrlInput)
     );
 
     // 2. Works globally even when an input is focused
     assert_eq!(
-        parse_key_command(&Key::Character("l".into()), &Code::KeyL, &ctrl, true),
+        parse_key_command(
+            &key_press_input_from_iced(&Key::Character("l".into()), &Code::KeyL, &ctrl),
+            true
+        ),
         Some(AppCommand::FocusUrlInput)
     );
 

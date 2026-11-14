@@ -44,42 +44,43 @@ fn test_auto_thread_updater_toggle() {
 
 #[test]
 fn test_keyboard_command_shortcuts_all_functional() {
+    use rschan::gui::app::key_press_input_from_iced;
     let empty_mod = Modifiers::empty();
     let ctrl_mod = Modifiers::CTRL;
 
     // Search and filter keybinds
     assert_eq!(
-        parse_key_command(&Key::Character("/".into()), &Code::Slash, &empty_mod, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("/".into()), &Code::Slash, &empty_mod), false),
         Some(AppCommand::OpenSearch)
     );
     assert_eq!(
-        parse_key_command(&Key::Character("f".into()), &Code::KeyF, &ctrl_mod, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("f".into()), &Code::KeyF, &ctrl_mod), false),
         Some(AppCommand::FocusFilterInput)
     );
 
     // Vim navigation
     assert_eq!(
-        parse_key_command(&Key::Character("j".into()), &Code::KeyJ, &empty_mod, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("j".into()), &Code::KeyJ, &empty_mod), false),
         Some(AppCommand::NavigateNext)
     );
     assert_eq!(
-        parse_key_command(&Key::Character("k".into()), &Code::KeyK, &empty_mod, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("k".into()), &Code::KeyK, &empty_mod), false),
         Some(AppCommand::NavigatePrev)
     );
 
     // Media controls
     assert_eq!(
-        parse_key_command(&Key::Character(" ".into()), &Code::Space, &empty_mod, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character(" ".into()), &Code::Space, &empty_mod), false),
         Some(AppCommand::ToggleVideoPlayback)
     );
     assert_eq!(
-        parse_key_command(&Key::Character("m".into()), &Code::KeyM, &empty_mod, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("m".into()), &Code::KeyM, &empty_mod), false),
         Some(AppCommand::ToggleVideoMute)
     );
 
     // Tab renaming
     assert_eq!(
-        parse_key_command(&Key::Named(Named::F2), &Code::F2, &empty_mod, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Named(Named::F2), &Code::F2, &empty_mod), false),
         Some(AppCommand::RenameActiveTab)
     );
 }
@@ -472,36 +473,37 @@ fn test_arrows_and_page_up_down_scroll_view_not_change_tabs() {
     // 5. Verify keyboard parsing: ArrowUp / ArrowDown / PageUp / PageDown parse to scroll commands
     use iced::keyboard::key::{Code, Named};
     use iced::keyboard::{Key, Modifiers};
+    use rschan::gui::app::key_press_input_from_iced;
     use rschan::model::command::{parse_key_command, AppCommand};
 
     assert_eq!(
-        parse_key_command(&Key::Named(Named::ArrowDown), &Code::ArrowDown, &Modifiers::empty(), false),
+        parse_key_command(&key_press_input_from_iced(&Key::Named(Named::ArrowDown), &Code::ArrowDown, &Modifiers::empty()), false),
         Some(AppCommand::ScrollViewDown)
     );
     assert_eq!(
-        parse_key_command(&Key::Named(Named::ArrowUp), &Code::ArrowUp, &Modifiers::empty(), false),
+        parse_key_command(&key_press_input_from_iced(&Key::Named(Named::ArrowUp), &Code::ArrowUp, &Modifiers::empty()), false),
         Some(AppCommand::ScrollViewUp)
     );
     assert_eq!(
-        parse_key_command(&Key::Named(Named::PageDown), &Code::PageDown, &Modifiers::empty(), false),
+        parse_key_command(&key_press_input_from_iced(&Key::Named(Named::PageDown), &Code::PageDown, &Modifiers::empty()), false),
         Some(AppCommand::ScrollViewPageDown)
     );
     assert_eq!(
-        parse_key_command(&Key::Character("d".into()), &Code::KeyD, &Modifiers::CTRL, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("d".into()), &Code::KeyD, &Modifiers::CTRL), false),
         Some(AppCommand::ScrollViewPageDown)
     );
     assert_eq!(
-        parse_key_command(&Key::Named(Named::PageUp), &Code::PageUp, &Modifiers::empty(), false),
+        parse_key_command(&key_press_input_from_iced(&Key::Named(Named::PageUp), &Code::PageUp, &Modifiers::empty()), false),
         Some(AppCommand::ScrollViewPageUp)
     );
     assert_eq!(
-        parse_key_command(&Key::Character("u".into()), &Code::KeyU, &Modifiers::CTRL, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("u".into()), &Code::KeyU, &Modifiers::CTRL), false),
         Some(AppCommand::ScrollViewPageUp)
     );
 
     // 6. Ctrl+Tab still cycles tabs
     assert_eq!(
-        parse_key_command(&Key::Named(Named::Tab), &Code::Tab, &Modifiers::CTRL, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Named(Named::Tab), &Code::Tab, &Modifiers::CTRL), false),
         Some(AppCommand::SelectNextTab)
     );
 }
@@ -1804,8 +1806,9 @@ fn test_user_settings_storage_directory_workflow() {
     use rschan::model::settings::AppSettings;
 
     // 1. Verify Ctrl+, keybind parses to OpenSettings
+    use rschan::gui::app::key_press_input_from_iced;
     assert_eq!(
-        parse_key_command(&Key::Character(",".into()), &Code::Comma, &Modifiers::CTRL, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character(",".into()), &Code::Comma, &Modifiers::CTRL), false),
         Some(AppCommand::OpenSettings)
     );
 
@@ -2163,57 +2166,58 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
     use rschan::model::db::ArchivedThreadRecord;
 
     // 1. Verify Vim-aligned default keybindings
+    use rschan::gui::app::key_press_input_from_iced;
     assert_eq!(
-        parse_key_command(&Key::Character("h".into()), &Code::KeyH, &Modifiers::empty(), false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("h".into()), &Code::KeyH, &Modifiers::empty()), false),
         Some(AppCommand::CollapseActiveTab)
     );
     assert_eq!(
-        parse_key_command(&Key::Character("l".into()), &Code::KeyL, &Modifiers::empty(), false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("l".into()), &Code::KeyL, &Modifiers::empty()), false),
         Some(AppCommand::ExpandActiveTab)
     );
     let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
     assert_eq!(
-        parse_key_command(&Key::Character("H".into()), &Code::KeyH, &alt_shift, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("H".into()), &Code::KeyH, &alt_shift), false),
         Some(AppCommand::DecreaseIndent)
     );
     assert_eq!(
-        parse_key_command(&Key::Character("L".into()), &Code::KeyL, &alt_shift, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("L".into()), &Code::KeyL, &alt_shift), false),
         Some(AppCommand::IncreaseIndent)
     );
     assert_eq!(
-        parse_key_command(&Key::Character("J".into()), &Code::KeyJ, &alt_shift, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("J".into()), &Code::KeyJ, &alt_shift), false),
         Some(AppCommand::MoveTabDown)
     );
     assert_eq!(
-        parse_key_command(&Key::Character("K".into()), &Code::KeyK, &alt_shift, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("K".into()), &Code::KeyK, &alt_shift), false),
         Some(AppCommand::MoveTabUp)
     );
     assert_eq!(
-        parse_key_command(&Key::Character("x".into()), &Code::KeyX, &Modifiers::empty(), false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("x".into()), &Code::KeyX, &Modifiers::empty()), false),
         Some(AppCommand::CloseActiveTab)
     );
     assert_eq!(
-        parse_key_command(&Key::Character("f".into()), &Code::KeyF, &Modifiers::empty(), false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("f".into()), &Code::KeyF, &Modifiers::empty()), false),
         Some(AppCommand::FocusFilterInput)
     );
     assert_eq!(
-        parse_key_command(&Key::Character("V".into()), &Code::KeyV, &Modifiers::SHIFT, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("V".into()), &Code::KeyV, &Modifiers::SHIFT), false),
         Some(AppCommand::ToggleCatalog)
     );
     assert_eq!(
-        parse_key_command(&Key::Character("L".into()), &Code::KeyL, &Modifiers::SHIFT, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("L".into()), &Code::KeyL, &Modifiers::SHIFT), false),
         Some(AppCommand::NextPage)
     );
     assert_eq!(
-        parse_key_command(&Key::Character("H".into()), &Code::KeyH, &Modifiers::SHIFT, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Character("H".into()), &Code::KeyH, &Modifiers::SHIFT), false),
         Some(AppCommand::PrevPage)
     );
     assert_eq!(
-        parse_key_command(&Key::Named(Named::PageDown), &Code::PageDown, &Modifiers::CTRL, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Named(Named::PageDown), &Code::PageDown, &Modifiers::CTRL), false),
         Some(AppCommand::SelectNextTab)
     );
     assert_eq!(
-        parse_key_command(&Key::Named(Named::PageUp), &Code::PageUp, &Modifiers::CTRL, false),
+        parse_key_command(&key_press_input_from_iced(&Key::Named(Named::PageUp), &Code::PageUp, &Modifiers::CTRL), false),
         Some(AppCommand::SelectPrevTab)
     );
 

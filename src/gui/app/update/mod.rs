@@ -221,7 +221,8 @@ impl IcedApp {
 
                 use crate::gui::components::quick_reply::QuickReplyMessage;
                 use crate::gui::components::settings_modal::{SettingsMessage, SettingsTab};
-                match resolve_key_press(&key, &code, &modifiers, ctx, &self.settings.keybinds) {
+                let input = crate::gui::app::key_press_input_from_iced(&key, &code, &modifiers);
+                match resolve_key_press(&input, ctx, &self.compiled_keybinds) {
                     KeyPressAction::None => Task::none(),
                     KeyPressAction::Command(cmd) => self.update(Message::CommandTriggered(cmd)),
                     KeyPressAction::FocusWidget { reverse } => {
@@ -456,42 +457,11 @@ impl IcedApp {
                 Task::none()
             }
             Message::OpenCatalog { board_code } => {
-                let clean_board = board_code.trim_matches('/').to_lowercase();
-                let title = format!("/{}/ - Catalog", clean_board);
-                let tab_id = if let Some(id) = self.tab_tree.find_catalog_tab(&clean_board) {
-                    id
-                } else {
-                    self.tab_tree.add_tab(
-                        None,
-                        title,
-                        TabKind::Catalog {
-                            board_code: clean_board,
-                            site: "4chan".to_string(),
-                        },
-                    )
-                };
-                self.tab_tree.select_tab(tab_id);
+                self.tab_tree.open_or_select_catalog(None, &board_code, "4chan");
                 self.switch_to_active_tab()
             }
             Message::OpenArchive { board_code } => {
-                let clean_board = board_code.map(|b| b.trim_matches('/').to_lowercase());
-                let title = if let Some(ref b) = clean_board {
-                    format!("/{}/ - Archive", b)
-                } else {
-                    "Local Archive".to_string()
-                };
-                let tab_id = if let Some(id) = self.tab_tree.find_archive_tab(clean_board.as_deref()) {
-                    id
-                } else {
-                    self.tab_tree.add_tab(
-                        None,
-                        title,
-                        TabKind::Archive {
-                            board_code: clean_board,
-                        },
-                    )
-                };
-                self.tab_tree.select_tab(tab_id);
+                self.tab_tree.open_or_select_archive(None, board_code.as_deref());
                 self.switch_to_active_tab()
             }
             Message::ArchiveThreadsLoaded { tab_id, result } => {
@@ -647,20 +617,12 @@ impl IcedApp {
             }
             CatalogMessage::BackToBoard => {
                 if let Some(tab) = self.tab_tree.get_active_tab()
-                    && let TabKind::Catalog { board_code, .. } = &tab.kind {
-                        let b = board_code.clone();
-                        let tab_id = if let Some(id) = self.tab_tree.find_board_tab(&b) {
-                            id
-                        } else {
-                            self.tab_tree.add_tab(
-                                None,
-                                format!("/{}/ - Board", b),
-                                TabKind::board(b.clone(), "4chan"),
-                            )
-                        };
-                        self.tab_tree.select_tab(tab_id);
-                        return self.switch_to_active_tab();
-                    }
+                    && let TabKind::Catalog { board_code, .. } = &tab.kind
+                {
+                    let b = board_code.clone();
+                    self.tab_tree.open_or_select_board(None, &b, "4chan");
+                    return self.switch_to_active_tab();
+                }
                 Task::none()
             }
             CatalogMessage::ToggleQuickReply => {
@@ -991,17 +953,19 @@ impl IcedApp {
         title: String,
     ) -> Task<Message> {
         let clean_board = board_code.trim_matches('/').to_lowercase();
-
-        if let Some(existing_id) = self.tab_tree.find_thread_tab(&clean_board, thread_no) {
-            self.trigger_tab_blink(existing_id);
+        let parent_id = self.tab_tree.active_tab_id;
+        let (tab_id, was_existing) = self.tab_tree.open_or_select_thread(
+            parent_id,
+            &clean_board,
+            thread_no,
+            title,
+            "4chan",
+            false,
+        );
+        if was_existing {
+            self.trigger_tab_blink(tab_id);
             Task::none()
         } else {
-            let parent_id = self.tab_tree.active_tab_id;
-            let tab_id = self.tab_tree.add_tab_unfocused(
-                parent_id,
-                title,
-                TabKind::thread(clean_board.clone(), thread_no, "".to_string(), "4chan".to_string()),
-            );
             let storage_dir = self.settings.storage_directory.clone();
             crate::gui::app::tasks::fetch_thread(tab_id, &clean_board, thread_no, storage_dir)
         }
