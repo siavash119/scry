@@ -97,15 +97,32 @@ impl IcedApp {
             BoardMessage::Scrolled(viewport) => {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let active_kind = self.tab_tree.get_active_tab().map(|t| t.kind.clone());
+                    let font_scale = self.settings.post_font_scale;
                     let (realign_nav, view_mode) = {
                         let state = self.tab_states.entry(id).or_default();
-                        state.scroll_y = viewport.absolute_offset().y;
+                        let new_y = viewport.absolute_offset().y;
+                        let y_unchanged = (state.scroll_y - new_y).abs() < 0.5;
+                        let suppress_clamp =
+                            std::mem::take(&mut state.suppress_next_scroll_focus_clamp);
+                        state.scroll_y = new_y;
                         state.viewport_y = viewport.bounds.y;
                         state.viewport_height = viewport.bounds.height;
                         state.viewport_width = viewport.bounds.width;
                         state.content_height = viewport.content.height;
                         let inserted = state.ensure_comment_contents_for_scroll();
                         let nav = state.pending_scroll_realign.take().filter(|_| inserted);
+                        if !suppress_clamp
+                            && !y_unchanged
+                            && nav.is_none()
+                            && state.pending_scroll_realign.is_none()
+                            && let Some(ref kind) = active_kind
+                        {
+                            state.clamp_focus_to_viewport(
+                                kind,
+                                &self.compiled_filters,
+                                font_scale,
+                            );
+                        }
                         (nav, state.view_mode)
                     };
                     if let (Some(kind), Some(nav)) = (active_kind, realign_nav) {

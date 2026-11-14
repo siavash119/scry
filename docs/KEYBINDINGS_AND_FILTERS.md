@@ -44,12 +44,14 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 ### Viewport Scrolling
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
 | :--- | :--- | :--- | :--- |
-| `scroll_selected_to_top` | `ScrollSelectedToTop` | `["t"]` | Aligns top edge of currently selected post card, thread card, or nested/preview reply with top of viewport across Thread, Container, Board Index, Catalog, and Archive views |
-| `scroll_selected_to_bottom` | `ScrollSelectedToBottom` | `["b"]` | Aligns bottom edge of currently selected post card (including expanded nested replies), thread card (including preview replies), or nested/preview reply with bottom of viewport across Thread, Container, Board Index, Catalog, and Archive views |
-| `scroll_view_up` | `ScrollViewUp` | `["ArrowUp"]` | Scrolls active view up by `60px` without changing post selection |
-| `scroll_view_down` | `ScrollViewDown` | `["ArrowDown"]` | Scrolls active view down by `60px` without changing post selection |
-| `scroll_view_page_up` | `ScrollViewPageUp` | `["Ctrl+u", "PageUp"]` | Scrolls active view up by `0.8 * viewport_height` |
-| `scroll_view_page_down` | `ScrollViewPageDown` | `["Ctrl+d", "PageDown"]` | Scrolls active view down by `0.8 * viewport_height` |
+| `scroll_selected_to_top` | `ScrollSelectedToTop` | `["t"]` | Aligns top edge of currently focused post card, thread card, or nested/preview reply with top of viewport across Thread, Container, Board Index, Catalog, and Archive views |
+| `scroll_selected_to_bottom` | `ScrollSelectedToBottom` | `["b"]` | Aligns bottom edge of currently focused post card (including expanded nested replies), thread card (including preview replies), or nested/preview reply with bottom of viewport across Thread, Container, Board Index, Catalog, and Archive views |
+| `scroll_view_up` | `ScrollViewUp` | `["ArrowUp"]` | Scrolls active view up by `80px` and clamps `PostFocus` (`focused_idx`) to the bottommost substantially visible card if the focused card scrolls off the bottom edge |
+| `scroll_view_down` | `ScrollViewDown` | `["ArrowDown"]` | Scrolls active view down by `80px` and clamps `PostFocus` (`focused_idx`) to the topmost substantially visible card if the focused card scrolls off the top edge |
+| `scroll_view_page_up` | `ScrollViewPageUp` | `["Ctrl+u", "PageUp"]` | Scrolls active view up by `0.8 * viewport_height` and clamps `PostFocus` (`focused_idx`) to the bottommost substantially visible card when the focused card leaves the viewport |
+| `scroll_view_page_down` | `ScrollViewPageDown` | `["Ctrl+d", "PageDown"]` | Scrolls active view down by `0.8 * viewport_height` and clamps `PostFocus` (`focused_idx`) to the topmost substantially visible card when the focused card leaves the viewport |
+
+> **Viewport-Clamped `PostFocus` Invariant:** Across Thread, Merged Container, Board Index, and Archive Explorer views, `ScrollViewUp`, `ScrollViewDown`, `ScrollViewPageUp`, `ScrollViewPageDown`, and mouse wheel / scrollbar scrolling (`Scrolled(viewport)`) keep `TabSession::focused_idx` inside the active viewport (`[scroll_y, scroll_y + viewport_height]`). While the currently focused card (including tall posts spanning the viewport) remains substantially visible, `focused_idx` is unchanged; once scrolling pushes the focused card out of view, `focused_idx` clamps in-place (without card-edge snapping) to the **topmost** substantially visible card when scrolling down or the **bottommost** substantially visible card when scrolling up, clearing `focused_nested_path` and hydrating surrounding comments.
 
 ### Opening, Media Expansion & Nesting
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |

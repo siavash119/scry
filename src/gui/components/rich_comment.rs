@@ -33,15 +33,35 @@ impl ChanHighlighter {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (content as *const text_editor::Content as usize).hash(&mut hasher);
         content.line_count().hash(&mut hasher);
-        for line in content.lines() {
-            line.text.hash(&mut hasher);
-        }
         hasher.finish()
     }
 
     pub fn highlight_line<'a>(&'a mut self, line: &'a str) -> std::vec::IntoIter<(std::ops::Range<usize>, ChanHighlight)> {
         <Self as iced::advanced::text::parser::Parser>::parse_line(self, line)
     }
+}
+
+/// Measures the exact wrapped layout height of `text_str` using `iced`'s own `cosmic_text`
+/// paragraph shaper with the identical `LineHeight::default()`, `Font::DEFAULT`, and
+/// `Wrapping::WordOrGlyph` used by `TextEditor` and `Text` widgets.
+pub fn measure_exact_text_height(text_str: &str, font_size: f32, max_width: f32) -> f32 {
+    use iced::advanced::text::Paragraph as _;
+    let paragraph = <iced::Renderer as iced::advanced::text::Renderer>::Paragraph::with_text(
+        iced::advanced::Text {
+            content: text_str,
+            bounds: iced::Size::new(max_width.max(1.0), f32::INFINITY),
+            size: iced::Pixels(font_size),
+            line_height: iced::widget::text::LineHeight::default(),
+            font: iced::Font::DEFAULT,
+            align_x: iced::widget::text::Alignment::Default,
+            align_y: iced::alignment::Vertical::Top,
+            shaping: iced::widget::text::Shaping::Auto,
+            wrapping: iced::widget::text::Wrapping::WordOrGlyph,
+            ellipsis: iced::advanced::widget::text::Ellipsis::None,
+            hint_factor: None,
+        },
+    );
+    paragraph.min_bounds().height
 }
 
 impl iced::advanced::text::parser::Parser for ChanHighlighter {
@@ -220,15 +240,21 @@ where
                 .update(tree, event, layout, cursor, renderer, shell, viewport);
         }
 
-        self.content.update(
-            tree,
-            &iced::Event::Window(iced::window::Event::Unfocused),
-            layout,
-            cursor,
-            renderer,
-            shell,
-            viewport,
-        );
+        if matches!(
+            event,
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left))
+                | iced::Event::Touch(iced::touch::Event::FingerPressed { .. })
+        ) {
+            self.content.update(
+                tree,
+                &iced::Event::Window(iced::window::Event::Unfocused),
+                layout,
+                cursor,
+                renderer,
+                shell,
+                viewport,
+            );
+        }
 
         if shell.is_event_captured() {
             return;

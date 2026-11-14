@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 
 use iced::advanced::widget::text::Ellipsis;
 use iced::widget::text::Wrapping;
@@ -10,7 +11,9 @@ use crate::gui::components::container_merged_view::{
     CONTAINER_SCROLLABLE_ID,
 };
 use crate::gui::components::post_card::{build_thread_post_media, PostCard};
-use crate::gui::components::rich_comment::{render_selectable_comment, QuoteAction};
+use crate::gui::components::rich_comment::{
+    measure_exact_text_height, render_selectable_comment, QuoteAction,
+};
 use crate::gui::components::thread_view::{
     gallery_post_card_id, post_body_card_id, post_card_id, ThreadViewMode, THREAD_SCROLLABLE_ID,
 };
@@ -18,9 +21,9 @@ use crate::gui::components::toolbar::{
     toolbar_button, toolbar_disabled_button_style, toolbar_toggle_button, Toolbar,
 };
 use crate::gui::components::{PostStreamMessage, ViewContext};
-use crate::gui::media::{calculate_expanded_image_size, calculate_thumbnail_size};
 use crate::model::session::{
-    compute_virtual_stream_plan, PostStream, StreamIndexData, StreamPostRef,
+    compute_virtual_stream_plan, MeasuredPostLayoutCache, PostStream, StreamIndexData,
+    StreamPostRef,
 };
 use crate::model::tab::TabKind;
 
@@ -118,11 +121,9 @@ impl PostStreamView {
             .tab_state
             .post_stream_with_board(variant.default_board());
 
+        let stream_index = ctx.tab_state.stream_index();
         let total_posts = stream.as_ref().map(|s| s.len()).unwrap_or(0);
-        let total_images = stream
-            .as_ref()
-            .map(|s| s.iter().filter(|i| i.post.has_file()).count())
-            .unwrap_or(0);
+        let total_images = stream_index.total_images;
 
         let all_btn = toolbar_toggle_button(
             "All Posts",
@@ -358,50 +359,81 @@ impl PostStreamView {
                 }
             }
             let gallery_grid = row(cards).spacing(12).wrap();
+            let prev_scroll_y = ctx.tab_state.scroll_y;
+            let prev_vp_h = ctx.tab_state.viewport_height;
+            let prev_vp_w = ctx.tab_state.viewport_width;
             scrollable(container(gallery_grid).padding(16))
                 .id(variant.scroller_id())
                 .auto_scroll(true)
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .on_scroll(|s| PostStreamMessage::Scrolled(s.viewport))
+                .on_scroll(move |s| {
+                    let vp = s.viewport;
+                    let new_y = vp.absolute_offset().y;
+                    if s.origin.is_none()
+                        || (prev_scroll_y - new_y).abs() >= 0.5
+                        || (prev_vp_h - vp.bounds.height).abs() >= 0.5
+                        || (prev_vp_w - vp.bounds.width).abs() >= 0.5
+                    {
+                        Some(PostStreamMessage::Scrolled(vp))
+                    } else {
+                        None
+                    }
+                })
                 .boxed()
         } else {
-            let mut post_list = column![].spacing(12).padding(12);
+            let geometry_key = ctx
+                .tab_state
+                .layout_geometry_key(variant.is_container(), ctx.font_scale);
+            let mut post_list = KeyedPostColumn::new(
+                Arc::clone(&ctx.tab_state.measured_layout_cache),
+                geometry_key,
+            )
+            .spacing(12.0)
+            .padding(12.0);
 
             if let Some(ref stream) = stream {
-                let stream_index = ctx.tab_state.stream_index();
                 let replies_map = &stream_index.replies_map;
-                let mut visible_items: Vec<StreamPostRef<'a>> = Vec::with_capacity(stream.len());
-                let mut focused_vis_idx: Option<usize> = None;
-
-                for item in stream.iter() {
-                    if !ctx.tab_state.is_post_visible_in_tab(
-                        item.post,
-                        item.board_code,
-                        ctx.filters,
-                    ) {
-                        continue;
+                let vis = ctx
+                    .tab_state
+                    .stream_visibility(variant.default_board(), ctx.filters);
+                let mut visible_items: Vec<StreamPostRef<'a>> =
+                    Vec::with_capacity(vis.visible_indices.len());
+                for &idx in &vis.visible_indices {
+                    if let Some(item) = stream.get(idx) {
+                        visible_items.push(item);
                     }
-                    if item.index == ctx.tab_state.focused_idx {
-                        focused_vis_idx = Some(visible_items.len());
-                    }
-                    visible_items.push(item);
                 }
+                let focused_vis_idx = vis
+                    .visible_indices
+                    .binary_search(&ctx.tab_state.focused_idx)
+                    .ok();
 
                 let rendered_count = visible_items.len();
                 if rendered_count <= 80 {
                     for item in visible_items {
-                        post_list = post_list.push(Self::view_single_post(
-                            variant,
-                            stream,
-                            item,
-                            replies_map,
-                            &stream_index,
-                            false,
-                            ctx,
-                        ));
+                        post_list.push(
+                            item.post.no,
+                            Self::view_single_post(
+                                variant,
+                                stream,
+                                item,
+                                replies_map,
+                                &stream_index,
+                                false,
+                                ctx,
+                            ),
+                        );
                     }
                 } else {
+                    Self::premeasure_window_post_heights(
+                        variant,
+                        &visible_items,
+                        focused_vis_idx,
+                        &stream_index,
+                        geometry_key,
+                        ctx,
+                    );
                     let est_heights: Vec<f32> = visible_items
                         .iter()
                         .map(|item| {
@@ -413,14 +445,57 @@ impl PostStreamView {
                             )
                         })
                         .collect();
+                    let effective_scroll_y = if ctx.tab_state.content_height > 0.0
+                        && ctx.tab_state.scroll_y + ctx.viewport_height + 60.0
+                            >= ctx.tab_state.content_height
+                    {
+                        f32::MAX
+                    } else {
+                        ctx.tab_state.scroll_y
+                    };
                     let vplan = compute_virtual_stream_plan(
                         &est_heights,
-                        ctx.tab_state.scroll_y,
+                        effective_scroll_y,
                         ctx.viewport_height,
                         focused_vis_idx,
                     );
+                    // Pre-measure any post cards inside the chosen virtualized ranges that haven't
+                    // been measured yet, then recompute `vplan` if any height changed so spacer
+                    // heights are 100% exact before layout!
+                    let mut heights_refined = false;
+                    let mut est_heights = est_heights;
+                    for range in [Some(vplan.first_range.clone()), vplan.second_range.clone()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        for vis_i in range {
+                            let item = &visible_items[vis_i];
+                            let exact_h = Self::measure_or_get_cached_post_height(
+                                variant,
+                                item,
+                                &stream_index,
+                                geometry_key,
+                                ctx,
+                            );
+                            if (est_heights[vis_i] - exact_h).abs() >= 0.5 {
+                                est_heights[vis_i] = exact_h;
+                                heights_refined = true;
+                            }
+                        }
+                    }
+                    let vplan = if heights_refined {
+                        compute_virtual_stream_plan(
+                            &est_heights,
+                            effective_scroll_y,
+                            ctx.viewport_height,
+                            focused_vis_idx,
+                        )
+                    } else {
+                        vplan
+                    };
                     if vplan.top_spacer_px > 0.0 {
-                        post_list = post_list.push(
+                        post_list.push(
+                            u64::MAX - 1,
                             Space::new()
                                 .width(Length::Fill)
                                 .height(Length::Fixed(vplan.top_spacer_px))
@@ -428,27 +503,9 @@ impl PostStreamView {
                         );
                     }
                     for &item in &visible_items[vplan.first_range] {
-                        post_list = post_list.push(Self::view_single_post(
-                            variant,
-                            stream,
-                            item,
-                            replies_map,
-                            &stream_index,
-                            false,
-                            ctx,
-                        ));
-                    }
-                    if let Some(second_range) = vplan.second_range {
-                        if vplan.middle_spacer_px > 0.0 {
-                            post_list = post_list.push(
-                                Space::new()
-                                    .width(Length::Fill)
-                                    .height(Length::Fixed(vplan.middle_spacer_px))
-                                    .boxed(),
-                            );
-                        }
-                        for &item in &visible_items[second_range] {
-                            post_list = post_list.push(Self::view_single_post(
+                        post_list.push(
+                            item.post.no,
+                            Self::view_single_post(
                                 variant,
                                 stream,
                                 item,
@@ -456,11 +513,37 @@ impl PostStreamView {
                                 &stream_index,
                                 false,
                                 ctx,
-                            ));
+                            ),
+                        );
+                    }
+                    if let Some(second_range) = vplan.second_range {
+                        if vplan.middle_spacer_px > 0.0 {
+                            post_list.push(
+                                u64::MAX - 2,
+                                Space::new()
+                                    .width(Length::Fill)
+                                    .height(Length::Fixed(vplan.middle_spacer_px))
+                                    .boxed(),
+                            );
+                        }
+                        for &item in &visible_items[second_range] {
+                            post_list.push(
+                                item.post.no,
+                                Self::view_single_post(
+                                    variant,
+                                    stream,
+                                    item,
+                                    replies_map,
+                                    &stream_index,
+                                    false,
+                                    ctx,
+                                ),
+                            );
                         }
                     }
                     if vplan.bottom_spacer_px > 0.0 {
-                        post_list = post_list.push(
+                        post_list.push(
+                            u64::MAX - 3,
                             Space::new()
                                 .width(Length::Fill)
                                 .height(Length::Fixed(vplan.bottom_spacer_px))
@@ -470,7 +553,8 @@ impl PostStreamView {
                 }
 
                 if rendered_count == 0 && view_mode == ThreadViewMode::SelectedOnly {
-                    post_list = post_list.push(
+                    post_list.push(
+                        u64::MAX - 4,
                         container(
                             text("No selected posts to display. Click ☐ on a post header or press 'Alt+s' to select posts.")
                                 .size(14)
@@ -497,7 +581,8 @@ impl PostStreamView {
                             column![text("Loading thread posts...").size(14).color(p.text_muted)]
                                 .align_x(Alignment::Center)
                         };
-                        post_list = post_list.push(
+                        post_list.push(
+                            u64::MAX - 5,
                             container(empty_msg)
                                 .padding(32)
                                 .center_x(Length::Fill)
@@ -507,7 +592,8 @@ impl PostStreamView {
                     PostStreamVariant::Container {
                         child_thread_count, ..
                     } => {
-                        post_list = post_list.push(
+                        post_list.push(
+                            u64::MAX - 6,
                             container(
                                 text(if child_thread_count == 0 {
                                     "No child threads inside this container. Add threads to view merged posts!"
@@ -525,10 +611,25 @@ impl PostStreamView {
                 }
             }
 
-            scrollable(post_list)
+            let prev_scroll_y = ctx.tab_state.scroll_y;
+            let prev_vp_h = ctx.tab_state.viewport_height;
+            let prev_vp_w = ctx.tab_state.viewport_width;
+            scrollable(post_list.into_element())
                 .id(variant.scroller_id())
                 .auto_scroll(true)
-                .on_scroll(|scroll| PostStreamMessage::Scrolled(scroll.viewport))
+                .on_scroll(move |scroll| {
+                    let vp = scroll.viewport;
+                    let new_y = vp.absolute_offset().y;
+                    if scroll.origin.is_none()
+                        || (prev_scroll_y - new_y).abs() >= 0.5
+                        || (prev_vp_h - vp.bounds.height).abs() >= 0.5
+                        || (prev_vp_w - vp.bounds.width).abs() >= 0.5
+                    {
+                        Some(PostStreamMessage::Scrolled(vp))
+                    } else {
+                        None
+                    }
+                })
                 .height(Length::Fill)
                 .boxed()
         };
@@ -609,87 +710,197 @@ impl PostStreamView {
         stream_index: &StreamIndexData,
         ctx: ViewContext<'_, '_>,
     ) -> f32 {
-        let scale = ctx.font_scale.clamp(0.5, 3.0);
+        ctx.tab_state.estimate_stream_post_height(
+            item,
+            variant.is_container(),
+            stream_index,
+            ctx.font_scale,
+        )
+    }
+
+    fn premeasure_window_post_heights(
+        variant: PostStreamVariant<'_>,
+        visible_items: &[StreamPostRef<'_>],
+        focused_vis_idx: Option<usize>,
+        stream_index: &StreamIndexData,
+        geometry_key: (u32, u32, bool, u64),
+        ctx: ViewContext<'_, '_>,
+    ) {
+        let total = visible_items.len();
+        if total == 0 {
+            return;
+        }
+        // Reset measured cache if geometry key changed (e.g. viewport width or font scale changed)
+        if let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write()
+            && guard.geometry_key != geometry_key
+        {
+            guard.geometry_key = geometry_key;
+            guard.card_heights.clear();
+            guard.card_y_offsets.clear();
+            guard.total_content_height = 0.0;
+        }
+
+        let focus_center = focused_vis_idx.unwrap_or(0).min(total - 1);
+        let focus_range = focus_center.saturating_sub(40)..(focus_center + 40).min(total);
+        let scroll_center = if ctx.tab_state.content_height > 0.0 {
+            let max_scroll = (ctx.tab_state.content_height - ctx.viewport_height).max(1.0);
+            let ratio = (ctx.tab_state.scroll_y / max_scroll).clamp(0.0, 1.0);
+            ((total as f32 * ratio) as usize).min(total - 1)
+        } else {
+            focus_center
+        };
+        let scroll_range = scroll_center.saturating_sub(40)..(scroll_center + 40).min(total);
+        let tail_range = total.saturating_sub(48)..total;
+
+        for range in [focus_range, scroll_range, tail_range] {
+            for item in &visible_items[range] {
+                let _ = Self::measure_or_get_cached_post_height(
+                    variant,
+                    item,
+                    stream_index,
+                    geometry_key,
+                    ctx,
+                );
+            }
+        }
+    }
+
+    fn measure_or_get_cached_post_height(
+        variant: PostStreamVariant<'_>,
+        item: &StreamPostRef<'_>,
+        stream_index: &StreamIndexData,
+        geometry_key: (u32, u32, bool, u64),
+        ctx: ViewContext<'_, '_>,
+    ) -> f32 {
+        let post_no = item.post.no;
+        if let Ok(guard) = ctx.tab_state.measured_layout_cache.read()
+            && guard.geometry_key == geometry_key
+            && let Some(&h) = guard.card_heights.get(&post_no)
+        {
+            return h;
+        }
+        let exact_h = Self::measure_exact_post_card_height(variant, item, stream_index, ctx);
+        if let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write() {
+            if guard.geometry_key != geometry_key {
+                guard.geometry_key = geometry_key;
+                guard.card_heights.clear();
+                guard.card_y_offsets.clear();
+                guard.total_content_height = 0.0;
+            }
+            guard.card_heights.insert(post_no, exact_h);
+        }
+        exact_h
+    }
+
+    fn measure_exact_post_card_height(
+        variant: PostStreamVariant<'_>,
+        item: &StreamPostRef<'_>,
+        stream_index: &StreamIndexData,
+        ctx: ViewContext<'_, '_>,
+    ) -> f32 {
         let post = item.post;
-        let mut header_h = 24.0 * scale + 18.0; // header row + card vertical padding/border
-        let mut media_h = 0.0f32;
-        let mut media_w = 0.0f32;
-        let mut should_push_down = false;
+        let is_container = variant.is_container();
+        let scale = ctx.font_scale.clamp(0.5, 3.0);
+        let s_body = (13.0 * scale).round();
+        let s_sub = (15.0 * scale).round();
+        let line_h = s_body * 1.3;
+        let sub_line_h = s_sub * 1.3;
+        let inner_width = (ctx.viewport_width - 40.0).max(160.0);
 
-        let available_w = (ctx.viewport_width - 48.0).max(200.0);
-        let available_h = (ctx.viewport_height - 140.0).max(200.0);
-
+        let is_you = ctx.tab_state.is_you_post(post.no);
+        let quotes_you = ctx.tab_state.quotes_you_post(post);
+        let has_tall_badge = post.is_op() || post.is_sticky() || post.is_deleted();
+        let has_you_badge = is_you || quotes_you;
+        let mut header_row_h = line_h.max(16.3);
+        if has_tall_badge {
+            header_row_h = header_row_h.max(18.3);
+        }
+        if has_you_badge || is_container {
+            header_row_h = header_row_h.max(17.0);
+        }
+        let mut top_header_col_h = header_row_h;
         if post.has_file() {
-            header_h += 18.0; // file_info row
-            let is_expanded = ctx
+            top_header_col_h += 2.0 + 14.3;
+        }
+
+        let (media_w, media_h, is_expanded_media) = if post.has_file() {
+            let expanded = ctx
                 .tab_state
                 .expanded_media
                 .iter()
                 .any(|p| p.len() == 1 && p[0] == post.no);
-            if is_expanded && !post.is_video() {
-                let (w_len, h_len) =
-                    calculate_expanded_image_size(post.w, post.h, available_w, available_h);
-                if let Length::Fixed(w) = w_len {
-                    media_w = w;
-                }
-                if let Length::Fixed(h) = h_len {
-                    media_h = h;
-                }
-                should_push_down =
-                    media_w > available_w * 0.55 || (available_w - media_w - 8.0) < 300.0;
+            let max_box = if expanded {
+                450.0
+            } else if is_container {
+                175.0
             } else {
-                let thumb_size = if variant.is_container() { 175.0 } else { 200.0 };
-                let (w_len, h_len) = calculate_thumbnail_size(
-                    post.tn_w, post.tn_h, post.w, post.h, thumb_size,
-                );
-                if let Length::Fixed(w) = w_len {
-                    media_w = w;
-                }
-                if let Length::Fixed(h) = h_len {
-                    media_h = h;
-                }
-                if post.is_video() {
-                    media_h += 24.0;
-                }
-            }
-        }
-
-        let text_area_w = if post.has_file() && !should_push_down {
-            (available_w - media_w - 16.0).max(200.0)
+                200.0
+            };
+            let (tw, th) = match (post.tn_w, post.tn_h, post.w, post.h) {
+                (_, _, Some(w), Some(h)) if expanded && w > 0 && h > 0 => (w as f32, h as f32),
+                (Some(tw), Some(th), _, _) if tw > 0 && th > 0 => (tw as f32, th as f32),
+                (_, _, Some(w), Some(h)) if w > 0 && h > 0 => (w as f32, h as f32),
+                _ => (max_box, max_box * 0.75),
+            };
+            let scale_f = (max_box / tw.max(1.0)).min(max_box / th.max(1.0)).min(1.0);
+            (
+                (tw * scale_f).max(48.0),
+                (th * scale_f).round().max(48.0),
+                expanded,
+            )
         } else {
-            available_w
+            (0.0, 0.0, false)
         };
-        let char_w = (7.2 * scale).max(4.0);
-        let chars_per_line = (text_area_w / char_w).max(20.0);
-        let line_h = (13.0 * scale).round() * 1.35;
 
+        let right_col_width = if post.has_file() && !is_expanded_media {
+            (inner_width - media_w - 8.0).max(120.0)
+        } else {
+            inner_width
+        };
+
+        let mut right_col_items = 0usize;
         let mut right_col_h = 0.0f32;
-        if post.sub.as_ref().is_some_and(|s| !s.is_empty()) {
-            right_col_h += 22.0 * scale;
+
+        if let Some(sub) = post.clean_sub()
+            && !sub.is_empty()
+        {
+            let h = measure_exact_text_height(&sub, s_sub, right_col_width).max(sub_line_h);
+            right_col_h += h;
+            right_col_items += 1;
         }
+
         if let Some(replies) = stream_index.replies_map.get(&post.no)
             && !replies.is_empty()
         {
-            let rows = ((replies.len() as f32 * 78.0) / text_area_w).ceil().max(1.0);
-            right_col_h += rows * 22.0 * scale + 4.0;
-        }
-        if let Some(clean) = stream_index.clean_comments.get(&post.no)
-            && !clean.is_empty()
-        {
-            let mut total_lines = 0usize;
-            for line in clean.lines() {
-                let l_chars = line.len();
-                if l_chars == 0 {
-                    total_lines += 1;
-                } else {
-                    total_lines += ((l_chars as f32) / chars_per_line).ceil() as usize;
-                }
-            }
-            right_col_h += (total_lines.max(1) as f32) * line_h + 4.0;
+            let pill_w = 88.0;
+            let cols = ((right_col_width / pill_w).floor() as usize).max(1);
+            let rows = replies.len().div_ceil(cols) as f32;
+            right_col_h += rows * 16.3 + (rows - 1.0).max(0.0) * 4.0;
+            right_col_items += 1;
         }
 
-        let body_h = if post.has_file() {
-            if should_push_down {
+        if post.com.is_some() {
+            let clean = stream_index
+                .clean_comments
+                .get(&post.no)
+                .map(String::as_str)
+                .unwrap_or("");
+            let text_h = if clean.is_empty() {
+                line_h
+            } else {
+                measure_exact_text_height(clean, s_body, right_col_width).max(line_h)
+            };
+            // `TextEditor` with `.padding(0)` adds `2.0` (`1px` top + `1px` bottom border inset)
+            right_col_h += text_h + 2.0;
+            right_col_items += 1;
+        }
+
+        if right_col_items > 1 {
+            right_col_h += (right_col_items - 1) as f32 * 4.0;
+        }
+
+        let body_section_h = if post.has_file() {
+            if is_expanded_media {
                 media_h + 6.0 + right_col_h
             } else {
                 media_h.max(right_col_h)
@@ -698,15 +909,7 @@ impl PostStreamView {
             right_col_h
         };
 
-        let nested_count = ctx
-            .tab_state
-            .nested_quotes
-            .iter()
-            .filter(|(p, _)| p.first() == Some(&post.no))
-            .count();
-        let nested_h = (nested_count as f32) * 115.0 * scale;
-
-        (header_h + body_h + nested_h).max(48.0)
+        16.0 + top_header_col_h + 6.0 + body_section_h
     }
 
     fn view_single_post<'a>(
@@ -954,5 +1157,265 @@ impl PostStreamView {
         }
 
         card.view()
+    }
+}
+
+#[derive(Default)]
+struct KeyedPostColumnState {
+    keys: Vec<u64>,
+    cached_trees: HashMap<u64, iced::advanced::widget::Tree>,
+    flex_cache: iced::advanced::layout::flex::Cache,
+}
+
+struct KeyedPostColumn<'a, Message> {
+    keys: Vec<u64>,
+    children: Vec<Element<'a, Message>>,
+    spacing: f32,
+    padding: iced::Padding,
+    measured_cache: Arc<RwLock<MeasuredPostLayoutCache>>,
+    geometry_key: (u32, u32, bool, u64),
+}
+
+impl<'a, Message> KeyedPostColumn<'a, Message> {
+    fn new(
+        measured_cache: Arc<RwLock<MeasuredPostLayoutCache>>,
+        geometry_key: (u32, u32, bool, u64),
+    ) -> Self {
+        Self {
+            keys: Vec::new(),
+            children: Vec::new(),
+            spacing: 12.0,
+            padding: 12.0.into(),
+            measured_cache,
+            geometry_key,
+        }
+    }
+
+    fn spacing(mut self, spacing: f32) -> Self {
+        self.spacing = spacing;
+        self
+    }
+
+    fn padding(mut self, padding: impl Into<iced::Padding>) -> Self {
+        self.padding = padding.into();
+        self
+    }
+
+    fn push(&mut self, key: u64, child: Element<'a, Message>) {
+        self.keys.push(key);
+        self.children.push(child);
+    }
+
+    fn into_element(self) -> Element<'a, Message>
+    where
+        Message: 'a,
+    {
+        self.boxed()
+    }
+}
+
+impl<'a, Message> iced::advanced::widget::Meta for KeyedPostColumn<'a, Message> {}
+
+impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for KeyedPostColumn<'a, Message>
+{
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<KeyedPostColumnState>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(KeyedPostColumnState::default())
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        let state = tree.state.downcast_mut::<KeyedPostColumnState>();
+
+        for (old_key, old_tree) in state.keys.drain(..).zip(tree.children.drain(..)) {
+            state.cached_trees.insert(old_key, old_tree);
+        }
+
+        tree.children.reserve(self.children.len());
+        state.keys.reserve(self.keys.len());
+
+        for (&key, child) in self.keys.iter().zip(self.children.iter_mut()) {
+            let mut child_tree = state
+                .cached_trees
+                .remove(&key)
+                .unwrap_or_else(|| iced::advanced::widget::Tree::new(&*child));
+            child_tree.diff(child);
+            tree.children.push(child_tree);
+            state.keys.push(key);
+        }
+
+        if state.cached_trees.len() > 256 {
+            state.cached_trees.clear();
+        }
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        iced::Size {
+            width: Length::Fill,
+            height: Length::Shrink,
+        }
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        let state = tree.state.downcast_mut::<KeyedPostColumnState>();
+
+        tree.size = iced::advanced::layout::flex::resolve(
+            iced::advanced::layout::flex::Axis::Vertical,
+            renderer,
+            limits,
+            Length::Fill,
+            Length::Shrink,
+            self.padding,
+            self.spacing,
+            Alignment::Start,
+            &mut tree.children,
+            &mut self.children,
+            &mut state.flex_cache,
+        );
+
+        if let Ok(mut guard) = self.measured_cache.write() {
+            if guard.geometry_key != self.geometry_key {
+                guard.geometry_key = self.geometry_key;
+                guard.card_heights.clear();
+                guard.card_y_offsets.clear();
+            }
+            guard.total_content_height = tree.size.height;
+            for (&key, child_tree) in self.keys.iter().zip(tree.children.iter()) {
+                if key < u64::MAX - 16 && child_tree.size.height > 0.0 {
+                    guard.card_heights.insert(key, child_tree.size.height);
+                    guard.card_y_offsets.insert(key, child_tree.translation.y);
+                }
+            }
+        }
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        operation.container(None, layout.bounds(), viewport);
+        operation.traverse(&mut |operation| {
+            self.children
+                .iter_mut()
+                .zip(layout.iter_mut(&mut tree.children))
+                .for_each(|(child, (layout, state))| {
+                    child.operate(state, layout, viewport, renderer, operation);
+                });
+        });
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        let cull_offscreen = matches!(
+            event,
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. })
+                | iced::Event::Window(iced::window::Event::RedrawRequested(_))
+        );
+        for (child, (child_layout, child_tree)) in self
+            .children
+            .iter_mut()
+            .zip(layout.iter_mut(&mut tree.children))
+        {
+            if cull_offscreen && !child_layout.bounds().intersects(viewport) {
+                continue;
+            }
+            child.update(
+                child_tree,
+                event,
+                child_layout,
+                cursor,
+                renderer,
+                shell,
+                viewport,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.children
+            .iter()
+            .zip(layout.iter(&tree.children))
+            .filter(|(_, (child_layout, _))| child_layout.bounds().intersects(viewport))
+            .map(|(child, (child_layout, child_tree))| {
+                child.mouse_interaction(child_tree, child_layout, cursor, viewport, renderer)
+            })
+            .max()
+            .unwrap_or_default()
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        if layout.bounds().intersects(viewport) {
+            for (child, (child_layout, child_tree)) in
+                self.children.iter().zip(layout.iter(&tree.children))
+            {
+                if child_layout.bounds().intersects(viewport) {
+                    child.draw(
+                        child_tree,
+                        renderer,
+                        theme,
+                        style,
+                        child_layout,
+                        cursor,
+                        viewport,
+                    );
+                }
+            }
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+        window: iced::Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        iced::advanced::overlay::from_children(
+            &mut self.children,
+            tree,
+            layout,
+            renderer,
+            viewport,
+            translation,
+            window,
+        )
     }
 }

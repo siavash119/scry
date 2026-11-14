@@ -859,10 +859,36 @@ pub fn collect_nested_paths_in_order(
 #[derive(Debug, Clone, Default)]
 pub struct StreamIndexData {
     pub fingerprint: (usize, u64, u64, usize),
+    pub total_images: usize,
     pub replies_map: HashMap<u64, Vec<u64>>,
     pub clean_comments: HashMap<u64, String>,
     pub local_quotes_by_post: HashMap<u64, Vec<u64>>,
     pub post_index_by_no: HashMap<u64, usize>,
+}
+
+/// Exact laid-out pixel height cache for rendered post cards in a `TabSession`, keyed by `post_no`
+/// and invalidated when layout geometry (`viewport_width`, `font_scale`, `is_container`,
+/// `expanded_media`, `nested_quotes`, or `delete_confirm`) changes.
+#[derive(Debug, Clone, Default)]
+pub struct MeasuredPostLayoutCache {
+    pub geometry_key: (u32, u32, bool, u64),
+    pub card_heights: HashMap<u64, f32>,
+    pub card_y_offsets: HashMap<u64, f32>,
+    pub total_content_height: f32,
+}
+
+/// Cached visible post indices and `(You)` reply indices for a `TabSession` stream.
+#[derive(Debug, Clone, Default)]
+pub struct StreamVisibilityCache {
+    pub fingerprint: (usize, u64, u64, usize),
+    pub board_code: String,
+    pub view_mode: ThreadViewMode,
+    pub search_filter: String,
+    pub selected_sig: u64,
+    pub you_sig: u64,
+    pub filters_sig: u64,
+    pub visible_indices: Vec<usize>,
+    pub visible_you_reply_indices: Vec<usize>,
 }
 
 /// Describes up to two contiguous index ranges of visible posts to mount in a virtualized
@@ -876,7 +902,7 @@ pub struct VirtualStreamPlan {
     pub bottom_spacer_px: f32,
 }
 
-/// Computes the virtualized window plan for a `PostStreamView` given per-item estimated heights
+/// Computes the virtualized window plan for a `PostStreamView` given per-item heights
 /// (`est_heights`), scroll offset (`scroll_y`), viewport height (`viewport_height`), and optional
 /// visible index of the focused post (`focused_vis_idx`).
 ///
@@ -909,8 +935,10 @@ pub fn compute_virtual_stream_plan(
         cum_y.push(acc);
     }
 
-    let clamped_scroll = scroll_y.max(0.0);
     let vp_h = viewport_height.max(600.0);
+    let total_est_h = *cum_y.last().unwrap_or(&0.0);
+    let max_est_scroll = (total_est_h - vp_h).max(0.0);
+    let clamped_scroll = scroll_y.clamp(0.0, max_est_scroll);
     let overscan = 900.0;
 
     let raw_s_start = cum_y
@@ -1005,6 +1033,7 @@ pub struct TabSession<C = ()> {
     pub scan_status_message: Option<String>,
     pub pending_scroll_target: Option<u64>,
     pub pending_scroll_realign: Option<NavTarget>,
+    pub suppress_next_scroll_focus_clamp: bool,
     pub pending_media_check_path: Option<NestedReplyPath>,
     pub pending_expand_check_path: Option<NestedReplyPath>,
     pub pending_collapse_check_path: Option<NestedReplyPath>,
@@ -1023,6 +1052,8 @@ pub struct TabSession<C = ()> {
     pub screenshot_status: Option<String>,
     pub screenshot_status_set_at: Option<std::time::Instant>,
     pub stream_index_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamIndexData>>>>,
+    pub measured_layout_cache: std::sync::Arc<std::sync::RwLock<MeasuredPostLayoutCache>>,
+    pub visibility_cache: std::sync::Arc<std::sync::RwLock<Option< std::sync::Arc<StreamVisibilityCache>>>>,
 }
 
 impl<C> Default for TabSession<C> {
@@ -1042,6 +1073,7 @@ impl<C> Default for TabSession<C> {
             pending_target_post: None,
             pending_scroll_target: None,
             pending_scroll_realign: None,
+            suppress_next_scroll_focus_clamp: false,
             pending_media_check_path: None,
             pending_expand_check_path: None,
             pending_collapse_check_path: None,
@@ -1078,6 +1110,10 @@ impl<C> Default for TabSession<C> {
             screenshot_status: None,
             screenshot_status_set_at: None,
             stream_index_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
+            measured_layout_cache: std::sync::Arc::new(std::sync::RwLock::new(
+                MeasuredPostLayoutCache::default(),
+            )),
+            visibility_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
         }
     }
 }
@@ -1274,6 +1310,7 @@ impl<C: CommentContent> TabSession<C> {
             return std::sync::Arc::clone(cached);
         }
 
+        let mut total_images = 0usize;
         let mut replies_map: HashMap<u64, Vec<u64>> = HashMap::with_capacity(len / 2);
         let mut clean_comments: HashMap<u64, String> = HashMap::with_capacity(len);
         let mut local_quotes_by_post: HashMap<u64, Vec<u64>> = HashMap::with_capacity(len / 2);
@@ -1281,6 +1318,9 @@ impl<C: CommentContent> TabSession<C> {
 
         for item in stream.iter() {
             let post = item.post;
+            if post.has_file() {
+                total_images += 1;
+            }
             post_index_by_no.insert(post.no, item.index);
             for q in post.extract_reply_quotes() {
                 replies_map.entry(q).or_default().push(post.no);
@@ -1304,6 +1344,7 @@ impl<C: CommentContent> TabSession<C> {
 
         let built = std::sync::Arc::new(StreamIndexData {
             fingerprint: fp,
+            total_images,
             replies_map,
             clean_comments,
             local_quotes_by_post,
@@ -1324,6 +1365,474 @@ impl<C: CommentContent> TabSession<C> {
             return Some(clean.clone());
         }
         post.clean_com()
+    }
+
+    /// Computes a lightweight geometry key for `measured_layout_cache` invalidation.
+    pub fn layout_geometry_key(&self, is_container: bool, font_scale: f32) -> (u32, u32, bool, u64) {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.expanded_media.hash(&mut hasher);
+        self.nested_quotes.hash(&mut hasher);
+        if let Some(ref d) = self.delete_confirm {
+            d.post_no.hash(&mut hasher);
+        }
+        (
+            self.viewport_width.round() as u32,
+            (font_scale.clamp(0.5, 3.0) * 1000.0).round() as u32,
+            is_container,
+            hasher.finish(),
+        )
+    }
+
+    /// Returns a cached `StreamVisibilityCache` for the active `Thread` or `Container` stream,
+    /// rebuilding only when the stream fingerprint, view mode, search filter, selected posts,
+    /// `(You)` posts, or filter rules change.
+    pub fn stream_visibility(
+        &self,
+        default_board: &str,
+        filters: &[FilterRule],
+    ) -> std::sync::Arc<StreamVisibilityCache> {
+        let Some(stream) = self.post_stream_with_board(default_board) else {
+            return std::sync::Arc::new(StreamVisibilityCache::default());
+        };
+        let idx_data = self.stream_index();
+        let fp = idx_data.fingerprint;
+        if fp.0 == 0 {
+            return std::sync::Arc::new(StreamVisibilityCache::default());
+        }
+
+        use std::hash::{Hash, Hasher};
+        let selected_sig = {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.selected_posts.len().hash(&mut h);
+            for &no in &self.selected_posts {
+                no.hash(&mut h);
+            }
+            h.finish()
+        };
+        let you_sig = {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.you_posts.len().hash(&mut h);
+            let mut xor_keys = 0u64;
+            for &no in self.you_posts.keys() {
+                xor_keys ^= no.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            }
+            xor_keys.hash(&mut h);
+            h.finish()
+        };
+        let filters_sig = {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            filters.len().hash(&mut h);
+            for rule in filters {
+                rule.is_string.hash(&mut h);
+                rule.string_match.hash(&mut h);
+                if let Some(ref re) = rule.regexp {
+                    re.as_str().hash(&mut h);
+                }
+                rule.mask.hash(&mut h);
+                rule.hide.hash(&mut h);
+                rule.fields.hash(&mut h);
+            }
+            h.finish()
+        };
+
+        if let Ok(guard) = self.visibility_cache.read()
+            && let Some(ref cached) = *guard
+            && cached.fingerprint == fp
+            && cached.board_code == default_board
+            && cached.view_mode == self.view_mode
+            && cached.search_filter == self.search_filter
+            && cached.selected_sig == selected_sig
+            && cached.you_sig == you_sig
+            && cached.filters_sig == filters_sig
+        {
+            return std::sync::Arc::clone(cached);
+        }
+
+        let mut visible_indices = Vec::with_capacity(stream.len());
+        let mut visible_you_reply_indices = Vec::new();
+        let check_you = !self.you_posts.is_empty();
+
+        for item in stream.iter() {
+            if !self.is_post_visible_in_tab(item.post, item.board_code, filters) {
+                continue;
+            }
+            visible_indices.push(item.index);
+            if check_you && (self.is_you_post(item.post.no) || self.quotes_you_post(item.post)) {
+                visible_you_reply_indices.push(item.index);
+            }
+        }
+
+        let built = std::sync::Arc::new(StreamVisibilityCache {
+            fingerprint: fp,
+            board_code: default_board.to_string(),
+            view_mode: self.view_mode,
+            search_filter: self.search_filter.clone(),
+            selected_sig,
+            you_sig,
+            filters_sig,
+            visible_indices,
+            visible_you_reply_indices,
+        });
+
+        if let Ok(mut guard) = self.visibility_cache.write() {
+            *guard = Some(std::sync::Arc::clone(&built));
+        }
+
+        built
+    }
+
+    /// Estimates the rendered pixel height of a single post card in `Thread` or `Container` streams,
+    /// returning the exact laid-out pixel height from `measured_layout_cache` when available, or
+    /// calculating the exact `PostCard` geometry (`16.0`px outer padding, header height, `2.0`px
+    /// file info spacing, `6.0`px body spacing, exact thumbnail/expanded media size, `4.0`px
+    /// `right_col` spacing, backlinks row wrapping, and comment line wrapping).
+    pub fn estimate_stream_post_height(
+        &self,
+        item: &StreamPostRef<'_>,
+        is_container: bool,
+        stream_index: &StreamIndexData,
+        font_scale: f32,
+    ) -> f32 {
+        let post = item.post;
+        let geom_key = self.layout_geometry_key(is_container, font_scale);
+        if let Ok(guard) = self.measured_layout_cache.read()
+            && guard.geometry_key == geom_key
+            && let Some(&measured_h) = guard.card_heights.get(&post.no)
+        {
+            return measured_h;
+        }
+
+        let scale = font_scale.clamp(0.5, 3.0);
+        let s_body = (13.0 * scale).round();
+        let line_h = s_body * 1.3;
+        let mut header_line_h = line_h.max(11.0 * 1.3 + 2.0);
+        if post.is_op() || post.is_sticky() || post.is_deleted() {
+            header_line_h = header_line_h.max(11.0 * 1.3 + 4.0);
+        } else if self.is_you_post(post.no) || self.quotes_you_post(post) {
+            header_line_h = header_line_h.max(10.0 * 1.3 + 4.0);
+        }
+        let mut top_header_col_h = header_line_h;
+        let mut media_h = 0.0f32;
+        let mut media_w = 0.0f32;
+        let mut should_push_down = false;
+
+        let available_w = (self.viewport_width - 48.0).max(200.0);
+        let available_h = (self.viewport_height - 140.0).max(200.0);
+
+        if post.has_file() {
+            top_header_col_h += 2.0 + (11.0f32 * 1.3);
+            let is_expanded = self
+                .expanded_media
+                .iter()
+                .any(|p| p.len() == 1 && p[0] == post.no);
+            if is_expanded && !post.is_video() {
+                match (post.w, post.h) {
+                    (Some(w), Some(h)) if w > 0 && h > 0 => {
+                        let wf = w as f32;
+                        let hf = h as f32;
+                        let img_scale = (available_w / wf)
+                            .max(0.0)
+                            .min((available_h / hf).max(0.0))
+                            .min(1.0);
+                        media_w = (wf * img_scale).round().max(1.0);
+                        media_h = (hf * img_scale).round().max(1.0);
+                    }
+                    _ => {
+                        media_h = available_h.max(100.0);
+                    }
+                }
+                should_push_down =
+                    media_w > available_w * 0.55 || (available_w - media_w - 8.0) < 300.0;
+            } else {
+                let thumb_size = if is_container { 175.0 } else { 200.0 };
+                let (tw, th) = match (post.tn_w, post.tn_h) {
+                    (Some(w), Some(h)) if w > 0 && h > 0 => (w as f32, h as f32),
+                    _ => match (post.w, post.h) {
+                        (Some(w), Some(h)) if w > 0 && h > 0 => (w as f32, h as f32),
+                        _ => (125.0, 125.0),
+                    },
+                };
+                if tw >= th {
+                    media_w = thumb_size;
+                    media_h = (thumb_size * (th / tw)).round().max(35.0);
+                } else {
+                    media_w = (thumb_size * (tw / th)).round().max(35.0);
+                    media_h = thumb_size;
+                }
+                if post.is_video() {
+                    media_h += 4.0 + (11.0f32 * 1.3 + 4.0);
+                }
+            }
+        }
+
+        let card_inner_w = (self.viewport_width - 40.0).max(200.0);
+        let text_area_w = if post.has_file() && !should_push_down {
+            (card_inner_w - media_w - 8.0).max(200.0)
+        } else {
+            card_inner_w
+        };
+        let char_w = (7.2 * scale).max(4.0);
+        let chars_per_line = (text_area_w / char_w).max(20.0);
+
+        let mut right_col_h = 0.0f32;
+        let mut right_col_items = 0usize;
+        if post.sub.as_ref().is_some_and(|s| !s.is_empty()) {
+            let s_sub = (15.0 * scale).round();
+            right_col_h += s_sub * 1.3;
+            right_col_items += 1;
+        }
+        if let Some(replies) = stream_index.replies_map.get(&post.no)
+            && !replies.is_empty()
+        {
+            let rows = (((replies.len() as f32 * 74.0) + 46.0) / text_area_w)
+                .ceil()
+                .max(1.0);
+            let pill_h = 11.0f32 * 1.3 + 2.0;
+            right_col_h += rows * pill_h + (rows - 1.0).max(0.0) * 4.0;
+            right_col_items += 1;
+        }
+        if let Some(clean) = stream_index.clean_comments.get(&post.no)
+            && !clean.is_empty()
+        {
+            let mut total_lines = 0usize;
+            for line in clean.lines() {
+                let l_chars = line.len();
+                if l_chars == 0 {
+                    total_lines += 1;
+                } else {
+                    total_lines += ((l_chars as f32) / chars_per_line).ceil() as usize;
+                }
+            }
+            right_col_h += (total_lines.max(1) as f32) * line_h;
+            right_col_items += 1;
+        }
+        if right_col_items > 1 {
+            right_col_h += ((right_col_items - 1) as f32) * 4.0;
+        }
+
+        let body_row_h = if post.has_file() {
+            if should_push_down {
+                media_h + 6.0 + right_col_h
+            } else {
+                media_h.max(right_col_h)
+            }
+        } else {
+            right_col_h
+        };
+
+        let body_col_h = top_header_col_h + 6.0 + body_row_h;
+        let outer_padding_v = 16.0;
+
+        let nested_count = self
+            .nested_quotes
+            .iter()
+            .filter(|(p, _)| p.first() == Some(&post.no))
+            .count();
+        let nested_h = if nested_count > 0 {
+            12.0 + (nested_count as f32) * 115.0 * scale
+        } else {
+            0.0
+        };
+
+        (outer_padding_v + body_col_h + nested_h).max(36.0)
+    }
+
+    /// Keeps `PostFocus` (`self.focused_idx`) clamped inside the active scroll viewport
+    /// (`[scroll_y, scroll_y + viewport_height]`) across `Thread`, `Container`, `Board`, and `Archive` views.
+    ///
+    /// - While the currently focused card (including tall posts spanning the screen) remains
+    ///   substantially visible in the viewport, `focused_idx` is left unchanged (`false`).
+    /// - When scrolling down pushes the focused card off the top edge (`old_center < vp_center`),
+    ///   `focused_idx` clamps to the **topmost** substantially visible card in the viewport.
+    /// - When scrolling up pushes the focused card off the bottom edge (`old_center >= vp_center`),
+    ///   `focused_idx` clamps to the **bottommost** substantially visible card in the viewport.
+    pub fn clamp_focus_to_viewport(
+        &mut self,
+        tab_kind: &TabKind,
+        filters: &[FilterRule],
+        font_scale: f32,
+    ) -> bool {
+        let mut raw_bounds: Vec<(usize, f32, f32)> = Vec::new();
+        let mut raw_total_h = 0.0f32;
+
+        if let Some(stream) = self.post_stream(tab_kind) {
+            let is_container = matches!(tab_kind, TabKind::Container);
+            let default_board = match tab_kind {
+                TabKind::Thread { board_code, .. } => board_code.as_str(),
+                _ => "",
+            };
+            let vis = self.stream_visibility(default_board, filters);
+            if self.view_mode == ThreadViewMode::Gallery {
+                let cols = (((self.viewport_width - 32.0).max(200.0) / 202.0).floor() as usize).max(1);
+                for (vis_i, &orig_idx) in vis.visible_indices.iter().enumerate() {
+                    let row_idx = vis_i / cols;
+                    let top = 16.0 + (row_idx as f32) * 232.0;
+                    let bottom = top + 220.0;
+                    raw_bounds.push((orig_idx, top, bottom));
+                }
+                let total_rows = vis.visible_indices.len().div_ceil(cols);
+                raw_total_h = (32.0 + (total_rows as f32) * 232.0).max(1.0);
+            } else {
+                let stream_index = self.stream_index();
+                let mut cursor = 12.0f32;
+                for &orig_idx in &vis.visible_indices {
+                    let Some(item) = stream.get(orig_idx) else {
+                        continue;
+                    };
+                    let h = self.estimate_stream_post_height(&item, is_container, &stream_index, font_scale);
+                    let top = cursor;
+                    let bottom = cursor + h;
+                    raw_bounds.push((item.index, top, bottom));
+                    cursor = bottom + 12.0;
+                }
+                raw_total_h = cursor.max(1.0);
+            }
+        } else {
+            match tab_kind {
+                TabKind::Board { board_code, .. } => {
+                    if let Some(ref index) = self.board_data {
+                        let mut cursor = 16.0f32;
+                        for (idx, thread) in index.threads.iter().enumerate() {
+                            if !is_thread_visible(thread, board_code, &self.search_filter, filters) {
+                                continue;
+                            }
+                            let h = 220.0 + (thread.replies().len() as f32) * 115.0;
+                            let top = cursor;
+                            let bottom = cursor + h;
+                            raw_bounds.push((idx, top, bottom));
+                            cursor = bottom + 16.0;
+                        }
+                        raw_total_h = cursor.max(1.0);
+                    }
+                }
+                TabKind::Archive { .. } => {
+                    if let Some(ref records) = self.archive_threads {
+                        let mut cursor = 12.0f32;
+                        for (idx, record) in records.iter().enumerate() {
+                            if !self.is_archive_record_visible_in_view(record) {
+                                continue;
+                            }
+                            let h = if record.comment.as_ref().is_some_and(|c| !c.is_empty()) {
+                                220.0
+                            } else {
+                                150.0
+                            };
+                            let top = cursor;
+                            let bottom = cursor + h;
+                            raw_bounds.push((idx, top, bottom));
+                            cursor = bottom + 12.0;
+                        }
+                        raw_total_h = cursor.max(1.0);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if raw_bounds.is_empty() {
+            return false;
+        }
+
+        if (self.content_height - 1000.0).abs() < 1.0 && raw_total_h > 0.0 {
+            self.content_height = raw_total_h;
+        }
+
+        let scale = if self.content_height > 0.0 && raw_total_h > 0.0 {
+            (self.content_height / raw_total_h).clamp(0.2, 5.0)
+        } else {
+            1.0
+        };
+
+        let scaled_bounds: Vec<(usize, f32, f32)> = raw_bounds
+            .into_iter()
+            .map(|(idx, top, bottom)| (idx, top * scale, bottom * scale))
+            .collect();
+
+        let vp_top = self.scroll_y.max(0.0);
+        let vp_h = self.viewport_height.max(200.0);
+        let vp_bottom = vp_top + vp_h;
+        let vp_center = 0.5 * (vp_top + vp_bottom);
+
+        let is_substantially_visible = |top: f32, bottom: f32| -> bool {
+            let card_h = (bottom - top).max(1.0);
+            let overlap = (bottom.min(vp_bottom) - top.max(vp_top)).max(0.0);
+            let min_overlap = (card_h.min(vp_h * 0.5) * 0.5).max(16.0).min(card_h);
+            overlap >= min_overlap
+        };
+
+        let current_entry = scaled_bounds
+            .iter()
+            .copied()
+            .find(|&(idx, _, _)| idx == self.focused_idx);
+
+        let scrolled_down = if let Some((_, cur_top, cur_bottom)) = current_entry {
+            if is_substantially_visible(cur_top, cur_bottom) {
+                return false;
+            }
+            let cur_center = 0.5 * (cur_top + cur_bottom);
+            cur_center < vp_center
+        } else {
+            true
+        };
+
+        let target_idx = if scrolled_down {
+            scaled_bounds
+                .iter()
+                .find(|&&(_, top, bottom)| is_substantially_visible(top, bottom))
+                .or_else(|| {
+                    scaled_bounds
+                        .iter()
+                        .filter(|&&(_, top, bottom)| bottom > vp_top && top < vp_bottom)
+                        .max_by(|a, b| {
+                            let ov_a = (a.2.min(vp_bottom) - a.1.max(vp_top)).max(0.0);
+                            let ov_b = (b.2.min(vp_bottom) - b.1.max(vp_top)).max(0.0);
+                            ov_a.partial_cmp(&ov_b).unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                })
+                .or_else(|| {
+                    if vp_top <= scaled_bounds[0].1 {
+                        scaled_bounds.first()
+                    } else {
+                        scaled_bounds.last()
+                    }
+                })
+                .map(|&(idx, _, _)| idx)
+        } else {
+            scaled_bounds
+                .iter()
+                .rfind(|&&(_, top, bottom)| is_substantially_visible(top, bottom))
+                .or_else(|| {
+                    scaled_bounds
+                        .iter()
+                        .rev()
+                        .filter(|&&(_, top, bottom)| bottom > vp_top && top < vp_bottom)
+                        .max_by(|a, b| {
+                            let ov_a = (a.2.min(vp_bottom) - a.1.max(vp_top)).max(0.0);
+                            let ov_b = (b.2.min(vp_bottom) - b.1.max(vp_top)).max(0.0);
+                            ov_a.partial_cmp(&ov_b).unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                })
+                .or_else(|| {
+                    if vp_bottom >= scaled_bounds[scaled_bounds.len() - 1].2 {
+                        scaled_bounds.last()
+                    } else {
+                        scaled_bounds.first()
+                    }
+                })
+                .map(|&(idx, _, _)| idx)
+        };
+
+        if let Some(new_idx) = target_idx
+            && new_idx != self.focused_idx
+        {
+            self.focused_idx = new_idx;
+            self.focused_nested_path = None;
+            self.ensure_comment_content_at(new_idx);
+            true
+        } else {
+            false
+        }
     }
 
     /// Returns `true` if `post_no` is tracked as a `(You)` post in this tab session.
@@ -1646,6 +2155,17 @@ impl<C: CommentContent> TabSession<C> {
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> Option<usize> {
+        if matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
+            let default_board = match tab_kind {
+                TabKind::Thread { board_code, .. } => board_code.as_str(),
+                _ => "",
+            };
+            return self
+                .stream_visibility(default_board, filters)
+                .visible_indices
+                .first()
+                .copied();
+        }
         let len = self.stream_item_len(tab_kind, filters);
         (0..len).find(|&i| self.is_stream_item_visible(i, tab_kind, filters))
     }
@@ -1655,6 +2175,17 @@ impl<C: CommentContent> TabSession<C> {
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> Option<usize> {
+        if matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
+            let default_board = match tab_kind {
+                TabKind::Thread { board_code, .. } => board_code.as_str(),
+                _ => "",
+            };
+            return self
+                .stream_visibility(default_board, filters)
+                .visible_indices
+                .last()
+                .copied();
+        }
         let len = self.stream_item_len(tab_kind, filters);
         (0..len).rfind(|&i| self.is_stream_item_visible(i, tab_kind, filters))
     }
@@ -2468,8 +2999,8 @@ impl<C: CommentContent> TabSession<C> {
         if let Some(stream) = self.post_stream_with_board("") {
             let idx_cache = self.stream_index();
             let total = stream.len();
-            let s = idx.saturating_sub(8);
-            let e = (idx + 14).min(total);
+            let s = idx.saturating_sub(48);
+            let e = (idx + 48).min(total);
             for i in s..e {
                 if let Some(item) = stream.get(i) {
                     let key = vec![item.post.no];
@@ -2517,8 +3048,8 @@ impl<C: CommentContent> TabSession<C> {
         }
         if let Some(records) = &self.archive_threads {
             let total = records.len();
-            let s = idx.saturating_sub(15);
-            let e = (idx + 20).min(total);
+            let s = idx.saturating_sub(32);
+            let e = (idx + 32).min(total);
             for record in &records[s..e] {
                 let key = vec![record.thread_no];
                 if !self.comment_contents.contains_key(&key)
@@ -2537,14 +3068,15 @@ impl<C: CommentContent> TabSession<C> {
             return Vec::new();
         }
         let mut out = Vec::new();
-        let ratio = (self.scroll_y / self.content_height).clamp(0.0, 1.0);
+        let max_scroll = (self.content_height - self.viewport_height).max(1.0);
+        let ratio = (self.scroll_y / max_scroll).clamp(0.0, 1.0);
         if let Some(stream) = self.post_stream_with_board("") {
             let total = stream.len();
             if total > 80 {
                 let idx_cache = self.stream_index();
                 let center = ((total as f32) * ratio) as usize;
-                let s = center.saturating_sub(10);
-                let e = (center + 18).min(total);
+                let s = center.saturating_sub(24);
+                let e = (center + 28).min(total);
                 for i in s..e {
                     if let Some(item) = stream.get(i) {
                         let key = vec![item.post.no];
@@ -3195,20 +3727,36 @@ impl<C: CommentContent> TabSession<C> {
             return if matches!(tab_kind, TabKind::Catalog { .. })
                 || (matches!(tab_kind, TabKind::Archive { .. }) && self.archive_threads.is_some())
             {
+                self.scroll_y = self.content_height.max(1_000_000.0);
                 NavTarget::SnapEnd
             } else {
                 NavTarget::None
             };
         }
         let cur_i = self.focused_idx.min(total_items - 1);
-        let start_idx = if self.is_stream_item_visible(cur_i, tab_kind, filters) {
-            self.focused_idx + 1
+        let next_idx = if matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
+            let default_board = match tab_kind {
+                TabKind::Thread { board_code, .. } => board_code.as_str(),
+                _ => "",
+            };
+            let vis = self.stream_visibility(default_board, filters);
+            let cur_vis = vis.visible_indices.binary_search(&cur_i).is_ok();
+            let start_idx = if cur_vis {
+                self.focused_idx + 1
+            } else {
+                self.focused_idx
+            };
+            let pos = vis.visible_indices.partition_point(|&i| i < start_idx);
+            vis.visible_indices.get(pos).copied()
         } else {
-            self.focused_idx
-        };
-        if let Some(idx) =
+            let start_idx = if self.is_stream_item_visible(cur_i, tab_kind, filters) {
+                self.focused_idx + 1
+            } else {
+                self.focused_idx
+            };
             (start_idx..total_items).find(|&i| self.is_stream_item_visible(i, tab_kind, filters))
-        {
+        };
+        if let Some(idx) = next_idx {
             self.focused_idx = idx;
             if !matches!(tab_kind, TabKind::Catalog { .. } | TabKind::Archive { .. }) {
                 self.focused_nested_path = None;
@@ -3234,6 +3782,7 @@ impl<C: CommentContent> TabSession<C> {
             self.unread_count = 0;
             self.unread_you_count = 0;
         }
+        self.scroll_y = self.content_height.max(1_000_000.0);
         NavTarget::SnapEnd
     }
 
@@ -3266,11 +3815,23 @@ impl<C: CommentContent> TabSession<C> {
         }
         let total_items = self.stream_item_len(tab_kind, filters);
         let bound = self.focused_idx.min(total_items);
-        if total_items > 0
-            && self.focused_idx > 0
-            && let Some(idx) =
+        let prev_idx = if total_items > 0 && self.focused_idx > 0 {
+            if matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
+                let default_board = match tab_kind {
+                    TabKind::Thread { board_code, .. } => board_code.as_str(),
+                    _ => "",
+                };
+                let vis = self.stream_visibility(default_board, filters);
+                let pos = vis.visible_indices.partition_point(|&i| i < bound);
+                pos.checked_sub(1)
+                    .and_then(|p| vis.visible_indices.get(p).copied())
+            } else {
                 (0..bound).rfind(|&i| self.is_stream_item_visible(i, tab_kind, filters))
-        {
+            }
+        } else {
+            None
+        };
+        if let Some(idx) = prev_idx {
             self.focused_idx = idx;
             if !matches!(tab_kind, TabKind::Catalog { .. } | TabKind::Archive { .. }) {
                 self.focused_nested_path = None;
@@ -3339,6 +3900,7 @@ impl<C: CommentContent> TabSession<C> {
                 }
                 self.unread_count = 0;
                 self.unread_you_count = 0;
+                self.scroll_y = self.content_height.max(1_000_000.0);
                 NavTarget::SnapEnd
             }
             TabKind::Container => {
@@ -3347,6 +3909,7 @@ impl<C: CommentContent> TabSession<C> {
                 } else if !self.merged_posts.is_empty() {
                     self.focused_idx = self.merged_posts.len() - 1;
                 }
+                self.scroll_y = self.content_height.max(1_000_000.0);
                 NavTarget::SnapEnd
             }
             TabKind::Board { .. } => {
@@ -3357,12 +3920,14 @@ impl<C: CommentContent> TabSession<C> {
                 if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
                     self.focused_idx = idx;
                 }
+                self.scroll_y = self.content_height.max(1_000_000.0);
                 NavTarget::SnapEnd
             }
             TabKind::Catalog { .. } => {
                 if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
                     self.focused_idx = idx;
                 }
+                self.scroll_y = self.content_height.max(1_000_000.0);
                 NavTarget::SnapEnd
             }
             TabKind::Archive { .. } => {
@@ -3373,6 +3938,7 @@ impl<C: CommentContent> TabSession<C> {
                         .last_visible_stream_idx(tab_kind, filters)
                         .unwrap_or(threads.len() - 1);
                 }
+                self.scroll_y = self.content_height.max(1_000_000.0);
                 NavTarget::SnapEnd
             }
             _ => NavTarget::None,
@@ -3690,17 +4256,16 @@ impl<C: CommentContent> TabSession<C> {
         if self.you_posts.is_empty() {
             return Vec::new();
         }
-        let Some(stream) = self.post_stream(tab_kind) else {
+        if !matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
             return Vec::new();
+        }
+        let default_board = match tab_kind {
+            TabKind::Thread { board_code, .. } => board_code.as_str(),
+            _ => "",
         };
-        stream
-            .iter()
-            .filter(|item| {
-                (self.is_you_post(item.post.no) || self.quotes_you_post(item.post))
-                    && self.is_post_visible_in_tab(item.post, item.board_code, filters)
-            })
-            .map(|item| item.index)
-            .collect()
+        self.stream_visibility(default_board, filters)
+            .visible_you_reply_indices
+            .clone()
     }
 
     /// Jumps to the next (`forward == true`) or previous (`forward == false`) visible `(You)` post or reply quoting `(You)`,
@@ -4887,6 +5452,71 @@ mod tests {
         assert_eq!(
             session.thread_data.as_ref().unwrap().posts[0].filedeleted,
             Some(1)
+        );
+    }
+
+    #[test]
+    fn test_clamp_focus_to_viewport_symmetrical_edge_clamping_and_tall_post() {
+        let mut posts = Vec::new();
+        for i in 0..20u64 {
+            let no = 1000 + i;
+            posts.push(Post {
+                no,
+                resto: if i == 0 { 0 } else { 1000 },
+                com: Some("Line 1\nLine 2\nLine 3\nLine 4".to_string()),
+                tim: Some(1700000000 + i),
+                ext: Some(".jpg".to_string()),
+                tn_w: Some(150),
+                tn_h: Some(150),
+                w: Some(800),
+                h: Some(800),
+                ..Default::default()
+            });
+        }
+        let kind = TabKind::thread("g", 1000, "Viewport Clamp", "4chan");
+        let mut session = TabSession::<String> {
+            thread_data: Some(Thread { posts }),
+            viewport_width: 900.0,
+            viewport_height: 600.0,
+            focused_idx: 0,
+            focused_nested_path: Some(vec![1000, 1001]),
+            ..Default::default()
+        };
+
+        // 1. Small scroll down (+60px): post 0 is ~250px tall so >50% remains visible in [60, 660].
+        session.scroll_y = 60.0;
+        assert!(
+            !session.clamp_focus_to_viewport(&kind, &[], 1.0),
+            "focused_idx must remain unchanged while post 0 is still substantially visible"
+        );
+        assert_eq!(session.focused_idx, 0);
+        assert_eq!(session.focused_nested_path, Some(vec![1000, 1001]));
+
+        // 2. PageDown scroll (+480px -> scroll_y = 540px): post 0 scrolled off the top edge.
+        // Clamps to the topmost substantially visible post in [540, 1140] and clears focused_nested_path.
+        session.scroll_y = 540.0;
+        assert!(session.clamp_focus_to_viewport(&kind, &[], 1.0));
+        let clamped_down_idx = session.focused_idx;
+        assert!(
+            (2..=4).contains(&clamped_down_idx),
+            "Expected topmost visible post around index 2..=4 at scroll_y=540, got {}",
+            clamped_down_idx
+        );
+        assert!(session.focused_nested_path.is_none());
+
+        // 3. Scroll further down to scroll_y = 2200px, focusing a post near the bottom, then PageUp back to scroll_y = 0.0.
+        // Scrolling up pushes the focused post off the bottom edge -> clamps to the bottommost substantially visible post in [0, 600].
+        session.scroll_y = 2200.0;
+        session.clamp_focus_to_viewport(&kind, &[], 1.0);
+        assert!(session.focused_idx >= 7);
+
+        session.scroll_y = 0.0;
+        assert!(session.clamp_focus_to_viewport(&kind, &[], 1.0));
+        let clamped_up_idx = session.focused_idx;
+        assert!(
+            (1..=3).contains(&clamped_up_idx),
+            "Scrolling up to [0, 600] must clamp to the bottommost substantially visible post in [0, 600], got {}",
+            clamped_up_idx
         );
     }
 }
