@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::palette::{CustomColors, PluginThemeOverride, resolve_theme_colors};
 
+pub const DEFAULT_SETTINGS_WINDOW_WIDTH: f32 = 880.0;
+pub const DEFAULT_SETTINGS_WINDOW_HEIGHT: f32 = 640.0;
+pub const MIN_SETTINGS_WINDOW_WIDTH: f32 = 560.0;
+pub const MIN_SETTINGS_WINDOW_HEIGHT: f32 = 420.0;
+pub const SETTINGS_BUNDLE_VERSION: u32 = 1;
+
 fn default_theme_name() -> String {
     "dark".to_string()
 }
@@ -19,6 +25,18 @@ fn default_window_width() -> f32 {
 
 fn default_window_height() -> f32 {
     840.0
+}
+
+fn default_settings_window_width() -> f32 {
+    DEFAULT_SETTINGS_WINDOW_WIDTH
+}
+
+fn default_settings_window_height() -> f32 {
+    DEFAULT_SETTINGS_WINDOW_HEIGHT
+}
+
+fn default_bundle_version() -> u32 {
+    SETTINGS_BUNDLE_VERSION
 }
 
 fn default_true() -> bool {
@@ -50,6 +68,10 @@ pub struct ShellSettings {
     pub window_width: f32,
     #[serde(default = "default_window_height")]
     pub window_height: f32,
+    #[serde(default = "default_settings_window_width")]
+    pub settings_window_width: f32,
+    #[serde(default = "default_settings_window_height")]
+    pub settings_window_height: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_browser_command: Option<String>,
     #[serde(default = "default_true")]
@@ -70,6 +92,8 @@ impl Default for ShellSettings {
             sidebar_width: default_sidebar_width(),
             window_width: default_window_width(),
             window_height: default_window_height(),
+            settings_window_width: default_settings_window_width(),
+            settings_window_height: default_settings_window_height(),
             fallback_browser_command: None,
             unified_feed_newest_first: true,
         }
@@ -77,13 +101,19 @@ impl Default for ShellSettings {
 }
 
 impl ShellSettings {
+    pub fn normalized(mut self) -> Self {
+        self.sidebar_width = self.sidebar_width.clamp(140.0, 700.0);
+        self.window_width = self.window_width.max(480.0);
+        self.window_height = self.window_height.max(360.0);
+        self.settings_window_width = self.settings_window_width.max(MIN_SETTINGS_WINDOW_WIDTH);
+        self.settings_window_height = self.settings_window_height.max(MIN_SETTINGS_WINDOW_HEIGHT);
+        self
+    }
+
     pub fn load_from(path: &Path) -> Option<Self> {
         let raw = std::fs::read_to_string(path).ok()?;
-        let mut parsed: Self = serde_json::from_str(&raw).ok()?;
-        parsed.sidebar_width = parsed.sidebar_width.clamp(140.0, 700.0);
-        parsed.window_width = parsed.window_width.max(480.0);
-        parsed.window_height = parsed.window_height.max(360.0);
-        Some(parsed)
+        let parsed: Self = serde_json::from_str(&raw).ok()?;
+        Some(parsed.normalized())
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
@@ -159,6 +189,62 @@ impl ShellSettings {
         } else {
             self.resolve_content_colors(active_plugin)
         }
+    }
+}
+
+/// Portable versioned configuration snapshot combining global [`ShellSettings`] and per-plugin
+/// serialized settings while excluding credentials (`cookies.json`), open tab sessions, and archives.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SettingsBundle {
+    #[serde(default = "default_bundle_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub shell: ShellSettings,
+    #[serde(default)]
+    pub plugins: HashMap<String, serde_json::Value>,
+}
+
+impl SettingsBundle {
+    pub fn new(shell: ShellSettings, plugins: HashMap<String, serde_json::Value>) -> Self {
+        Self {
+            version: SETTINGS_BUNDLE_VERSION,
+            shell: shell.normalized(),
+            plugins,
+        }
+    }
+
+    pub fn to_json_pretty(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self).map_err(|e| format!("Failed to serialize settings bundle: {e}"))
+    }
+
+    pub fn from_json_str(raw: &str) -> Result<Self, String> {
+        let val: serde_json::Value =
+            serde_json::from_str(raw).map_err(|e| format!("Invalid settings JSON: {e}"))?;
+        if !val.is_object() {
+            return Err("Invalid settings bundle: top-level JSON value must be an object".to_string());
+        }
+        let mut parsed: Self =
+            serde_json::from_value(val).map_err(|e| format!("Invalid settings bundle schema: {e}"))?;
+        parsed.shell = parsed.shell.normalized();
+        Ok(parsed)
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
+        }
+        let json = self.to_json_pretty()?;
+        std::fs::write(path, json)
+            .map_err(|e| format!("Failed to write settings bundle to {}: {e}", path.display()))
+    }
+
+    pub fn load_from(path: &Path) -> Result<Self, String> {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| format!("Failed to read settings bundle from {}: {e}", path.display()))?;
+        Self::from_json_str(&raw)
     }
 }
 
