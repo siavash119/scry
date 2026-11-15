@@ -81,7 +81,7 @@ fn test_parse_thread_endpoint() {
     // Clean comment & quote extraction
     let clean = reply1.clean_comment();
     assert!(clean.contains(">100000000"));
-    assert!(clean.contains("Is this written with Dioxus? Very nice."));
+    assert!(clean.contains("Is this written with Iced? Very nice."));
     assert_eq!(reply1.extract_reply_quotes(), vec![100000000]);
 
     // Verify reply post 2 (Mod tripcode and capcode)

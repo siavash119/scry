@@ -1600,6 +1600,24 @@ impl TabTree {
         self.add_tab(parent_id, title, kind)
     }
 
+    /// Removes `parent_id` if it is a replaceable childless `TabKind::Blank` tab distinct from `existing_id`,
+    /// uncollapses all ancestors of `existing_id`, and selects `existing_id`.
+    fn focus_existing_tab(&mut self, parent_id: Option<TabId>, existing_id: TabId) {
+        if let Some(pid) = parent_id
+            && pid != existing_id
+            && self.is_replaceable_blank_tab(pid)
+        {
+            self.remove_tab(pid);
+        }
+        let path = self.get_path(existing_id);
+        for ancestor_id in path.into_iter().filter(|&aid| aid != existing_id) {
+            if let Some(node) = self.nodes.get_mut(&ancestor_id) {
+                node.is_collapsed = false;
+            }
+        }
+        self.select_tab(existing_id);
+    }
+
     /// Selects an existing `TabKind::Board` tab matching `board_code`, or creates and selects a new one under `parent_id`
     /// (replacing `parent_id` in-place if it is a childless `TabKind::Blank` tab).
     /// Returns `(tab_id, was_existing)`.
@@ -1612,7 +1630,7 @@ impl TabTree {
         let clean_board = board_code.trim_matches('/').to_lowercase();
         let want_private = self.is_private_context(parent_id);
         if let Some(existing_id) = self.find_board_tab_with_privacy(&clean_board, want_private) {
-            self.select_tab(existing_id);
+            self.focus_existing_tab(parent_id, existing_id);
             (existing_id, true)
         } else {
             let tab_id = self.open_or_replace_blank(
@@ -1639,7 +1657,7 @@ impl TabTree {
         let clean_board = board_code.trim_matches('/').to_lowercase();
         let want_private = self.is_private_context(parent_id);
         if let Some(existing_id) = self.find_catalog_tab_with_privacy(&clean_board, want_private) {
-            self.select_tab(existing_id);
+            self.focus_existing_tab(parent_id, existing_id);
             (existing_id, true)
         } else {
             let tab_id = self.open_or_replace_blank(
@@ -1670,7 +1688,7 @@ impl TabTree {
         if let Some(existing_id) =
             self.find_archive_tab_with_privacy(clean_board.as_deref(), want_private)
         {
-            self.select_tab(existing_id);
+            self.focus_existing_tab(parent_id, existing_id);
             (existing_id, true)
         } else {
             let title = if let Some(ref b) = clean_board {
@@ -1710,7 +1728,7 @@ impl TabTree {
             self.find_thread_tab_with_privacy(&clean_board, thread_no, want_private)
         {
             if focus {
-                self.select_tab(existing_id);
+                self.focus_existing_tab(parent_id, existing_id);
             }
             (existing_id, true)
         } else {

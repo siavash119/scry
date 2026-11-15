@@ -198,6 +198,9 @@ pub fn parse_target_url(input: &str) -> Option<ParsedTarget> {
         without_scheme
     };
 
+    // Strip any URL fragment (#p12345) or query string (?...) before splitting segments
+    let path = path.split(['#', '?']).next().unwrap_or(path);
+
     // Split path into clean segments
     let segments: Vec<&str> = path
         .split('/')
