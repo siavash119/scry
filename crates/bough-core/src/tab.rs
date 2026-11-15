@@ -1896,14 +1896,21 @@ impl<R: Clone + PartialEq> TabTree<R> {
 }
 
 impl<R: Clone + Serialize + DeserializeOwned> TabTree<R> {
+    /// Serializes this [`TabTree`] to pretty JSON after stripping all private tabs, private windows,
+    /// and private closed-history entries.
+    pub fn serialize_session_pretty(&self) -> Result<String, String> {
+        let sanitized = self.sanitized_for_session_save();
+        serde_json::to_string_pretty(&sanitized).map_err(|e| e.to_string())
+    }
+
     /// Serializes and saves tab tree state to `path`, stripping all private tabs, private windows,
     /// and private closed-history entries.
     pub fn save_session_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let sanitized = self.sanitized_for_session_save();
-        let json = serde_json::to_string_pretty(&sanitized)
+        let json = self
+            .serialize_session_pretty()
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         std::fs::write(path, json)
     }

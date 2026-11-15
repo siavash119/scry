@@ -8,6 +8,7 @@ license.workspace = true
 bough-core = { path = "../bough-core" }
 dirs.workspace = true
 iced.workspace = true
+rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

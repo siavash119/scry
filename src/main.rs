@@ -1,4 +1,4 @@
-use bough_core::{ParsedShellCli, parse_shell_cli_args};
+use bough_core::{ParsedShellCli, parse_shell_cli_args, strip_profile_dir_args};
 use bough_iced::{BrowserShell, ShellProfile, ViewRouter, send_external_open_if_running};
 use bough_plugin_chan::{CHAN_CLI_SUBCOMMANDS, CHAN_PLUGIN_ID, ChanPlugin, execute_plugin_cli};
 
@@ -13,7 +13,9 @@ fn main() -> iced::Result {
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| {
-                    tracing_subscriber::EnvFilter::new("warn,wgpu_hal=error,rschan=info")
+                    tracing_subscriber::EnvFilter::new(
+                        "warn,wgpu_hal=error,rschan=info,bough_core=info,bough_iced=info,bough_plugin_chan=info",
+                    )
                 }),
         )
         .init();
@@ -34,11 +36,23 @@ fn main() -> iced::Result {
     }));
 
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    let profile = ShellProfile::standalone("rschan", "rschan")
+    let (profile_dir_opt, stripped_args) = match strip_profile_dir_args(&raw_args) {
+        Ok(pair) => pair,
+        Err(err) => {
+            tracing::error!(error = %err, "invalid command-line arguments");
+            eprintln!("Error: {}", err);
+            rschan::cli::print_help();
+            std::process::exit(1);
+        }
+    };
+    let mut profile = ShellProfile::standalone("rschan", "rschan")
         .with_url_placeholder("Open /board/ or URL...");
+    if let Some(ref dir) = profile_dir_opt {
+        profile = profile.with_profile_dir(dir);
+    }
 
     match parse_shell_cli_args(
-        &raw_args,
+        &stripped_args,
         Some((CHAN_PLUGIN_ID, CHAN_CLI_SUBCOMMANDS)),
         &[],
     ) {
@@ -54,10 +68,9 @@ fn main() -> iced::Result {
             }
             Ok(())
         }
-        Ok(ParsedShellCli::GuiLaunch(ext_req)) => {
-            if !ext_req.is_empty_default()
-                && send_external_open_if_running(&profile.runtime_socket_path, &ext_req)
-            {
+        Ok(ParsedShellCli::GuiLaunch(mut ext_req)) => {
+            ext_req.profile_dir = profile_dir_opt;
+            if send_external_open_if_running(&profile.runtime_socket_path, &ext_req) {
                 return Ok(());
             }
 

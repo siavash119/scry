@@ -1,10 +1,10 @@
 use bough_core::{ContainerViewMode, FeedItem, RouteMeta, TabId, TabTree};
-use iced::widget::{Space, button, column, container, row, scrollable, text};
-use iced::{Alignment, Element, Length, Widget};
+use iced::widget::{Space, button, column, container, image, row, scrollable, text};
+use iced::{Alignment, ContentFit, Element, Length, Widget};
 
 use crate::page_layout::PageLayout;
 use crate::theme::AppPalette;
-use crate::toolbar::{Toolbar, toolbar_button};
+use crate::toolbar::{Toolbar, toolbar_button, toolbar_toggle_button};
 
 /// Messages emitted by built-in `Blank`, `Container` (Overview & Unified Feed), Dormant Plugin,
 /// and Unclaimed URL views.
@@ -216,10 +216,12 @@ pub fn view_unclaimed_url_tab<'a>(
         .boxed()
 }
 
-/// Renders a mode-switcher header bar for `Container` tabs when multiple `ContainerViewMode`s apply.
+/// Renders a mode-switcher header bar for `Container` tabs (`Auto`, `Merged Stream`,
+/// `Unified Feed`, and `Folder Overview`).
 pub fn build_container_mode_bar<'a>(
     container_id: TabId,
-    active_mode: ContainerViewMode,
+    configured_mode: ContainerViewMode,
+    resolved_mode: ContainerViewMode,
     can_plugin_merge: bool,
     has_feed_items: bool,
     unprojected_plugin_count: usize,
@@ -231,30 +233,36 @@ pub fn build_container_mode_bar<'a>(
             .spacing(6)
             .align_y(Alignment::Center);
 
+    bar = bar.push(toolbar_toggle_button(
+        "Auto",
+        configured_mode == ContainerViewMode::Auto,
+        &p,
+        DefaultViewMessage::SetContainerMode(container_id, ContainerViewMode::Auto),
+    ));
     if can_plugin_merge {
-        bar = bar.push(mode_chip(
+        bar = bar.push(toolbar_toggle_button(
             "Merged Stream",
-            active_mode == ContainerViewMode::PluginMerged,
-            p,
+            configured_mode == ContainerViewMode::PluginMerged,
+            &p,
             DefaultViewMessage::SetContainerMode(container_id, ContainerViewMode::PluginMerged),
         ));
     }
     if has_feed_items || !can_plugin_merge {
-        bar = bar.push(mode_chip(
+        bar = bar.push(toolbar_toggle_button(
             "Unified Feed",
-            active_mode == ContainerViewMode::UnifiedFeed,
-            p,
+            configured_mode == ContainerViewMode::UnifiedFeed,
+            &p,
             DefaultViewMessage::SetContainerMode(container_id, ContainerViewMode::UnifiedFeed),
         ));
     }
-    bar = bar.push(mode_chip(
+    bar = bar.push(toolbar_toggle_button(
         "Folder Overview",
-        active_mode == ContainerViewMode::FolderOverview,
-        p,
+        configured_mode == ContainerViewMode::FolderOverview,
+        &p,
         DefaultViewMessage::SetContainerMode(container_id, ContainerViewMode::FolderOverview),
     ));
 
-    if active_mode == ContainerViewMode::UnifiedFeed && unprojected_plugin_count > 0 {
+    if resolved_mode == ContainerViewMode::UnifiedFeed && unprojected_plugin_count > 0 {
         let note = format!(
             "{} child tab(s) have no feed items yet",
             unprojected_plugin_count
@@ -275,37 +283,6 @@ pub fn build_container_mode_bar<'a>(
             },
             ..Default::default()
         })
-        .boxed()
-}
-
-fn mode_chip<'a>(
-    label: &'static str,
-    is_active: bool,
-    p: AppPalette,
-    msg: DefaultViewMessage,
-) -> Element<'a, DefaultViewMessage> {
-    button(text(label).size(12).color(p.text_primary))
-        .padding([4, 10])
-        .style(move |_theme, status| iced::widget::button::Style {
-            background: Some(
-                if is_active {
-                    p.accent
-                } else if matches!(status, iced::widget::button::Status::Hovered) {
-                    p.bg_card_hover
-                } else {
-                    p.bg_card
-                }
-                .into(),
-            ),
-            border: iced::Border {
-                color: if is_active { p.accent } else { p.border_color },
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            text_color: p.text_primary,
-            ..Default::default()
-        })
-        .on_press(msg)
         .boxed()
 }
 
@@ -385,13 +362,40 @@ pub fn view_container_unified_feed<'a>(
             .spacing(8)
             .align_y(Alignment::Center);
 
-            let card_btn = button(
-                column![meta_row, text(body_str).size(13).color(p.text_primary)]
-                    .spacing(6)
-                    .width(Length::Fill),
-            )
-            .width(Length::Fill)
-            .padding([10, 14])
+            let text_col = column![meta_row, text(body_str).size(13).color(p.text_primary)]
+                .spacing(6)
+                .width(Length::Fill);
+
+            let card_inner: Element<'_, DefaultViewMessage> =
+                if let Some(ref thumb_path) = item.thumbnail_path {
+                    let thumb = container(
+                        image(image::Handle::from_path(thumb_path.clone()))
+                            .width(Length::Fixed(56.0))
+                            .height(Length::Fixed(56.0))
+                            .content_fit(ContentFit::Cover),
+                    )
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.bg_card_alt.into()),
+                        border: iced::Border {
+                            color: p.border_subtle,
+                            width: 1.0,
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    })
+                    .boxed();
+                    row![thumb, text_col.boxed()]
+                        .spacing(12)
+                        .align_y(Alignment::Center)
+                        .width(Length::Fill)
+                        .boxed()
+                } else {
+                    text_col.boxed()
+                };
+
+            let card_btn = button(card_inner)
+                .width(Length::Fill)
+                .padding([10, 14])
             .style(move |_theme, status| iced::widget::button::Style {
                 background: Some(
                     if matches!(status, iced::widget::button::Status::Hovered) {

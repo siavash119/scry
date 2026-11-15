@@ -144,10 +144,28 @@ pub fn fetch_board(
     Task::perform(
         async move {
             let client = ChanClient::new(ChanSite::four_chan());
-            client
+            let res = client
                 .fetch_index_page(&b, page, storage_dir.as_deref())
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string());
+            if let (Ok(index), Some(dir)) = (&res, storage_dir) {
+                let b_warm = b.clone();
+                let ops: Vec<Post> = index
+                    .threads
+                    .iter()
+                    .filter_map(|t| t.op().cloned())
+                    .collect();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let store = ArchiveStore::new(dir);
+                    for op in &ops {
+                        if op.has_file() {
+                            let _ = store.resolve_board_thumbnail(&b_warm, op);
+                        }
+                    }
+                })
+                .await;
+            }
+            res
         },
         move |result| Message::BoardLoaded { tab_id, result },
     )
@@ -181,10 +199,24 @@ pub fn fetch_thread(
     Task::perform(
         async move {
             let client = ChanClient::new(ChanSite::four_chan());
-            client
+            let res = client
                 .fetch_thread(&b, thread_no, storage_dir.as_deref())
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string());
+            if let (Ok(thread), Some(dir)) = (&res, storage_dir) {
+                let b_warm = b.clone();
+                let posts = thread.posts.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let store = ArchiveStore::new(dir);
+                    for p in &posts {
+                        if p.has_file() {
+                            let _ = store.resolve_thread_thumbnail(&b_warm, thread_no, p);
+                        }
+                    }
+                })
+                .await;
+            }
+            res
         },
         move |result| Message::ThreadLoaded { tab_id, result },
     )

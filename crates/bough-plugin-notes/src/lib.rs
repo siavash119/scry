@@ -72,6 +72,7 @@ pub enum NotesMessage {
 pub struct NotesPlugin {
     pub settings: NotesSettings,
     data_dir: Option<PathBuf>,
+    is_sandboxed: bool,
     pub notes: HashMap<String, NoteDocument>,
     pub private_notes: HashMap<String, NoteDocument>,
     active_tabs: HashMap<TabId, (String, bool)>,
@@ -92,6 +93,7 @@ impl NotesPlugin {
         let mut plugin = Self {
             settings: NotesSettings::default(),
             data_dir: None,
+            is_sandboxed: false,
             notes: HashMap::new(),
             private_notes: HashMap::new(),
             active_tabs: HashMap::new(),
@@ -221,15 +223,25 @@ impl NotesPlugin {
         }
     }
 
+    fn note_toolbar_pills(&self, doc: Option<&NoteDocument>) -> Vec<String> {
+        let para_count = doc.map(|d| d.paragraphs.len()).unwrap_or(0);
+        let mut pills = vec![format!("{} blocks", para_count)];
+        if let Some(d) = doc {
+            pills.push(format!("by {}", d.author));
+            if self.settings.show_timestamps {
+                pills.push(format_unix_timestamp_utc(d.updated_unix));
+            }
+        }
+        pills
+    }
+
     fn persist_note_to_disk(&self, doc: &NoteDocument) {
         let Some(ref dir) = self.data_dir else {
             return;
         };
-        if std::fs::create_dir_all(dir).is_ok()
-            && let Ok(json) = serde_json::to_string_pretty(doc)
-        {
+        if let Ok(json) = serde_json::to_string_pretty(doc) {
             let path = dir.join(format!("{}.json", Self::sanitize_slug(&doc.slug)));
-            let _ = std::fs::write(path, json);
+            bough_iced::persist_file_nonblocking(path, json, self.is_sandboxed);
         }
     }
 
@@ -287,8 +299,15 @@ impl ViewPlugin for NotesPlugin {
     fn init(&mut self, ctx: &PluginContext, settings: Self::Settings) -> Task<Self::Message> {
         self.settings = settings;
         self.data_dir = Some(ctx.plugin_data_dir.clone());
+        self.is_sandboxed = ctx.is_sandboxed;
         self.load_notes_from_disk(&ctx.plugin_data_dir);
         Task::none()
+    }
+
+    fn on_profile_paths_changed(&mut self, ctx: &PluginContext) {
+        self.data_dir = Some(ctx.plugin_data_dir.clone());
+        self.is_sandboxed = ctx.is_sandboxed;
+        self.load_notes_from_disk(&ctx.plugin_data_dir);
     }
 
     fn settings(&self) -> Self::Settings {
@@ -379,18 +398,21 @@ impl ViewPlugin for NotesPlugin {
                 label: "Scroll to Top of Note".to_string(),
                 default_sequences: vec!["g g".to_string()],
                 allow_while_input_focused: false,
+                category: Some("Note Navigation".to_string()),
             },
             PluginKeybindSpec {
                 action_id: "scroll_bottom".to_string(),
                 label: "Scroll to Bottom of Note".to_string(),
                 default_sequences: vec!["G".to_string()],
                 allow_while_input_focused: false,
+                category: Some("Note Navigation".to_string()),
             },
             PluginKeybindSpec {
                 action_id: "new_note".to_string(),
                 label: "Create New Child Note".to_string(),
-                default_sequences: vec!["n".to_string()],
+                default_sequences: vec!["a".to_string()],
                 allow_while_input_focused: false,
+                category: Some("Note Actions".to_string()),
             },
         ]
     }
@@ -502,15 +524,10 @@ impl ViewPlugin for NotesPlugin {
         let title_str = doc
             .map(|d| d.title.clone())
             .unwrap_or_else(|| format!("Note: {}", route.slug));
-        let para_count = doc.map(|d| d.paragraphs.len()).unwrap_or(0);
 
-        let mut toolbar = Toolbar::new(&p)
-            .title(format!("📝 {}", title_str))
-            .push_pill(format!("{} blocks", para_count));
-        if self.settings.show_timestamps
-            && let Some(d) = doc
-        {
-            toolbar = toolbar.push_pill(format!("by {}", d.author));
+        let mut toolbar = Toolbar::new(&p).title(format!("📝 {}", title_str));
+        for pill in self.note_toolbar_pills(doc) {
+            toolbar = toolbar.push_pill(pill);
         }
 
         let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
@@ -531,7 +548,7 @@ impl ViewPlugin for NotesPlugin {
                 let is_hit = highlight_on && matches.contains(&idx);
                 col = col.push(
                     container(text(para.clone()).size(14).color(if is_curr {
-                        iced::Color::BLACK
+                        bough_iced::contrast_text_on_highlight(&p)
                     } else {
                         p.text_primary
                     }))
@@ -696,13 +713,24 @@ impl ViewPlugin for NotesPlugin {
     fn view_settings_section<'a>(
         &'a self,
         _section_id: &str,
+        viewport_size: iced::Size,
         palette: AppPalette,
     ) -> Element<'a, Self::Message> {
         let p = palette;
-        column![
-            text("Workspace Notes Settings")
-                .size(16)
-                .color(p.text_primary),
+        let narrow = viewport_size.width < 460.0;
+        let author_row: Element<'a, Self::Message> = if narrow {
+            column![
+                text("Default Author:").size(13).color(p.text_secondary),
+                text_input("Author name", &self.settings.default_author)
+                    .size(13)
+                    .padding([6, 10])
+                    .width(Length::Fill)
+                    .style(move |_theme, status| text_input_style(&p, status))
+                    .on_input(NotesMessage::SetDefaultAuthor),
+            ]
+            .spacing(4)
+            .boxed()
+        } else {
             row![
                 text("Default Author:")
                     .size(13)
@@ -716,7 +744,22 @@ impl ViewPlugin for NotesPlugin {
                     .on_input(NotesMessage::SetDefaultAuthor),
             ]
             .spacing(8)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .boxed()
+        };
+        let slug_row: Element<'a, Self::Message> = if narrow {
+            column![
+                text("Default Note Slug:").size(13).color(p.text_secondary),
+                text_input("welcome", &self.settings.default_note_slug)
+                    .size(13)
+                    .padding([6, 10])
+                    .width(Length::Fill)
+                    .style(move |_theme, status| text_input_style(&p, status))
+                    .on_input(NotesMessage::SetDefaultSlug),
+            ]
+            .spacing(4)
+            .boxed()
+        } else {
             row![
                 text("Default Note Slug:")
                     .size(13)
@@ -730,18 +773,48 @@ impl ViewPlugin for NotesPlugin {
                     .on_input(NotesMessage::SetDefaultSlug),
             ]
             .spacing(8)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .boxed()
+        };
+        column![
+            text("Workspace Notes Settings")
+                .size(16)
+                .color(p.text_primary),
+            author_row,
+            slug_row,
             checkbox(self.settings.show_timestamps)
-                .label("Show author badge in note toolbar")
+                .label("Show timestamps in note toolbar")
                 .size(15)
                 .text_size(13)
                 .style(move |_theme, status| checkbox_style(&p, status))
                 .on_toggle(NotesMessage::ToggleShowTimestamps),
         ]
         .spacing(12)
-        .padding(8)
+        .padding(4)
         .boxed()
     }
+}
+
+fn format_unix_timestamp_utc(unix_secs: i64) -> String {
+    let secs = unix_secs.max(0);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+
+    // Howard Hinnant civil-from-days algorithm
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+
+    format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02} UTC")
 }
 
 #[cfg(test)]
@@ -805,6 +878,32 @@ mod tests {
             Some("scroll_top"),
             "second g completes g g sequence!"
         );
+
+        // Verify `show_timestamps` toggles the UTC timestamp pill while always preserving `"by {author}"`
+        {
+            let plugin = shell.router.plugin::<NotesPlugin>("notes").expect("notes plugin");
+            let welcome_doc = plugin.get_note("welcome", false);
+            let pills_on = plugin.note_toolbar_pills(welcome_doc);
+            assert!(pills_on.iter().any(|p| p.starts_with("by ")));
+            assert!(pills_on.iter().any(|p| p.ends_with(" UTC")));
+        }
+        let _ = shell.send_plugin_message::<NotesPlugin>(
+            "notes",
+            NotesMessage::ToggleShowTimestamps(false),
+        );
+        {
+            let plugin = shell.router.plugin::<NotesPlugin>("notes").expect("notes plugin");
+            let welcome_doc = plugin.get_note("welcome", false);
+            let pills_off = plugin.note_toolbar_pills(welcome_doc);
+            assert!(
+                pills_off.iter().any(|p| p.starts_with("by ")),
+                "disabling show_timestamps must keep author pill visible"
+            );
+            assert!(
+                !pills_off.iter().any(|p| p.ends_with(" UTC")),
+                "disabling show_timestamps must hide UTC timestamp pill"
+            );
+        }
 
         let _ = shell.view();
         let _ = std::fs::remove_dir_all(&tmp);

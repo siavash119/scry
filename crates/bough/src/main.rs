@@ -1,4 +1,4 @@
-use bough_core::{ParsedShellCli, parse_shell_cli_args};
+use bough_core::{ParsedShellCli, parse_shell_cli_args, strip_profile_dir_args};
 use bough_iced::{BrowserShell, ShellProfile, ViewRouter, send_external_open_if_running};
 
 fn build_router() -> ViewRouter {
@@ -37,10 +37,11 @@ USAGE:
     bough <PLUGIN_ID> <SUBCOMMAND> [ARGS...]
 
 OPTIONS:
-    --new-window              Open URLs (or a blank tab) in a new browser window
+    -n, --new-window          Open URLs (or a blank tab) in a new browser window
     --private-tab             Open URLs (or a blank tab) as private tabs in an existing regular window
     -p, --private-window      Open a Private Window (no local session, history, or media saved)
     --background, --bg        Open tabs in the background without stealing window focus
+    --profile-dir <DIR>       Use <DIR> for config, data, cache, and single-instance IPC socket
     -h, --help                Print this help message
 
 PLUGIN SUBCOMMANDS:
@@ -55,8 +56,11 @@ PLUGIN SUBCOMMANDS:
 fn main() -> iced::Result {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,wgpu_hal=error,bough=info")),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                tracing_subscriber::EnvFilter::new(
+                    "warn,wgpu_hal=error,bough=info,bough_core=info,bough_iced=info,bough_plugin_chan=info,bough_plugin_notes=info",
+                )
+            }),
         )
         .init();
 
@@ -76,10 +80,22 @@ fn main() -> iced::Result {
     }));
 
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    let profile = ShellProfile::multi_plugin("bough", "Bough");
+    let (profile_dir_opt, stripped_args) = match strip_profile_dir_args(&raw_args) {
+        Ok(pair) => pair,
+        Err(err) => {
+            tracing::error!(error = %err, "invalid command-line arguments");
+            eprintln!("Error: {}", err);
+            print_bough_help();
+            std::process::exit(1);
+        }
+    };
+    let mut profile = ShellProfile::multi_plugin("bough", "Bough");
+    if let Some(ref dir) = profile_dir_opt {
+        profile = profile.with_profile_dir(dir);
+    }
     let subcommands = subcommand_plugins();
 
-    match parse_shell_cli_args(&raw_args, None, &subcommands) {
+    match parse_shell_cli_args(&stripped_args, None, &subcommands) {
         Ok(ParsedShellCli::Help) => {
             print_bough_help();
             Ok(())
@@ -100,10 +116,9 @@ fn main() -> iced::Result {
             eprintln!("Error: unknown plugin '{}'", plugin_id);
             std::process::exit(1);
         }
-        Ok(ParsedShellCli::GuiLaunch(ext_req)) => {
-            if !ext_req.is_empty_default()
-                && send_external_open_if_running(&profile.runtime_socket_path, &ext_req)
-            {
+        Ok(ParsedShellCli::GuiLaunch(mut ext_req)) => {
+            ext_req.profile_dir = profile_dir_opt;
+            if send_external_open_if_running(&profile.runtime_socket_path, &ext_req) {
                 return Ok(());
             }
 

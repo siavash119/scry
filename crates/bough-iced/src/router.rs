@@ -91,6 +91,7 @@ trait ErasedViewPlugin: Send + 'static {
     fn inner_any_mut(&mut self) -> &mut dyn Any;
 
     fn init_from_disk(&mut self, ctx: &PluginContext) -> Task<RouterMessage>;
+    fn on_profile_paths_changed(&mut self, ctx: &PluginContext);
     fn save_settings_to_disk(&self, ctx: &PluginContext);
     fn export_settings_value(&self) -> Option<serde_json::Value>;
     fn validate_settings_value(&self, value: &serde_json::Value) -> Result<(), String>;
@@ -241,6 +242,11 @@ trait ErasedViewPlugin: Send + 'static {
         is_input_focused: bool,
         ctx: PluginUpdateContext,
     ) -> Option<PluginOutcome<PluginRoute, RouterMessage>>;
+    fn on_close_overlay_erased(
+        &mut self,
+        is_input_focused: bool,
+        ctx: PluginUpdateContext,
+    ) -> Option<PluginOutcome<PluginRoute, RouterMessage>>;
     fn on_mouse_nav_erased(
         &mut self,
         forward: bool,
@@ -273,6 +279,7 @@ trait ErasedViewPlugin: Send + 'static {
     fn view_settings_section_erased<'a>(
         &'a self,
         section_id: &str,
+        viewport_size: iced::Size,
         palette: AppPalette,
     ) -> Element<'a, RouterMessage>;
 
@@ -350,6 +357,7 @@ impl<P: ViewPlugin> PluginWrapper<P> {
             route_updates,
             shell_commands: outcome.shell_commands,
             open_settings_section: outcome.open_settings_section,
+            settings_status: outcome.settings_status,
             aux_window_actions: outcome.aux_window_actions,
             save_settings: outcome.save_settings,
             clipboard_write: outcome.clipboard_write,
@@ -393,10 +401,7 @@ impl<P: ViewPlugin> ErasedViewPlugin for PluginWrapper<P> {
     fn save_settings_to_disk(&self, ctx: &PluginContext) {
         let settings = self.0.settings();
         if let Ok(json) = serde_json::to_string_pretty(&settings) {
-            if let Some(parent) = ctx.config_file.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(&ctx.config_file, json);
+            crate::profile::persist_file_nonblocking(ctx.config_file.clone(), json, ctx.is_sandboxed);
         }
     }
 
@@ -425,6 +430,10 @@ impl<P: ViewPlugin> ErasedViewPlugin for PluginWrapper<P> {
     fn reset_settings_to_default(&mut self, ctx: &PluginContext) {
         self.0.apply_settings(P::Settings::default());
         self.save_settings_to_disk(ctx);
+    }
+
+    fn on_profile_paths_changed(&mut self, ctx: &PluginContext) {
+        self.0.on_profile_paths_changed(ctx);
     }
 
     fn encode_typed_any_route(&self, route_any: &dyn Any) -> Option<PluginRoute> {
@@ -803,6 +812,16 @@ impl<P: ViewPlugin> ErasedViewPlugin for PluginWrapper<P> {
             .map(|out| self.map_outcome(out))
     }
 
+    fn on_close_overlay_erased(
+        &mut self,
+        is_input_focused: bool,
+        ctx: PluginUpdateContext,
+    ) -> Option<PluginOutcome<PluginRoute, RouterMessage>> {
+        self.0
+            .on_close_overlay(is_input_focused, ctx)
+            .map(|out| self.map_outcome(out))
+    }
+
     fn on_mouse_nav_erased(
         &mut self,
         forward: bool,
@@ -860,11 +879,12 @@ impl<P: ViewPlugin> ErasedViewPlugin for PluginWrapper<P> {
     fn view_settings_section_erased<'a>(
         &'a self,
         section_id: &str,
+        viewport_size: iced::Size,
         palette: AppPalette,
     ) -> Element<'a, RouterMessage> {
         let pid = self.0.id();
         self.0
-            .view_settings_section(section_id, palette)
+            .view_settings_section(section_id, viewport_size, palette)
             .map(move |m| RouterMessage {
                 plugin_id: pid.to_string(),
                 payload: Box::new(m),
@@ -1010,6 +1030,16 @@ impl ViewRouter {
         }
     }
 
+    /// Rebinds every registered plugin to updated `profile` paths (`config_dir` / `data_dir`)
+    /// and persists each plugin's active configuration to `<new_config_dir>/plugins/<id>.json`.
+    pub fn rebind_profile(&mut self, profile: &ShellProfile) {
+        for entry in &mut self.entries {
+            let ctx = profile.plugin_context(entry.plugin.id());
+            entry.plugin.on_profile_paths_changed(&ctx);
+            entry.plugin.save_settings_to_disk(&ctx);
+        }
+    }
+
     /// Exports portable JSON settings for every registered plugin.
     pub fn export_all_plugin_settings(&self) -> HashMap<String, serde_json::Value> {
         let mut map = HashMap::new();
@@ -1053,6 +1083,37 @@ impl ViewRouter {
         }
     }
 
+    /// Restores factory-default settings for a single registered plugin and writes `<id>.json` to disk.
+    pub fn reset_plugin_settings(&mut self, plugin_id: &str, profile: &ShellProfile) -> bool {
+        let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id) else {
+            return false;
+        };
+        let ctx = profile.plugin_context(plugin_id);
+        entry.plugin.reset_settings_to_default(&ctx);
+        true
+    }
+
+    /// Returns `(plugin_id, plugin_name)` when `active_section` refers to an enabled plugin section.
+    pub fn active_plugin_for_settings_section<'a>(
+        &'a self,
+        active_section: &str,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Option<(&'a str, &'a str)> {
+        let pid = active_section
+            .split_once(':')
+            .map(|(p, _)| p)
+            .unwrap_or(active_section);
+        let entry = self.entries.iter().find(|e| e.plugin.id() == pid)?;
+        if !self.is_plugin_enabled(pid, shell_settings, is_standalone) {
+            return None;
+        }
+        if entry.plugin.settings_sections().is_empty() {
+            return None;
+        }
+        Some((entry.plugin.id(), entry.plugin.name()))
+    }
+
     pub fn recompile_plugin_keybinds(&mut self, shell_settings: &ShellSettings) {
         let empty = HashMap::new();
         for entry in &mut self.entries {
@@ -1068,6 +1129,14 @@ impl ViewRouter {
             .iter()
             .find(|e| e.plugin.id() == plugin_id)
             .map(|e| &e.compiled_keybinds)
+    }
+
+    pub fn plugin_keybind_specs(&self, plugin_id: &str) -> Vec<PluginKeybindSpec> {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .map(|e| e.plugin.keybind_specs())
+            .unwrap_or_default()
     }
 
     pub fn keybind_collisions(
@@ -1477,20 +1546,43 @@ impl ViewRouter {
             return PluginOutcome::none();
         }
         let first_pid = descendants[0].1.plugin_id.clone();
-        if !self.is_plugin_enabled(&first_pid, shell_settings, is_standalone)
-            || descendants.iter().any(|(_, r)| r.plugin_id != first_pid)
+        let is_homogeneous = first_pid != SYSTEM_PLUGIN_ID
+            && self.is_plugin_enabled(&first_pid, shell_settings, is_standalone)
+            && descendants.iter().all(|(_, r)| r.plugin_id == first_pid);
+        if is_homogeneous
+            && let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == first_pid)
+            && entry.plugin.supports_custom_container()
         {
-            return PluginOutcome::none();
+            return entry
+                .plugin
+                .on_container_activated_erased(container_id, &descendants, is_private);
         }
-        let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == first_pid) else {
-            return PluginOutcome::none();
-        };
-        if !entry.plugin.supports_custom_container() {
-            return PluginOutcome::none();
+
+        let mut outcomes = Vec::new();
+        for (tid, route) in descendants {
+            if route.plugin_id == SYSTEM_PLUGIN_ID
+                || !self.is_plugin_enabled(&route.plugin_id, shell_settings, is_standalone)
+            {
+                continue;
+            }
+            let child_priv = is_private
+                || tab_tree
+                    .nodes
+                    .get(&tid)
+                    .is_some_and(|n| n.is_private);
+            if let Some(entry) = self
+                .entries
+                .iter_mut()
+                .find(|e| e.plugin.id() == route.plugin_id)
+            {
+                outcomes.push(
+                    entry
+                        .plugin
+                        .on_tab_opened_background_erased(tid, route, child_priv),
+                );
+            }
         }
-        entry
-            .plugin
-            .on_container_activated_erased(container_id, &descendants, is_private)
+        batch_plugin_outcomes(outcomes)
     }
 
     pub fn on_container_children_changed(
@@ -1506,17 +1598,43 @@ impl ViewRouter {
         let Some(first_pid) = descendants.first().map(|(_, r)| r.plugin_id.clone()) else {
             return PluginOutcome::none();
         };
-        if !self.is_plugin_enabled(&first_pid, shell_settings, is_standalone)
-            || descendants.iter().any(|(_, r)| r.plugin_id != first_pid)
+        let is_homogeneous = first_pid != SYSTEM_PLUGIN_ID
+            && self.is_plugin_enabled(&first_pid, shell_settings, is_standalone)
+            && descendants.iter().all(|(_, r)| r.plugin_id == first_pid);
+        if is_homogeneous
+            && let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == first_pid)
+            && entry.plugin.supports_custom_container()
         {
-            return PluginOutcome::none();
+            return entry
+                .plugin
+                .on_container_children_changed_erased(container_id, &descendants, is_private);
         }
-        let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == first_pid) else {
-            return PluginOutcome::none();
-        };
-        entry
-            .plugin
-            .on_container_children_changed_erased(container_id, &descendants, is_private)
+
+        let mut outcomes = Vec::new();
+        for (tid, route) in descendants {
+            if route.plugin_id == SYSTEM_PLUGIN_ID
+                || !self.is_plugin_enabled(&route.plugin_id, shell_settings, is_standalone)
+            {
+                continue;
+            }
+            let child_priv = is_private
+                || tab_tree
+                    .nodes
+                    .get(&tid)
+                    .is_some_and(|n| n.is_private);
+            if let Some(entry) = self
+                .entries
+                .iter_mut()
+                .find(|e| e.plugin.id() == route.plugin_id)
+            {
+                outcomes.push(
+                    entry
+                        .plugin
+                        .on_tab_opened_background_erased(tid, route, child_priv),
+                );
+            }
+        }
+        batch_plugin_outcomes(outcomes)
     }
 
     pub fn collect_feed_items(
@@ -1753,6 +1871,16 @@ impl ViewRouter {
             .on_raw_key_press_erased(input, is_input_focused, ctx)
     }
 
+    pub fn on_close_overlay(
+        &mut self,
+        plugin_id: &str,
+        is_input_focused: bool,
+        ctx: PluginUpdateContext,
+    ) -> Option<PluginOutcome<PluginRoute, RouterMessage>> {
+        let entry = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id)?;
+        entry.plugin.on_close_overlay_erased(is_input_focused, ctx)
+    }
+
     pub fn on_mouse_nav(
         &mut self,
         plugin_id: &str,
@@ -1824,6 +1952,7 @@ impl ViewRouter {
     pub fn view_plugin_settings_section<'a>(
         &'a self,
         active_section: &str,
+        viewport_size: iced::Size,
         palette: AppPalette,
         shell_settings: &ShellSettings,
         is_standalone: bool,
@@ -1833,7 +1962,11 @@ impl ViewRouter {
                 return None;
             }
             let entry = self.entries.iter().find(|e| e.plugin.id() == pid)?;
-            return Some(entry.plugin.view_settings_section_erased(sec_id, palette));
+            return Some(
+                entry
+                    .plugin
+                    .view_settings_section_erased(sec_id, viewport_size, palette),
+            );
         }
         let entry = self
             .entries
@@ -1843,7 +1976,11 @@ impl ViewRouter {
             return None;
         }
         let first_sec = entry.plugin.settings_sections().into_iter().next()?;
-        Some(entry.plugin.view_settings_section_erased(&first_sec.id, palette))
+        Some(
+            entry
+                .plugin
+                .view_settings_section_erased(&first_sec.id, viewport_size, palette),
+        )
     }
 
     pub fn subscription(
@@ -1890,4 +2027,33 @@ pub fn collect_view_descendants<'a>(
             }
         }
     }
+}
+
+fn batch_plugin_outcomes(
+    outcomes: Vec<PluginOutcome<PluginRoute, RouterMessage>>,
+) -> PluginOutcome<PluginRoute, RouterMessage> {
+    if outcomes.is_empty() {
+        return PluginOutcome::none();
+    }
+    let mut merged = PluginOutcome::none();
+    let mut tasks = Vec::with_capacity(outcomes.len());
+    for out in outcomes {
+        tasks.push(out.task);
+        merged.nav_actions.extend(out.nav_actions);
+        merged.cross_url_actions.extend(out.cross_url_actions);
+        merged.badge_updates.extend(out.badge_updates);
+        merged.title_updates.extend(out.title_updates);
+        merged.route_updates.extend(out.route_updates);
+        merged.shell_commands.extend(out.shell_commands);
+        if merged.open_settings_section.is_none() {
+            merged.open_settings_section = out.open_settings_section;
+        }
+        merged.aux_window_actions.extend(out.aux_window_actions);
+        merged.save_settings |= out.save_settings;
+        if out.clipboard_write.is_some() {
+            merged.clipboard_write = out.clipboard_write;
+        }
+    }
+    merged.task = Task::batch(tasks);
+    merged
 }

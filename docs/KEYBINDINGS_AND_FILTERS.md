@@ -7,15 +7,16 @@ This document specifies the two-layer shell + plugin keyboard command registry, 
 ## 1. Two-Layer Keybinding Engine (`bough-core` & `bough-plugin-chan::model::command`)
 
 ### Two-Layer Dispatch (`ShellCommand` vs Scoped Plugin `KeybindSequence` + `SettingsWindow` Shortcuts)
-1. **Standalone `SettingsWindow` Layer (when `SettingsWindow` has OS focus):** While the standalone `SettingsWindow` is focused (`window_id == settings_window_id`), keyboard events are isolated from background browser windows: `Ctrl+Tab` / `Ctrl+PageDown` and `Ctrl+Shift+Tab` / `Ctrl+PageUp` cycle next/previous left-rail sections; `Escape` cancels an active `Reset All Settings` confirmation first, else unfocuses an active text input, else closes `SettingsWindow`; `Ctrl+w` (or `Cmd+w`) closes `SettingsWindow` immediately. Inline `SettingsTab`s inside browser windows continue using standard browser tab shortcuts.
-2. **Global Shell Layer (`ShellCommand` in `ShellSettings::shell_keybinds`):** Evaluated across all browser windows and tabs by `BrowserShell` (`Ctrl+t` `NewTab`, `Ctrl+w` `CloseActiveTab`, `Ctrl+,` `OpenSettings` opening/focusing the standalone `SettingsWindow`, `Alt+[`/`Alt+]` `NavigateBack`/`NavigateForward`, `Alt+Left`/`Alt+Right` `DecreaseIndent`/`IncreaseIndent`, etc.).
-3. **Plugin-Scoped Layer (`PluginKeybindSpec` / `AppCommand`):** Evaluated only when the active tab belongs to that plugin (`ChanPlugin`, `NotesPlugin`, etc.). Supports **multi-key chord sequences** (`KeybindSequence`, e.g. `"g g"` in `NotesPlugin` via `CompiledSequenceMap`'s prefix state machine; pressing `Escape` cancels an in-progress prefix).
-4. **Collision Visibility:** The `Keybindings` settings section detects and highlights any plugin sequence whose leading chord collides with a global `ShellCommand` (`find_shell_keybind_collisions`).
+1. **Standalone `SettingsWindow` Layer (when `SettingsWindow` has OS focus):** While the standalone `SettingsWindow` is focused (`window_id == settings_window_id`), keyboard events are isolated from background browser windows: `Ctrl+Tab` / `Ctrl+PageDown` and `Ctrl+Shift+Tab` / `Ctrl+PageUp` cycle next/previous sections; `Escape` cancels any active reset confirmation (`PendingSettingsReset`: `AllSettings`, `PluginSettings`, or `AllKeybindings`) first, else unfocuses an active text input, else closes `SettingsWindow`; `Ctrl+w` (or `Cmd+w`) closes `SettingsWindow` immediately. Inline `SettingsTab`s inside browser windows also cancel an active `PendingSettingsReset` on `Escape` before standard browser tab shortcuts.
+2. **Global Shell Layer (`ShellCommand` in `ShellSettings::shell_keybinds`):** Evaluated across all browser windows and tabs by `BrowserShell` (`Ctrl+t` `NewTab`, `Ctrl+w` `CloseActiveTab`, `Ctrl+,` `OpenSettings` opening/focusing the standalone `SettingsWindow`, `Escape` `CloseOverlay` dismissing active shell or plugin overlays via `ViewPlugin::on_close_overlay(is_input_focused, ctx)`, `Alt+[`/`Alt+]` `NavigateBack`/`NavigateForward`, `Alt+Left`/`Alt+Right` `DecreaseIndent`/`IncreaseIndent`, etc.).
+3. **Plugin-Scoped Layer (`PluginKeybindSpec` / `AppCommand`):** Evaluated only when the active tab belongs to that plugin (`ChanPlugin`, `NotesPlugin`, etc.). Supports **multi-key chord sequences** (`KeybindSequence`, e.g. `"g g"` and `"a"` `new_note` in `NotesPlugin` via `CompiledSequenceMap`'s prefix state machine; pressing `Escape` cancels an in-progress prefix) and groups actions under optional `PluginKeybindSpec::category` headers in Settings while always exposing true factory defaults in `default_sequences` with **zero** out-of-the-box collisions against `ShellCommand`.
+4. **Collision Visibility, Search & Bulk Resets:** The `Keybindings` settings section filters by action title, description, category, or bound chord; highlights modified rows (`p.accent`) with conditional per-row `Reset` buttons; provides per-card `Reset Section` (`ResetAllShellKeybinds` / `ResetAllPluginKeybinds`) and top-level `Reset All Keybindings` (with inline confirmation); and displays warning badges whenever a plugin sequence's leading chord collides with a global `ShellCommand` (`find_shell_keybind_collisions`).
 
 ### Chord & Sequence Format (`KeybindChord` & `KeybindSequence`)
-- Stored in `shell.json` (`shell_keybinds`) and per-plugin `<config_dir>/plugins/<id>.json` (`keybinds: HashMap<String, Vec<String>>`).
+- Stored in `shell.json` (`shell_keybinds` + `plugin_keybinds`) and per-plugin `<config_dir>/plugins/<id>.json` (`keybinds: HashMap<String, Vec<String>>`).
 - Space-separated chords form a multi-key sequence (e.g., `"g g"` -> `[KeybindChord("g"), KeybindChord("g")]`); single chords work identically (e.g., `"navigate_next": ["j", "Down"]`).
-- **Modifier Parsing:** Case-insensitive `Ctrl`, `Shift`, `Alt` prefixes separated by `+`.
+- **Live Draft Validation (`parse_shell_chord_csv` & `parse_plugin_sequence_csv`):** Editing a binding in Settings retains raw draft text (`keybind_drafts`) while typing so commas, spaces, and partial modifiers (`"Ctrl+"`, `"Ctrl+t, "`, `"g "`) are never swallowed mid-edit; empty `""` unbinds the action cleanly (`[]`), and malformed chord/sequence drafts highlight the input border in `p.danger` while keeping the last valid binding active.
+- **Modifier Parsing:** Case-insensitive `Ctrl`, `Shift`, `Alt` prefixes separated by `+` (including `"Ctrl++"` for `Ctrl` + `+`).
 - **Single-Character Uppercase:** A single uppercase ASCII letter `"G"` or `"J"` automatically implies `shift = true` and normalizes `key = "g"` or `"j"`.
 - **Key Aliases:**
   - `esc` / `escape` -> `"escape"`
@@ -27,7 +28,7 @@ This document specifies the two-layer shell + plugin keyboard command registry, 
   - When a text input or text editor has focus (`is_input_focused == true`), single-character Vim keys and unmodified navigation keys are **ignored** so the user can type normally.
   - `Escape` (`CloseOverlay`) **always** triggers even when an input is focused.
 - **Conflict Resolution:**
-  - Updating an action's keybindings in `bough://settings/keybindings` removes any conflicting sequences within the same scope so each sequence maps deterministically to a single action.
+  - Updating an action's keybindings in Settings removes any conflicting sequences within the same scope so each sequence maps deterministically to a single action.
 
 ---
 
@@ -137,7 +138,7 @@ This document specifies the two-layer shell + plugin keyboard command registry, 
 | `find_prev` | `FindPrev` | `["N", "Shift+n"]` | Jumps to previous search match in active view |
 | `focus_filter_input` | `FocusFilterInput` | `["f", "Ctrl+f"]` | Focuses top toolbar `Filter` text input |
 | `focus_url_input` | `FocusUrlInput` | `["Ctrl+l"]` | Unhides sidebar (if hidden) and focuses top URL input |
-| `open_settings` | `OpenSettings` (`ShellCommand::OpenSettings`) | `["Ctrl+,"]` | Opens or focuses the deduplicated `bough://settings` tab in the active window |
+| `open_settings` | `OpenSettings` (`ShellCommand::OpenSettings`) | `["Ctrl+,"]` | Opens or focuses the standalone singleton `SettingsWindow` without modifying open browser tabs |
 | `open_archive` | `OpenArchive` | `["Ctrl+Shift+a"]` | Opens Local Archive Explorer tab |
 | `archive_cycle_board` | `ArchiveCycleBoard` | `["B", "Shift+b"]` | In Board Index, Thread, and Container views: aligns the bottom edge of just the focused post body (excluding preview replies or child nested replies) with the bottom of the viewport; in Archive View: toggles/cycles the board filter dropdown |
 | `archive_rescan` | `ArchiveRescan` | `["Alt+r"]` | Triggers incremental archive directory rescan in Archive View |
@@ -145,7 +146,7 @@ This document specifies the two-layer shell + plugin keyboard command registry, 
 | `increase_font_size` | `IncreaseFontSize` | `["Ctrl+=", "Ctrl++"]` | Increases `post_font_scale` by `0.1` (up to `3.0`) |
 | `decrease_font_size` | `DecreaseFontSize` | `["Ctrl+-", "Ctrl+_"]` | Decreases `post_font_scale` by `0.1` (down to `0.5`) |
 | `reset_font_size` | `ResetFontSize` | `["Ctrl+0"]` | Resets `post_font_scale` to `1.0` |
-| `close_overlay` | `CloseOverlay` | `["Escape"]` | Closes Settings modal, Quick Reply, delete confirmation bar, board picker, rename input, context menu, or search bar |
+| `close_overlay` | `CloseOverlay` (`ShellCommand::CloseOverlay`) | `["Escape"]` | Owned by `BrowserShell` (delegates to `ViewPlugin::on_close_overlay` when active): closes Settings confirmation/window, sidebar board picker/rename/context menu, Quick Reply, delete confirmation bar, search bar, or expanded media |
 
 ---
 

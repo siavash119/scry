@@ -303,7 +303,7 @@ impl ViewPlugin for NotesPlugin {
                 let is_match = highlight_on && matches.contains(&idx);
                 let is_current = highlight_on && active_match_line == Some(idx);
                 let card = container(text(line.clone()).size(14).color(if is_current {
-                    iced::Color::BLACK
+                    bough_iced::contrast_text_on_highlight(&p)
                 } else {
                     p.text_primary
                 }))
@@ -381,7 +381,7 @@ impl ViewPlugin for NotesPlugin {
 
         PageLayout::view(
             toolbar.view(),
-            scrollable(body_col).height(Length::Fill).boxed(),
+            scrollable(body_col).auto_scroll(true).height(Length::Fill).boxed(),
             &p,
         )
     }
@@ -673,7 +673,7 @@ impl ViewPlugin for BookmarksPlugin {
 
         PageLayout::view(
             toolbar,
-            scrollable(list).height(Length::Fill).boxed(),
+            scrollable(list).auto_scroll(true).height(Length::Fill).boxed(),
             &p,
         )
     }

@@ -176,8 +176,8 @@ impl KeybindChord {
             return None;
         }
 
-        let (mods_part, key_part) = if s_trimmed.ends_with("++") {
-            (&s_trimmed[..s_trimmed.len() - 1], "+")
+        let (mods_part, key_part) = if s_trimmed.len() > 2 && s_trimmed.ends_with("++") {
+            (&s_trimmed[..s_trimmed.len() - 2], "+")
         } else if s_trimmed == "+" {
             ("", "+")
         } else if let Some(last_plus) = s_trimmed.rfind('+') {
@@ -193,15 +193,18 @@ impl KeybindChord {
         if !mods_part.is_empty() {
             for m in mods_part.split('+') {
                 match m.trim().to_lowercase().as_str() {
-                    "ctrl" | "control" => ctrl = true,
+                    "ctrl" | "control" | "cmd" | "super" => ctrl = true,
                     "shift" => shift = true,
                     "alt" => alt = true,
-                    _ => {}
+                    _ => return None,
                 }
             }
         }
 
         let key_trim = key_part.trim();
+        if key_trim.is_empty() {
+            return None;
+        }
         let mut chars = key_trim.chars();
         if let Some(ch) = chars.next()
             && chars.next().is_none()
@@ -220,14 +223,23 @@ impl KeybindChord {
             "right" | "arrowright" => "arrowright",
             "pageup" | "pgup" => "pageup",
             "pagedown" | "pgdn" => "pagedown",
+            "home" => "home",
+            "end" => "end",
             "space" => "space",
             "enter" | "return" => "enter",
+            "backspace" | "bs" => "backspace",
             "del" | "delete" => "delete",
             "tab" => "tab",
             "slash" => "/",
+            "comma" => ",",
+            "minus" => "-",
+            "equal" => "=",
             "]" | "}" | "bracketright" => "]",
             "[" | "{" | "bracketleft" => "[",
-            other => other,
+            "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11"
+            | "f12" => key_lower.as_str(),
+            other if other.chars().count() == 1 => other,
+            _ => return None,
         };
 
         Some(Self {
@@ -421,6 +433,8 @@ pub struct PluginKeybindSpec {
     pub label: String,
     pub default_sequences: Vec<String>,
     pub allow_while_input_focused: bool,
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 /// Collision report when a plugin's first-stroke chord overlaps a global [`ShellCommand`] chord.
@@ -1356,6 +1370,104 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     m
 }
 
+/// Assigns `new_chords` to `action_name` in `shell_keybinds`, stripping any newly claimed
+/// [`KeybindChord`]s from all other shell actions (both previously customized entries and defaults).
+pub fn assign_shell_keybind_exclusive(
+    shell_keybinds: &mut HashMap<String, Vec<String>>,
+    action_name: &str,
+    new_chords: Vec<String>,
+) {
+    let claimed: Vec<KeybindChord> = new_chords
+        .iter()
+        .filter_map(|c| KeybindChord::parse(c))
+        .collect();
+
+    if !claimed.is_empty() {
+        let defaults = default_shell_keybinds();
+        let mut all_actions: Vec<String> = defaults.keys().cloned().collect();
+        for k in shell_keybinds.keys() {
+            if !all_actions.contains(k) {
+                all_actions.push(k.clone());
+            }
+        }
+        for other_action in all_actions {
+            if other_action == action_name {
+                continue;
+            }
+            let current = shell_keybinds
+                .get(&other_action)
+                .cloned()
+                .unwrap_or_else(|| defaults.get(&other_action).cloned().unwrap_or_default());
+            let prev_len = current.len();
+            let filtered: Vec<String> = current
+                .into_iter()
+                .filter(|raw| {
+                    KeybindChord::parse(raw)
+                        .map(|parsed| !claimed.contains(&parsed))
+                        .unwrap_or(true)
+                })
+                .collect();
+            if filtered.len() != prev_len || shell_keybinds.contains_key(&other_action) {
+                shell_keybinds.insert(other_action, filtered);
+            }
+        }
+    }
+
+    shell_keybinds.insert(action_name.to_string(), new_chords);
+}
+
+/// Assigns `new_sequences` to `action_id` in `plugin_overrides`, stripping any newly claimed
+/// [`KeybindSequence`]s from all other actions belonging to the same plugin scope.
+pub fn assign_plugin_keybind_exclusive(
+    plugin_overrides: &mut HashMap<String, Vec<String>>,
+    specs: &[PluginKeybindSpec],
+    action_id: &str,
+    new_sequences: Vec<String>,
+) {
+    let claimed: Vec<KeybindSequence> = new_sequences
+        .iter()
+        .filter_map(|s| KeybindSequence::parse(s))
+        .collect();
+
+    if !claimed.is_empty() {
+        let mut all_actions: Vec<String> = specs.iter().map(|s| s.action_id.clone()).collect();
+        for k in plugin_overrides.keys() {
+            if !all_actions.contains(k) {
+                all_actions.push(k.clone());
+            }
+        }
+        for other_action in all_actions {
+            if other_action == action_id {
+                continue;
+            }
+            let current = plugin_overrides
+                .get(&other_action)
+                .cloned()
+                .unwrap_or_else(|| {
+                    specs
+                        .iter()
+                        .find(|s| s.action_id == other_action)
+                        .map(|s| s.default_sequences.clone())
+                        .unwrap_or_default()
+                });
+            let prev_len = current.len();
+            let filtered: Vec<String> = current
+                .into_iter()
+                .filter(|raw| {
+                    KeybindSequence::parse(raw)
+                        .map(|parsed| !claimed.contains(&parsed))
+                        .unwrap_or(true)
+                })
+                .collect();
+            if filtered.len() != prev_len || plugin_overrides.contains_key(&other_action) {
+                plugin_overrides.insert(other_action, filtered);
+            }
+        }
+    }
+
+    plugin_overrides.insert(action_id.to_string(), new_sequences);
+}
+
 impl KeybindAction for ShellCommand {
     fn from_action_name(name: &str) -> Option<Self> {
         match name.trim().to_lowercase().as_str() {
@@ -1417,4 +1529,46 @@ impl KeybindAction for ShellCommand {
                 | Self::ExpandActiveTab
         )
     }
+}
+
+/// Parses a comma-separated list of single-stroke [`KeybindChord`]s from a settings input field.
+/// An empty/whitespace-only string returns `Ok(Vec::new())` (cleanly unbinding the action);
+/// any empty comma segment (e.g. `"Ctrl+t, "`) or unparseable chord returns `Err`.
+pub fn parse_shell_chord_csv(raw_csv: &str) -> Result<Vec<String>, String> {
+    if raw_csv.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for seg in raw_csv.split(',') {
+        let trimmed = seg.trim();
+        if trimmed.is_empty() {
+            return Err("Incomplete comma-separated chord".to_string());
+        }
+        if KeybindChord::parse(trimmed).is_none() {
+            return Err(format!("Invalid key chord: '{trimmed}'"));
+        }
+        out.push(trimmed.to_string());
+    }
+    Ok(out)
+}
+
+/// Parses a comma-separated list of [`KeybindSequence`]s (single-stroke or multi-stroke like `"g g"`).
+/// An empty/whitespace-only string returns `Ok(Vec::new())` (cleanly unbinding the action);
+/// any empty comma segment or unparseable sequence returns `Err`.
+pub fn parse_plugin_sequence_csv(raw_csv: &str) -> Result<Vec<String>, String> {
+    if raw_csv.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for seg in raw_csv.split(',') {
+        let trimmed = seg.trim();
+        if trimmed.is_empty() {
+            return Err("Incomplete comma-separated sequence".to_string());
+        }
+        if KeybindSequence::parse(trimmed).is_none() {
+            return Err(format!("Invalid key sequence: '{trimmed}'"));
+        }
+        out.push(trimmed.to_string());
+    }
+    Ok(out)
 }

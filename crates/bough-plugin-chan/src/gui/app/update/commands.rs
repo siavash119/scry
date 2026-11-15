@@ -49,6 +49,7 @@ impl IcedApp {
             AppCommand::FindPrev => Some(ShellCommand::FindPrev),
             AppCommand::RenameActiveTab => Some(ShellCommand::RenameActiveTab),
             AppCommand::FocusUrlInput => Some(ShellCommand::FocusUrlInput),
+            AppCommand::CloseOverlay => Some(ShellCommand::CloseOverlay),
             _ => None,
         }
     }

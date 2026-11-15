@@ -244,6 +244,20 @@ pub fn text_input_style(
     }
 }
 
+/// Standard theme-aware styling for all text input widgets, highlighting invalid drafts in `palette.danger`.
+pub fn validated_text_input_style(
+    palette: &AppPalette,
+    status: iced::widget::text_input::Status,
+    is_invalid: bool,
+) -> iced::widget::text_input::Style {
+    let mut style = text_input_style(palette, status);
+    if is_invalid {
+        style.border.color = palette.danger;
+        style.border.width = 1.5;
+    }
+    style
+}
+
 /// Standard theme-aware styling for editable multi-line text editor widgets.
 pub fn text_editor_style(
     palette: &AppPalette,
@@ -308,10 +322,47 @@ pub fn checkbox_style(
     }
 }
 
+fn srgb_luminance(color: Color) -> f32 {
+    fn linearize(ch: f32) -> f32 {
+        if ch <= 0.04045 {
+            ch / 12.92
+        } else {
+            ((ch + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * linearize(color.r) + 0.7152 * linearize(color.g) + 0.0722 * linearize(color.b)
+}
+
+/// Selects the highest-contrast foreground token (`bg_base` vs `text_primary`) from `palette`
+/// for text rendered atop `palette.match_highlight` without hardcoding `Color::BLACK`.
+pub fn contrast_text_on_highlight(palette: &AppPalette) -> Color {
+    let bg_lum = srgb_luminance(palette.match_highlight);
+    let cand_a = palette.bg_base;
+    let cand_b = palette.text_primary;
+    let lum_a = srgb_luminance(cand_a);
+    let lum_b = srgb_luminance(cand_b);
+    let ratio_a = (bg_lum.max(lum_a) + 0.05) / (bg_lum.min(lum_a) + 0.05);
+    let ratio_b = (bg_lum.max(lum_b) + 0.05) / (bg_lum.min(lum_b) + 0.05);
+    if ratio_a >= ratio_b { cand_a } else { cand_b }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bough_core::ThemePreset;
     use iced::widget::checkbox::Status;
+
+    #[test]
+    fn test_light_and_dark_palettes_match_bough_core_theme_presets() {
+        assert_eq!(
+            CustomColors::from_palette(&DARK_PALETTE),
+            ThemePreset::Dark.colors()
+        );
+        assert_eq!(
+            CustomColors::from_palette(&LIGHT_PALETTE),
+            ThemePreset::Light.colors()
+        );
+    }
 
     #[test]
     fn test_checkbox_style_uses_palette_text_primary_on_dark_and_light() {

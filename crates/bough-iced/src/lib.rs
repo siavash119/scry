@@ -25,10 +25,11 @@ pub use plugin::{
     AppWindowState, AuxWindowAction, AuxiliaryWindowSpec, CrossUrlMode, CrossUrlRequest,
     OpenPluginContainer, OpenPluginTab, PluginHeaderAction, PluginOutcome, PluginRoute,
     PluginRouteMeta, PluginSettingsSection, PluginUpdateContext, PluginViewContext,
-    RouteInPlaceUpdate, SYSTEM_PLUGIN_ID, ViewPlugin,
+    RouteInPlaceUpdate, SYSTEM_PLUGIN_ID, SettingsStatus, ViewPlugin,
 };
 pub use profile::{
-    PluginContext, ShellProfile, launch_external_url, pick_open_settings_file,
+    PluginContext, ShellProfile, launch_external_url, open_local_folder, persist_file_nonblocking,
+    pick_directory, pick_open_file, pick_open_settings_file, pick_save_file,
     pick_save_settings_file,
 };
 pub use router::{
@@ -38,8 +39,9 @@ pub use search_bar::{
     BOTTOM_SEARCH_INPUT_ID, SearchBar, SearchBarMessage, SearchStatus, TabSearchState,
 };
 pub use settings_view::{
-    PluginSettingsSummary, SettingsBackupUiState, ShellSettingsMessage, ordered_settings_sections,
-    view_settings_tab,
+    PendingSettingsReset, PluginSettingsSummary, SETTINGS_STATUS_FOOTER_HEIGHT,
+    SETTINGS_TOP_NAV_BREAKPOINT, SettingsBackupStatus, SettingsBackupUiState, SettingsViewContext,
+    ShellSettingsMessage, ordered_settings_sections, settings_detail_pane_size, view_settings_tab,
 };
 pub use shell::{ActiveAuxWindow, BrowserShell, ShellMessage};
 pub use sidebar::{
@@ -49,8 +51,8 @@ pub use sidebar::{
 };
 pub use theme::{
     AppPalette, CustomColorsExt, DARK_PALETTE, LIGHT_PALETTE, checkbox_style, color_to_hex,
-    hex_to_color, palette_to_iced_theme, resolve_palette, text_editor_style, text_input_style,
-    text_selection_color,
+    contrast_text_on_highlight, hex_to_color, palette_to_iced_theme, resolve_palette,
+    text_editor_style, text_input_style, text_selection_color, validated_text_input_style,
 };
 pub use toolbar::{
     FILTER_POSTS_INPUT_ID, Toolbar, toolbar_button, toolbar_button_style, toolbar_container,
