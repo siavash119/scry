@@ -1793,7 +1793,20 @@ fn test_archive_url_shorthand_and_navbar_routing() {
     use rschan::gui::components::board_view::BoardMessage;
     let _ = app.update(Message::Board(BoardMessage::OpenArchive("v".to_string())));
     let active4 = app.tab_tree.get_active_tab().unwrap();
+    let v_arch_1 = active4.id;
     assert!(matches!(&active4.kind, TabKind::Archive { board_code: Some(b) } if b == "v"));
+
+    // 5. Duplicate archive view tabs are allowed via OpenArchive and URL bar
+    let count_before = app.tab_tree.nodes.len();
+    let _ = app.update(Message::Board(BoardMessage::OpenArchive("v".to_string())));
+    assert_eq!(app.tab_tree.nodes.len(), count_before + 1);
+    let active5 = app.tab_tree.get_active_tab().unwrap();
+    assert_ne!(active5.id, v_arch_1);
+    assert!(matches!(&active5.kind, TabKind::Archive { board_code: Some(b) } if b == "v"));
+
+    app.sidebar_url_input = "/g/archive".to_string();
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
+    assert_eq!(app.tab_tree.nodes.len(), count_before + 2);
 }
 
 #[test]

@@ -524,13 +524,12 @@ impl IcedApp {
     pub(crate) fn open_cross_board_tab(&mut self, board_code: String) -> Task<Message> {
         let clean_board = board_code.trim_matches('/').to_lowercase();
         let sibling_parent_id = self.tab_tree.get_active_tab().and_then(|t| t.parent_id);
-        let (tab_id, was_existing) =
-            self.tab_tree
-                .open_or_select_board(sibling_parent_id, &clean_board, "4chan");
-        if was_existing {
-            self.trigger_tab_blink(tab_id);
-            return self.switch_to_active_tab();
-        }
+        let tab_id = self.tab_tree.open_or_replace_blank(
+            sibling_parent_id,
+            format!("/{}/ - Board", clean_board),
+            TabKind::board(clean_board.clone(), "4chan".to_string()),
+        );
+        self.tab_states_reset_for_replaced_tab(tab_id);
         self.is_refreshing = true;
         let fetch_dir = self.fetch_storage_dir_for_tab(tab_id);
         fetch_board(tab_id, &clean_board, 1, fetch_dir)

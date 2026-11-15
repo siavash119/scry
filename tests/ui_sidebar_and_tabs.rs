@@ -53,30 +53,33 @@ fn test_sidebar_url_input_opens_boards_and_threads() {
     assert_eq!(active_tab3.title, "/biz/ - #998811");
     assert!(matches!(active_tab3.kind, TabKind::Thread { ref board_code, thread_no, .. } if board_code == "biz" && thread_no == 998811));
 
-    // 4. Submitting an already-open board ("g") focuses the existing tab, clears the input, and does not open a duplicate
+    // 4. Submitting an already-open board ("g") opens a duplicate board index tab and clears the input
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("g".to_string())));
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
     assert_eq!(app.sidebar_url_input, "");
-    assert_eq!(app.tab_tree.nodes.len(), 4);
-    assert_eq!(app.tab_tree.active_tab_id, Some(initial_g_tab_id));
-    assert_eq!(app.tab_blink.as_ref().map(|b| b.tab_id), Some(initial_g_tab_id));
+    assert_eq!(app.tab_tree.nodes.len(), 5);
+    assert_ne!(app.tab_tree.active_tab_id, Some(initial_g_tab_id));
+    let dup_g_tab = app.tab_tree.get_active_tab().unwrap();
+    assert_eq!(dup_g_tab.title, "/g/ - Board");
+    assert!(matches!(dup_g_tab.kind, TabKind::Board { ref board_code, .. } if board_code == "g"));
 
     // 5. Submitting an already-open thread ("a/445566#p445566") focuses the existing thread tab and clears the input
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("a/445566#p445566".to_string())));
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
     assert_eq!(app.sidebar_url_input, "");
-    assert_eq!(app.tab_tree.nodes.len(), 4);
-    assert_eq!(app.tab_tree.active_tab_id, Some(a_thread_tab_id));
-
-    // 6. Opening a New Tab (blank tab) and submitting an already-open board ("/v/") removes the blank tab and focuses the existing "/v/" tab
-    let _ = app.update(Message::CommandTriggered(AppCommand::NewTab));
     assert_eq!(app.tab_tree.nodes.len(), 5);
-    let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("/v/".to_string())));
+    assert_eq!(app.tab_tree.active_tab_id, Some(a_thread_tab_id));
+    assert_eq!(app.tab_blink.as_ref().map(|b| b.tab_id), Some(a_thread_tab_id));
+
+    // 6. Opening a New Tab (blank tab) and submitting an already-open thread ("biz/998811") removes the blank tab and focuses the existing thread tab
+    let _ = app.update(Message::CommandTriggered(AppCommand::NewTab));
+    assert_eq!(app.tab_tree.nodes.len(), 6);
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("biz/998811".to_string())));
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
     assert_eq!(app.sidebar_url_input, "");
-    assert_eq!(app.tab_tree.nodes.len(), 4);
-    assert_eq!(app.tab_tree.active_tab_id, Some(v_tab_id));
-    let _ = biz_thread_tab_id;
+    assert_eq!(app.tab_tree.nodes.len(), 5);
+    assert_eq!(app.tab_tree.active_tab_id, Some(biz_thread_tab_id));
+    let _ = v_tab_id;
 }
 
 #[test]
