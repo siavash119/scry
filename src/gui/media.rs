@@ -24,11 +24,22 @@ fn image_handle_cache() -> &'static RwLock<HashMap<PathBuf, iced::widget::image:
     CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-fn fallback_transparent_handle() -> iced::widget::image::Handle {
+pub(crate) fn fallback_transparent_handle() -> iced::widget::image::Handle {
     static FALLBACK: OnceLock<iced::widget::image::Handle> = OnceLock::new();
     FALLBACK
         .get_or_init(|| iced::widget::image::Handle::from_rgba(1, 1, vec![0, 0, 0, 0]))
         .clone()
+}
+
+/// Extracts `(width, height)` in O(1) from a decoded RGBA [`iced::widget::image::Handle`],
+/// ignoring the `1x1` transparent fallback placeholder.
+pub fn handle_pixel_dimensions(handle: &iced::widget::image::Handle) -> Option<(u32, u32)> {
+    match handle {
+        iced::widget::image::Handle::Rgba { width, height, .. } if *width > 1 || *height > 1 => {
+            Some((*width, *height))
+        }
+        _ => None,
+    }
 }
 
 /// Converts an [`image::RgbaImage`] into an [`iced::widget::image::Handle::Rgba`] whose byte size
@@ -198,6 +209,155 @@ pub fn calculate_thumbnail_size(
     }
 }
 
+/// Computes the exact fitted `(width, height)` for an expanded image given its actual decoded
+/// texture dimensions `tex_size`, optional post metadata `natural_size`, whether the handle is a
+/// temporary thumbnail fallback while downloading, and the effective `(max_w, max_h)` limits.
+pub fn compute_aspect_fitted_size(
+    tex_size: Option<iced::Size<u32>>,
+    natural_size: Option<(u32, u32)>,
+    is_thumbnail_fallback: bool,
+    max_w: f32,
+    max_h: f32,
+) -> iced::Size {
+    let eff_max_w = max_w.max(1.0);
+    let eff_max_h = max_h.max(1.0);
+
+    let (nat_w, nat_h) = match tex_size {
+        Some(ts) if ts.width > 1 || ts.height > 1 => {
+            let tex_w = ts.width.max(1) as f32;
+            let tex_h = ts.height.max(1) as f32;
+            let tex_ar = tex_w / tex_h;
+            if let Some((ow, oh)) = natural_size.filter(|&(w, h)| w > 0 && h > 0) {
+                let orig_ar = ow as f32 / oh as f32;
+                let rel_ar_diff = (orig_ar - tex_ar).abs() / tex_ar.max(0.001);
+                if is_thumbnail_fallback && rel_ar_diff > 0.10 {
+                    // Spoiler or non-matching placeholder thumbnail while full image downloads
+                    (tex_w, tex_h)
+                } else if rel_ar_diff <= 0.05 {
+                    (ow as f32, oh as f32)
+                } else {
+                    (ow as f32, (ow as f32) / tex_ar)
+                }
+            } else {
+                (tex_w, tex_h)
+            }
+        }
+        _ => natural_size
+            .filter(|&(w, h)| w > 0 && h > 0)
+            .map(|(w, h)| (w as f32, h as f32))
+            .unwrap_or((100.0, 100.0)),
+    };
+
+    let scale = (eff_max_w / nat_w)
+        .min(eff_max_h / nat_h)
+        .clamp(0.0, 1.0);
+
+    iced::Size::new(
+        (nat_w * scale).round().max(1.0),
+        (nat_h * scale).round().max(1.0),
+    )
+}
+
+/// Inline-expanded image widget that resolves both width and height dynamically during layout
+/// from the parent's actual `limits` and the decoded texture's aspect ratio, preventing any
+/// vertical or horizontal letterboxing / blank space above or below expanded images.
+pub struct ExpandedImage {
+    handle: iced::widget::image::Handle,
+    natural_size: Option<(u32, u32)>,
+    is_thumbnail_fallback: bool,
+    max_width: f32,
+    max_height: f32,
+}
+
+impl ExpandedImage {
+    pub fn new(
+        handle: iced::widget::image::Handle,
+        natural_size: Option<(u32, u32)>,
+        is_thumbnail_fallback: bool,
+        max_width: f32,
+        max_height: f32,
+    ) -> Self {
+        Self {
+            handle,
+            natural_size,
+            is_thumbnail_fallback,
+            max_width,
+            max_height,
+        }
+    }
+}
+
+impl iced::advanced::widget::Meta for ExpandedImage {}
+
+impl<Message, Theme, Renderer> iced::advanced::Widget<Message, Theme, Renderer> for ExpandedImage
+where
+    Renderer: iced::advanced::image::Renderer<Handle = iced::widget::image::Handle>,
+{
+    fn size(&self) -> iced::Size<Length> {
+        iced::Size {
+            width: Length::Fit,
+            height: Length::Fit,
+        }
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        let tex_size = renderer.measure_image(&self.handle);
+        let eff_max_w = if limits.infinite.width {
+            self.max_width
+        } else {
+            self.max_width.min(limits.max.width)
+        }
+        .max(1.0);
+        let eff_max_h = if limits.infinite.height {
+            self.max_height
+        } else {
+            self.max_height.min(limits.max.height)
+        }
+        .max(1.0);
+        let fitted = compute_aspect_fitted_size(
+            tex_size,
+            self.natural_size,
+            self.is_thumbnail_fallback,
+            eff_max_w,
+            eff_max_h,
+        );
+        tree.size = limits.resolve(
+            Length::Fixed(fitted.width),
+            Length::Fixed(fitted.height),
+            fitted,
+        );
+    }
+
+    fn draw(
+        &self,
+        _tree: &iced::advanced::widget::Tree,
+        renderer: &mut Renderer,
+        _theme: &Theme,
+        _style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        _cursor: iced::advanced::mouse::Cursor,
+        _viewport: &iced::Rectangle,
+    ) {
+        iced::widget::image::draw(
+            renderer,
+            layout,
+            &self.handle,
+            None,
+            iced::border::Radius::default(),
+            iced::ContentFit::Fill,
+            iced::widget::image::FilterMethod::Linear,
+            iced::Rotation::default(),
+            1.0,
+            1.0,
+        );
+    }
+}
+
 /// Calculates the exact fitted width and height for an expanded image, constraining
 /// both to available width and available height while maintaining exact aspect ratio.
 pub fn calculate_expanded_image_size(
@@ -241,5 +401,48 @@ mod tests {
             }
             other => panic!("Expected Handle::Rgba, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn test_compute_aspect_fitted_size_zero_letterboxing_across_constraints() {
+        // 1. Capped RGBA handle (954x536) for 1920x1080 image constrained to 584px width, 1200px height
+        let fitted = compute_aspect_fitted_size(
+            Some(iced::Size::new(954, 536)),
+            Some((1920, 1080)),
+            false,
+            584.0,
+            1200.0,
+        );
+        assert_eq!(fitted, iced::Size::new(584.0, 329.0));
+
+        // 2. Tall portrait image (1080x1920) constrained by narrow 384px width even when max_h is 1260px
+        let fitted_tall = compute_aspect_fitted_size(
+            Some(iced::Size::new(536, 954)),
+            Some((1080, 1920)),
+            false,
+            384.0,
+            1260.0,
+        );
+        assert_eq!(fitted_tall, iced::Size::new(384.0, 683.0));
+
+        // 3. Spoiler placeholder thumbnail (100x100) while 600x1800 portrait image is still downloading
+        let fitted_spoiler = compute_aspect_fitted_size(
+            Some(iced::Size::new(100, 100)),
+            Some((600, 1800)),
+            true,
+            584.0,
+            1200.0,
+        );
+        assert_eq!(fitted_spoiler, iced::Size::new(100.0, 100.0));
+
+        // 4. Legacy archive image with missing post dimensions (`None`) uses actual texture size
+        let fitted_legacy = compute_aspect_fitted_size(
+            Some(iced::Size::new(800, 400)),
+            None,
+            false,
+            600.0,
+            1000.0,
+        );
+        assert_eq!(fitted_legacy, iced::Size::new(600.0, 300.0));
     }
 }

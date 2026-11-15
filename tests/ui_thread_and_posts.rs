@@ -4163,7 +4163,498 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     );
 }
 
+#[test]
+fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertical_blank_space() {
+    use iced::advanced::Widget;
+    use rschan::gui::app::state::ScreenshotScope;
+    use rschan::gui::components::settings_modal::SettingsMessage;
+    use rschan::gui::screenshot::capture_tab_screenshot;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::settings::PostCardWidthMode;
 
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
 
+    // Post 100: large landscape image (1920x1080)
+    // Post 101: medium square/portrait image (800x1000) that previously had should_push_down=false in build_thread_post_media
+    // while compute_natural_post_card_width assumed should_push_down=true, crushing the comment to 0px width!
+    let thread = Thread {
+        posts: vec![
+            Post {
+                no: 100,
+                resto: 0,
+                time: 1700000100,
+                name: "Anonymous".to_string(),
+                sub: Some("Landscape Image Thread".to_string()),
+                com: Some("Landscape post comment that must remain visible.".to_string()),
+                tim: Some(1700000100001),
+                ext: Some(".png".to_string()),
+                filename: Some("wall".to_string()),
+                fsize: Some(204_800),
+                w: Some(1920),
+                h: Some(1080),
+                tn_w: Some(250),
+                tn_h: Some(140),
+                ..Default::default()
+            },
+            Post {
+                no: 101,
+                resto: 100,
+                time: 1700000101,
+                name: "Anonymous".to_string(),
+                com: Some("Medium image reply comment that must remain visible below the expanded image.".to_string()),
+                tim: Some(1700000101001),
+                ext: Some(".png".to_string()),
+                filename: Some("portrait".to_string()),
+                fsize: Some(102_400),
+                w: Some(500),
+                h: Some(500),
+                tn_w: Some(125),
+                tn_h: Some(125),
+                ..Default::default()
+            },
+        ],
+    };
+
+    // Write dummy local images so expanded media resolves a real image path
+    let store = rschan::model::archive_store::ArchiveStore::new(&app.settings.storage_directory);
+    let thread_dir = store.thread_dir("g", 1700000100, 100);
+    std::fs::create_dir_all(&thread_dir).unwrap();
+    let img_100 = image::RgbaImage::from_pixel(192, 108, image::Rgba([40, 120, 200, 255]));
+    img_100
+        .save(thread_dir.join("1700000100001.png"))
+        .unwrap();
+    let img_101 = image::RgbaImage::from_pixel(100, 100, image::Rgba([200, 80, 60, 255]));
+    img_101
+        .save(thread_dir.join("1700000101001.png"))
+        .unwrap();
+    rschan::model::archive_store::ArchiveStore::invalidate_negative_media_caches();
+
+    let thread_tab = app.tab_tree.add_tab(
+        None,
+        "/g/ - #100".to_string(),
+        TabKind::thread("g", 100, "Landscape Image Thread", "4chan"),
+    );
+    app.tab_tree.select_tab(thread_tab);
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: thread_tab,
+        result: Ok(thread),
+    });
+    if let Some(state) = app.tab_states.get_mut(&thread_tab) {
+        state.viewport_width = 1400.0;
+        state.viewport_height = 1000.0;
+        state.expanded_media.push(vec![100]);
+        state.expanded_media.push(vec![101]);
+    }
+
+    let renderer = iced::futures::executor::block_on(
+        <iced::Renderer as iced::advanced::renderer::Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        ),
+    )
+    .expect("tiny-skia renderer");
+    let limits = iced::advanced::layout::Limits::new(
+        iced::Size::new(1400.0, 1000.0),
+        iced::Size::new(1400.0, 1000.0),
+    );
+
+    let measure_cards = |app: &rschan::gui::app::IcedApp| -> ((f32, f32), (f32, f32)) {
+        let mut elem = app.view();
+        let mut tree = iced::advanced::widget::Tree::empty();
+        tree.diff(&mut elem);
+        elem.layout(&mut tree, &renderer, &limits);
+        let cache = app.tab_states[&thread_tab]
+            .measured_layout_cache
+            .read()
+            .unwrap();
+        let w100 = cache.card_widths.get(&100).copied().unwrap_or(0.0);
+        let h100 = cache.card_heights.get(&100).copied().unwrap_or(0.0);
+        let w101 = cache.card_widths.get(&101).copied().unwrap_or(0.0);
+        let h101 = cache.card_heights.get(&101).copied().unwrap_or(0.0);
+        ((w100, h100), (w101, h101))
+    };
+
+    // 1. Tight mode with 600px max card width:
+    // Post #100 (1920x1080) should fit within ~576px width => ~324px image height,
+    // so total card height must be around ~430px (NOT ~860px / viewport height!).
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
+    ));
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardMaxWidthInputChanged("600".to_string()),
+    ));
+    let ((w100_tight, h100_tight), (w101_tight, h101_tight)) = measure_cards(&app);
+    assert!(
+        (580.0..=600.0).contains(&w100_tight),
+        "Post #100 width in Tight(600) mode should be ~592-600px, got {}",
+        w100_tight
+    );
+    assert!(
+        (380.0..500.0).contains(&h100_tight),
+        "Post #100 height in Tight(600) mode should tightly wrap fitted 16:9 image + header + comment (380..500px), not inflate to viewport height, got {}",
+        h100_tight
+    );
+    // Post #101 (500x500) has a 500x500 image + header + comment pushed down below image:
+    // total height should be ~580..650px (NOT 1500+px from a 0px-wide crushed comment column!).
+    assert!(
+        (516.0..=600.0).contains(&w101_tight),
+        "Post #101 width in Tight(600) mode should accommodate 500px image + 16px padding, got {}",
+        w101_tight
+    );
+    assert!(
+        (560.0..660.0).contains(&h101_tight),
+        "Post #101 height in Tight(600) mode should be ~560..660px (header + 500px image + comment), got {}",
+        h101_tight
+    );
+
+    // 2. Fixed mode with 600px width:
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Fixed),
+    ));
+    let ((w100_fixed, h100_fixed), (w101_fixed, h101_fixed)) = measure_cards(&app);
+    assert!((w100_fixed - 600.0).abs() < 1.0);
+    assert!(
+        (380.0..500.0).contains(&h100_fixed),
+        "Post #100 height in Fixed(600) mode must not inflate to viewport height, got {}",
+        h100_fixed
+    );
+    assert!((w101_fixed - 600.0).abs() < 1.0);
+    assert!(
+        (560.0..660.0).contains(&h101_fixed),
+        "Post #101 height in Fixed(600) mode must not crush comment or inflate height, got {}",
+        h101_fixed
+    );
+
+    // 3. Screenshot of expanded post in Tight(600) mode must also preserve header and comment without vertical inflation
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
+    ));
+    let shot = capture_tab_screenshot(&mut app, thread_tab, ScreenshotScope::SelectedOrFocused)
+        .expect("screenshot of expanded post #100 in Tight(600) mode");
+    assert!(
+        (390..530).contains(&shot.height),
+        "Screenshot height of expanded post #100 in Tight(600) mode should be 390..530px, got {}",
+        shot.height
+    );
+
+    // 4. Tall portrait image (1080x1920) on a tall 1400px-high window (available_h > 800px) in Tight(0 = No Cap)
+    // and Tight(400) modes, plus image-only post (no comment): must NEVER leave blank padding above/below!
+    let img_102 = image::RgbaImage::from_pixel(108, 192, image::Rgba([80, 180, 90, 255]));
+    img_102
+        .save(thread_dir.join("1700000102001.png"))
+        .unwrap();
+    rschan::model::archive_store::ArchiveStore::invalidate_negative_media_caches();
+    if let Some(state) = app.tab_states.get_mut(&thread_tab) {
+        if let Some(ref mut t) = state.thread_data {
+            t.posts.push(Post {
+                no: 102,
+                resto: 100,
+                time: 1700000102,
+                name: "Anonymous".to_string(),
+                com: None,
+                tim: Some(1700000102001),
+                ext: Some(".png".to_string()),
+                filename: Some("phone_shot".to_string()),
+                fsize: Some(150_000),
+                w: Some(1080),
+                h: Some(1920),
+                tn_w: Some(140),
+                tn_h: Some(250),
+                ..Default::default()
+            });
+        }
+        state.expanded_media.push(vec![102]);
+        state.viewport_width = 1600.0;
+        state.viewport_height = 1400.0;
+    }
+
+    let tall_limits = iced::advanced::layout::Limits::new(
+        iced::Size::new(1600.0, 1400.0),
+        iced::Size::new(1600.0, 1400.0),
+    );
+
+    // Uncapped Tight(0) on 1600x1400 window: available_h = 1400 - 140 = 1260px
+    // 1080x1920 scaled to height 1260 => 709x1260; card height = 16 padding + ~33 header/file + 6 spacing + 1260 = ~1315px
+    let _ = app.update(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    {
+        let mut elem = app.view();
+        let mut tree = iced::advanced::widget::Tree::empty();
+        tree.diff(&mut elem);
+        elem.layout(&mut tree, &renderer, &tall_limits);
+    }
+    {
+        let cache = app.tab_states[&thread_tab]
+            .measured_layout_cache
+            .read()
+            .unwrap();
+        let w102_uncapped = cache.card_widths.get(&102).copied().unwrap_or(0.0);
+        let h102_uncapped = cache.card_heights.get(&102).copied().unwrap_or(0.0);
+        assert!(
+            (720.0..=735.0).contains(&w102_uncapped),
+            "Tall post #102 width in Tight(0) on 1400px-tall window should expand to ~725px (709 + 16), not clamp at 800px height (~466px), got {}",
+            w102_uncapped
+        );
+        assert!(
+            (1305.0..=1330.0).contains(&h102_uncapped),
+            "Tall image-only post #102 height should tightly wrap 1260px image + header without extra blank space (~1315px), got {}",
+            h102_uncapped
+        );
+    }
+
+    // Tight(400) on 1600x1400 window: inner width = 384px => 1080x1920 scales to 384x683,
+    // so card height must shrink to ~738px (NOT stay at 1315px with 577px of blank padding!)
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardMaxWidthInputChanged("400".to_string()),
+    ));
+    {
+        let mut elem = app.view();
+        let mut tree = iced::advanced::widget::Tree::empty();
+        tree.diff(&mut elem);
+        elem.layout(&mut tree, &renderer, &tall_limits);
+    }
+    {
+        let cache = app.tab_states[&thread_tab]
+            .measured_layout_cache
+            .read()
+            .unwrap();
+        let w102_narrow = cache.card_widths.get(&102).copied().unwrap_or(0.0);
+        let h102_narrow = cache.card_heights.get(&102).copied().unwrap_or(0.0);
+        assert!((w102_narrow - 400.0).abs() < 1.0);
+        assert!(
+            (725.0..=755.0).contains(&h102_narrow),
+            "Tall post #102 in Tight(400) on 1400px-tall window must shrink height to ~738px (384x683 image + header), got {}",
+            h102_narrow
+        );
+    }
+}
+
+#[test]
+fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
+    use iced::advanced::Widget;
+    use rschan::gui::components::PostStreamMessage;
+    use rschan::gui::components::sidebar::SidebarMessage;
+    use rschan::gui::components::settings_modal::SettingsMessage;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::settings::PostCardWidthMode;
+
+    let mut app = create_test_app();
+    app.sidebar_visible = false;
+
+    let thread = Thread {
+        posts: vec![
+            // OP with Sticky + OP badge + Flag + Tripcode + Timestamp + short comment
+            Post {
+                no: 110203754,
+                resto: 0,
+                sticky: Some(1),
+                time: 1700000100,
+                now: Some("11/14/26(Sat)18:30:32".to_string()),
+                name: "Anonymous".to_string(),
+                trip: Some("!Ep8pui8Vw2".to_string()),
+                country: Some("US".to_string()),
+                country_name: Some("United States".to_string()),
+                com: Some("ok".to_string()),
+                ..Default::default()
+            },
+            // Reply marked (You) with delete button + Timestamp + Flag + short comment
+            Post {
+                no: 110203755,
+                resto: 110203754,
+                time: 1700000101,
+                now: Some("11/14/26(Sat)18:31:05".to_string()),
+                name: "Anonymous".to_string(),
+                country: Some("JP".to_string()),
+                com: Some("me".to_string()),
+                ..Default::default()
+            },
+            // Reply quoting (You) ("↩ (You)") + MATCH highlight + short comment
+            Post {
+                no: 110203756,
+                resto: 110203754,
+                time: 1700000102,
+                now: Some("11/14/26(Sat)18:32:10".to_string()),
+                name: "Anonymous".to_string(),
+                com: Some(
+                    "<a href=\"#p110203755\" class=\"quotelink\">&gt;&gt;110203755</a> needle"
+                        .to_string(),
+                ),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let container_tab = app.tab_tree.add_tab(
+        None,
+        "Container".to_string(),
+        TabKind::Container,
+    );
+    let thread_tab = app.tab_tree.add_tab(
+        Some(container_tab),
+        "/g/ - #110203754".to_string(),
+        TabKind::thread("g", 110203754, "Header Row Test", "4chan"),
+    );
+    app.tab_tree.select_tab(thread_tab);
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id: thread_tab,
+        result: Ok(thread),
+    });
+
+    // Toggle (You) on #110203755 and activate in-page search highlight for "needle" on #110203756
+    let _ = app.update(Message::PostStream(PostStreamMessage::TogglePostYou(
+        110203755,
+    )));
+    if let Some(state) = app.tab_states.get_mut(&thread_tab) {
+        state.in_page_search_query = "needle".to_string();
+        state.in_page_search_highlight = true;
+        state.viewport_width = 1400.0;
+        state.viewport_height = 900.0;
+    }
+
+    let renderer = iced::futures::executor::block_on(
+        <iced::Renderer as iced::advanced::renderer::Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        ),
+    )
+    .expect("tiny-skia renderer");
+
+    let measure_tab = |app: &rschan::gui::app::IcedApp,
+                       tab_id: u64,
+                       vp_w: f32,
+                       vp_h: f32|
+     -> Vec<(u64, f32, f32)> {
+        let limits = iced::advanced::layout::Limits::new(
+            iced::Size::new(vp_w, vp_h),
+            iced::Size::new(vp_w, vp_h),
+        );
+        let mut elem = app.view();
+        let mut tree = iced::advanced::widget::Tree::empty();
+        tree.diff(&mut elem);
+        elem.layout(&mut tree, &renderer, &limits);
+        let cache = app.tab_states[&tab_id]
+            .measured_layout_cache
+            .read()
+            .unwrap();
+        vec![110203754, 110203755, 110203756]
+            .into_iter()
+            .map(|no| {
+                (
+                    no,
+                    cache.card_widths.get(&no).copied().unwrap_or(0.0),
+                    cache.card_heights.get(&no).copied().unwrap_or(0.0),
+                )
+            })
+            .collect()
+    };
+
+    // Baseline single-row heights in Expand mode on 1400px window (all comments are 1 short line)
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Expand),
+    ));
+    let expand_metrics = measure_tab(&app, thread_tab, 1400.0, 900.0);
+
+    // 1. Tight(0 = Unlimited) must keep every post header on a single row (same height as Expand!)
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
+    ));
+    let _ = app.update(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    let tight_zero_metrics = measure_tab(&app, thread_tab, 1400.0, 900.0);
+    for ((no, w_exp, h_exp), (_, w_tight, h_tight)) in
+        expand_metrics.iter().zip(tight_zero_metrics.iter())
+    {
+        assert!(
+            *w_tight < *w_exp - 400.0,
+            "Post #{} in Tight(0) should hug its header ({}px << Expand {}px)",
+            no,
+            w_tight,
+            w_exp
+        );
+        assert!(
+            (*h_tight - *h_exp).abs() < 1.0,
+            "Post #{} header wrapped in Tight(0)! Expected single-row height {}px, got {}px (width {}px)",
+            no,
+            h_exp,
+            h_tight,
+            w_tight
+        );
+    }
+
+    // 2. Tight(260) (narrow max width cap) on a wide 1400px window must STILL expand just enough
+    // to keep each post header on one row rather than wrapping timestamps/badges to a second row!
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardMaxWidthInputChanged("260".to_string()),
+    ));
+    let tight_260_metrics = measure_tab(&app, thread_tab, 1400.0, 900.0);
+    for ((no, _, h_exp), (_, w_tight, h_tight)) in
+        expand_metrics.iter().zip(tight_260_metrics.iter())
+    {
+        assert!(
+            *w_tight > 260.0 && *w_tight < 700.0,
+            "Post #{} in Tight(260) should widen to fit its 1-row header, got {}px",
+            no,
+            w_tight
+        );
+        assert!(
+            (*h_tight - *h_exp).abs() < 1.0,
+            "Post #{} header wrapped in Tight(260) despite 1400px viewport! Expected {}px, got {}px (width {}px)",
+            no,
+            h_exp,
+            h_tight,
+            w_tight
+        );
+    }
+
+    // 3. ContainerMergedView (adds leading `/{board}/#{thread}` badge) + scaled font (`1.3x`)
+    let _ = app.update(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    app.settings.post_font_scale = 1.3;
+    let _ = app.update(Message::Sidebar(SidebarMessage::TabSelected(container_tab)));
+    if let Some(state) = app.tab_states.get_mut(&container_tab) {
+        state.viewport_width = 1400.0;
+        state.viewport_height = 900.0;
+    }
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Expand),
+    ));
+    let container_expand = measure_tab(&app, container_tab, 1400.0, 900.0);
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
+    ));
+    let container_tight = measure_tab(&app, container_tab, 1400.0, 900.0);
+    for ((no, _, h_exp), (_, w_tight, h_tight)) in
+        container_expand.iter().zip(container_tight.iter())
+    {
+        assert!(
+            (*h_tight - *h_exp).abs() < 1.0,
+            "Container post #{} at 1.3x font scale wrapped header in Tight mode! Expected {}px, got {}px (width {}px)",
+            no,
+            h_exp,
+            h_tight,
+            w_tight
+        );
+    }
+
+    // 4. When the viewport itself is narrower than the header (e.g. 320px window), Tight mode
+    // clamps cleanly to the available stream width without overflowing horizontally.
+    app.settings.post_font_scale = 1.0;
+    app.tab_tree.select_tab(thread_tab);
+    let narrow_vp_metrics = measure_tab(&app, thread_tab, 320.0, 900.0);
+    for (no, w_narrow, h_narrow) in &narrow_vp_metrics {
+        assert!(
+            *w_narrow <= 320.0,
+            "Post #{} in Tight mode on 320px window must not overflow viewport, got {}px",
+            no,
+            w_narrow
+        );
+        assert!(
+            *h_narrow > 40.0,
+            "Post #{} should remain visible and wrap cleanly on 320px window, got height {}px",
+            no,
+            h_narrow
+        );
+    }
+}
 
 

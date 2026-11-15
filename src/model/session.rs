@@ -13,6 +13,47 @@ use crate::model::db::ArchivedThreadRecord;
 use crate::model::filter::FilterRule;
 use crate::model::tab::TabKind;
 
+/// Base minimum horizontal width (in logical pixels at `1.0x` font scale) required to keep
+/// post body text side-by-side to the right of an inline-expanded image.
+pub const MIN_SIDE_BY_SIDE_TEXT_WIDTH: f32 = 300.0;
+
+/// Effective minimum horizontal width required to keep post body text side-by-side next to an
+/// expanded image, scaled upward when `font_scale > 1.0`.
+pub fn min_side_by_side_text_width(font_scale: f32) -> f32 {
+    MIN_SIDE_BY_SIDE_TEXT_WIDTH * font_scale.clamp(0.5, 3.0).max(1.0)
+}
+
+/// Computes the exact aspect-fitted `(width, height)` for an expanded image of natural size
+/// `(orig_w, orig_h)` inside `(max_w, max_h)` without upscaling past `1.0x`.
+pub fn compute_fitted_expanded_image_dims(
+    orig_w: u32,
+    orig_h: u32,
+    max_w: f32,
+    max_h: f32,
+) -> (f32, f32) {
+    let wf = orig_w.max(1) as f32;
+    let hf = orig_h.max(1) as f32;
+    let eff_max_w = max_w.max(1.0);
+    let eff_max_h = max_h.max(1.0);
+    let scale = (eff_max_w / wf).min(eff_max_h / hf).clamp(0.0, 1.0);
+    ((wf * scale).round().max(1.0), (hf * scale).round().max(1.0))
+}
+
+/// Returns `true` if an inline-expanded image of width `expanded_media_w` inside a post card of
+/// maximum inner width `max_card_inner_w` leaves less than `min_side_by_side_text_width(font_scale)`
+/// (or `extra_min_text_w`) for the right-hand text column and must push text underneath the image.
+pub fn should_push_down_expanded_media(
+    max_card_inner_w: f32,
+    expanded_media_w: f32,
+    col_gap: f32,
+    font_scale: f32,
+    extra_min_text_w: f32,
+) -> bool {
+    let min_text_w = min_side_by_side_text_width(font_scale).max(extra_min_text_w);
+    let available_text_w = max_card_inner_w - expanded_media_w - col_gap;
+    available_text_w < min_text_w
+}
+
 /// Per-tab draft state for the Quick Reply / New Thread composer.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PostDraft {
@@ -1651,6 +1692,7 @@ impl<C: CommentContent> TabSession<C> {
     pub fn layout_geometry_key(&self, is_container: bool, font_scale: f32) -> (u32, u32, bool, u64) {
         self.layout_geometry_key_with_card_width(
             self.viewport_width,
+            self.viewport_height,
             is_container,
             font_scale,
             crate::model::settings::PostCardWidthMode::Tight,
@@ -1659,10 +1701,11 @@ impl<C: CommentContent> TabSession<C> {
     }
 
     /// Computes a lightweight geometry key for `measured_layout_cache` invalidation, including
-    /// the live `viewport_width`, `width_mode`, and `max_card_width`.
+    /// the live `viewport_width`, `viewport_height` (when media is expanded), `width_mode`, and `max_card_width`.
     pub fn layout_geometry_key_with_card_width(
         &self,
         viewport_width: f32,
+        viewport_height: f32,
         is_container: bool,
         font_scale: f32,
         width_mode: crate::model::settings::PostCardWidthMode,
@@ -1671,9 +1714,22 @@ impl<C: CommentContent> TabSession<C> {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.expanded_media.hash(&mut hasher);
+        if !self.expanded_media.is_empty() {
+            (viewport_height.round() as u32).hash(&mut hasher);
+        }
         self.nested_quotes.hash(&mut hasher);
         width_mode.hash(&mut hasher);
         (max_card_width.round() as u32).hash(&mut hasher);
+        self.you_posts.len().hash(&mut hasher);
+        let mut you_xor = 0u64;
+        for &no in self.you_posts.keys() {
+            you_xor ^= no.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+        you_xor.hash(&mut hasher);
+        self.in_page_search_highlight.hash(&mut hasher);
+        if self.in_page_search_highlight {
+            self.in_page_search_query.hash(&mut hasher);
+        }
         if let Some(ref d) = self.delete_confirm {
             d.post_no.hash(&mut hasher);
         }
@@ -1821,7 +1877,8 @@ impl<C: CommentContent> TabSession<C> {
         let mut media_w = 0.0f32;
         let mut should_push_down = false;
 
-        let available_w = (self.viewport_width - 48.0).max(200.0);
+        let card_inner_w = (self.viewport_width - 40.0).max(200.0);
+        let available_w = card_inner_w;
         let available_h = (self.viewport_height - 140.0).max(200.0);
 
         if post.has_file() {
@@ -1833,21 +1890,19 @@ impl<C: CommentContent> TabSession<C> {
             if is_expanded && !post.is_video() {
                 match (post.w, post.h) {
                     (Some(w), Some(h)) if w > 0 && h > 0 => {
-                        let wf = w as f32;
-                        let hf = h as f32;
-                        let img_scale = (available_w / wf)
-                            .max(0.0)
-                            .min((available_h / hf).max(0.0))
-                            .min(1.0);
-                        media_w = (wf * img_scale).round().max(1.0);
-                        media_h = (hf * img_scale).round().max(1.0);
+                        let (mw, mh) =
+                            compute_fitted_expanded_image_dims(w, h, available_w, available_h);
+                        media_w = mw;
+                        media_h = mh;
+                        should_push_down =
+                            should_push_down_expanded_media(card_inner_w, media_w, 8.0, scale, 0.0);
                     }
                     _ => {
+                        media_w = available_w;
                         media_h = available_h.max(100.0);
+                        should_push_down = true;
                     }
                 }
-                should_push_down =
-                    media_w > available_w * 0.55 || (available_w - media_w - 8.0) < 300.0;
             } else {
                 let thumb_size = if is_container { 175.0 } else { 200.0 };
                 let (tw, th) = match (post.tn_w, post.tn_h) {
@@ -1870,7 +1925,6 @@ impl<C: CommentContent> TabSession<C> {
             }
         }
 
-        let card_inner_w = (self.viewport_width - 40.0).max(200.0);
         let text_area_w = if post.has_file() && !should_push_down {
             (card_inner_w - media_w - 8.0).max(200.0)
         } else {
@@ -1917,7 +1971,11 @@ impl<C: CommentContent> TabSession<C> {
 
         let body_row_h = if post.has_file() {
             if should_push_down {
-                media_h + 6.0 + right_col_h
+                if right_col_items > 0 {
+                    media_h + 6.0 + right_col_h
+                } else {
+                    media_h
+                }
             } else {
                 media_h.max(right_col_h)
             }
@@ -2626,6 +2684,41 @@ impl<C: CommentContent> TabSession<C> {
             }
             _ => None,
         }
+    }
+
+    /// Returns `true` when `path` refers to the currently focused ("selected") post or
+    /// nested/preview reply in `tab_kind`.
+    pub fn is_focused_media_path(
+        &self,
+        tab_kind: &TabKind,
+        path: &[u64],
+        filters: &[FilterRule],
+    ) -> bool {
+        if path.is_empty() {
+            return false;
+        }
+        if matches!(tab_kind, TabKind::Board { .. }) {
+            if let Some(ref nested_path) = self.focused_nested_path {
+                return path == nested_path.as_slice()
+                    || (path.len() == 1 && nested_path.last() == path.first());
+            }
+            return path.len() == 1
+                && self
+                    .focused_post_with_context(tab_kind, filters)
+                    .is_some_and(|(p, _, _)| p.no == path[0]);
+        }
+        if let Some(ref nested_path) = self.focused_nested_path {
+            return path == nested_path.as_slice();
+        }
+        path.len() == 1
+            && self
+                .focused_post_with_context(tab_kind, filters)
+                .is_some_and(|(p, _, _)| p.no == path[0])
+    }
+
+    /// Returns `true` when `path` is currently in `expanded_media`.
+    pub fn is_media_path_expanded(&self, path: &[u64]) -> bool {
+        self.expanded_media.iter().any(|p| p.as_slice() == path)
     }
 
     /// Extracts the cleaned comment text of the currently focused item across all 5 `TabKind` views.
@@ -3727,7 +3820,7 @@ impl<C: CommentContent> TabSession<C> {
                     .collect()
             };
 
-            if matches!(tab_kind, TabKind::Thread { .. })
+            if matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container)
                 && let Some(p_no) = focused_post_no
             {
                 self.pending_media_check_path = Some(vec![p_no]);

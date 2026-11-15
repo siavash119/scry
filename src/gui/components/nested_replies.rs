@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, mouse_area, row, text, Space};
 use iced::{Alignment, Element, Length, Widget};
 
 use crate::gui::components::post_card::{
-    build_thread_post_media, resolve_post_card_width, PostCardWidthSpec,
+    build_thread_post_media_configured, resolve_post_card_width, HeaderItemSpec, PostCardWidthSpec,
+    PostMediaLayoutConfig,
 };
 use crate::gui::components::rich_comment::{render_selectable_comment, QuoteAction};
 use crate::gui::components::thread_view::{post_body_path_card_id, post_path_card_id};
@@ -67,7 +69,7 @@ pub fn render_nested_replies_with_width<'a>(
 
             let unnest_path = current_path.to_vec();
             let unnest_no = quoted_no;
-            let unnest_btn = button(text("✕").size(10))
+            let unnest_btn = button(text("✕").size(10).wrapping(Wrapping::None))
                 .on_press(PostStreamMessage::QuoteLeftClicked {
                     path: unnest_path,
                     target: QuoteTarget::Local(unnest_no),
@@ -83,15 +85,17 @@ pub fn render_nested_replies_with_width<'a>(
                     ..Default::default()
                 });
 
-            let header_title = if info.show_board_code {
-                format!("↳ /{}/#{}", info.board_code, quoted_post.no)
+            let num_prefix = if info.show_board_code {
+                format!("↳ /{}/#", info.board_code)
             } else {
-                format!("↳ #{}", quoted_post.no)
+                "↳ #".to_string()
             };
+            let header_title = format!("{}{}", num_prefix, quoted_post.no);
 
             let post_number_btn = mouse_area(
                 text(header_title)
                     .size((11.0 * scale).round())
+                    .wrapping(Wrapping::None)
                     .color(p.accent),
             )
             .on_press(PostStreamMessage::QuotePost(quoted_post.no))
@@ -100,35 +104,48 @@ pub fn render_nested_replies_with_width<'a>(
             })
             .interaction(iced::mouse::Interaction::Pointer);
 
-            let mut nested_header = row![post_number_btn].spacing(6).align_y(Alignment::Center);
+            let is_you = ctx.tab_state.is_you_post(quoted_post.no);
+            let quotes_you = ctx.tab_state.quotes_you_post(quoted_post);
 
-            if ctx.tab_state.is_you_post(quoted_post.no) {
-                nested_header = nested_header.push(
-                    container(text("(You)").size((9.0 * scale).round()).color(p.bg_base))
-                        .padding([1, 4])
-                        .style(move |_theme| iced::widget::container::Style {
-                            background: Some(p.accent_green.into()),
-                            border: iced::Border {
-                                radius: 2.0.into(),
-                                ..Default::default()
-                            },
+            let mut nested_left = row![post_number_btn].spacing(6).align_y(Alignment::Center);
+
+            if is_you {
+                nested_left = nested_left.push(
+                    container(
+                        text("(You)")
+                            .size((9.0 * scale).round())
+                            .wrapping(Wrapping::None)
+                            .color(p.bg_base),
+                    )
+                    .padding([1, 4])
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.accent_green.into()),
+                        border: iced::Border {
+                            radius: 2.0.into(),
                             ..Default::default()
-                        })
-                        .boxed(),
+                        },
+                        ..Default::default()
+                    })
+                    .boxed(),
                 );
-            } else if ctx.tab_state.quotes_you_post(quoted_post) {
-                nested_header = nested_header.push(
-                    container(text("↩ (You)").size((9.0 * scale).round()).color(p.bg_base))
-                        .padding([1, 4])
-                        .style(move |_theme| iced::widget::container::Style {
-                            background: Some(p.accent_orange.into()),
-                            border: iced::Border {
-                                radius: 2.0.into(),
-                                ..Default::default()
-                            },
+            } else if quotes_you {
+                nested_left = nested_left.push(
+                    container(
+                        text("↩ (You)")
+                            .size((9.0 * scale).round())
+                            .wrapping(Wrapping::None)
+                            .color(p.bg_base),
+                    )
+                    .padding([1, 4])
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.accent_orange.into()),
+                        border: iced::Border {
+                            radius: 2.0.into(),
                             ..Default::default()
-                        })
-                        .boxed(),
+                        },
+                        ..Default::default()
+                    })
+                    .boxed(),
                 );
             }
 
@@ -139,31 +156,50 @@ pub fn render_nested_replies_with_width<'a>(
                     quoted_post.country_name.as_deref(),
                     palette,
                 );
-                nested_header = nested_header.push(flag_widget);
+                nested_left = nested_left.push(flag_widget);
             }
 
-            nested_header = nested_header.push(
+            nested_left = nested_left.push(
                 text(quoted_post.clean_name())
                     .size((11.0 * scale).round())
                     .color(p.text_secondary)
                     .boxed(),
             );
 
+            if let Some(trip) = &quoted_post.trip {
+                nested_left = nested_left.push(
+                    text(trip)
+                        .size((11.0 * scale).round())
+                        .wrapping(Wrapping::None)
+                        .color(p.accent_green)
+                        .boxed(),
+                );
+            }
+
             if let Some(now) = &quoted_post.now {
-                nested_header = nested_header.push(
+                nested_left = nested_left.push(
                     text(now)
                         .size((10.0 * scale).round())
+                        .wrapping(Wrapping::None)
                         .color(p.text_muted)
                         .boxed(),
                 );
             }
-            nested_header = nested_header.push(Space::new().width(Length::Fill).boxed());
-            nested_header = nested_header.push(unnest_btn.boxed());
 
-            let mut nested_col = column![nested_header].spacing(4).width(Length::Fill);
+            let nested_header = row![
+                container(nested_left.wrap()).width(Length::Fill),
+                unnest_btn
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+
+            let mut nested_body_col = column![].spacing(4).width(Length::Fill);
+            let mut has_nested_body_items = false;
 
             if let Some(sub) = quoted_post.clean_sub() {
-                nested_col = nested_col.push(text(sub).size(s_nested).color(p.text_primary).boxed());
+                nested_body_col = nested_body_col.push(text(sub).size(s_nested).color(p.text_primary).boxed());
+                has_nested_body_items = true;
             }
 
             // Replies to this nested post
@@ -184,80 +220,106 @@ pub fn render_nested_replies_with_width<'a>(
                     }
                 },
             ) {
-                nested_col = nested_col.push(r_row);
+                nested_body_col = nested_body_col.push(r_row);
+                has_nested_body_items = true;
             }
 
             if let Some(com) = &quoted_post.com {
-                nested_col = nested_col.push(render_selectable_comment(
+                nested_body_col = nested_body_col.push(render_selectable_comment(
                     ctx,
                     com,
                     &child_path,
                     quoted_post.no,
                     11.0,
                 ));
-            }
-
-            let indent_offset = (child_path.len() as f32 * 20.0) + 48.0;
-            let nested_available_w = (ctx.viewport_width - indent_offset).max(200.0);
-            let available_h = (ctx.viewport_height - 110.0).max(200.0);
-
-            let (_, nested_media, should_push_down) = build_thread_post_media(
-                ctx.with_layout(nested_available_w, available_h, 110.0),
-                info.board_code,
-                info.thread_no,
-                quoted_post,
-                &child_path,
-                PostStreamMessage::ToggleExpandMedia(child_path.clone()),
-                Some(PostStreamMessage::OpenMediaExternal(quoted_post.no)),
-            );
-
-            let mut nested_card_col = column![].spacing(6);
-            if let Some(media) = nested_media {
-                if should_push_down {
-                    nested_card_col = nested_card_col.push(media.boxed());
-                    nested_card_col = nested_card_col.push(nested_col.boxed());
-                } else {
-                    let nested_row = row![media, nested_col].spacing(6).align_y(Alignment::Start);
-                    nested_card_col = nested_card_col.push(nested_row.boxed());
-                }
-            } else {
-                nested_card_col = nested_card_col.push(nested_col.boxed());
+                has_nested_body_items = true;
             }
 
             // Recursively render deeper nested replies using child_path
             let (deeper_children, deeper_max_row_w) =
                 render_nested_replies_with_width(&child_path, find_post, replies_map, ctx);
 
-            let max_parent_outer_w = ctx.effective_max_card_width(ctx.viewport_width - 24.0);
+            let stream_avail_parent_w = (ctx.viewport_width - 24.0).max(200.0);
+            let max_parent_outer_w = ctx.effective_max_card_width(stream_avail_parent_w);
             let depth_indent = (child_path.len().saturating_sub(1) as f32) * 40.0 + 16.0;
+            let stream_avail_nested_w = (stream_avail_parent_w - depth_indent).max(200.0);
             let avail_nested_outer_w = (max_parent_outer_w - depth_indent).max(200.0);
+            let available_h = (ctx.viewport_height - 110.0).max(200.0);
+
+            let (_, nested_media, should_push_down, _) = build_thread_post_media_configured(
+                ctx.with_layout(stream_avail_nested_w + 24.0, available_h, 110.0),
+                info.board_code,
+                info.thread_no,
+                quoted_post,
+                &child_path,
+                PostStreamMessage::ToggleExpandMedia(child_path.clone()),
+                Some(PostStreamMessage::OpenMediaExternal(quoted_post.no)),
+                PostMediaLayoutConfig {
+                    max_inner_width: (avail_nested_outer_w - 16.0).max(160.0),
+                    max_expanded_height: available_h,
+                    col_gap: 6.0,
+                    extra_min_text_width: 0.0,
+                },
+            );
+
+            let mut nested_card_col = column![nested_header].spacing(6).width(Length::Fill);
+            if let Some(media) = nested_media {
+                if should_push_down {
+                    nested_card_col = nested_card_col.push(media.boxed());
+                    if has_nested_body_items {
+                        nested_card_col = nested_card_col.push(nested_body_col.boxed());
+                    }
+                } else if has_nested_body_items {
+                    let nested_row = row![media, nested_body_col]
+                        .spacing(6)
+                        .align_y(Alignment::Start)
+                        .width(Length::Fill);
+                    nested_card_col = nested_card_col.push(nested_row.boxed());
+                } else {
+                    nested_card_col = nested_card_col.push(media.boxed());
+                }
+            } else if has_nested_body_items {
+                nested_card_col = nested_card_col.push(nested_body_col.boxed());
+            }
+
             let is_expanded_media = ctx.tab_state.expanded_media.contains(&child_path);
             let replies_count = replies_map.get(&quoted_post.no).map_or(0, Vec::len);
-            let mut extra_hdr_w = 32.0; // unnest '✕' button + spacing
-            if info.show_board_code {
-                extra_hdr_w += 36.0;
-            }
-            if ctx.tab_state.is_you_post(quoted_post.no)
-                || ctx.tab_state.quotes_you_post(quoted_post)
-            {
-                extra_hdr_w += 52.0;
-            }
+            let right_items = [HeaderItemSpec {
+                label: "✕",
+                font_size: 10.0,
+                horizontal_padding: 8.0,
+            }];
             let (nested_card_len, nested_outer_w) = resolve_post_card_width(
                 ctx,
-                avail_nested_outer_w,
+                stream_avail_nested_w,
                 &PostCardWidthSpec {
                     post: quoted_post,
                     font_scale: ctx.font_scale,
                     is_compact: true,
                     horizontal_padding: 16.0,
                     max_outer_width: avail_nested_outer_w,
+                    max_stream_width: stream_avail_nested_w,
+                    max_expanded_height: available_h,
                     max_thumb_box: 110.0,
                     is_expanded_media,
                     show_file_info: false,
                     replies_count,
                     clean_comment: None,
-                    extra_header_width: extra_hdr_w,
+                    number_prefix: &num_prefix,
+                    has_number_button: false,
+                    has_select_button: false,
+                    has_delete_button: false,
+                    is_you,
+                    quotes_you,
+                    is_matched: false,
+                    show_op_badge: false,
+                    show_sticky_badge: false,
+                    show_deleted_badge: false,
+                    leading_header_items: &[],
+                    trailing_header_items: &[],
+                    right_header_items: &right_items,
                     min_inner_width: deeper_max_row_w,
+                    body_footer_min_width: 0.0,
                 },
             );
             max_row_width = max_row_width.max(nested_outer_w + 24.0);
@@ -340,7 +402,7 @@ pub fn render_nested_replies_with_width<'a>(
                 .interaction(iced::mouse::Interaction::Pointer);
 
             let row_len = if matches!(nested_card_len, Length::Fixed(_)) {
-                Length::Shrink
+                Length::Fixed(nested_outer_w + 24.0)
             } else {
                 Length::Fill
             };

@@ -7,6 +7,15 @@ pub struct WidgetPlacement {
     pub viewport_screen_bounds: Rectangle,
 }
 
+/// Screen-space bounds of an inline media element and its enclosing post body inside a scrollable viewport.
+#[derive(Debug, Clone, Copy)]
+pub struct ExpandedMediaPlacement {
+    pub media_screen_bounds: Rectangle,
+    pub post_screen_bounds: Option<Rectangle>,
+    pub viewport_screen_bounds: Rectangle,
+    pub content_height: Option<f32>,
+}
+
 /// Alignment rule applied when resolving a widget's screen bounds against the active scrollable viewport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScrollAlignmentMode {
@@ -113,6 +122,55 @@ pub fn compute_collapse_scroll_delta(placement: &WidgetPlacement) -> Option<f32>
     compute_placement_scroll_delta(placement, ScrollAlignmentMode::CollapsedCard)
 }
 
+/// Computes the vertical scroll adjustment after inline media expansion or collapse:
+/// - When `is_expanded` and `is_selected_post`, if expanding the image pushes the bottom edge of
+///   the post below the viewport (`post_bottom > win_bottom`), aligns `post_bottom` to `win_bottom`
+///   **only if** doing so still keeps the expanded image completely inside `[win_top, win_bottom]`.
+/// - Otherwise preserves expanded-image visibility (`media_top` at `win_top` when taller than or
+///   above the viewport, or `media_bottom` at `win_bottom` when the image itself extends below).
+/// - When `!is_expanded` (collapsed), pulls the post/media top back to `win_top` if it was above
+///   the viewport without scrolling downward.
+pub fn compute_expanded_media_scroll_delta(
+    placement: &ExpandedMediaPlacement,
+    is_expanded: bool,
+    is_selected_post: bool,
+) -> Option<f32> {
+    let media_top = placement.media_screen_bounds.y;
+    let media_bottom = media_top + placement.media_screen_bounds.height;
+    let media_height = placement.media_screen_bounds.height;
+    let win_top = placement.viewport_screen_bounds.y + 12.0;
+    let win_bottom =
+        placement.viewport_screen_bounds.y + placement.viewport_screen_bounds.height - 12.0;
+    let win_height = (win_bottom - win_top).max(0.0);
+
+    if !is_expanded {
+        let top = placement
+            .post_screen_bounds
+            .map_or(media_top, |post_bounds| post_bounds.y.min(media_top));
+        let d = if top < win_top { top - win_top } else { 0.0 };
+        return (d.abs() > 1.0).then_some(d);
+    }
+
+    let d = if media_height >= win_height || media_top < win_top {
+        media_top - win_top
+    } else if is_selected_post
+        && let Some(post_bounds) = placement.post_screen_bounds
+        && (post_bounds.y + post_bounds.height) > win_bottom
+        && {
+            let post_delta = (post_bounds.y + post_bounds.height) - win_bottom;
+            (media_top - post_delta) >= win_top - 0.5
+                && (media_bottom - post_delta) <= win_bottom + 0.5
+        }
+    {
+        (post_bounds.y + post_bounds.height) - win_bottom
+    } else if media_bottom > win_bottom {
+        media_bottom - win_bottom
+    } else {
+        0.0
+    };
+    (d.abs() > 1.0).then_some(d)
+}
+
 pub fn find_bounds(target: Id) -> impl Operation<Option<WidgetPlacement>> {
     struct FindBounds {
         target: Id,
@@ -162,6 +220,93 @@ pub fn find_bounds(target: Id) -> impl Operation<Option<WidgetPlacement>> {
         target,
         current_scrollable: None,
         placement: None,
+    }
+}
+
+/// Single-pass widget tree operation that resolves both `media_target` and its enclosing
+/// `post_target` (if provided) inside the active scrollable viewport.
+pub fn find_expanded_media_bounds(
+    media_target: Id,
+    post_target: Option<Id>,
+) -> impl Operation<Option<ExpandedMediaPlacement>> {
+    struct FindExpandedMediaBounds {
+        media_target: Id,
+        post_target: Option<Id>,
+        current_scrollable: Option<(Vector, Rectangle, f32)>,
+        media_screen_bounds: Option<Rectangle>,
+        post_screen_bounds: Option<Rectangle>,
+        resolved_viewport: Option<(Rectangle, f32)>,
+    }
+
+    impl FindExpandedMediaBounds {
+        fn is_complete(&self) -> bool {
+            self.media_screen_bounds.is_some()
+                && (self.post_target.is_none() || self.post_screen_bounds.is_some())
+        }
+    }
+
+    impl Operation<Option<ExpandedMediaPlacement>> for FindExpandedMediaBounds {
+        fn traverse(
+            &mut self,
+            operate: &mut dyn FnMut(&mut dyn Operation<Option<ExpandedMediaPlacement>>),
+        ) {
+            if !self.is_complete() {
+                operate(self);
+            }
+        }
+
+        fn scrollable(
+            &mut self,
+            _id: Option<&Id>,
+            bounds: Rectangle,
+            content: iced::Size,
+            translation: Vector,
+            _state: &mut dyn operation::Scrollable,
+        ) {
+            self.current_scrollable = Some((translation, bounds, content.height));
+        }
+
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle, _viewport: &Rectangle) {
+            if self.is_complete() {
+                return;
+            }
+            let Some((translation, viewport_bounds, content_h)) = self.current_scrollable else {
+                return;
+            };
+            if self.post_screen_bounds.is_none()
+                && let Some(ref p_target) = self.post_target
+                && id == Some(p_target)
+            {
+                self.post_screen_bounds = Some(bounds - translation);
+                self.resolved_viewport = Some((viewport_bounds, content_h));
+            }
+            if self.media_screen_bounds.is_none() && id == Some(&self.media_target) {
+                self.media_screen_bounds = Some(bounds - translation);
+                self.resolved_viewport = Some((viewport_bounds, content_h));
+            }
+        }
+
+        fn finish(&self) -> operation::Outcome<Option<ExpandedMediaPlacement>> {
+            operation::Outcome::Some(self.media_screen_bounds.zip(self.resolved_viewport).map(
+                |(media_screen_bounds, (viewport_screen_bounds, content_h))| {
+                    ExpandedMediaPlacement {
+                        media_screen_bounds,
+                        post_screen_bounds: self.post_screen_bounds,
+                        viewport_screen_bounds,
+                        content_height: Some(content_h),
+                    }
+                },
+            ))
+        }
+    }
+
+    FindExpandedMediaBounds {
+        media_target,
+        post_target,
+        current_scrollable: None,
+        media_screen_bounds: None,
+        post_screen_bounds: None,
+        resolved_viewport: None,
     }
 }
 
@@ -251,6 +396,76 @@ mod tests {
         assert_eq!(
             compute_placement_scroll_delta(&expanded_tall, ScrollAlignmentMode::ExpandedCard),
             Some(88.0)
+        );
+    }
+
+    #[test]
+    fn test_compute_expanded_media_scroll_delta_post_bottom_alignment_and_image_guard() {
+        let mk = |media_y: f32, media_h: f32, post_y: f32, post_h: f32| ExpandedMediaPlacement {
+            media_screen_bounds: Rectangle {
+                x: 0.0,
+                y: media_y,
+                width: 600.0,
+                height: media_h,
+            },
+            post_screen_bounds: Some(Rectangle {
+                x: 0.0,
+                y: post_y,
+                width: 600.0,
+                height: post_h,
+            }),
+            viewport_screen_bounds: Rectangle {
+                x: 0.0,
+                y: 0.0,
+                width: 1000.0,
+                height: 800.0, // win_top = 12.0, win_bottom = 788.0, win_height = 776.0
+            },
+            content_height: Some(2000.0),
+        };
+
+        // 1. Selected post: expanded image [350..650] is inside [12..788], comment below pushes
+        // post_bottom = 300 + 560 = 860 > 788 (delta = 72).
+        // After scrolling 72px: image is [278..578] inside [12..788] -> aligns post_bottom to win_bottom!
+        let p_fits = mk(350.0, 300.0, 300.0, 560.0);
+        assert_eq!(compute_expanded_media_scroll_delta(&p_fits, true, true), Some(72.0));
+        // Unselected post with image already inside [12..788] does not scroll
+        assert_eq!(compute_expanded_media_scroll_delta(&p_fits, true, false), None);
+
+        // 2. Selected post where header slightly exits win_top after scroll, yet expanded image STILL
+        // stays 100% inside [12..788]: post [100..908] (height 808 > 776), image [146..746], comment [752..908].
+        // delta = 908 - 788 = 120 -> new_media_top = 146 - 120 = 26 >= 12! Must align post_bottom!
+        let p_header_above_but_img_in = mk(146.0, 600.0, 100.0, 808.0);
+        assert_eq!(
+            compute_expanded_media_scroll_delta(&p_header_above_but_img_in, true, true),
+            Some(120.0)
+        );
+
+        // 3. Selected post with a long comment below the expanded image:
+        // Image [200..600] is already inside [12..788], long comment pushes post_bottom = 1150 > 788 (delta = 362).
+        // Aligning post_bottom would move media_top to 200 - 362 = -162 < 12 (clipping the image!).
+        // Must NOT scroll!
+        let p_long_comment_img_visible = mk(200.0, 400.0, 154.0, 996.0);
+        assert_eq!(
+            compute_expanded_media_scroll_delta(&p_long_comment_img_visible, true, true),
+            None
+        );
+
+        // 4. Selected post near bottom with a long comment AND image itself partially below win_bottom:
+        // Image [550..950] (media_bottom 950 > 788), post_bottom = 1450 (delta 662 -> media_top -112 < 12).
+        // Cannot align post_bottom without clipping image, so falls back to aligning media_bottom (950 - 788 = 162).
+        let p_long_comment_img_overflow = mk(550.0, 400.0, 504.0, 946.0);
+        assert_eq!(
+            compute_expanded_media_scroll_delta(&p_long_comment_img_overflow, true, true),
+            Some(162.0)
+        );
+
+        // 5. Collapsing media (`is_expanded = false`) when post_bottom > win_bottom must NOT scroll down,
+        // and when post_top < win_top (-30 < 12) pulls post_top back to win_top (-42).
+        assert_eq!(compute_expanded_media_scroll_delta(&p_fits, false, true), None);
+        let p_collapsed_above = mk(16.0, 120.0, -30.0, 200.0);
+        assert_eq!(
+            compute_expanded_media_scroll_delta(&p_collapsed_above, false, true),
+            Some(-42.0)
         );
     }
 }

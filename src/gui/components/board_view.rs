@@ -3,7 +3,8 @@ use iced::widget::{button, column, container, mouse_area, row, scrollable, text,
 use iced::{Element, Length};
 
 use crate::gui::components::post_card::{
-    build_thread_post_media, resolve_post_card_width, PostCard, PostCardWidthSpec,
+    build_thread_post_media_configured, resolve_post_card_width, HeaderItemSpec, PostCard,
+    PostCardWidthSpec, PostMediaLayoutConfig,
 };
 use crate::gui::components::rich_comment::{
     render_collapsible_op_comment, render_selectable_comment_static,
@@ -181,19 +182,30 @@ impl BoardView {
 
                     let replies_count = op.replies.unwrap_or(thread.replies().len() as u32);
                     let images_count = op.images.unwrap_or(0);
-                    let stats_badge = text(format!("💬 {}  🖼 {}", replies_count, images_count))
+                    let stats_label = format!("💬 {}  🖼 {}", replies_count, images_count);
+                    let stats_badge = text(stats_label.clone())
                         .size(11)
+                        .wrapping(iced::widget::text::Wrapping::None)
                         .color(p.text_muted);
 
-                    let (file_info, media, should_push_down) = build_thread_post_media(
-                        ctx.with_thumbnail_size(175.0),
-                        board_code,
-                        op.no,
-                        op,
-                        &[op.no],
-                        BoardMessage::ToggleExpandMedia(op.no),
-                        None,
-                    );
+                    let max_op_outer_w = ctx.effective_max_card_width(available_stream_w);
+                    let max_op_exp_h = (ctx.viewport_height - 140.0).max(200.0);
+                    let (file_info, media, should_push_down, _) =
+                        build_thread_post_media_configured(
+                            ctx.with_thumbnail_size(175.0),
+                            board_code,
+                            op.no,
+                            op,
+                            &[op.no],
+                            BoardMessage::ToggleExpandMedia(op.no),
+                            None,
+                            PostMediaLayoutConfig {
+                                max_inner_width: (max_op_outer_w - 24.0).max(160.0),
+                                max_expanded_height: max_op_exp_h,
+                                col_gap: 8.0,
+                                extra_min_text_width: 0.0,
+                            },
+                        );
 
                     let mut extra_children = Vec::new();
 
@@ -224,9 +236,24 @@ impl BoardView {
                         extra_children.push(indented_reply);
                     }
 
+                    let is_root_focused =
+                        is_focused && ctx.tab_state.focused_nested_path.is_none();
+                    let is_you = ctx.tab_state.is_you_post(op.no);
+                    let quotes_you = ctx.tab_state.quotes_you_post(op);
+
                     let op_path = vec![op.no];
                     let is_comment_expanded = ctx.tab_state.is_comment_expanded(op.no);
                     let is_media_expanded = ctx.tab_state.expanded_media.contains(&op_path);
+                    let trailing_items = [HeaderItemSpec {
+                        label: &stats_label,
+                        font_size: 11.0,
+                        horizontal_padding: 0.0,
+                    }];
+                    let right_items = [HeaderItemSpec {
+                        label: "Open Thread →",
+                        font_size: 12.0,
+                        horizontal_padding: 16.0,
+                    }];
                     let (op_card_len, _) = resolve_post_card_width(
                         ctx,
                         available_stream_w,
@@ -235,14 +262,29 @@ impl BoardView {
                             font_scale: ctx.font_scale,
                             is_compact: false,
                             horizontal_padding: 24.0,
-                            max_outer_width: available_stream_w,
+                            max_outer_width: max_op_outer_w,
+                            max_stream_width: available_stream_w,
+                            max_expanded_height: max_op_exp_h,
                             max_thumb_box: 175.0,
                             is_expanded_media: is_media_expanded,
                             show_file_info: true,
                             replies_count: 0,
                             clean_comment: None,
-                            extra_header_width: 210.0,
+                            number_prefix: "#",
+                            has_number_button: true,
+                            has_select_button: false,
+                            has_delete_button: true,
+                            is_you,
+                            quotes_you,
+                            is_matched,
+                            show_op_badge: false,
+                            show_sticky_badge: false,
+                            show_deleted_badge: false,
+                            leading_header_items: &[],
+                            trailing_header_items: &trailing_items,
+                            right_header_items: &right_items,
                             min_inner_width: max_reply_row_w,
+                            body_footer_min_width: 0.0,
                         },
                     );
                     let comment_element: Option<Element<'a, BoardMessage>> =
@@ -263,10 +305,6 @@ impl BoardView {
                             )
                         });
 
-                    let is_root_focused =
-                        is_focused && ctx.tab_state.focused_nested_path.is_none();
-                    let is_you = ctx.tab_state.is_you_post(op.no);
-                    let quotes_you = ctx.tab_state.quotes_you_post(op);
                     let delete_bar = ctx
                         .tab_state
                         .delete_confirm
@@ -357,12 +395,16 @@ impl BoardView {
         let is_reply_focused =
             ctx.tab_state.focused_nested_path.as_deref() == Some(reply_card_path.as_slice());
 
-        let indent_offset = 48.0;
-        let nested_available_w = (ctx.viewport_width - indent_offset).max(200.0);
+        let available_stream_w = (ctx.viewport_width - 24.0).max(240.0);
+        let indent_offset = 52.0;
+        let nested_available_w = (available_stream_w - indent_offset).max(200.0);
+        let max_op_outer_w = ctx.effective_max_card_width(available_stream_w);
+        let max_reply_body_outer_w = (max_op_outer_w - indent_offset).max(200.0);
         let available_h = (ctx.viewport_height - 110.0).max(200.0);
-        let reply_ctx = ctx.with_layout(nested_available_w, available_h, 90.0);
+        let reply_ctx = ctx.with_layout(nested_available_w + 24.0, available_h, 90.0);
         let reply_path = vec![reply.no];
         let is_media_expanded = ctx.tab_state.expanded_media.contains(&reply_path);
+        let max_reply_exp_h = (available_h - 140.0).max(200.0);
         let (reply_card_len, reply_outer_w) = resolve_post_card_width(
             reply_ctx,
             nested_available_w,
@@ -371,26 +413,48 @@ impl BoardView {
                 font_scale: ctx.font_scale,
                 is_compact: true,
                 horizontal_padding: 16.0,
-                max_outer_width: nested_available_w,
+                max_outer_width: max_reply_body_outer_w,
+                max_stream_width: nested_available_w,
+                max_expanded_height: max_reply_exp_h,
                 max_thumb_box: 90.0,
                 is_expanded_media: is_media_expanded,
                 show_file_info: true,
                 replies_count: 0,
                 clean_comment: None,
-                extra_header_width: 0.0,
+                number_prefix: "↳ #",
+                has_number_button: false,
+                has_select_button: false,
+                has_delete_button: false,
+                is_you: false,
+                quotes_you: false,
+                is_matched: false,
+                show_op_badge: false,
+                show_sticky_badge: false,
+                show_deleted_badge: false,
+                leading_header_items: &[],
+                trailing_header_items: &[],
+                right_header_items: &[],
                 min_inner_width: 0.0,
+                body_footer_min_width: 0.0,
             },
         );
 
-        let (reply_file_info, reply_media, should_push_down) = build_thread_post_media(
-            reply_ctx,
-            board_code,
-            thread_no,
-            reply,
-            &[reply.no],
-            BoardMessage::ToggleExpandMedia(reply.no),
-            None,
-        );
+        let (reply_file_info, reply_media, should_push_down, _) =
+            build_thread_post_media_configured(
+                reply_ctx,
+                board_code,
+                thread_no,
+                reply,
+                &[reply.no],
+                BoardMessage::ToggleExpandMedia(reply.no),
+                None,
+                PostMediaLayoutConfig {
+                    max_inner_width: (max_reply_body_outer_w - 16.0).max(160.0),
+                    max_expanded_height: max_reply_exp_h,
+                    col_gap: 6.0,
+                    extra_min_text_width: 0.0,
+                },
+            );
 
         let reply_comment = reply.com.as_ref().map(|com| {
             render_selectable_comment_static(
@@ -427,7 +491,7 @@ impl BoardView {
             .view();
 
         let row_width = if matches!(reply_card_len, Length::Fixed(_)) {
-            Length::Shrink
+            Length::Fixed(reply_outer_w + 28.0)
         } else {
             Length::Fill
         };

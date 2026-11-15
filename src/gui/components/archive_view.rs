@@ -2,9 +2,12 @@ use iced::widget::{button, column, container, mouse_area, row, scrollable, text,
 use iced::{Alignment, Element, Length, Widget};
 
 use crate::gui::components::post_card::{
-    build_thread_post_media, resolve_post_card_width, PostCard, PostCardWidthSpec,
+    build_thread_post_media_configured, resolve_post_card_width, HeaderItemSpec, PostCard,
+    PostCardWidthSpec, PostMediaLayoutConfig,
 };
-use crate::gui::components::rich_comment::render_collapsible_op_comment;
+use crate::gui::components::rich_comment::{
+    measure_exact_text_size, render_collapsible_op_comment,
+};
 use crate::gui::components::toolbar::{
     toolbar_button, toolbar_button_style, toolbar_toggle_button_style, Toolbar,
 };
@@ -225,9 +228,11 @@ impl ArchiveView {
                         let clean_title = single_line_title.split_whitespace().collect::<Vec<_>>().join(" ");
                         let open_title = format!("/{}/ - {}", board_code, clean_title);
 
+                        let board_badge_label = format!("/{}/", board_code);
                         let board_badge = container(
-                            text(format!("/{}/", board_code))
+                            text(board_badge_label.clone())
                                 .size(s_meta)
+                                .wrapping(iced::widget::text::Wrapping::None)
                                 .color(p.accent),
                         )
                         .padding([2, 6])
@@ -279,39 +284,118 @@ impl ArchiveView {
                         });
 
                         let b_code_del = board_code.clone();
-                        let delete_btn = button(text("🗑 Delete").size(12))
-                            .padding([4, 8])
-                            .style(move |_theme, _status| iced::widget::button::Style {
-                                background: Some(p.bg_input.into()),
-                                text_color: p.danger,
-                                border: iced::Border {
-                                    color: p.danger,
-                                    width: 1.0,
-                                    radius: 4.0.into(),
-                                },
-                                ..Default::default()
-                            })
-                            .on_press(ArchiveMessage::DeleteThread {
-                                board_code: b_code_del,
-                                thread_no,
-                            });
-
-                        // Thumbnail / Media Element via unified post_card builder
-                        let is_expanded = expanded_media.contains(&vec![thread_no]);
-                        let post = record.to_op_post();
-                        let (_file_info, media_widget, _should_push_down) = build_thread_post_media(
-                            ctx.with_thumbnail_size(150.0),
-                            &record.board,
+                        let delete_btn = button(
+                            text("🗑 Delete")
+                                .size(12)
+                                .wrapping(iced::widget::text::Wrapping::None),
+                        )
+                        .padding([4, 8])
+                        .style(move |_theme, _status| iced::widget::button::Style {
+                            background: Some(p.bg_input.into()),
+                            text_color: p.danger,
+                            border: iced::Border {
+                                color: p.danger,
+                                width: 1.0,
+                                radius: 4.0.into(),
+                            },
+                            ..Default::default()
+                        })
+                        .on_press(ArchiveMessage::DeleteThread {
+                            board_code: b_code_del,
                             thread_no,
-                            &post,
-                            &[thread_no],
-                            ArchiveMessage::ToggleExpandMedia(thread_no),
-                            None,
+                        });
+
+                        // Bottom Metadata Row
+                        let replies_str = format!("💬 {} replies", record.replies_count);
+                        let images_str = format!("🖼 {} images", record.images_count);
+                        let folder_str = format!("📁 {}", record.folder_path);
+                        let bumped_str = format!(
+                            "Last bumped: {}",
+                            format_unix_timestamp(record.last_modified)
                         );
+                        let meta_row_min_w = measure_exact_text_size(&replies_str, s_meta, f32::INFINITY).width.ceil()
+                            + measure_exact_text_size(&images_str, s_meta, f32::INFINITY).width.ceil()
+                            + measure_exact_text_size(&folder_str, s_meta, f32::INFINITY).width.ceil()
+                            + measure_exact_text_size(&bumped_str, s_meta, f32::INFINITY).width.ceil()
+                            + 48.0;
 
                         let op_path = vec![thread_no];
                         let is_comment_expanded = ctx.tab_state.is_comment_expanded(thread_no);
                         let available_stream_w = (ctx.viewport_width - 24.0).max(240.0);
+                        let max_archive_outer_w = ctx.effective_max_card_width(available_stream_w);
+                        let max_archive_exp_h = (ctx.viewport_height - 140.0).max(200.0);
+
+                        // Thumbnail / Media Element via unified post_card builder
+                        let is_expanded = expanded_media.contains(&vec![thread_no]);
+                        let mut post = record.to_op_post();
+                        let (_file_info, media_widget, should_push_down, resolved_dims) =
+                            build_thread_post_media_configured(
+                                ctx.with_thumbnail_size(150.0),
+                                &record.board,
+                                thread_no,
+                                &post,
+                                &[thread_no],
+                                ArchiveMessage::ToggleExpandMedia(thread_no),
+                                None,
+                                PostMediaLayoutConfig {
+                                    max_inner_width: (max_archive_outer_w - 20.0).max(160.0),
+                                    max_expanded_height: max_archive_exp_h,
+                                    col_gap: 8.0,
+                                    extra_min_text_width: meta_row_min_w,
+                                },
+                            );
+                        if (post.w.is_none() || post.h.is_none())
+                            && let Some((rw, rh)) = resolved_dims
+                        {
+                            post.w = Some(rw);
+                            post.h = Some(rh);
+                        }
+                        let leading_items = [HeaderItemSpec {
+                            label: &board_badge_label,
+                            font_size: s_meta,
+                            horizontal_padding: 12.0,
+                        }];
+                        let mut trailing_items = Vec::new();
+                        if record.is_sticky {
+                            trailing_items.push(HeaderItemSpec {
+                                label: "📌 Sticky",
+                                font_size: s_meta,
+                                horizontal_padding: 0.0,
+                            });
+                        }
+                        if record.is_closed {
+                            trailing_items.push(HeaderItemSpec {
+                                label: "🔒 Closed",
+                                font_size: s_meta,
+                                horizontal_padding: 0.0,
+                            });
+                        }
+                        if record.is_dead {
+                            trailing_items.push(HeaderItemSpec {
+                                label: "💀 Dead",
+                                font_size: s_meta,
+                                horizontal_padding: 0.0,
+                            });
+                        }
+                        if record.is_fully_archived {
+                            trailing_items.push(HeaderItemSpec {
+                                label: "💾 Full Media",
+                                font_size: s_meta,
+                                horizontal_padding: 0.0,
+                            });
+                        }
+                        let right_items = [
+                            HeaderItemSpec {
+                                label: "Open Thread →",
+                                font_size: 12.0,
+                                horizontal_padding: 16.0,
+                            },
+                            HeaderItemSpec {
+                                label: "🗑 Delete",
+                                font_size: 12.0,
+                                horizontal_padding: 16.0,
+                            },
+                        ];
                         let (card_len, _) = resolve_post_card_width(
                             ctx,
                             available_stream_w,
@@ -320,14 +404,29 @@ impl ArchiveView {
                                 font_scale,
                                 is_compact: false,
                                 horizontal_padding: 20.0,
-                                max_outer_width: available_stream_w,
+                                max_outer_width: max_archive_outer_w,
+                                max_stream_width: available_stream_w,
+                                max_expanded_height: max_archive_exp_h,
                                 max_thumb_box: 150.0,
                                 is_expanded_media: is_expanded,
                                 show_file_info: false,
                                 replies_count: 0,
                                 clean_comment: None,
-                                extra_header_width: 260.0,
-                                min_inner_width: 420.0,
+                                number_prefix: "#",
+                                has_number_button: false,
+                                has_select_button: false,
+                                has_delete_button: false,
+                                is_you: false,
+                                quotes_you: false,
+                                is_matched,
+                                show_op_badge: false,
+                                show_sticky_badge: false,
+                                show_deleted_badge: false,
+                                leading_header_items: &leading_items,
+                                trailing_header_items: &trailing_items,
+                                right_header_items: &right_items,
+                                min_inner_width: meta_row_min_w.max(420.0),
+                                body_footer_min_width: meta_row_min_w,
                             },
                         );
 
@@ -348,22 +447,18 @@ impl ArchiveView {
                             )
                         });
 
-                        // Bottom Metadata Row
-                        let replies_stat = text(format!("💬 {} replies", record.replies_count))
+                        let replies_stat = text(replies_str)
                             .size(s_meta)
                             .color(p.text_muted);
-                        let images_stat = text(format!("🖼 {} images", record.images_count))
+                        let images_stat = text(images_str)
                             .size(s_meta)
                             .color(p.text_muted);
-                        let folder_stat = text(format!("📁 {}", record.folder_path))
+                        let folder_stat = text(folder_str)
                             .size(s_meta)
                             .color(p.text_muted);
-                        let bumped_stat = text(format!(
-                            "Last bumped: {}",
-                            format_unix_timestamp(record.last_modified)
-                        ))
-                        .size(s_meta)
-                        .color(p.text_muted);
+                        let bumped_stat = text(bumped_str)
+                            .size(s_meta)
+                            .color(p.text_muted);
 
                         let meta_row: Row<Element<'a, ArchiveMessage>> = row![
                             replies_stat.boxed(),
@@ -387,7 +482,7 @@ impl ArchiveView {
                             .push_leading_header(board_badge)
                             .push_right_header(open_btn)
                             .push_right_header(delete_btn)
-                            .media(media_widget, is_expanded)
+                            .media(media_widget, should_push_down)
                             .comment(comment_element)
                             .body_footer(meta_row)
                             .on_press(ArchiveMessage::ThreadFocused(orig_idx))
@@ -399,22 +494,34 @@ impl ArchiveView {
 
                         if record.is_sticky {
                             card = card.push_trailing_header(
-                                text("📌 Sticky").size(s_meta).color(p.accent_green),
+                                text("📌 Sticky")
+                                    .size(s_meta)
+                                    .wrapping(iced::widget::text::Wrapping::None)
+                                    .color(p.accent_green),
                             );
                         }
                         if record.is_closed {
                             card = card.push_trailing_header(
-                                text("🔒 Closed").size(s_meta).color(p.accent_orange),
+                                text("🔒 Closed")
+                                    .size(s_meta)
+                                    .wrapping(iced::widget::text::Wrapping::None)
+                                    .color(p.accent_orange),
                             );
                         }
                         if record.is_dead {
                             card = card.push_trailing_header(
-                                text("💀 Dead").size(s_meta).color(p.danger),
+                                text("💀 Dead")
+                                    .size(s_meta)
+                                    .wrapping(iced::widget::text::Wrapping::None)
+                                    .color(p.danger),
                             );
                         }
                         if record.is_fully_archived {
                             card = card.push_trailing_header(
-                                text("💾 Full Media").size(s_meta).color(p.accent_green),
+                                text("💾 Full Media")
+                                    .size(s_meta)
+                                    .wrapping(iced::widget::text::Wrapping::None)
+                                    .color(p.accent_green),
                             );
                         }
 
