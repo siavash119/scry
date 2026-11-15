@@ -1342,7 +1342,7 @@ impl Sidebar {
                 }
             }
 
-            let hist_panel = container(scrollable(hist_col).height(Length::Shrink))
+            let hist_panel = container(scrollable(hist_col).auto_scroll(true).height(Length::Shrink))
                 .height(Length::Shrink)
                 .width(Length::Fill)
                 .padding(6)
@@ -1371,7 +1371,7 @@ impl Sidebar {
                     .align_y(Alignment::Center)
                     .boxed(),
             )
-            .push(scrollable(tab_list).boxed());
+            .push(scrollable(tab_list).auto_scroll(true).boxed());
 
         Container::new(content)
             .width(Length::Fixed(width.max(120.0)))

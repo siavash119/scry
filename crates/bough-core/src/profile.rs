@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -76,6 +76,12 @@ pub struct ShellSettings {
     pub fallback_browser_command: Option<String>,
     #[serde(default = "default_true")]
     pub unified_feed_newest_first: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_config_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_data_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_session_file: Option<PathBuf>,
 }
 
 impl Default for ShellSettings {
@@ -96,6 +102,9 @@ impl Default for ShellSettings {
             settings_window_height: default_settings_window_height(),
             fallback_browser_command: None,
             unified_feed_newest_first: true,
+            custom_config_dir: None,
+            custom_data_dir: None,
+            custom_session_file: None,
         }
     }
 }
@@ -110,17 +119,31 @@ impl ShellSettings {
         self
     }
 
+    /// Returns a portable clone of `ShellSettings` with machine-local profile directory overrides
+    /// stripped for [`SettingsBundle`] export.
+    pub fn for_portable_export(&self) -> Self {
+        let mut copy = self.clone().normalized();
+        copy.custom_config_dir = None;
+        copy.custom_data_dir = None;
+        copy.custom_session_file = None;
+        copy
+    }
+
     pub fn load_from(path: &Path) -> Option<Self> {
         let raw = std::fs::read_to_string(path).ok()?;
         let parsed: Self = serde_json::from_str(&raw).ok()?;
         Some(parsed.normalized())
     }
 
+    pub fn to_json_pretty(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self).map_err(|e| e.to_string())
+    }
+
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let json = self.to_json_pretty()?;
         std::fs::write(path, json).map_err(|e| e.to_string())
     }
 
@@ -257,12 +280,56 @@ pub struct ExternalOpenRequest {
     pub private_tab: bool,
     pub private_window: bool,
     pub background: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_dir: Option<std::path::PathBuf>,
 }
 
 impl ExternalOpenRequest {
     pub fn is_empty_default(&self) -> bool {
         self.urls.is_empty() && !self.new_window && !self.private_tab && !self.private_window
     }
+}
+
+/// Extracts any `--profile-dir <DIR>` / `--profile-dir=<DIR>` options occurring before `--`,
+/// returning `(profile_dir, remaining_args)`.
+pub fn strip_profile_dir_args<I, S>(
+    args: I,
+) -> Result<(Option<std::path::PathBuf>, Vec<String>), String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let raw: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
+    let mut profile_dir: Option<std::path::PathBuf> = None;
+    let mut rest = Vec::with_capacity(raw.len());
+    let mut idx = 0;
+    while idx < raw.len() {
+        let arg = raw[idx].as_str();
+        if arg == "--" {
+            rest.extend_from_slice(&raw[idx..]);
+            break;
+        } else if arg == "--profile-dir" {
+            let Some(val) = raw.get(idx + 1) else {
+                return Err("Missing value for --profile-dir <DIR>".to_string());
+            };
+            if val.trim().is_empty() {
+                return Err("Empty value for --profile-dir <DIR>".to_string());
+            }
+            profile_dir = Some(std::path::PathBuf::from(val));
+            idx += 2;
+            continue;
+        } else if let Some(val) = arg.strip_prefix("--profile-dir=") {
+            if val.trim().is_empty() {
+                return Err("Empty value for --profile-dir=<DIR>".to_string());
+            }
+            profile_dir = Some(std::path::PathBuf::from(val));
+            idx += 1;
+            continue;
+        }
+        rest.push(raw[idx].clone());
+        idx += 1;
+    }
+    Ok((profile_dir, rest))
 }
 
 /// Outcome of parsing CLI arguments for either a standalone single-plugin binary (`rschan`)
@@ -292,9 +359,12 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let raw: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
+    let (profile_dir, raw) = strip_profile_dir_args(args)?;
     if raw.is_empty() {
-        return Ok(ParsedShellCli::GuiLaunch(ExternalOpenRequest::default()));
+        return Ok(ParsedShellCli::GuiLaunch(ExternalOpenRequest {
+            profile_dir,
+            ..ExternalOpenRequest::default()
+        }));
     }
 
     let first = raw[0].as_str();
@@ -351,11 +421,14 @@ where
         }
     }
 
-    let mut req = ExternalOpenRequest::default();
+    let mut req = ExternalOpenRequest {
+        profile_dir,
+        ..ExternalOpenRequest::default()
+    };
     let mut idx = 0;
     while idx < raw.len() {
         match raw[idx].as_str() {
-            "--new-window" => req.new_window = true,
+            "-n" | "--new-window" => req.new_window = true,
             "--private-tab" => req.private_tab = true,
             "--private-window" | "--private" | "-p" => req.private_window = true,
             "--background" | "--bg" => req.background = true,

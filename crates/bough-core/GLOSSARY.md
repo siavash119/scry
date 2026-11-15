@@ -98,8 +98,12 @@ _Avoid_: DynamicLibraryPlugin, UserScript
 A domain-neutral chronological stream entry (source badge, author, timestamp, title/body summary, media preview, unread state, and target `NavAction`) optionally projected by a `ViewPlugin` so `Container` folders spanning multiple plugins can render a `UnifiedFeed`.
 _Avoid_: GenericPost, UniversalCard
 
+**ThemePreset**:
+A named built-in color palette selectable globally for the browser shell or as a `PluginThemeOverride`, and usable as a starting seed for custom semantic color overrides.
+_Avoid_: StylePreset, ColorSkin, ThemeSkin
+
 **PluginThemeOverride**:
-An optional per-plugin palette preference that re-themes the active browser window (or content viewport when the sidebar is locked to the global theme) whenever its active tab belongs to that plugin.
+An optional per-plugin palette preference (either a `ThemePreset` or custom semantic color overrides) that re-themes the active browser window (or content viewport when the sidebar is locked to the global theme) whenever its active tab belongs to that plugin.
 _Avoid_: SiteCss, TabSkin
 
 **NavAction**:

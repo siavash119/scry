@@ -117,7 +117,7 @@ impl ViewPlugin for ChanPlugin {
 
         let os_defaults = AppSettings::default();
         if settings.storage_directory == os_defaults.storage_directory {
-            settings.storage_directory = ctx.plugin_data_dir.join("archives");
+            settings.storage_directory = ctx.plugin_data_dir.join("storage");
         }
         if settings.screenshots_directory == os_defaults.screenshots_directory {
             settings.screenshots_directory = ctx.plugin_data_dir.join("screenshots");
@@ -138,6 +138,26 @@ impl ViewPlugin for ChanPlugin {
         Task::none()
     }
 
+    fn on_profile_paths_changed(&mut self, ctx: &PluginContext) {
+        let prev_data_dir = self.plugin_ctx.as_ref().map(|c| c.plugin_data_dir.clone());
+        self.plugin_ctx = Some(ctx.clone());
+        self.settings.config_path = Some(ctx.config_file.clone());
+        if let Some(ref prev_data) = prev_data_dir {
+            if self.settings.storage_directory == prev_data.join("storage") {
+                self.settings.storage_directory = ctx.plugin_data_dir.join("storage");
+            }
+            if self.settings.screenshots_directory == prev_data.join("screenshots") {
+                self.settings.screenshots_directory = ctx.plugin_data_dir.join("screenshots");
+            }
+            if self.cookie_store.cookie_path.as_ref() == Some(&prev_data.join("cookies.json")) {
+                self.cookie_store.cookie_path = Some(ctx.plugin_data_dir.join("cookies.json"));
+            }
+        }
+        let mut modal = SettingsModalState::new(&self.settings);
+        modal.sync_cookies(&self.cookie_store);
+        self.settings_modal = modal;
+    }
+
     fn settings(&self) -> Self::Settings {
         self.settings.clone()
     }
@@ -148,7 +168,7 @@ impl ViewPlugin for ChanPlugin {
         exported.session_path = None;
         if let Some(ctx) = &self.plugin_ctx {
             let os_defaults = AppSettings::default();
-            if exported.storage_directory == ctx.plugin_data_dir.join("archives") {
+            if exported.storage_directory == ctx.plugin_data_dir.join("storage") {
                 exported.storage_directory = os_defaults.storage_directory;
             }
             if exported.screenshots_directory == ctx.plugin_data_dir.join("screenshots") {
@@ -164,7 +184,7 @@ impl ViewPlugin for ChanPlugin {
             settings.session_path = None;
             let os_defaults = AppSettings::default();
             if settings.storage_directory == os_defaults.storage_directory {
-                settings.storage_directory = ctx.plugin_data_dir.join("archives");
+                settings.storage_directory = ctx.plugin_data_dir.join("storage");
             }
             if settings.screenshots_directory == os_defaults.screenshots_directory {
                 settings.screenshots_directory = ctx.plugin_data_dir.join("screenshots");
@@ -448,7 +468,18 @@ impl ViewPlugin for ChanPlugin {
                 board_code,
                 thread_no,
                 ..
-            } => fetch_thread(tab_id, board_code, *thread_no, fetch_dir),
+            } => {
+                if self
+                    .tab_states
+                    .get(&tab_id)
+                    .and_then(|s| s.thread_data.as_ref())
+                    .is_some()
+                {
+                    Task::none()
+                } else {
+                    fetch_thread(tab_id, board_code, *thread_no, fetch_dir)
+                }
+            }
             ChanRoute::Board {
                 board_code, page, ..
             } => fetch_board(tab_id, board_code, *page, fetch_dir),
@@ -551,8 +582,72 @@ impl ViewPlugin for ChanPlugin {
         msg: Self::Message,
     ) -> PluginOutcome<Self::Route, Self::Message> {
         self.sync_update_ctx(ctx);
+        let is_settings_msg = matches!(msg, Message::Settings(_));
+        let clears_status = matches!(
+            msg,
+            Message::Settings(
+                crate::gui::components::settings_modal::SettingsMessage::Open
+                    | crate::gui::components::settings_modal::SettingsMessage::Close
+                    | crate::gui::components::settings_modal::SettingsMessage::TabSelected(_)
+            )
+        );
+        let prev_saved = if is_settings_msg {
+            (
+                self.settings_modal.status_message.take(),
+                self.settings_modal.status_message_tab.take(),
+                self.settings_modal.status_message_section.take(),
+            )
+        } else {
+            (
+                self.settings_modal.status_message.clone(),
+                self.settings_modal.status_message_tab,
+                self.settings_modal.status_message_section.clone(),
+            )
+        };
+
         let task = IcedApp::update(self, msg);
-        self.take_outcome(task)
+        let mut out = self.take_outcome(task);
+
+        let newly_emitted = if is_settings_msg {
+            if self.settings_modal.status_message.is_some() {
+                self.settings_modal.status_message.clone()
+            } else {
+                if !clears_status {
+                    self.settings_modal.status_message = prev_saved.0;
+                    self.settings_modal.status_message_tab = prev_saved.1;
+                    self.settings_modal.status_message_section = prev_saved.2;
+                }
+                None
+            }
+        } else if self.settings_modal.status_message != prev_saved.0 {
+            self.settings_modal.status_message.clone()
+        } else {
+            None
+        };
+
+        if let Some(raw_status) = newly_emitted {
+            let trimmed = raw_status.trim();
+            if !trimmed.is_empty() {
+                let lower = trimmed.to_ascii_lowercase();
+                let is_err = trimmed.starts_with('⚠')
+                    || lower.starts_with("error")
+                    || lower.starts_with("failed")
+                    || lower.starts_with("invalid")
+                    || lower.starts_with("cannot");
+                let clean = trimmed
+                    .trim_start_matches('✓')
+                    .trim_start_matches('⚠')
+                    .trim()
+                    .to_string();
+                let status = if is_err {
+                    bough_iced::SettingsStatus::Error(clean)
+                } else {
+                    bough_iced::SettingsStatus::Success(clean)
+                };
+                out = out.with_settings_status(status);
+            }
+        }
+        out
     }
 
     fn view<'a>(
@@ -597,44 +692,33 @@ impl ViewPlugin for ChanPlugin {
 
     fn feed_items(&self, tab_id: TabId, route: &Self::Route) -> Vec<FeedItem> {
         let is_priv = self.is_tab_private(tab_id);
-        let store = ArchiveStore::new(&self.settings.storage_directory);
+        let store = (!is_priv).then(|| ArchiveStore::new(&self.settings.storage_directory));
         match route {
             ChanRoute::Thread {
                 board_code,
                 thread_no,
                 ..
             } => {
-                let tab_state = self.tab_states.get(&tab_id);
-                let cached_thread;
-                let posts = if let Some(s) = tab_state
-                    && let Some(ref td) = s.thread_data
-                {
-                    Some(td.posts.as_slice())
-                } else if !is_priv {
-                    cached_thread = store.load_thread(board_code, *thread_no);
-                    cached_thread.as_ref().map(|t| t.posts.as_slice())
-                } else {
-                    None
-                };
-                let Some(posts) = posts else {
+                let Some(tab_state) = self.tab_states.get(&tab_id) else {
                     return Vec::new();
                 };
-                posts
+                let Some(ref td) = tab_state.thread_data else {
+                    return Vec::new();
+                };
+                td.posts
                     .iter()
                     .filter(|p| {
-                        tab_state
-                            .map(|s| {
-                                s.is_post_visible_in_tab(p, board_code, &self.compiled_filters)
-                            })
-                            .unwrap_or(true)
+                        tab_state.is_post_visible_in_tab(p, board_code, &self.compiled_filters)
                     })
                     .map(|p| {
-                        let thumb = if !is_priv && p.has_file() {
-                            store.resolve_thread_thumbnail(board_code, *thread_no, p)
+                        let thumb = if p.has_file() {
+                            store
+                                .as_ref()
+                                .and_then(|s| s.peek_cached_thread_thumbnail(board_code, *thread_no, p))
                         } else {
                             None
                         };
-                        let is_you = tab_state.is_some_and(|s| s.is_you_post(p.no));
+                        let is_you = tab_state.is_you_post(p.no);
                         FeedItem {
                             id: format!("{}:{}:{}", board_code, thread_no, p.no),
                             plugin_id: CHAN_PLUGIN_ID.to_string(),
@@ -674,8 +758,10 @@ impl ViewPlugin for ChanPlugin {
                     .iter()
                     .filter_map(|t| {
                         let op = t.op()?;
-                        let thumb = if !is_priv && op.has_file() {
-                            store.resolve_board_thumbnail(board_code, op)
+                        let thumb = if op.has_file() {
+                            store
+                                .as_ref()
+                                .and_then(|s| s.peek_cached_board_thumbnail(board_code, op))
                         } else {
                             None
                         };
@@ -864,29 +950,24 @@ impl ViewPlugin for ChanPlugin {
 
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
         let defaults = default_keybinds();
-        AppCommand::all()
-            .iter()
-            .copied()
-            .filter(|&cmd| {
-                Self::shell_command_for(cmd).is_none() && cmd != AppCommand::OpenSettings
-            })
-            .map(|cmd| {
+        let mut out = Vec::new();
+        for section in AppCommand::KEYBIND_SECTIONS {
+            for &cmd in section.commands {
+                if Self::shell_command_for(cmd).is_some() || cmd == AppCommand::OpenSettings {
+                    continue;
+                }
                 let name = cmd.action_name();
-                let seqs = self
-                    .settings
-                    .keybinds
-                    .get(name)
-                    .cloned()
-                    .or_else(|| defaults.get(name).cloned())
-                    .unwrap_or_default();
-                PluginKeybindSpec {
+                let seqs = defaults.get(name).cloned().unwrap_or_default();
+                out.push(PluginKeybindSpec {
                     action_id: name.to_string(),
                     label: cmd.label().to_string(),
                     default_sequences: seqs,
                     allow_while_input_focused: Self::is_cmd_allowed_while_input_focused(cmd),
-                }
-            })
-            .collect()
+                    category: Some(section.title.to_string()),
+                });
+            }
+        }
+        out
     }
 
     fn on_keybind_action(
@@ -949,11 +1030,13 @@ impl ViewPlugin for ChanPlugin {
                 return None;
             }
             KeyPressAction::Command(cmd) => {
+                if cmd == AppCommand::CloseOverlay {
+                    return None;
+                }
                 let is_modal_or_qr_cmd = delete_confirm_has_file.is_some()
                     || matches!(
                         cmd,
-                        AppCommand::CloseOverlay
-                            | AppCommand::SubmitPost
+                        AppCommand::SubmitPost
                             | AppCommand::LoadCaptcha
                             | AppCommand::ToggleCaptchaFocus
                             | AppCommand::TogglePostPreview
@@ -1033,6 +1116,73 @@ impl ViewPlugin for ChanPlugin {
         };
 
         Some(self.take_outcome(task))
+    }
+
+    fn on_close_overlay(
+        &mut self,
+        is_input_focused: bool,
+        ctx: PluginUpdateContext,
+    ) -> Option<PluginOutcome<Self::Route, Self::Message>> {
+        self.sync_update_ctx(ctx);
+        let active_id = self.tab_tree.active_tab_id;
+
+        if let Some(id) = active_id
+            && self
+                .tab_states
+                .entry(id)
+                .or_default()
+                .dismiss_modal_overlay()
+        {
+            return Some(self.take_outcome(Task::none()));
+        }
+
+        if let Some(target_id) = self.quick_reply_target_tab_id()
+            && let Some(state) = self.tab_states.get(&target_id)
+            && state.draft.is_open
+        {
+            let task = if state.draft.captcha_focused {
+                self.handle_quick_reply_message(QuickReplyMessage::SetCaptchaFocus(false))
+            } else {
+                let close_task = self.handle_quick_reply_message(QuickReplyMessage::Close);
+                let unfocus_task = iced::advanced::widget::operate(
+                    iced::advanced::widget::operation::focusable::unfocus(),
+                );
+                Task::batch(vec![close_task, unfocus_task])
+            };
+            return Some(self.take_outcome(task));
+        }
+
+        if is_input_focused {
+            return None;
+        }
+
+        let mut handled = false;
+        if let Some(player) = &self.video_player {
+            let _ = player.stop();
+            handled = true;
+        }
+
+        if let Some(id) = active_id {
+            let tab_kind = self
+                .tab_tree
+                .get_active_tab()
+                .map(|t| t.kind.clone())
+                .unwrap_or(TabKind::Blank);
+            let state = self.tab_states.entry(id).or_default();
+            let had_overlay = state.archive_board_picker_open
+                || state.in_page_search_highlight
+                || state.screenshot_status.is_some()
+                || !state.selected_posts.is_empty()
+                || !state.expanded_media.is_empty()
+                || !state.expanded_comments.is_empty()
+                || state.view_mode != crate::gui::components::thread_view::ThreadViewMode::All;
+            if had_overlay {
+                state.clear_active_overlays(&tab_kind, &self.compiled_filters, false);
+                handled = true;
+            }
+        }
+
+        handled.then(|| self.take_outcome(Task::none()))
     }
 
     fn on_mouse_nav(
@@ -1133,7 +1283,11 @@ impl ViewPlugin for ChanPlugin {
             },
             PluginSettingsSection {
                 id: "storage".to_string(),
-                label: "Archives & Screenshots".to_string(),
+                label: "Archives & Storage".to_string(),
+            },
+            PluginSettingsSection {
+                id: "screenshots".to_string(),
+                label: "Screenshots".to_string(),
             },
             PluginSettingsSection {
                 id: "filters".to_string(),
@@ -1145,10 +1299,11 @@ impl ViewPlugin for ChanPlugin {
     fn view_settings_section<'a>(
         &'a self,
         section_id: &str,
+        viewport_size: iced::Size,
         palette: AppPalette,
     ) -> Element<'a, Self::Message> {
-        let detail_w = (self.window_width - 320.0).max(560.0);
-        let vp_h = (self.window_height - 80.0).max(420.0);
+        let detail_w = (viewport_size.width - 36.0).max(240.0);
+        let vp_h = viewport_size.height.max(320.0);
         let p = palette;
         SettingsModal::view_plugin_section(
             section_id,

@@ -355,6 +355,7 @@ pub struct SettingsModalState<C = ()> {
     pub session_input: String,
     pub status_message: Option<String>,
     pub status_message_tab: Option<SettingsTab>,
+    pub status_message_section: Option<String>,
     pub keybind_search_input: String,
     pub keybind_inputs: HashMap<String, String>,
     pub filter_inputs: HashMap<String, C>,
@@ -415,6 +416,7 @@ impl<C: CommentContent> SettingsModalState<C> {
             session_input,
             status_message: None,
             status_message_tab: None,
+            status_message_section: None,
             keybind_search_input: String::new(),
             keybind_inputs: HashMap::new(),
             filter_inputs,
@@ -538,17 +540,46 @@ impl<C: CommentContent> SettingsModalState<C> {
     }
 
     pub fn set_status(&mut self, tab: SettingsTab, message: impl Into<String>) {
+        let sec = match tab {
+            SettingsTab::General => "general",
+            SettingsTab::Auth => "auth",
+            SettingsTab::Storage => "storage",
+            SettingsTab::Theme => "theme",
+            SettingsTab::Keybinds => "keybinds",
+            SettingsTab::Filters => "filters",
+        };
         self.status_message = Some(message.into());
         self.status_message_tab = Some(tab);
+        self.status_message_section = Some(sec.to_string());
+    }
+
+    pub fn set_plugin_section_status(
+        &mut self,
+        section_id: &str,
+        tab_fallback: SettingsTab,
+        message: impl Into<String>,
+    ) {
+        self.status_message = Some(message.into());
+        self.status_message_tab = Some(tab_fallback);
+        self.status_message_section = Some(section_id.to_string());
     }
 
     pub fn clear_status(&mut self) {
         self.status_message = None;
         self.status_message_tab = None;
+        self.status_message_section = None;
     }
 
     pub fn status_for_tab(&self, tab: SettingsTab) -> Option<&str> {
         if self.status_message_tab == Some(tab) {
+            self.status_message.as_deref()
+        } else {
+            None
+        }
+    }
+
+    pub fn status_for_plugin_section(&self, section_id: &str) -> Option<&str> {
+        if self.status_message_section.as_deref() == Some(section_id) {
             self.status_message.as_deref()
         } else {
             None
@@ -720,7 +751,8 @@ impl<C: CommentContent> SettingsModalState<C> {
         let _ = std::fs::create_dir_all(&new_dir);
         settings.screenshots_directory = new_dir.clone();
         let target_tab = self.active_tab;
-        self.set_status(
+        self.set_plugin_section_status(
+            "screenshots",
             target_tab,
             format!("✓ Screenshots Path Saved: {}", new_dir.display()),
         );
@@ -734,7 +766,8 @@ impl<C: CommentContent> SettingsModalState<C> {
         let _ = std::fs::create_dir_all(&default_dir);
         settings.screenshots_directory = default_dir.clone();
         let target_tab = self.active_tab;
-        self.set_status(
+        self.set_plugin_section_status(
+            "screenshots",
             target_tab,
             format!(
                 "✓ Screenshots Path Reset to Default: {}",
@@ -843,7 +876,8 @@ impl<C: CommentContent> SettingsModalState<C> {
         settings.screenshot_filename_config = cfg.clone();
         self.sync_screenshot_filename_inputs(settings);
         let target_tab = self.active_tab;
-        self.set_status(
+        self.set_plugin_section_status(
+            "screenshots",
             target_tab,
             "✓ Screenshot filename templates saved",
         );
@@ -859,7 +893,8 @@ impl<C: CommentContent> SettingsModalState<C> {
         settings.screenshot_filename_config = cfg.clone();
         self.sync_screenshot_filename_inputs(settings);
         let target_tab = self.active_tab;
-        self.set_status(
+        self.set_plugin_section_status(
+            "screenshots",
             target_tab,
             "✓ Screenshot filename templates reset to defaults",
         );
@@ -884,7 +919,8 @@ impl<C: CommentContent> SettingsModalState<C> {
     ) {
         settings.screenshot_storage_mode = mode;
         let target_tab = self.active_tab;
-        self.set_status(
+        self.set_plugin_section_status(
+            "screenshots",
             target_tab,
             match mode {
                 ScreenshotStorageMode::HardPath => format!(

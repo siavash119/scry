@@ -53,6 +53,63 @@ impl CustomColors {
         ("match_highlight", "Search Match Highlight"),
     ];
 
+    /// Grouped semantic token metadata (`(group_title, &[(field_key, field_label)])`) for settings UIs.
+    pub const GROUPS: &'static [(&'static str, &'static [(&'static str, &'static str)])] = &[
+        (
+            "Backgrounds",
+            &[
+                ("bg_base", "Base Canvas"),
+                ("bg_surface", "Surface / Chrome"),
+                ("bg_card", "Card (Even)"),
+                ("bg_card_alt", "Card (Odd)"),
+                ("bg_card_hover", "Card Hover"),
+                ("bg_input", "Input / Nested"),
+                ("bg_input_alt", "Nested Alt"),
+            ],
+        ),
+        (
+            "Borders",
+            &[
+                ("border_color", "Primary Border"),
+                ("border_subtle", "Subtle Border"),
+            ],
+        ),
+        (
+            "Text",
+            &[
+                ("text_primary", "Primary Text"),
+                ("text_secondary", "Secondary Text"),
+                ("text_muted", "Muted Text"),
+            ],
+        ),
+        (
+            "Accents & Status",
+            &[
+                ("accent", "Primary Accent"),
+                ("accent_hover", "Accent Hover"),
+                ("accent_green", "Green / Unread"),
+                ("accent_orange", "Orange / Alert"),
+                ("danger", "Danger"),
+                ("danger_hover", "Danger Hover"),
+                ("match_highlight", "Search Match"),
+            ],
+        ),
+    ];
+
+    /// Validates and normalizes a 6- or 8-digit hex color string (`"#rrggbb"`, `"rrggbb"`, `"#rrggbbaa"`).
+    pub fn normalize_hex_color(raw: &str) -> Option<String> {
+        let clean = raw.trim().trim_start_matches('#');
+        if (clean.len() == 6 || clean.len() == 8) && clean.chars().all(|c| c.is_ascii_hexdigit()) {
+            Some(format!("#{}", clean.to_ascii_lowercase()))
+        } else {
+            None
+        }
+    }
+
+    pub fn is_valid_hex_color(raw: &str) -> bool {
+        Self::normalize_hex_color(raw).is_some()
+    }
+
     pub fn get_field(&self, field: &str) -> Option<&str> {
         match field {
             "bg_base" => Some(&self.bg_base),
@@ -116,6 +173,7 @@ pub enum ThemePreset {
     YotsubaB,
     Yotsuba,
     Tomorrow,
+    Photon,
 }
 
 impl ThemePreset {
@@ -127,6 +185,7 @@ impl ThemePreset {
         Self::YotsubaB,
         Self::Yotsuba,
         Self::Tomorrow,
+        Self::Photon,
     ];
 
     pub fn id(self) -> &'static str {
@@ -138,6 +197,7 @@ impl ThemePreset {
             Self::YotsubaB => "yotsuba_b",
             Self::Yotsuba => "yotsuba",
             Self::Tomorrow => "tomorrow",
+            Self::Photon => "photon",
         }
     }
 
@@ -150,6 +210,7 @@ impl ThemePreset {
             Self::YotsubaB => "Classic Blue (Yotsuba B)",
             Self::Yotsuba => "Warm Cream (Yotsuba)",
             Self::Tomorrow => "Tomorrow Dark",
+            Self::Photon => "Photon",
         }
     }
 
@@ -162,6 +223,7 @@ impl ThemePreset {
             "yotsuba_b" => Some(Self::YotsubaB),
             "yotsuba" => Some(Self::Yotsuba),
             "tomorrow" => Some(Self::Tomorrow),
+            "photon" => Some(Self::Photon),
             _ => None,
         }
     }
@@ -190,25 +252,25 @@ impl ThemePreset {
                 match_highlight: "#eaa526".to_string(),
             },
             Self::Light => CustomColors {
-                bg_base: "#f4f5f8".to_string(),
-                bg_surface: "#e9ecf2".to_string(),
-                bg_card: "#ffffff".to_string(),
-                bg_card_alt: "#f7f8fb".to_string(),
-                bg_card_hover: "#eef1f7".to_string(),
-                bg_input: "#ffffff".to_string(),
-                bg_input_alt: "#f2f4f8".to_string(),
-                border_color: "#cfd5e2".to_string(),
-                border_subtle: "#dfe3ec".to_string(),
-                accent: "#365ec9".to_string(),
-                accent_hover: "#284db0".to_string(),
-                accent_green: "#3e801d".to_string(),
-                accent_orange: "#c46210".to_string(),
-                danger: "#c93030".to_string(),
-                danger_hover: "#a82222".to_string(),
-                text_primary: "#171a24".to_string(),
-                text_secondary: "#4a5166".to_string(),
-                text_muted: "#767e94".to_string(),
-                match_highlight: "#f2b830".to_string(),
+                bg_base: "#f5f6fa".to_string(),
+                bg_surface: "#ffffff".to_string(),
+                bg_card: "#eef0f6".to_string(),
+                bg_card_alt: "#e4e7f0".to_string(),
+                bg_card_hover: "#dce0eb".to_string(),
+                bg_input: "#e6e9f2".to_string(),
+                bg_input_alt: "#dce0eb".to_string(),
+                border_color: "#c8cede".to_string(),
+                border_subtle: "#d8ddeb".to_string(),
+                accent: "#2f56b8".to_string(),
+                accent_hover: "#244496".to_string(),
+                accent_green: "#388218".to_string(),
+                accent_orange: "#c96618".to_string(),
+                danger: "#c23232".to_string(),
+                danger_hover: "#a82525".to_string(),
+                text_primary: "#1a1c24".to_string(),
+                text_secondary: "#555b6e".to_string(),
+                text_muted: "#80879c".to_string(),
+                match_highlight: "#f0b030".to_string(),
             },
             Self::CatppuccinMocha => CustomColors {
                 bg_base: "#1e1e2e".to_string(),
@@ -314,6 +376,27 @@ impl ThemePreset {
                 text_secondary: "#969896".to_string(),
                 text_muted: "#707880".to_string(),
                 match_highlight: "#f0c674".to_string(),
+            },
+            Self::Photon => CustomColors {
+                bg_base: "#eeeeee".to_string(),
+                bg_surface: "#e4e4e4".to_string(),
+                bg_card: "#dddddd".to_string(),
+                bg_card_alt: "#e3e3e3".to_string(),
+                bg_card_hover: "#d2d2d2".to_string(),
+                bg_input: "#ffffff".to_string(),
+                bg_input_alt: "#f4f4f4".to_string(),
+                border_color: "#cccccc".to_string(),
+                border_subtle: "#d6d6d6".to_string(),
+                accent: "#ff6600".to_string(),
+                accent_hover: "#e05500".to_string(),
+                accent_green: "#789922".to_string(),
+                accent_orange: "#ff6600".to_string(),
+                danger: "#cc0000".to_string(),
+                danger_hover: "#990000".to_string(),
+                text_primary: "#333333".to_string(),
+                text_secondary: "#555555".to_string(),
+                text_muted: "#777777".to_string(),
+                match_highlight: "#ffaa33".to_string(),
             },
         }
     }

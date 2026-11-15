@@ -261,7 +261,9 @@ COMMANDS:
     help, -h, --help     Print this help message
 
 OPTIONS:
+    -n, --new-window          Open URLs (or a blank tab) in a new browser window
     -p, --private             Launch the GUI directly in a Private Window (no local files or archive saved)
+    --profile-dir <DIR>       Use <DIR> for config, data, cache, and single-instance IPC socket
     --posts <P1,P2,...>       Comma-separated post numbers to include in screenshot
     --mode <all|images|gallery> View mode for screenshot rendering (default: all)
     --expand-images           Expand full-size images inline when rendering screenshot

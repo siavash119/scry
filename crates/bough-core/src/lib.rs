@@ -12,15 +12,17 @@ pub use feed::{ContainerViewMode, FeedItem, sort_feed_items_chronologically};
 pub use keybind::{
     CompiledKeybinds, CompiledPluginKeybinds, DomainKey, DomainKeyCode, DomainNamedKey,
     KeyPressInput, KeySequenceState, KeybindAction, KeybindChord, KeybindCollision,
-    KeybindSequence, PluginKeybindSpec, SequenceMatchOutcome, ShellCommand, compile_action_map,
+    KeybindSequence, PluginKeybindSpec, SequenceMatchOutcome, ShellCommand,
+    assign_plugin_keybind_exclusive, assign_shell_keybind_exclusive, compile_action_map,
     default_shell_keybinds, extract_candidate_chords, is_editing_chord_blocked_in_input,
-    parse_action_with_compiled,
+    parse_action_with_compiled, parse_plugin_sequence_csv, parse_shell_chord_csv,
 };
 pub use palette::{CustomColors, PluginThemeOverride, ThemePreset, resolve_theme_colors};
 pub use profile::{
     DEFAULT_SETTINGS_WINDOW_HEIGHT, DEFAULT_SETTINGS_WINDOW_WIDTH, ExternalOpenRequest,
     MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH, ParsedShellCli,
     SETTINGS_BUNDLE_VERSION, SettingsBundle, ShellSettings, parse_shell_cli_args,
+    strip_profile_dir_args,
 };
 pub use tab::{
     ClosedTabEntry, ClosedWindowEntry, FlatTabItem, MAX_CLOSED_TABS, MAX_CLOSED_WINDOWS,
@@ -268,18 +270,21 @@ mod tests {
                 label: "Jump to Top".to_string(),
                 default_sequences: vec!["g g".to_string()],
                 allow_while_input_focused: false,
+                category: Some("Navigation".to_string()),
             },
             PluginKeybindSpec {
                 action_id: "next_item".to_string(),
                 label: "Next Item".to_string(),
                 default_sequences: vec!["j".to_string()],
                 allow_while_input_focused: false,
+                category: Some("Navigation".to_string()),
             },
             PluginKeybindSpec {
                 action_id: "collide_tab".to_string(),
                 label: "Colliding Action".to_string(),
                 default_sequences: vec!["Ctrl+t".to_string()],
                 allow_while_input_focused: true,
+                category: None,
             },
         ];
 
@@ -390,6 +395,7 @@ mod tests {
                 private_tab: true,
                 private_window: false,
                 background: false,
+                profile_dir: None,
             })
         );
 
@@ -424,6 +430,7 @@ mod tests {
                 private_tab: false,
                 private_window: false,
                 background: true,
+                profile_dir: None,
             })
         );
 
@@ -582,5 +589,140 @@ mod tests {
         assert!(parsed.plugins.contains_key("uncompiled_future_plugin"));
         assert!(SettingsBundle::from_json_str("not json").is_err());
         assert!(SettingsBundle::from_json_str("[1, 2, 3]").is_err());
+    }
+
+    #[test]
+    fn test_photon_and_light_preset_tokens_and_cli_flags() {
+        assert_eq!(ThemePreset::from_id("photon"), Some(ThemePreset::Photon));
+        assert!(ThemePreset::ALL.contains(&ThemePreset::Photon));
+        let light = ThemePreset::Light.colors();
+        assert_eq!(light.bg_base, "#f5f6fa");
+        assert_eq!(light.bg_surface, "#ffffff");
+        assert_eq!(light.bg_card, "#eef0f6");
+        assert_eq!(light.accent, "#2f56b8");
+        assert_eq!(light.match_highlight, "#f0b030");
+
+        let parsed = parse_shell_cli_args(
+            ["-n", "--profile-dir", "/tmp/custom-prof", "note:hello"],
+            None,
+            &[("chan", &["rescan"])],
+        )
+        .expect("parse -n and --profile-dir");
+        assert_eq!(
+            parsed,
+            ParsedShellCli::GuiLaunch(ExternalOpenRequest {
+                urls: vec!["note:hello".to_string()],
+                new_window: true,
+                private_tab: false,
+                private_window: false,
+                background: false,
+                profile_dir: Some(std::path::PathBuf::from("/tmp/custom-prof")),
+            })
+        );
+
+        let (dir, rest) = strip_profile_dir_args(["--profile-dir=/tmp/prof2", "chan", "rescan"])
+            .expect("strip --profile-dir=");
+        assert_eq!(dir, Some(std::path::PathBuf::from("/tmp/prof2")));
+        assert_eq!(rest, vec!["chan".to_string(), "rescan".to_string()]);
+    }
+
+    #[test]
+    fn test_exclusive_keybind_assignment_removes_intra_scope_conflicts() {
+        let mut shell_binds = HashMap::new();
+        assign_shell_keybind_exclusive(
+            &mut shell_binds,
+            "toggle_sidebar",
+            vec!["Ctrl+l".to_string()],
+        );
+        assert_eq!(
+            shell_binds.get("focus_url_input").cloned(),
+            Some(Vec::<String>::new()),
+            "Ctrl+l must be stripped from default focus_url_input when claimed by toggle_sidebar"
+        );
+        assign_shell_keybind_exclusive(
+            &mut shell_binds,
+            "open_settings",
+            vec!["Ctrl+l".to_string()],
+        );
+        assert_eq!(
+            shell_binds.get("toggle_sidebar").cloned(),
+            Some(Vec::<String>::new()),
+            "Ctrl+l must also be stripped from previously customized toggle_sidebar"
+        );
+        let compiled = CompiledKeybinds::<ShellCommand>::compile(&shell_binds);
+        assert_eq!(
+            compiled.get(&KeybindChord::parse("Ctrl+l").unwrap()),
+            Some(ShellCommand::OpenSettings)
+        );
+
+        let specs = vec![
+            PluginKeybindSpec {
+                action_id: "act_a".to_string(),
+                label: "Action A".to_string(),
+                default_sequences: vec!["g g".to_string()],
+                allow_while_input_focused: false,
+                category: None,
+            },
+            PluginKeybindSpec {
+                action_id: "act_b".to_string(),
+                label: "Action B".to_string(),
+                default_sequences: vec!["G".to_string()],
+                allow_while_input_focused: false,
+                category: None,
+            },
+        ];
+        let mut plugin_binds = HashMap::new();
+        assign_plugin_keybind_exclusive(
+            &mut plugin_binds,
+            &specs,
+            "act_b",
+            vec!["g g".to_string()],
+        );
+        assert_eq!(
+            plugin_binds.get("act_a").cloned(),
+            Some(Vec::<String>::new())
+        );
+        assign_plugin_keybind_exclusive(
+            &mut plugin_binds,
+            &specs,
+            "act_a",
+            vec!["g g".to_string()],
+        );
+        assert_eq!(
+            plugin_binds.get("act_b").cloned(),
+            Some(Vec::<String>::new())
+        );
+    }
+
+    #[test]
+    fn test_keybind_csv_validation_and_custom_color_groups() {
+        assert_eq!(parse_shell_chord_csv("  "), Ok(Vec::new()));
+        assert_eq!(
+            parse_shell_chord_csv("Ctrl+t, Alt+Left"),
+            Ok(vec!["Ctrl+t".to_string(), "Alt+Left".to_string()])
+        );
+        assert!(parse_shell_chord_csv("Ctrl+").is_err());
+        assert!(parse_shell_chord_csv("Ctrl+t, ").is_err());
+
+        assert_eq!(parse_plugin_sequence_csv(""), Ok(Vec::new()));
+        assert_eq!(
+            parse_plugin_sequence_csv("g g, Ctrl+k Ctrl+c"),
+            Ok(vec!["g g".to_string(), "Ctrl+k Ctrl+c".to_string()])
+        );
+        assert!(parse_plugin_sequence_csv("g g, ").is_err());
+        assert!(parse_plugin_sequence_csv("Ctrl+").is_err());
+
+        let total_grouped_fields: usize = CustomColors::GROUPS.iter().map(|(_, g)| g.len()).sum();
+        assert_eq!(total_grouped_fields, CustomColors::FIELD_NAMES.len());
+        assert_eq!(
+            CustomColors::normalize_hex_color("1A2B3C"),
+            Some("#1a2b3c".to_string())
+        );
+        assert_eq!(
+            CustomColors::normalize_hex_color("#aabbccdd"),
+            Some("#aabbccdd".to_string())
+        );
+        assert!(CustomColors::normalize_hex_color("#123").is_none());
+        assert!(CustomColors::normalize_hex_color("#zzzzzz").is_none());
     }
 }

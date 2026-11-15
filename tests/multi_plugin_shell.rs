@@ -960,8 +960,8 @@ async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_b
     let cookie_sentinel_path = chan_ctx.plugin_data_dir.join("cookies.json");
     std::fs::write(&cookie_sentinel_path, r#"{"4chan_pass":"secret_token"}"#)
         .expect("write cookie sentinel");
-    let archive_dir = chan_ctx.plugin_data_dir.join("archives");
-    std::fs::create_dir_all(&archive_dir).expect("create archives dir");
+    let archive_dir = chan_ctx.plugin_data_dir.join("storage");
+    std::fs::create_dir_all(&archive_dir).expect("create storage dir");
     let archive_sentinel_path = archive_dir.join("archive.db");
     std::fs::write(&archive_sentinel_path, b"SQLITE_SENTINEL").expect("write archive sentinel");
 
@@ -1001,7 +1001,7 @@ async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_b
         shell
             .settings_backup_status
             .as_ref()
-            .is_some_and(|(ok, _)| *ok)
+            .is_some_and(|s| s.is_success())
     );
 
     let raw_bundle_json = std::fs::read_to_string(&backup_file).expect("read exported bundle");
@@ -1038,8 +1038,8 @@ async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_b
             .profile
             .plugin_context(CHAN_PLUGIN_ID)
             .plugin_data_dir
-            .join("archives"),
-        "Cross-profile import must bind default ChanPlugin storage_directory to target profile's data_dir"
+            .join("storage"),
+        "Cross-profile import must bind default ChanPlugin storage_directory to target profile's data_dir/storage"
     );
 
     // Two-step Reset All Settings to Default inside multi-plugin `shell`
@@ -1119,4 +1119,1232 @@ async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_b
     let _ = shell.update(ShellMessage::WindowCloseRequested(main_wid));
     assert!(!shell.is_settings_window_open);
     assert!(shell.settings_window_id.is_none());
+}
+
+#[tokio::test]
+async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybinds_and_nonblocking_feed() {
+    let sandbox = TestSandbox::new("code_review_regressions");
+
+    // 1. `<runtime_dir>/<profile>/ipc.sock` path & `--profile-dir` override & no-arg IPC forwarding
+    let os_prof = ShellProfile::multi_plugin("bough", "Bough");
+    assert!(
+        os_prof.runtime_socket_path.ends_with("bough/ipc.sock"),
+        "Single-instance socket must live at <runtime_dir>/<profile>/ipc.sock, got {:?}",
+        os_prof.runtime_socket_path
+    );
+    let custom_dir = sandbox.path().join("custom_profile");
+    let custom_prof = os_prof.with_profile_dir(&custom_dir);
+    assert_eq!(custom_prof.config_dir, custom_dir.join("config"));
+    assert_eq!(custom_prof.data_dir, custom_dir.join("data"));
+    assert_eq!(
+        custom_prof.runtime_socket_path,
+        custom_dir.join("run").join("bough").join("ipc.sock")
+    );
+
+    std::fs::create_dir_all(custom_prof.runtime_socket_path.parent().expect("sock parent"))
+        .expect("create sock parent");
+    let listener = std::os::unix::net::UnixListener::bind(&custom_prof.runtime_socket_path)
+        .expect("bind custom profile ipc.sock");
+    let sock_for_client = custom_prof.runtime_socket_path.clone();
+    let client_jh = std::thread::spawn(move || {
+        // Empty default request (no-arg launch) forwards to running instance!
+        send_external_open_if_running(&sock_for_client, &ExternalOpenRequest::default())
+    });
+    let (mut stream, _) = listener.accept().expect("accept no-arg ipc client");
+    {
+        use std::io::{BufRead, Write};
+        let mut line = String::new();
+        let mut reader = std::io::BufReader::new(&mut stream);
+        reader.read_line(&mut line).expect("read no-arg ipc line");
+        let req: ExternalOpenRequest = serde_json::from_str(line.trim()).expect("parse req");
+        assert!(req.is_empty_default());
+        stream.write_all(b"OK\n").expect("write ack");
+        stream.flush().expect("flush ack");
+    }
+    assert!(client_jh.join().expect("join ipc client"));
+
+    // 2. CLI `execute_plugin_cli` and GUI `ChanPlugin` share `plugins/chan/storage/archive.db`
+    let mut shell = create_multi_plugin_shell(&sandbox);
+    let main_wid = iced::window::Id::unique();
+    shell.main_window_id = Some(main_wid);
+    shell.app_window_order.push(main_wid);
+
+    let gui_storage_dir = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan plugin")
+        .settings
+        .storage_directory
+        .clone();
+    assert_eq!(
+        gui_storage_dir,
+        shell
+            .profile
+            .plugin_context(CHAN_PLUGIN_ID)
+            .plugin_data_dir
+            .join("storage")
+    );
+    bough_plugin_chan::execute_plugin_cli(&shell.profile, "rescan", &[])
+        .expect("CLI rescan into default profile storage");
+    assert!(
+        gui_storage_dir.join("archive.db").exists(),
+        "CLI rescan and GUI ChanPlugin must share plugins/chan/storage/archive.db"
+    );
+
+    // 3. SettingsBackupStatus::Error vs Success polarity & headless rendering
+    let _ = shell.open_settings(Some("backup"));
+    let missing_backup = sandbox.path().join("does-not-exist.json");
+    let _ = shell.import_all_settings_from_path(&missing_backup);
+    assert!(
+        shell
+            .settings_backup_status
+            .as_ref()
+            .is_some_and(|s| s.is_error()),
+        "Failed import must record SettingsBackupStatus::Error"
+    );
+    assert_settings_window_renders_headlessly(&shell).await;
+
+    // 4. Main browser window resize persists in ShellSettings and reloads on startup
+    let _ = shell.update(ShellMessage::WindowResized {
+        window_id: main_wid,
+        width: 1440.0,
+        height: 920.0,
+    });
+    assert_eq!(shell.shell_settings.window_width, 1440.0);
+    assert_eq!(shell.shell_settings.window_height, 920.0);
+    let reloaded_shell = create_multi_plugin_shell(&sandbox);
+    assert_eq!(reloaded_shell.window_width, 1440.0);
+    assert_eq!(reloaded_shell.window_height, 920.0);
+
+    // 5. Exclusive keybind conflict removal within shell & plugin scopes
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::SetShellKeybind {
+            action_name: "toggle_sidebar".to_string(),
+            raw_csv: "Ctrl+l".to_string(),
+        },
+    ));
+    assert_eq!(
+        shell.shell_settings.shell_keybinds.get("focus_url_input"),
+        Some(&Vec::<String>::new()),
+        "Claiming Ctrl+l on toggle_sidebar must strip Ctrl+l from focus_url_input"
+    );
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::SetPluginKeybind {
+            plugin_id: NOTES_PLUGIN_ID.to_string(),
+            action_id: "new_linked_note".to_string(),
+            raw_csv: "g g".to_string(),
+        },
+    ));
+    assert_eq!(
+        shell
+            .shell_settings
+            .plugin_keybinds
+            .get(NOTES_PLUGIN_ID)
+            .and_then(|m| m.get("scroll_top")),
+        Some(&Vec::<String>::new()),
+        "Claiming 'g g' on new_linked_note must strip 'g g' from scroll_top in notes scope"
+    );
+
+    // 6. Non-blocking ChanPlugin::feed_items + Container Auto button + FeedItem thumbnail preview
+    // Write a thread on disk WITHOUT loading it into `tab_states`: `feed_items` must NOT do disk I/O!
+    let store = rschan::model::archive_store::ArchiveStore::new(&gui_storage_dir);
+    let mock_op = Post {
+        no: 99001,
+        resto: 0,
+        time: 1_710_000_900,
+        now: Some("03/09/24(Sat)12:15:00".to_string()),
+        name: "Anonymous".to_string(),
+        sub: Some("Feed Subject".to_string()),
+        com: Some("OP with thumb".to_string()),
+        tim: Some(1_710_000_999_001),
+        filename: Some("diagram".to_string()),
+        ext: Some(".png".to_string()),
+        ..Default::default()
+    };
+    let mock_thread = Thread {
+        posts: vec![mock_op.clone()],
+    };
+    store.save_thread("g", 99001, &mock_thread);
+
+    // Write valid 1x1 PNG thumbnail via write_atomic so VALID_MEDIA_CACHE is warmed
+    let png_1x1: &[u8] = &[
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, b'I', b'D', b'A', b'T', 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, b'I',
+        b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let thumb_path = store
+        .thread_thumbnails_dir("g", mock_op.time, 99001)
+        .join("1710000999001s.png");
+    rschan::model::archive_store::ArchiveStore::write_atomic(&thumb_path, png_1x1)
+        .expect("write 1x1 png");
+
+    let folder_id = shell
+        .tab_tree
+        .add_container(None, "Mixed Research".to_string());
+    let chan_typed_route = ChanRoute::Thread {
+        board_code: "g".to_string(),
+        thread_no: 99001,
+        title: "/g/ - #99001".to_string(),
+        site: "4chan".to_string(),
+    };
+    let chan_meta = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan plugin")
+        .route_meta(&chan_typed_route);
+    let chan_route =
+        PluginRoute::from_typed(CHAN_PLUGIN_ID, chan_meta, &chan_typed_route).expect("chan route");
+    let chan_tid = shell.tab_tree.add_tab_unfocused(
+        Some(folder_id),
+        "/g/ #99001".to_string(),
+        ShellTabKind::View(chan_route),
+    );
+    let notes_typed_route = NotesRoute {
+        slug: "welcome".to_string(),
+    };
+    let notes_meta = shell
+        .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+        .expect("notes plugin")
+        .route_meta(&notes_typed_route);
+    let note_route = PluginRoute::from_typed(NOTES_PLUGIN_ID, notes_meta, &notes_typed_route)
+        .expect("note route");
+    let _note_tid = shell.tab_tree.add_tab_unfocused(
+        Some(folder_id),
+        "Welcome".to_string(),
+        ShellTabKind::View(note_route),
+    );
+
+    shell.sync_plugins_open_tree();
+
+    // Before `tab_states` is hydrated, `collect_feed_items` must NOT load `thread.json` from disk!
+    let (items_before, _) = shell.router.collect_feed_items(
+        &shell.tab_tree,
+        folder_id,
+        &shell.shell_settings,
+        shell.profile.is_standalone,
+    );
+    assert!(
+        items_before.iter().all(|i| i.plugin_id != CHAN_PLUGIN_ID),
+        "ChanPlugin::feed_items must never read thread.json synchronously from disk during view"
+    );
+
+    // Hydrate `chan_tid` via `ThreadLoaded` (as async background fetch does) and verify thumbnail preview!
+    let _ = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        rschan::gui::app::Message::ThreadLoaded {
+            tab_id: chan_tid,
+            result: Ok(mock_thread),
+        },
+    );
+    let (items_after, _) = shell.router.collect_feed_items(
+        &shell.tab_tree,
+        folder_id,
+        &shell.shell_settings,
+        shell.profile.is_standalone,
+    );
+    let chan_item = items_after
+        .iter()
+        .find(|i| i.plugin_id == CHAN_PLUGIN_ID)
+        .expect("hydrated chan feed item");
+    assert_eq!(chan_item.thumbnail_path.as_deref(), Some(thumb_path.as_path()));
+
+    // Switch container between FolderOverview and Auto via DefaultViewMessage and render UnifiedFeed + thumbnail!
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(folder_id)));
+    let _ = shell.update(ShellMessage::DefaultView(
+        DefaultViewMessage::SetContainerMode(folder_id, ContainerViewMode::FolderOverview),
+    ));
+    assert_eq!(
+        shell.tab_tree.container_view_mode(folder_id),
+        ContainerViewMode::FolderOverview
+    );
+    let _ = shell.update(ShellMessage::DefaultView(
+        DefaultViewMessage::SetContainerMode(folder_id, ContainerViewMode::Auto),
+    ));
+    assert_eq!(
+        shell.tab_tree.container_view_mode(folder_id),
+        ContainerViewMode::Auto
+    );
+    assert_shell_renders_headlessly(&shell).await;
+}
+
+#[tokio::test]
+async fn test_settings_window_5_chan_sections_scrollable_responsive_top_bar_and_inline_status() {
+    let sandbox = TestSandbox::new("settings_5_sections_responsive");
+    let mut shell = create_multi_plugin_shell(&sandbox);
+
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::OpenSettings));
+    let settings_wid = shell.settings_window_id.expect("settings window id");
+
+    // 1. Ordered sections include all 5 ChanPlugin sections + NotesPlugin section
+    let summaries = shell
+        .router
+        .settings_summaries(&shell.shell_settings, shell.profile.is_standalone);
+    let ordered = rschan::bough_iced::ordered_settings_sections(
+        shell.profile.is_standalone,
+        &summaries,
+    );
+    assert_eq!(
+        ordered,
+        vec![
+            "appearance",
+            "keybindings",
+            "privacy",
+            "plugins",
+            "backup",
+            "chan:general",
+            "chan:auth",
+            "chan:storage",
+            "chan:screenshots",
+            "chan:filters",
+            "notes:general",
+        ]
+    );
+
+    // 2. Scoped inline status badges in ChanPlugin sections do not leak across sections
+    let _ = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        rschan::gui::app::Message::Settings(
+            rschan::gui::components::settings_modal::SettingsMessage::SaveScreenshotsDirectory,
+        ),
+    );
+    {
+        let chan = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan");
+        assert!(
+            chan.settings_modal
+                .status_for_plugin_section("screenshots")
+                .is_some_and(|s| s.starts_with('✓')),
+            "SaveScreenshotsDirectory must display inline status on chan:screenshots"
+        );
+        assert!(
+            chan.settings_modal
+                .status_for_plugin_section("storage")
+                .is_none(),
+            "Screenshots status must not leak into chan:storage"
+        );
+    }
+
+    let _ = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        rschan::gui::app::Message::Settings(
+            rschan::gui::components::settings_modal::SettingsMessage::ResetStorageDirectoryToDefault,
+        ),
+    );
+    {
+        let chan = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan");
+        assert!(
+            chan.settings_modal
+                .status_for_plugin_section("storage")
+                .is_some_and(|s| s.starts_with('✓')),
+            "ResetStorageDirectoryToDefault must display inline status on chan:storage"
+        );
+        assert!(
+            chan.settings_modal
+                .status_for_plugin_section("screenshots")
+                .is_none(),
+            "Storage status must replace previous section status cleanly"
+        );
+    }
+
+    // 3. Headless layout across EVERY section at both narrow (< 680px top-bar collapse + < 520px
+    //    single-column stacking + scrollable plugin panes) and wide (1040x720 left-rail) viewports
+    let renderer = <iced::Renderer as Headless>::new(
+        renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("headless renderer");
+
+    for &(vp_w, vp_h) in &[(560.0_f32, 420.0_f32), (1040.0_f32, 720.0_f32)] {
+        let _ = shell.update(ShellMessage::WindowResized {
+            window_id: settings_wid,
+            width: vp_w,
+            height: vp_h,
+        });
+        for sec in &ordered {
+            let _ = shell.update(ShellMessage::SettingsWindowUi(
+                ShellSettingsMessage::SelectSection(sec.clone()),
+            ));
+            assert_eq!(&shell.settings_window_section, sec);
+            {
+                let mut win_elem = shell.view_settings_window();
+                let mut win_tree = Tree::empty();
+                win_tree.diff(&mut win_elem);
+                let win_limits = layout::Limits::new(Size::ZERO, Size::new(vp_w, vp_h));
+                win_elem.layout(&mut win_tree, &renderer, &win_limits);
+                assert!(
+                    win_tree.size.width > 0.0
+                        && win_tree.size.height > 0.0
+                        && win_tree.size.width <= vp_w + 0.5
+                        && win_tree.size.height <= vp_h + 0.5,
+                    "SettingsWindow section '{sec}' overflowed {vp_w}x{vp_h}: {:?}",
+                    win_tree.size
+                );
+            }
+
+            // Also verify inline bough://settings/<sec> tab layout
+            let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+                format!("bough://settings/{sec}"),
+            )));
+            let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+            shell.window_width = vp_w + 260.0;
+            shell.window_height = vp_h;
+            {
+                let mut tab_elem = shell.view();
+                let mut tab_tree = Tree::empty();
+                tab_tree.diff(&mut tab_elem);
+                let tab_limits = layout::Limits::new(Size::ZERO, Size::new(vp_w + 260.0, vp_h));
+                tab_elem.layout(&mut tab_tree, &renderer, &tab_limits);
+                assert!(
+                    tab_tree.size.width > 0.0 && tab_tree.size.height > 0.0,
+                    "Inline SettingsTab section '{sec}' failed headless layout"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_custom_theme_seeding_load_preset_per_plugin_custom_and_hex_draft_validation() {
+    let sandbox = TestSandbox::new("settings_custom_theme_and_plugin_override");
+    let mut shell = create_multi_plugin_shell(&sandbox);
+
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::OpenSettings));
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::SelectSection("appearance".to_string()),
+    ));
+
+    // 1. Switching from Photon -> Custom seeds all 19 tokens from Photon's palette
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetGlobalTheme("photon".to_string()),
+    ));
+    assert!(shell.shell_settings.custom_colors.is_none());
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetGlobalTheme("custom".to_string()),
+    ));
+    assert_eq!(
+        shell.shell_settings.custom_colors,
+        Some(rschan::bough_core::ThemePreset::Photon.colors()),
+        "First switch to Custom must seed all 19 tokens from the previously active palette"
+    );
+
+    // 2. LoadPresetIntoGlobalCustom overwrites all 19 tokens into Custom
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::LoadPresetIntoGlobalCustom("yotsuba_b".to_string()),
+    ));
+    let yotsuba_b_colors = rschan::bough_core::ThemePreset::YotsubaB.colors();
+    assert_eq!(
+        shell.shell_settings.custom_colors.as_ref(),
+        Some(&yotsuba_b_colors)
+    );
+
+    // 3. Invalid draft hex keeps raw draft buffer while preserving last valid CustomColors token
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetCustomColorField {
+            field: "accent".to_string(),
+            value: "#12".to_string(),
+        },
+    ));
+    assert_eq!(
+        shell.custom_color_drafts.get("global:accent").map(String::as_str),
+        Some("#12")
+    );
+    assert_eq!(
+        shell
+            .shell_settings
+            .custom_colors
+            .as_ref()
+            .map(|c| c.accent.as_str()),
+        Some(yotsuba_b_colors.accent.as_str()),
+        "Malformed hex draft must NOT overwrite last valid CustomColors token"
+    );
+
+    // Valid hex commits normalized #rrggbb and updates live global palette
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetCustomColorField {
+            field: "accent".to_string(),
+            value: "ABCDEF".to_string(),
+        },
+    ));
+    assert_eq!(
+        shell
+            .shell_settings
+            .custom_colors
+            .as_ref()
+            .map(|c| c.accent.as_str()),
+        Some("#abcdef")
+    );
+    assert_eq!(
+        shell.global_palette().accent,
+        rschan::bough_iced::hex_to_color("#abcdef").expect("hex color")
+    );
+
+    // 4. Per-plugin Custom theme override: Tomorrow -> Custom seeds Tomorrow, LoadPresetIntoPluginCustom,
+    //    and SetPluginCustomColorField updates only that plugin's resolved palette
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetPluginThemeOverride {
+            plugin_id: NOTES_PLUGIN_ID.to_string(),
+            theme: Some("tomorrow".to_string()),
+        },
+    ));
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetPluginThemeOverride {
+            plugin_id: NOTES_PLUGIN_ID.to_string(),
+            theme: Some("custom".to_string()),
+        },
+    ));
+    assert_eq!(
+        shell
+            .shell_settings
+            .plugin_themes
+            .get(NOTES_PLUGIN_ID)
+            .and_then(|ov| ov.custom_colors.as_ref()),
+        Some(&rschan::bough_core::ThemePreset::Tomorrow.colors())
+    );
+
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::LoadPresetIntoPluginCustom {
+            plugin_id: NOTES_PLUGIN_ID.to_string(),
+            preset_id: "catppuccin_mocha".to_string(),
+        },
+    ));
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetPluginCustomColorField {
+            plugin_id: NOTES_PLUGIN_ID.to_string(),
+            field: "bg_base".to_string(),
+            value: "#112233".to_string(),
+        },
+    ));
+    let global_bg = shell.global_palette().bg_base;
+    let notes_bg = shell.content_palette_for_plugin(Some(NOTES_PLUGIN_ID)).bg_base;
+    assert_eq!(
+        notes_bg,
+        rschan::bough_iced::hex_to_color("#112233").expect("hex color")
+    );
+    assert_ne!(
+        notes_bg, global_bg,
+        "Per-plugin Custom color edit must stay isolated from Global Shell Theme"
+    );
+
+    // Render Appearance with both Global Custom and Per-Plugin Custom expanded at narrow & wide sizes
+    let settings_wid = shell.settings_window_id.expect("settings window");
+    for &(w, h) in &[(560.0_f32, 420.0_f32), (1040.0_f32, 720.0_f32)] {
+        let _ = shell.update(ShellMessage::WindowResized {
+            window_id: settings_wid,
+            width: w,
+            height: h,
+        });
+        assert_settings_window_renders_headlessly(&shell).await;
+    }
+}
+
+#[tokio::test]
+async fn test_keybindings_live_drafts_chord_search_factory_defaults_and_bulk_resets() {
+    let sandbox = TestSandbox::new("settings_keybindings_overhaul");
+    let mut shell = create_multi_plugin_shell(&sandbox);
+
+    // 1. Even after mutating ChanPlugin's active keybinds, ChanPlugin::keybind_specs() MUST still
+    //    report factory default_keybinds() and populate category!
+    {
+        let chan = shell
+            .plugin_mut::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan plugin");
+        chan.settings
+            .keybinds
+            .insert("refresh_view".to_string(), vec!["F9".to_string()]);
+    }
+    {
+        let chan = shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan plugin");
+        let specs = chan.keybind_specs();
+        let refresh_spec = specs
+            .iter()
+            .find(|s| s.action_id == "refresh_view")
+            .expect("refresh_view spec");
+        assert_eq!(
+            refresh_spec.default_sequences,
+            vec!["r".to_string()],
+            "ChanPlugin::keybind_specs must expose factory defaults, not mutated active bindings"
+        );
+        assert!(
+            refresh_spec.category.is_some(),
+            "ChanPlugin::keybind_specs must populate category for grouped keybinding cards"
+        );
+    }
+
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::OpenSettings));
+    let settings_wid = shell.settings_window_id.expect("settings window");
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::SelectSection("keybindings".to_string()),
+    ));
+
+    // 2. Typing partial modifier "Ctrl+" keeps draft text without clobbering active binding;
+    //    typing "Ctrl+t, " preserves trailing comma+space; "" unbinds cleanly to []
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetShellKeybind {
+            action_name: "new_tab".to_string(),
+            raw_csv: "Ctrl+".to_string(),
+        },
+    ));
+    assert_eq!(
+        shell.keybind_drafts.get("shell:new_tab").map(String::as_str),
+        Some("Ctrl+")
+    );
+    assert!(
+        !shell.shell_settings.shell_keybinds.contains_key("new_tab"),
+        "Partial invalid chord 'Ctrl+' must not overwrite active shell keybind"
+    );
+
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetShellKeybind {
+            action_name: "new_tab".to_string(),
+            raw_csv: "Ctrl+t, ".to_string(),
+        },
+    ));
+    assert_eq!(
+        shell.keybind_drafts.get("shell:new_tab").map(String::as_str),
+        Some("Ctrl+t, "),
+        "Trailing comma+space must be preserved while typing a second chord"
+    );
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetShellKeybind {
+            action_name: "new_tab".to_string(),
+            raw_csv: "Ctrl+t, Alt+n".to_string(),
+        },
+    ));
+    assert_eq!(
+        shell.shell_settings.shell_keybinds.get("new_tab"),
+        Some(&vec!["Ctrl+t".to_string(), "Alt+n".to_string()])
+    );
+
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetShellKeybind {
+            action_name: "new_tab".to_string(),
+            raw_csv: String::new(),
+        },
+    ));
+    assert_eq!(
+        shell.shell_settings.shell_keybinds.get("new_tab"),
+        Some(&Vec::<String>::new()),
+        "Empty string must unbind action cleanly"
+    );
+
+    // 3. Plugin sequence draft preserves trailing space "z " before completing "z z"
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetPluginKeybind {
+            plugin_id: NOTES_PLUGIN_ID.to_string(),
+            action_id: "scroll_top".to_string(),
+            raw_csv: "z ".to_string(),
+        },
+    ));
+    assert_eq!(
+        shell
+            .keybind_drafts
+            .get("plugin:notes:scroll_top")
+            .map(String::as_str),
+        Some("z ")
+    );
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetPluginKeybind {
+            plugin_id: NOTES_PLUGIN_ID.to_string(),
+            action_id: "scroll_top".to_string(),
+            raw_csv: "z z".to_string(),
+        },
+    ));
+    assert_eq!(
+        shell
+            .shell_settings
+            .plugin_keybinds
+            .get(NOTES_PLUGIN_ID)
+            .and_then(|m| m.get("scroll_top")),
+        Some(&vec!["z z".to_string()])
+    );
+
+    // 4. Chord search filter ("z z") renders headlessly
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::FilterKeybindsChanged("z z".to_string()),
+    ));
+    assert_settings_window_renders_headlessly(&shell).await;
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::FilterKeybindsChanged(String::new()),
+    ));
+
+    // 5. Per-section ResetAllShellKeybinds & ResetAllPluginKeybinds, plus top-level
+    //    RequestResetAllKeybindings confirmation (Escape cancels first, Confirm resets all)
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::ResetAllShellKeybinds,
+    ));
+    assert!(shell.shell_settings.shell_keybinds.is_empty());
+
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetShellKeybind {
+            action_name: "focus_url_input".to_string(),
+            raw_csv: "Alt+d".to_string(),
+        },
+    ));
+    assert!(!shell.shell_settings.shell_keybinds.is_empty());
+
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::RequestResetAllKeybindings,
+    ));
+    assert_eq!(
+        shell.pending_settings_reset,
+        Some(rschan::bough_iced::PendingSettingsReset::AllKeybindings)
+    );
+
+    // Escape cancels AllKeybindings confirmation without closing SettingsWindow
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(settings_wid),
+        input: KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
+        is_input_focused: false,
+    });
+    assert!(shell.pending_settings_reset.is_none());
+    assert!(shell.is_settings_window_open);
+    assert!(!shell.shell_settings.shell_keybinds.is_empty());
+
+    // ConfirmPendingReset clears both shell_keybinds and plugin_keybinds
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::RequestResetAllKeybindings,
+    ));
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::ConfirmPendingReset,
+    ));
+    assert!(shell.pending_settings_reset.is_none());
+    assert!(shell.shell_settings.shell_keybinds.is_empty());
+    assert!(shell.shell_settings.plugin_keybinds.is_empty());
+}
+
+#[tokio::test]
+async fn test_toolbar_per_plugin_reset_space_preserving_fallback_and_profile_folder_actions() {
+    let sandbox = TestSandbox::new("settings_per_plugin_reset_and_folders");
+    let mut shell = create_multi_plugin_shell(&sandbox);
+
+    // Seed sentinels for cookies.json and archive.db
+    let chan_ctx = shell.profile.plugin_context(CHAN_PLUGIN_ID);
+    std::fs::create_dir_all(&chan_ctx.plugin_data_dir).expect("chan data dir");
+    let cookie_path = chan_ctx.plugin_data_dir.join("cookies.json");
+    std::fs::write(&cookie_path, "{\"cf_clearance\":\"keep_me\"}").expect("write cookies");
+    let archive_db_path = chan_ctx.plugin_data_dir.join("archive.db");
+    std::fs::write(&archive_db_path, b"sqlite_keep_me").expect("write archive sentinel");
+
+    // Customize Global Shell, ChanPlugin, and NotesPlugin
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetGlobalTheme("tomorrow".to_string()),
+    ));
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetPluginThemeOverride {
+            plugin_id: CHAN_PLUGIN_ID.to_string(),
+            theme: Some("photon".to_string()),
+        },
+    ));
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetPluginKeybind {
+            plugin_id: CHAN_PLUGIN_ID.to_string(),
+            action_id: "refresh_view".to_string(),
+            raw_csv: "F5".to_string(),
+        },
+    ));
+    {
+        let chan = shell
+            .plugin_mut::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan plugin");
+        chan.settings.post_font_scale = 1.45;
+        chan.settings.save().expect("save chan settings");
+    }
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetPluginThemeOverride {
+            plugin_id: NOTES_PLUGIN_ID.to_string(),
+            theme: Some("yotsuba".to_string()),
+        },
+    ));
+    let _ = shell.send_plugin_message::<NotesPlugin>(
+        NOTES_PLUGIN_ID,
+        NotesMessage::SetDefaultAuthor("Grace Hopper".to_string()),
+    );
+
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::OpenSettings));
+    let settings_wid = shell.settings_window_id.expect("settings window");
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::SelectSection("chan:screenshots".to_string()),
+    ));
+    let tab_count_before = shell.tab_tree.nodes.len();
+
+    // 1. Toolbar RequestResetPluginSettings opens inline confirmation banner; Escape cancels first
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::RequestResetPluginSettings {
+            plugin_id: CHAN_PLUGIN_ID.to_string(),
+            plugin_name: "4chan & Archives".to_string(),
+        },
+    ));
+    assert_eq!(
+        shell.pending_settings_reset,
+        Some(rschan::bough_iced::PendingSettingsReset::PluginSettings {
+            plugin_id: CHAN_PLUGIN_ID.to_string(),
+            plugin_name: "4chan & Archives".to_string(),
+        })
+    );
+    assert_settings_window_renders_headlessly(&shell).await;
+
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(settings_wid),
+        input: KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
+        is_input_focused: false,
+    });
+    assert!(shell.pending_settings_reset.is_none());
+    assert!(shell.is_settings_window_open);
+
+    // 2. Confirming Reset <Plugin> resets ONLY ChanPlugin (plugins/chan.json + plugin_themes["chan"]
+    //    + plugin_keybinds["chan"]) while preserving NotesPlugin, Global Theme, cookies, archives, & tabs!
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::RequestResetPluginSettings {
+            plugin_id: CHAN_PLUGIN_ID.to_string(),
+            plugin_name: "4chan & Archives".to_string(),
+        },
+    ));
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::ConfirmPendingReset,
+    ));
+    assert!(shell.pending_settings_reset.is_none());
+    assert_eq!(
+        shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .settings
+            .post_font_scale,
+        1.0
+    );
+    assert!(!shell.shell_settings.plugin_themes.contains_key(CHAN_PLUGIN_ID));
+    assert!(!shell.shell_settings.plugin_keybinds.contains_key(CHAN_PLUGIN_ID));
+
+    // NotesPlugin, Global Theme, cookies.json, archive.db, and open tabs remain untouched!
+    assert_eq!(shell.shell_settings.theme, "tomorrow");
+    assert_eq!(
+        shell
+            .shell_settings
+            .plugin_themes
+            .get(NOTES_PLUGIN_ID)
+            .map(|ov| ov.theme.as_str()),
+        Some("yotsuba")
+    );
+    assert_eq!(
+        shell
+            .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+            .expect("notes")
+            .settings
+            .default_author,
+        "Grace Hopper"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&cookie_path).expect("cookies intact"),
+        "{\"cf_clearance\":\"keep_me\"}"
+    );
+    assert_eq!(
+        std::fs::read(&archive_db_path).expect("archive intact"),
+        b"sqlite_keep_me"
+    );
+    assert_eq!(shell.tab_tree.nodes.len(), tab_count_before);
+
+    // 3. Space-preserving Fallback External Browser Command draft while typing multi-flag command
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetFallbackBrowser("firefox ".to_string()),
+    ));
+    assert_eq!(
+        shell.fallback_browser_draft, "firefox ",
+        "Trailing space must be preserved in fallback_browser_draft while typing flags"
+    );
+    assert_eq!(
+        shell.shell_settings.fallback_browser_command.as_deref(),
+        Some("firefox")
+    );
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetFallbackBrowser("firefox --new-tab %u".to_string()),
+    ));
+    assert_eq!(
+        shell.shell_settings.fallback_browser_command.as_deref(),
+        Some("firefox --new-tab %u")
+    );
+
+    // 4. Sandboxed OpenProfileConfigFolder & OpenProfileDataFolder record paths without spawning OS viewers
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::OpenProfileConfigFolder,
+    ));
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::OpenProfileDataFolder,
+    ));
+    assert_eq!(
+        shell.opened_profile_folders,
+        vec![
+            shell.profile.config_dir.clone(),
+            shell.profile.data_dir.clone(),
+        ]
+    );
+}
+
+fn assert_all_descendant_bounds_within_width(
+    tree: &Tree,
+    origin_x: f32,
+    max_width: f32,
+    ctx_label: &str,
+) {
+    let x = origin_x + tree.translation.x;
+    if tree.size.width > 0.0 && tree.size.height > 0.0 {
+        assert!(
+            x >= -1.0 && x + tree.size.width <= max_width + 1.5,
+            "{ctx_label}: child at x={x} size={:?} overflowed pane width {max_width}",
+            tree.size
+        );
+    }
+    for child in &tree.children {
+        assert_all_descendant_bounds_within_width(child, x, max_width, ctx_label);
+    }
+}
+
+fn collect_tree_geometry(tree: &Tree, out: &mut Vec<iced::Rectangle>) {
+    out.push(iced::Rectangle {
+        x: tree.translation.x,
+        y: tree.translation.y,
+        width: tree.size.width,
+        height: tree.size.height,
+    });
+    for child in &tree.children {
+        collect_tree_geometry(child, out);
+    }
+}
+
+#[tokio::test]
+async fn test_settings_zero_collisions_shell_close_overlay_editable_profile_paths_and_footer_no_shift() {
+    let sandbox = TestSandbox::new("settings_zero_collisions_paths_footer");
+    let mut shell = create_multi_plugin_shell(&sandbox);
+
+    // 1. Out-of-the-box: zero keybind collisions in both multi-plugin Bough and standalone rschan,
+    //    and ChanPlugin no longer exposes a duplicate `close_overlay` plugin keybind.
+    let initial_collisions = shell.router.keybind_collisions(
+        &shell.compiled_keybinds,
+        &shell.shell_settings,
+        shell.profile.is_standalone,
+    );
+    assert!(
+        initial_collisions.is_empty(),
+        "Factory defaults must have 0 shell/plugin keybind collisions, got: {:?}",
+        initial_collisions
+    );
+
+    let chan_specs = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .keybind_specs();
+    assert!(
+        !chan_specs.iter().any(|s| s.action_id == "close_overlay"),
+        "ChanPlugin must delegate CloseOverlay to BrowserShell rather than exposing a duplicate plugin action"
+    );
+
+    let standalone_sandbox = TestSandbox::new("standalone_zero_collisions");
+    let standalone_shell = create_standalone_chan_shell(&standalone_sandbox);
+    assert!(
+        standalone_shell
+            .router
+            .keybind_collisions(
+                &standalone_shell.compiled_keybinds,
+                &standalone_shell.shell_settings,
+                standalone_shell.profile.is_standalone,
+            )
+            .is_empty(),
+        "Standalone rschan factory defaults must have 0 keybind collisions"
+    );
+
+    // Introduce an intentional collision, then verify Reset All Keybindings restores 0 collisions!
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetPluginKeybind {
+            plugin_id: CHAN_PLUGIN_ID.to_string(),
+            action_id: "refresh_view".to_string(),
+            raw_csv: "Ctrl+t".to_string(),
+        },
+    ));
+    assert_eq!(
+        shell
+            .router
+            .keybind_collisions(
+                &shell.compiled_keybinds,
+                &shell.shell_settings,
+                shell.profile.is_standalone,
+            )
+            .len(),
+        1
+    );
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::RequestResetAllKeybindings,
+    ));
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::ConfirmPendingReset,
+    ));
+    assert!(
+        shell
+            .router
+            .keybind_collisions(
+                &shell.compiled_keybinds,
+                &shell.shell_settings,
+                shell.profile.is_standalone,
+            )
+            .is_empty(),
+        "Reset All Keybindings must leave 0 collisions"
+    );
+
+    // 2. Shell `CloseOverlay` (`Escape` and custom rebound chord) drives `ViewPlugin::on_close_overlay`
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+        "https://boards.4chan.org/g/thread/77777".to_string(),
+    )));
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+    let thread_tab_id = shell.tab_tree.active_tab_id.expect("thread tab");
+    {
+        let chan = shell
+            .plugin_mut::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan mut");
+        let st = chan.tab_states.entry(thread_tab_id).or_default();
+        st.draft.is_open = true;
+        st.expanded_media.push(vec![77777]);
+    }
+
+    // Pressing Escape even while focused inside Quick Reply closes Quick Reply first, leaving expanded_media
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: shell.main_window_id,
+        input: KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
+        is_input_focused: true,
+    });
+    {
+        let chan = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan");
+        let st = chan.tab_states.get(&thread_tab_id).expect("state");
+        assert!(!st.draft.is_open, "Shell Escape must close Quick Reply");
+        assert!(
+            st.expanded_media.contains(&vec![77777]),
+            "Closing Quick Reply must not clear expanded media simultaneously"
+        );
+    }
+
+    // Pressing Escape while focused in URL bar (with Quick Reply closed) unfocuses input without clearing expanded_media
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: shell.main_window_id,
+        input: KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
+        is_input_focused: true,
+    });
+    assert!(
+        shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .tab_states
+            .get(&thread_tab_id)
+            .expect("state")
+            .expanded_media
+            .contains(&vec![77777])
+    );
+
+    // Rebind ShellCommand::CloseOverlay to Alt+Escape and trigger it unfocused -> clears expanded_media!
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SetShellKeybind {
+            action_name: "close_overlay".to_string(),
+            raw_csv: "Alt+Escape".to_string(),
+        },
+    ));
+    let mut alt_esc = KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape);
+    alt_esc.alt = true;
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: shell.main_window_id,
+        input: alt_esc,
+        is_input_focused: false,
+    });
+    assert!(
+        shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .tab_states
+            .get(&thread_tab_id)
+            .expect("state")
+            .expanded_media
+            .is_empty(),
+        "ShellCommand::CloseOverlay must clear expanded media via ViewPlugin::on_close_overlay"
+    );
+
+    // 3. Keybindings section header (`Reset All Keybindings`) never overflows at ANY width (380px..1040px),
+    //    and status footer notifications never push settings content vertically!
+    let renderer = <iced::Renderer as Headless>::new(
+        renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("headless renderer");
+
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::OpenSettings));
+    let settings_wid = shell.settings_window_id.expect("settings wid");
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::SelectSection("keybindings".to_string()),
+    ));
+
+    for &vp_w in &[380.0_f32, 480.0, 540.0, 620.0, 680.0, 740.0, 820.0, 880.0, 1040.0] {
+        let _ = shell.update(ShellMessage::WindowResized {
+            window_id: settings_wid,
+            width: vp_w,
+            height: 640.0,
+        });
+        let mut elem = shell.view_settings_window();
+        let mut tree = Tree::empty();
+        tree.diff(&mut elem);
+        let limits = layout::Limits::new(Size::ZERO, Size::new(vp_w, 640.0));
+        elem.layout(&mut tree, &renderer, &limits);
+        // PageLayout -> column![toolbar, page_body] -> page_body -> main_area -> right_pane
+        let page_col = &tree.children[0];
+        let toolbar_tree = &page_col.children[0];
+        assert_all_descendant_bounds_within_width(
+            toolbar_tree,
+            0.0,
+            vp_w,
+            &format!("toolbar@{vp_w}px"),
+        );
+        let page_body_tree = &page_col.children[1];
+        let main_area_tree = &page_body_tree.children[0];
+        let right_pane_tree = &main_area_tree.children[1];
+        assert_all_descendant_bounds_within_width(
+            right_pane_tree,
+            -right_pane_tree.translation.x,
+            right_pane_tree.size.width,
+            &format!("keybindings_pane@{vp_w}px"),
+        );
+    }
+
+    // Measure `chan:storage` layout BEFORE and AFTER `SaveStorageDirectory` -> zero vertical shift!
+    let _ = shell.update(ShellMessage::WindowResized {
+        window_id: settings_wid,
+        width: 880.0,
+        height: 640.0,
+    });
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::SelectSection("chan:storage".to_string()),
+    ));
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::DismissSettingsStatus,
+    ));
+    assert!(shell.settings_backup_status.is_none());
+
+    let main_bounds_before = {
+        let mut elem = shell.view_settings_window();
+        let mut tree = Tree::empty();
+        tree.diff(&mut elem);
+        elem.layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(880.0, 640.0)),
+        );
+        let page_body = &tree.children[0].children[1];
+        let mut geom = Vec::new();
+        // Every widget inside main_area (`page_body.children[0]`) plus outer footer frame (`page_body.children[1]`)
+        collect_tree_geometry(&page_body.children[0], &mut geom);
+        geom.push(iced::Rectangle {
+            x: page_body.children[1].translation.x,
+            y: page_body.children[1].translation.y,
+            width: page_body.children[1].size.width,
+            height: page_body.children[1].size.height,
+        });
+        geom
+    };
+
+    let _ = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        rschan::gui::app::Message::Settings(
+            rschan::gui::components::settings_modal::SettingsMessage::SaveStorageDirectory,
+        ),
+    );
+    assert!(
+        shell
+            .settings_backup_status
+            .as_ref()
+            .is_some_and(|s| s.is_success() && s.message().contains("Saved")),
+        "Plugin Save Path notification must route to persistent bottom SettingsStatus footer"
+    );
+
+    let main_bounds_after = {
+        let mut elem = shell.view_settings_window();
+        let mut tree = Tree::empty();
+        tree.diff(&mut elem);
+        elem.layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(880.0, 640.0)),
+        );
+        let page_body = &tree.children[0].children[1];
+        let mut geom = Vec::new();
+        collect_tree_geometry(&page_body.children[0], &mut geom);
+        geom.push(iced::Rectangle {
+            x: page_body.children[1].translation.x,
+            y: page_body.children[1].translation.y,
+            width: page_body.children[1].size.width,
+            height: page_body.children[1].size.height,
+        });
+        geom
+    };
+    assert_eq!(
+        main_bounds_before, main_bounds_after,
+        "Saving a path must display in the fixed-height footer without shifting settings layout"
+    );
+
+    // 4. Editable Active Profile Paths (Config Dir, Data Dir, Session File) + cold restart reload + Reset
+    let reloc_cfg = sandbox.path().join("custom_cfg");
+    let reloc_data = sandbox.path().join("custom_data");
+    let reloc_sess = sandbox.path().join("custom_sessions").join("my_tabs.json");
+
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::ProfileConfigDirChanged(reloc_cfg.to_string_lossy().to_string()),
+    ));
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::SaveProfileConfigDir,
+    ));
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::ProfileDataDirChanged(reloc_data.to_string_lossy().to_string()),
+    ));
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::SaveProfileDataDir,
+    ));
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::ProfileSessionFileChanged(reloc_sess.to_string_lossy().to_string()),
+    ));
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::SaveProfileSessionFile,
+    ));
+
+    assert_eq!(shell.profile.config_dir, reloc_cfg);
+    assert_eq!(shell.profile.data_dir, reloc_data);
+    assert_eq!(shell.profile.session_file_path(), reloc_sess);
+    assert!(reloc_cfg.join("shell.json").is_file());
+    assert!(shell.profile.bootstrap_shell_settings_path().is_file());
+    assert!(reloc_cfg.join("plugins").join("chan.json").is_file());
+    assert!(reloc_sess.is_file());
+    assert_eq!(
+        shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .settings
+            .storage_directory,
+        reloc_data.join("plugins").join("chan").join("storage"),
+        "ChanPlugin default storage directory must rebind when profile Data Directory changes"
+    );
+
+    // Cold restart from same sandbox discovers custom profile paths via bootstrap shell.json!
+    let cold_shell = create_multi_plugin_shell(&sandbox);
+    assert_eq!(cold_shell.profile.config_dir, reloc_cfg);
+    assert_eq!(cold_shell.profile.data_dir, reloc_data);
+    assert_eq!(cold_shell.profile.session_file_path(), reloc_sess);
+
+    // Resetting each profile path restores factory defaults
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::ResetProfileConfigDir,
+    ));
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::ResetProfileDataDir,
+    ));
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::ResetProfileSessionFile,
+    ));
+    assert_eq!(shell.profile.config_dir, shell.profile.default_config_dir);
+    assert_eq!(shell.profile.data_dir, shell.profile.default_data_dir);
+    assert_eq!(
+        shell.profile.session_file_path(),
+        shell.profile.default_session_file_path()
+    );
 }

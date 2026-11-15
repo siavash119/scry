@@ -222,7 +222,11 @@ impl ArchiveStore {
                 neg.remove(dest);
             }
             if let Ok(mut valid) = VALID_MEDIA_CACHE.write() {
-                valid.remove(dest);
+                if Self::check_magic_bytes_slice(bytes) {
+                    valid.insert(dest.to_path_buf());
+                } else {
+                    valid.remove(dest);
+                }
             }
             Self::invalidate_negative_media_caches();
         }
@@ -405,6 +409,88 @@ impl ArchiveStore {
         std::fs::read_to_string(path).ok()
     }
 
+    fn is_cached_media_file(path: &Path) -> bool {
+        if Self::is_private_path(path) {
+            return PRIVATE_MEDIA_BYTES
+                .read()
+                .ok()
+                .and_then(|map| map.get(path).map(|b| Self::check_magic_bytes_slice(b)))
+                .unwrap_or(false);
+        }
+        VALID_MEDIA_CACHE
+            .read()
+            .ok()
+            .is_some_and(|valid| valid.contains(path))
+    }
+
+    /// Non-blocking in-memory lookup for a thread post's cached thumbnail path.
+    /// Performs zero filesystem syscalls, consulting only `THREAD_DIR_CACHE`, `VALID_MEDIA_CACHE`,
+    /// and `PRIVATE_MEDIA_BYTES` so it is safe to call inside `ViewPlugin::feed_items` / `view()`.
+    pub fn peek_cached_thread_thumbnail(
+        &self,
+        board: &str,
+        thread_no: u64,
+        post: &Post,
+    ) -> Option<PathBuf> {
+        if !post.has_file() {
+            return None;
+        }
+        let clean_board = Self::clean_board(board);
+        let tim = post.tim.unwrap_or(post.no);
+        let key = (self.storage_dir.clone(), clean_board.clone(), thread_no);
+        let thread_dir = THREAD_DIR_CACHE
+            .read()
+            .ok()
+            .and_then(|cache| cache.get(&key).cloned())
+            .unwrap_or_else(|| self.thread_dir(&clean_board, post.time, thread_no));
+        let thumb_dir = thread_dir.join("thumbnails");
+
+        let jpg_name = format!("{}s.jpg", tim);
+        let png_name = format!("{}s.png", tim);
+        for candidate in [
+            thumb_dir.join(&jpg_name),
+            thumb_dir.join(format!("{}.jpg", tim)),
+            thumb_dir.join(&png_name),
+        ] {
+            if Self::is_cached_media_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+
+        let mut candidate_yms = vec![Self::year_month_from_timestamp(post.time)];
+        if let Some(ym_os) = thread_dir
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+        {
+            let thread_ym = ym_os.to_string();
+            if !candidate_yms.contains(&thread_ym) {
+                candidate_yms.push(thread_ym);
+            }
+        }
+        for ym in candidate_yms {
+            let board_thumb = self
+                .board_index_thumbnails_dir(&clean_board, &ym)
+                .join(&jpg_name);
+            if Self::is_cached_media_file(&board_thumb) {
+                return Some(board_thumb);
+            }
+        }
+
+        if let Some(ref ext) = post.ext
+            && (ext.eq_ignore_ascii_case(".jpg")
+                || ext.eq_ignore_ascii_case(".png")
+                || ext.eq_ignore_ascii_case(".gif"))
+        {
+            let orig = thread_dir.join(Self::post_original_filename(post));
+            if Self::is_cached_media_file(&orig) {
+                return Some(orig);
+            }
+        }
+
+        None
+    }
+
     /// Resolves a thread post's thumbnail path.
     ///
     /// Checks `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/thumbnails/{tim}s.jpg` (and `.png`).
@@ -535,6 +621,24 @@ impl ArchiveStore {
         }
         let candidate = self.post_original_path(board, thread_no, post);
         if Self::is_real_media_file(&candidate) {
+            Some(candidate)
+        } else {
+            None
+        }
+    }
+
+    /// Resolves a board-index OP or preview post's thumbnail strictly from the in-memory
+    /// `VALID_MEDIA_CACHE` without performing any filesystem I/O.
+    pub fn peek_cached_board_thumbnail(&self, board: &str, op_or_post: &Post) -> Option<PathBuf> {
+        if !op_or_post.has_file() {
+            return None;
+        }
+        let clean_board = Self::clean_board(board);
+        let tim = op_or_post.tim.unwrap_or(op_or_post.no);
+        let ym = Self::year_month_from_timestamp(op_or_post.time);
+        let thumb_dir = self.board_index_thumbnails_dir(&clean_board, &ym);
+        let candidate = thumb_dir.join(format!("{}s.jpg", tim));
+        if Self::is_cached_media_file(&candidate) {
             Some(candidate)
         } else {
             None

@@ -2,11 +2,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use bough_core::{
-    CompiledKeybinds, ContainerViewMode, DomainKey, DomainKeyCode, DomainNamedKey,
-    ExternalOpenRequest, KeyPressInput, KeySequenceState, KeybindChord, KeybindSequence,
-    MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH, NavAction, RouteMeta,
-    SequenceMatchOutcome, SettingsBundle, ShellCommand, ShellSettings, ShellTabKind, TabId,
-    TabTree, default_shell_keybinds, parse_action_with_compiled, sort_feed_items_chronologically,
+    CompiledKeybinds, ContainerViewMode, CustomColors, DomainKey, DomainKeyCode, DomainNamedKey,
+    ExternalOpenRequest, KeyPressInput, KeySequenceState, MIN_SETTINGS_WINDOW_HEIGHT,
+    MIN_SETTINGS_WINDOW_WIDTH, NavAction, RouteMeta, SequenceMatchOutcome, SettingsBundle,
+    ShellCommand, ShellSettings, ShellTabKind, TabId, TabTree, ThemePreset,
+    assign_plugin_keybind_exclusive, assign_shell_keybind_exclusive, default_shell_keybinds,
+    parse_action_with_compiled, parse_plugin_sequence_csv, parse_shell_chord_csv,
+    sort_feed_items_chronologically,
 };
 use iced::widget::{Id, Space, column, container, mouse_area, operation, row};
 use iced::{Element, Length, Subscription, Task, Widget};
@@ -20,15 +22,17 @@ use crate::ipc::ipc_listener_subscription;
 use crate::plugin::{
     AppWindowState, AuxWindowAction, AuxiliaryWindowSpec, CrossUrlMode, CrossUrlRequest,
     PluginOutcome, PluginRoute, PluginUpdateContext, PluginViewContext, SYSTEM_PLUGIN_ID,
-    ViewPlugin,
+    SettingsStatus, ViewPlugin,
 };
 use crate::profile::{
-    ShellProfile, launch_external_url, pick_open_settings_file, pick_save_settings_file,
+    ShellProfile, launch_external_url, open_local_folder, persist_file_nonblocking, pick_directory,
+    pick_open_settings_file, pick_save_file, pick_save_settings_file,
 };
 use crate::router::{RouterHeaderAction, RouterMessage, ViewRouter};
 use crate::search_bar::{BOTTOM_SEARCH_INPUT_ID, SearchBar, SearchBarMessage, TabSearchState};
 use crate::settings_view::{
-    SettingsBackupUiState, ShellSettingsMessage, ordered_settings_sections, view_settings_tab,
+    PendingSettingsReset, SettingsBackupStatus, SettingsBackupUiState, SettingsViewContext,
+    ShellSettingsMessage, ordered_settings_sections, settings_detail_pane_size, view_settings_tab,
 };
 use crate::sidebar::{
     DropPosition, DropTarget, SIDEBAR_URL_INPUT_ID, Sidebar, SidebarMessage, SidebarViewParams,
@@ -57,6 +61,11 @@ pub enum ShellMessage {
     SettingsWindowUi(ShellSettingsMessage),
     ExportSettingsFilePicked(Option<PathBuf>),
     ImportSettingsFilePicked(Option<PathBuf>),
+    ProfileConfigDirPicked(Option<PathBuf>),
+    ProfileDataDirPicked(Option<PathBuf>),
+    ProfileSessionFilePicked(Option<PathBuf>),
+    SettingsExportCompleted(Result<PathBuf, String>),
+    SettingsImportCompleted(Result<Box<(PathBuf, SettingsBundle)>, String>),
     Plugin(RouterMessage),
     ShellCmd(ShellCommand),
     ExternalOpen(ExternalOpenRequest),
@@ -135,8 +144,16 @@ pub struct BrowserShell {
     pub is_settings_window_open: bool,
     pub settings_window_section: String,
     pub settings_backup_path: String,
-    pub settings_backup_status: Option<(bool, String)>,
+    pub settings_backup_status: Option<SettingsBackupStatus>,
+    pub profile_config_dir_draft: String,
+    pub profile_data_dir_draft: String,
+    pub profile_session_file_draft: String,
     pub confirming_reset_all_settings: bool,
+    pub pending_settings_reset: Option<PendingSettingsReset>,
+    pub custom_color_drafts: HashMap<String, String>,
+    pub keybind_drafts: HashMap<String, String>,
+    pub fallback_browser_draft: String,
+    pub opened_profile_folders: Vec<PathBuf>,
     pub app_windows: HashMap<iced::window::Id, AppWindowState<PluginRoute>>,
     pub app_window_order: Vec<iced::window::Id>,
     pub aux_windows: HashMap<iced::window::Id, ActiveAuxWindow>,
@@ -145,7 +162,9 @@ pub struct BrowserShell {
 }
 
 impl BrowserShell {
-    pub fn new(profile: ShellProfile, mut router: ViewRouter) -> (Self, Task<ShellMessage>) {
+    pub fn new(mut profile: ShellProfile, mut router: ViewRouter) -> (Self, Task<ShellMessage>) {
+        let preloaded_settings = Self::load_effective_shell_settings(&profile);
+        profile.apply_shell_path_overrides(&preloaded_settings);
         let session_path = profile.session_file_path();
         let initial_tree = if let Some(loaded) = Self::load_session_from_file(&session_path) {
             loaded
@@ -162,11 +181,12 @@ impl BrowserShell {
     }
 
     pub fn new_with_tree(
-        profile: ShellProfile,
+        mut profile: ShellProfile,
         mut router: ViewRouter,
         mut tab_tree: TabTree<PluginRoute>,
     ) -> (Self, Task<ShellMessage>) {
-        let shell_settings = Self::load_shell_settings(&profile.shell_settings_path());
+        let shell_settings = Self::load_effective_shell_settings(&profile);
+        profile.apply_shell_path_overrides(&shell_settings);
         if tab_tree.session_path.is_none() && !tab_tree.is_private_window {
             tab_tree.session_path = Some(profile.session_file_path());
         }
@@ -193,6 +213,17 @@ impl BrowserShell {
             .default_settings_backup_path()
             .to_string_lossy()
             .to_string();
+        let init_cfg_draft = profile.config_dir.to_string_lossy().to_string();
+        let init_data_draft = profile.data_dir.to_string_lossy().to_string();
+        let init_sess_draft = profile.session_file_path().to_string_lossy().to_string();
+
+        let init_win_width = shell_settings.window_width.max(480.0);
+        let init_win_height = shell_settings.window_height.max(360.0);
+        let init_feed_newest_first = shell_settings.unified_feed_newest_first;
+        let init_fallback_draft = shell_settings
+            .fallback_browser_command
+            .clone()
+            .unwrap_or_default();
 
         let mut shell = Self {
             profile,
@@ -214,15 +245,15 @@ impl BrowserShell {
             drop_target_window: None,
             drag_outside_sidebar: false,
             is_resizing_sidebar: false,
-            window_width: 1280.0,
-            window_height: 840.0,
+            window_width: init_win_width,
+            window_height: init_win_height,
             window_position: None,
             tab_blink: None,
             current_modifiers: iced::keyboard::Modifiers::empty(),
             compiled_keybinds,
             key_seq_state: KeySequenceState::default(),
             keybind_filter_query: String::new(),
-            feed_newest_first: true,
+            feed_newest_first: init_feed_newest_first,
             search_states: HashMap::new(),
             main_window_id: None,
             settings_window_id: None,
@@ -230,7 +261,15 @@ impl BrowserShell {
             settings_window_section: "appearance".to_string(),
             settings_backup_path: default_backup_path,
             settings_backup_status: None,
+            profile_config_dir_draft: init_cfg_draft,
+            profile_data_dir_draft: init_data_draft,
+            profile_session_file_draft: init_sess_draft,
             confirming_reset_all_settings: false,
+            pending_settings_reset: None,
+            custom_color_drafts: HashMap::new(),
+            keybind_drafts: HashMap::new(),
+            fallback_browser_draft: init_fallback_draft,
+            opened_profile_folders: Vec::new(),
             app_windows: HashMap::new(),
             app_window_order: Vec::new(),
             aux_windows: HashMap::new(),
@@ -348,14 +387,113 @@ impl BrowserShell {
             .normalized()
     }
 
-    pub fn save_shell_settings(&self) {
-        let path = self.profile.shell_settings_path();
-        if let Ok(json) = serde_json::to_string_pretty(&self.shell_settings) {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
+    fn load_effective_shell_settings(profile: &ShellProfile) -> ShellSettings {
+        let bootstrap_path = profile.bootstrap_shell_settings_path();
+        let bootstrap = Self::load_shell_settings(&bootstrap_path);
+        if let Some(ref custom_cfg) = bootstrap.custom_config_dir
+            && !custom_cfg.as_os_str().is_empty()
+            && custom_cfg != &profile.default_config_dir
+        {
+            let relocated_path = custom_cfg.join("shell.json");
+            if relocated_path.is_file() {
+                let mut relocated = Self::load_shell_settings(&relocated_path);
+                if relocated.custom_config_dir.is_none() {
+                    relocated.custom_config_dir = Some(custom_cfg.clone());
+                }
+                if relocated.custom_data_dir.is_none() {
+                    relocated.custom_data_dir = bootstrap.custom_data_dir.clone();
+                }
+                if relocated.custom_session_file.is_none() {
+                    relocated.custom_session_file = bootstrap.custom_session_file.clone();
+                }
+                return relocated.normalized();
             }
-            let _ = std::fs::write(path, json);
         }
+        bootstrap
+    }
+
+    pub fn save_shell_settings(&self) {
+        if let Ok(json) = self.shell_settings.to_json_pretty() {
+            let primary = self.profile.shell_settings_path();
+            persist_file_nonblocking(
+                primary.clone(),
+                json.clone(),
+                self.profile.is_sandboxed,
+            );
+            let bootstrap = self.profile.bootstrap_shell_settings_path();
+            if bootstrap != primary {
+                persist_file_nonblocking(bootstrap, json, self.profile.is_sandboxed);
+            }
+        }
+    }
+
+    fn sync_profile_path_drafts(&mut self) {
+        self.profile_config_dir_draft = self.profile.config_dir.to_string_lossy().to_string();
+        self.profile_data_dir_draft = self.profile.data_dir.to_string_lossy().to_string();
+        self.profile_session_file_draft = self
+            .profile
+            .session_file_path()
+            .to_string_lossy()
+            .to_string();
+    }
+
+    fn apply_profile_config_dir(&mut self, new_dir_opt: Option<PathBuf>) {
+        let prev_default_backup = self
+            .profile
+            .default_settings_backup_path()
+            .to_string_lossy()
+            .to_string();
+        self.shell_settings.custom_config_dir = new_dir_opt
+            .filter(|p| !p.as_os_str().is_empty() && p != &self.profile.default_config_dir);
+        self.profile.apply_shell_path_overrides(&self.shell_settings);
+        if self.settings_backup_path == prev_default_backup {
+            self.settings_backup_path = self
+                .profile
+                .default_settings_backup_path()
+                .to_string_lossy()
+                .to_string();
+        }
+        self.sync_profile_path_drafts();
+        self.router.rebind_profile(&self.profile);
+        for pid in self.router.registered_ids() {
+            self.router.save_plugin_settings(pid, &self.profile);
+        }
+        self.save_shell_settings();
+        self.settings_backup_status = Some(SettingsStatus::Success(format!(
+            "Saved Config Directory: {}",
+            self.profile.config_dir.display()
+        )));
+    }
+
+    fn apply_profile_data_dir(&mut self, new_dir_opt: Option<PathBuf>) {
+        self.shell_settings.custom_data_dir = new_dir_opt
+            .filter(|p| !p.as_os_str().is_empty() && p != &self.profile.default_data_dir);
+        self.profile.apply_shell_path_overrides(&self.shell_settings);
+        self.sync_profile_path_drafts();
+        self.router.rebind_profile(&self.profile);
+        for pid in self.router.registered_ids() {
+            self.router.save_plugin_settings(pid, &self.profile);
+        }
+        self.save_shell_settings();
+        self.sync_and_save_session();
+        self.settings_backup_status = Some(SettingsStatus::Success(format!(
+            "Saved Data Directory: {}",
+            self.profile.data_dir.display()
+        )));
+    }
+
+    fn apply_profile_session_file(&mut self, new_file_opt: Option<PathBuf>) {
+        let default_sess = self.profile.default_session_file_path();
+        self.shell_settings.custom_session_file =
+            new_file_opt.filter(|p| !p.as_os_str().is_empty() && p != &default_sess);
+        self.profile.apply_shell_path_overrides(&self.shell_settings);
+        self.sync_profile_path_drafts();
+        self.save_shell_settings();
+        self.sync_and_save_session();
+        self.settings_backup_status = Some(SettingsStatus::Success(format!(
+            "Saved Session File: {}",
+            self.profile.session_file_path().display()
+        )));
     }
 
     fn recompile_shell_keybinds(&mut self) {
@@ -382,10 +520,12 @@ impl BrowserShell {
             }
             return Task::none();
         }
+        let w = self.window_width.max(480.0);
+        let h = self.window_height.max(360.0);
         let (main_id, open_task) = iced::window::open(Self::window_settings(
             &self.profile.app_id,
-            1280.0,
-            840.0,
+            w,
+            h,
             iced::window::Position::Centered,
         ));
         self.main_window_id = Some(main_id);
@@ -600,7 +740,9 @@ impl BrowserShell {
                 }
             }
             self.tab_tree.secondary_windows = secondary;
-            let _ = self.tab_tree.save_session_to(&sess_path);
+            if let Ok(json) = self.tab_tree.serialize_session_pretty() {
+                persist_file_nonblocking(sess_path, json, self.profile.is_sandboxed);
+            }
         } else {
             let mut regular_win_ids = self.app_window_order.iter().copied().filter(|&wid| {
                 Some(wid) != self.main_window_id
@@ -627,7 +769,9 @@ impl BrowserShell {
                     }
                 }
                 save_tree.secondary_windows = secondary;
-                let _ = save_tree.save_session_to(&sess_path);
+                if let Ok(json) = save_tree.serialize_session_pretty() {
+                    persist_file_nonblocking(sess_path, json, self.profile.is_sandboxed);
+                }
             }
         }
     }
@@ -831,13 +975,19 @@ impl BrowserShell {
         let _ = launch_external_url(trimmed, self.shell_settings.fallback_browser_command.as_deref());
     }
 
+    fn set_pending_reset(&mut self, pending: Option<PendingSettingsReset>) {
+        self.confirming_reset_all_settings =
+            matches!(pending, Some(PendingSettingsReset::AllSettings));
+        self.pending_settings_reset = pending;
+    }
+
     /// Opens or focuses the standalone singleton `SettingsWindow` (optional `section` selects the
     /// left-rail category) without creating or modifying any tab in any browser window.
     pub fn open_settings(&mut self, section: Option<&str>) -> Task<ShellMessage> {
         if let Some(sec) = section.map(str::trim).filter(|s| !s.is_empty()) {
             self.settings_window_section = sec.to_string();
         }
-        self.confirming_reset_all_settings = false;
+        self.set_pending_reset(None);
         self.is_settings_window_open = true;
 
         if let Some(existing_id) = self.settings_window_id {
@@ -876,7 +1026,7 @@ impl BrowserShell {
     /// for the current session without adding any entry to closed-tab or closed-window history.
     pub fn close_settings_window(&mut self) -> Task<ShellMessage> {
         self.is_settings_window_open = false;
-        self.confirming_reset_all_settings = false;
+        self.set_pending_reset(None);
         if let Some(wid) = self.settings_window_id.take() {
             iced::window::close(wid)
         } else {
@@ -932,78 +1082,207 @@ impl BrowserShell {
         };
         if let Some(sec) = sections.get(next_idx) {
             self.settings_window_section = sec.clone();
-            self.confirming_reset_all_settings = false;
+            self.set_pending_reset(None);
         }
     }
 
     /// Exports all Browser Shell and registered plugin settings as a versioned `SettingsBundle`
     /// JSON file at `path`, excluding session tabs, auth cookies, and archive databases.
-    pub fn export_all_settings_to_path(&mut self, path: &Path) {
+    pub fn export_all_settings_to_path(&mut self, path: &Path) -> Task<ShellMessage> {
         let plugins = self.router.export_all_plugin_settings();
-        let bundle = SettingsBundle::new(self.shell_settings.clone().normalized(), plugins);
-        match bundle.save_to(path) {
-            Ok(()) => {
-                self.settings_backup_status = Some((
-                    true,
-                    format!("Exported all settings to {}", path.display()),
-                ));
+        let bundle = SettingsBundle::new(self.shell_settings.for_portable_export(), plugins);
+        if self.profile.is_sandboxed {
+            match bundle.save_to(path) {
+                Ok(()) => {
+                    self.settings_backup_status = Some(SettingsBackupStatus::Success(format!(
+                        "Exported all settings to {}",
+                        path.display()
+                    )));
+                }
+                Err(err) => {
+                    self.settings_backup_status = Some(SettingsBackupStatus::Error(err));
+                }
             }
-            Err(err) => {
-                self.settings_backup_status = Some((false, err));
-            }
+            return Task::none();
         }
+        let target = path.to_path_buf();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || bundle.save_to(&target).map(|()| target))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("Background export failed: {e}")))
+            },
+            ShellMessage::SettingsExportCompleted,
+        )
     }
 
-    /// Validates and imports a `SettingsBundle` JSON file from `path`, applying Browser Shell
-    /// settings and all matching registered plugin settings live while ignoring unknown plugins.
-    pub fn import_all_settings_from_path(&mut self, path: &Path) -> Task<ShellMessage> {
-        let bundle = match SettingsBundle::load_from(path) {
-            Ok(b) => b,
-            Err(err) => {
-                self.settings_backup_status = Some((false, err));
-                return Task::none();
-            }
-        };
+    fn apply_imported_settings_bundle(
+        &mut self,
+        path: &Path,
+        bundle: SettingsBundle,
+    ) -> Task<ShellMessage> {
         let applied_count = match self
             .router
             .import_all_plugin_settings(&bundle.plugins, &self.profile)
         {
             Ok(n) => n,
             Err(err) => {
-                self.settings_backup_status = Some((false, err));
+                self.settings_backup_status = Some(SettingsBackupStatus::Error(err));
                 return Task::none();
             }
         };
+        let prev_cfg = self.shell_settings.custom_config_dir.clone();
+        let prev_data = self.shell_settings.custom_data_dir.clone();
+        let prev_sess = self.shell_settings.custom_session_file.clone();
         self.shell_settings = bundle.shell.normalized();
+        if self.shell_settings.custom_config_dir.is_none() {
+            self.shell_settings.custom_config_dir = prev_cfg;
+        }
+        if self.shell_settings.custom_data_dir.is_none() {
+            self.shell_settings.custom_data_dir = prev_data;
+        }
+        if self.shell_settings.custom_session_file.is_none() {
+            self.shell_settings.custom_session_file = prev_sess;
+        }
+        self.profile.apply_shell_path_overrides(&self.shell_settings);
+        self.router.rebind_profile(&self.profile);
+        self.sync_profile_path_drafts();
+        self.feed_newest_first = self.shell_settings.unified_feed_newest_first;
+        self.custom_color_drafts.clear();
+        self.keybind_drafts.clear();
+        self.fallback_browser_draft = self
+            .shell_settings
+            .fallback_browser_command
+            .clone()
+            .unwrap_or_default();
         self.recompile_shell_keybinds();
         self.router.recompile_plugin_keybinds(&self.shell_settings);
         self.save_shell_settings();
-        self.confirming_reset_all_settings = false;
-        self.settings_backup_status = Some((
-            true,
-            format!(
-                "Imported Browser Shell settings and {} plugin profile(s) from {}",
-                applied_count,
-                path.display()
-            ),
-        ));
+        self.set_pending_reset(None);
+        self.settings_backup_status = Some(SettingsBackupStatus::Success(format!(
+            "Imported Browser Shell settings and {} plugin profile(s) from {}",
+            applied_count,
+            path.display()
+        )));
         self.activate_current_tab()
+    }
+
+    /// Validates and imports a `SettingsBundle` JSON file from `path`, applying Browser Shell
+    /// settings and all matching registered plugin settings live while ignoring unknown plugins.
+    pub fn import_all_settings_from_path(&mut self, path: &Path) -> Task<ShellMessage> {
+        if self.profile.is_sandboxed {
+            let bundle = match SettingsBundle::load_from(path) {
+                Ok(b) => b,
+                Err(err) => {
+                    self.settings_backup_status = Some(SettingsBackupStatus::Error(err));
+                    return Task::none();
+                }
+            };
+            return self.apply_imported_settings_bundle(path, bundle);
+        }
+        let target = path.to_path_buf();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    SettingsBundle::load_from(&target).map(|b| Box::new((target, b)))
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("Background import failed: {e}")))
+            },
+            ShellMessage::SettingsImportCompleted,
+        )
     }
 
     /// Resets all Browser Shell and registered plugin settings to factory defaults in memory and
     /// on disk without touching open tabs, auth cookies, or archive databases.
     pub fn reset_all_settings_to_default(&mut self) -> Task<ShellMessage> {
+        let prev_default_backup = self
+            .profile
+            .default_settings_backup_path()
+            .to_string_lossy()
+            .to_string();
         self.shell_settings = ShellSettings::default();
+        self.profile.apply_shell_path_overrides(&self.shell_settings);
+        self.router.rebind_profile(&self.profile);
+        self.sync_profile_path_drafts();
+        if self.settings_backup_path == prev_default_backup {
+            self.settings_backup_path = self
+                .profile
+                .default_settings_backup_path()
+                .to_string_lossy()
+                .to_string();
+        }
+        self.feed_newest_first = self.shell_settings.unified_feed_newest_first;
+        self.custom_color_drafts.clear();
+        self.keybind_drafts.clear();
+        self.fallback_browser_draft.clear();
         self.router.reset_all_plugin_settings(&self.profile);
         self.recompile_shell_keybinds();
         self.router.recompile_plugin_keybinds(&self.shell_settings);
         self.save_shell_settings();
-        self.confirming_reset_all_settings = false;
-        self.settings_backup_status = Some((
-            true,
+        self.sync_and_save_session();
+        self.set_pending_reset(None);
+        self.settings_backup_status = Some(SettingsBackupStatus::Success(
             "Reset all Browser Shell and plugin settings to factory defaults.".to_string(),
         ));
         self.activate_current_tab()
+    }
+
+    /// Resets a single registered plugin's configuration, keybindings, and theme override to
+    /// factory defaults while preserving all other plugins, shell settings, cookies, tabs, and archives.
+    pub fn reset_plugin_settings_to_default(
+        &mut self,
+        plugin_id: &str,
+        plugin_name: &str,
+    ) -> Task<ShellMessage> {
+        let _ = self.router.reset_plugin_settings(plugin_id, &self.profile);
+        self.shell_settings.plugin_keybinds.remove(plugin_id);
+        self.shell_settings.plugin_themes.remove(plugin_id);
+        let prefix = format!("plugin:{plugin_id}:");
+        self.custom_color_drafts
+            .retain(|k, _| !k.starts_with(&prefix));
+        self.keybind_drafts.retain(|k, _| !k.starts_with(&prefix));
+        self.router.recompile_plugin_keybinds(&self.shell_settings);
+        self.save_shell_settings();
+        self.set_pending_reset(None);
+        self.settings_backup_status = Some(SettingsBackupStatus::Success(format!(
+            "Reset {plugin_name} settings, keybindings, and theme override to factory defaults."
+        )));
+        self.activate_current_tab()
+    }
+
+    /// Resets all Browser Shell and plugin keyboard shortcuts to factory defaults.
+    pub fn reset_all_keybindings_to_default(&mut self) {
+        self.shell_settings.shell_keybinds.clear();
+        self.shell_settings.plugin_keybinds.clear();
+        self.keybind_drafts.clear();
+        self.recompile_shell_keybinds();
+        self.router.recompile_plugin_keybinds(&self.shell_settings);
+        self.save_shell_settings();
+        self.set_pending_reset(None);
+    }
+
+    fn open_or_record_profile_folder(&mut self, folder: PathBuf) {
+        let _ = std::fs::create_dir_all(&folder);
+        if self.profile.is_sandboxed {
+            self.opened_profile_folders.push(folder.clone());
+            self.settings_backup_status = Some(SettingsBackupStatus::Success(format!(
+                "Opened folder {}",
+                folder.display()
+            )));
+            return;
+        }
+        if open_local_folder(&folder) {
+            self.settings_backup_status = Some(SettingsBackupStatus::Success(format!(
+                "Opened folder {}",
+                folder.display()
+            )));
+        } else {
+            self.settings_backup_status = Some(SettingsBackupStatus::Error(format!(
+                "Failed to open folder {}",
+                folder.display()
+            )));
+        }
     }
 
     pub fn spawn_new_window_with_tree(
@@ -1058,6 +1337,10 @@ impl BrowserShell {
             self.router.save_plugin_settings(pid, &self.profile);
         }
 
+        if let Some(st) = outcome.settings_status {
+            self.settings_backup_status = Some(st);
+        }
+
         if let Some(clip) = outcome.clipboard_write {
             self.last_clipboard_content = Some(clip.clone());
             tasks.push(iced::clipboard::write(clip).discard());
@@ -1093,8 +1376,11 @@ impl BrowserShell {
                     self.tab_tree
                         .navigate_tab_in_place(upd.tab_id, new_title, new_kind);
                 } else {
-                    self.tab_tree
-                        .replace_tab_in_place(upd.tab_id, new_title, new_kind);
+                    self.tab_tree.set_tab_kind_without_history(
+                        upd.tab_id,
+                        Some(new_title),
+                        new_kind,
+                    );
                 }
                 if self.tab_tree.active_tab_id == Some(upd.tab_id)
                     && let Some(uri) = upd.route.canonical_uri()
@@ -1108,8 +1394,11 @@ impl BrowserShell {
                             win.tab_tree
                                 .navigate_tab_in_place(upd.tab_id, new_title, new_kind);
                         } else {
-                            win.tab_tree
-                                .replace_tab_in_place(upd.tab_id, new_title, new_kind);
+                            win.tab_tree.set_tab_kind_without_history(
+                                upd.tab_id,
+                                Some(new_title),
+                                new_kind,
+                            );
                         }
                         break;
                     }
@@ -1374,20 +1663,23 @@ impl BrowserShell {
     pub fn handle_external_open(&mut self, req: ExternalOpenRequest) -> Task<ShellMessage> {
         let mut tasks = Vec::new();
 
+        let def_w = self.shell_settings.window_width.max(480.0);
+        let def_h = self.shell_settings.window_height.max(360.0);
+
         // 1. Resolve target window (never hijack an existing PrivateWindow unless creating one)
         if req.private_window {
             let mut tree = TabTree::new_private_window();
             if req.urls.is_empty() {
                 tree.add_private_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
             }
-            let (_wid, win_task) = self.spawn_new_window_with_tree(tree, 1280.0, 840.0, true);
+            let (_wid, win_task) = self.spawn_new_window_with_tree(tree, def_w, def_h, true);
             tasks.push(win_task);
         } else if req.new_window {
             let mut tree = TabTree::new();
             if req.urls.is_empty() {
                 tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
             }
-            let (_wid, win_task) = self.spawn_new_window_with_tree(tree, 1280.0, 840.0, true);
+            let (_wid, win_task) = self.spawn_new_window_with_tree(tree, def_w, def_h, true);
             tasks.push(win_task);
         } else if self.tab_tree.is_private_window {
             // Find the most recently focused non-private window, or spawn a fresh regular window
@@ -1402,7 +1694,7 @@ impl BrowserShell {
                 self.focus_app_window(reg_id);
             } else {
                 let tree = TabTree::new();
-                let (_wid, win_task) = self.spawn_new_window_with_tree(tree, 1280.0, 840.0, true);
+                let (_wid, win_task) = self.spawn_new_window_with_tree(tree, def_w, def_h, true);
                 tasks.push(win_task);
             }
         }
@@ -1683,6 +1975,15 @@ impl BrowserShell {
                 } else {
                     self.window_width = width;
                     self.window_height = height;
+                    let clamped_w = width.max(480.0);
+                    let clamped_h = height.max(360.0);
+                    if (self.shell_settings.window_width - clamped_w).abs() > 0.5
+                        || (self.shell_settings.window_height - clamped_h).abs() > 0.5
+                    {
+                        self.shell_settings.window_width = clamped_w;
+                        self.shell_settings.window_height = clamped_h;
+                        self.save_shell_settings();
+                    }
                     let sidebar_w = if self.sidebar_visible {
                         self.shell_settings.sidebar_width
                     } else {
@@ -1715,7 +2016,7 @@ impl BrowserShell {
                 if self.settings_window_id == Some(window_id) {
                     self.settings_window_id = None;
                     self.is_settings_window_open = false;
-                    self.confirming_reset_all_settings = false;
+                    self.set_pending_reset(None);
                     return Task::none();
                 }
                 if let Some(aux) = self.aux_windows.remove(&window_id) {
@@ -1865,7 +2166,7 @@ impl BrowserShell {
             ShellMessage::ExportSettingsFilePicked(opt_path) => {
                 if let Some(path) = opt_path {
                     self.settings_backup_path = path.to_string_lossy().to_string();
-                    self.export_all_settings_to_path(&path);
+                    return self.export_all_settings_to_path(&path);
                 }
                 Task::none()
             }
@@ -1876,6 +2177,48 @@ impl BrowserShell {
                 }
                 Task::none()
             }
+            ShellMessage::ProfileConfigDirPicked(opt_path) => {
+                if let Some(path) = opt_path {
+                    self.apply_profile_config_dir(Some(path));
+                }
+                Task::none()
+            }
+            ShellMessage::ProfileDataDirPicked(opt_path) => {
+                if let Some(path) = opt_path {
+                    self.apply_profile_data_dir(Some(path));
+                }
+                Task::none()
+            }
+            ShellMessage::ProfileSessionFilePicked(opt_path) => {
+                if let Some(path) = opt_path {
+                    self.apply_profile_session_file(Some(path));
+                }
+                Task::none()
+            }
+            ShellMessage::SettingsExportCompleted(res) => {
+                match res {
+                    Ok(path) => {
+                        self.settings_backup_status = Some(SettingsBackupStatus::Success(format!(
+                            "Exported all settings to {}",
+                            path.display()
+                        )));
+                    }
+                    Err(err) => {
+                        self.settings_backup_status = Some(SettingsBackupStatus::Error(err));
+                    }
+                }
+                Task::none()
+            }
+            ShellMessage::SettingsImportCompleted(res) => match res {
+                Ok(boxed) => {
+                    let (path, bundle) = *boxed;
+                    self.apply_imported_settings_bundle(&path, bundle)
+                }
+                Err(err) => {
+                    self.settings_backup_status = Some(SettingsBackupStatus::Error(err));
+                    Task::none()
+                }
+            },
             ShellMessage::DefaultView(dmsg) => self.handle_default_view_message(dmsg),
             ShellMessage::SearchBar(smsg) => self.handle_search_bar_message(smsg),
             ShellMessage::Sidebar(smsg) => self.handle_sidebar_message(smsg),
@@ -1989,7 +2332,7 @@ impl BrowserShell {
     ) -> Task<ShellMessage> {
         match msg {
             ShellSettingsMessage::SelectSection(sec) => {
-                self.confirming_reset_all_settings = false;
+                self.set_pending_reset(None);
                 if from_settings_window {
                     self.settings_window_section = sec;
                     return Task::none();
@@ -2012,28 +2355,47 @@ impl BrowserShell {
                 Task::none()
             }
             ShellSettingsMessage::CloseSettingsWindow => self.close_settings_window(),
+            ShellSettingsMessage::DismissSettingsStatus => {
+                self.settings_backup_status = None;
+                Task::none()
+            }
             ShellSettingsMessage::SetGlobalTheme(theme_id) => {
                 if theme_id.eq_ignore_ascii_case("custom")
                     && self.shell_settings.custom_colors.is_none()
                 {
                     let cur = self.global_palette();
-                    self.shell_settings.custom_colors =
-                        Some(bough_core::CustomColors::from_palette(&cur));
+                    self.shell_settings.custom_colors = Some(CustomColors::from_palette(&cur));
                 }
+                self.custom_color_drafts
+                    .retain(|k, _| !k.starts_with("global:"));
                 self.shell_settings.theme = theme_id;
                 self.save_shell_settings();
                 Task::none()
             }
-            ShellSettingsMessage::SetCustomColorField { field, value } => {
-                let mut colors = self
-                    .shell_settings
-                    .custom_colors
-                    .clone()
-                    .unwrap_or_else(|| self.shell_settings.global_colors());
-                if colors.set_field(&field, value) {
-                    self.shell_settings.custom_colors = Some(colors);
+            ShellSettingsMessage::LoadPresetIntoGlobalCustom(preset_id) => {
+                if let Some(preset) = ThemePreset::from_id(&preset_id) {
+                    self.shell_settings.custom_colors = Some(preset.colors());
                     self.shell_settings.theme = "custom".to_string();
+                    self.custom_color_drafts
+                        .retain(|k, _| !k.starts_with("global:"));
                     self.save_shell_settings();
+                }
+                Task::none()
+            }
+            ShellSettingsMessage::SetCustomColorField { field, value } => {
+                self.custom_color_drafts
+                    .insert(format!("global:{field}"), value.clone());
+                if let Some(norm) = CustomColors::normalize_hex_color(&value) {
+                    let mut colors = self
+                        .shell_settings
+                        .custom_colors
+                        .clone()
+                        .unwrap_or_else(|| self.shell_settings.global_colors());
+                    if colors.set_field(&field, norm) {
+                        self.shell_settings.custom_colors = Some(colors);
+                        self.shell_settings.theme = "custom".to_string();
+                        self.save_shell_settings();
+                    }
                 }
                 Task::none()
             }
@@ -2043,18 +2405,83 @@ impl BrowserShell {
                 Task::none()
             }
             ShellSettingsMessage::SetPluginThemeOverride { plugin_id, theme } => {
+                let prefix = format!("plugin:{plugin_id}:");
+                self.custom_color_drafts
+                    .retain(|k, _| !k.starts_with(&prefix));
                 if let Some(t) = theme {
+                    let existing_custom = self
+                        .shell_settings
+                        .plugin_themes
+                        .get(&plugin_id)
+                        .and_then(|o| o.custom_colors.clone());
+                    let custom_colors = if t.eq_ignore_ascii_case("custom") {
+                        Some(existing_custom.unwrap_or_else(|| {
+                            let prev_pal = self.content_palette_for_plugin(Some(&plugin_id));
+                            CustomColors::from_palette(&prev_pal)
+                        }))
+                    } else {
+                        existing_custom
+                    };
                     self.shell_settings.plugin_themes.insert(
                         plugin_id,
                         bough_core::PluginThemeOverride {
                             theme: t,
-                            custom_colors: None,
+                            custom_colors,
                         },
                     );
                 } else {
                     self.shell_settings.plugin_themes.remove(&plugin_id);
                 }
                 self.save_shell_settings();
+                Task::none()
+            }
+            ShellSettingsMessage::LoadPresetIntoPluginCustom {
+                plugin_id,
+                preset_id,
+            } => {
+                if let Some(preset) = ThemePreset::from_id(&preset_id) {
+                    let prefix = format!("plugin:{plugin_id}:");
+                    self.custom_color_drafts
+                        .retain(|k, _| !k.starts_with(&prefix));
+                    self.shell_settings.plugin_themes.insert(
+                        plugin_id,
+                        bough_core::PluginThemeOverride {
+                            theme: "custom".to_string(),
+                            custom_colors: Some(preset.colors()),
+                        },
+                    );
+                    self.save_shell_settings();
+                }
+                Task::none()
+            }
+            ShellSettingsMessage::SetPluginCustomColorField {
+                plugin_id,
+                field,
+                value,
+            } => {
+                self.custom_color_drafts
+                    .insert(format!("plugin:{plugin_id}:{field}"), value.clone());
+                if let Some(norm) = CustomColors::normalize_hex_color(&value) {
+                    let mut colors = self
+                        .shell_settings
+                        .plugin_themes
+                        .get(&plugin_id)
+                        .and_then(|o| o.custom_colors.clone())
+                        .unwrap_or_else(|| {
+                            let prev_pal = self.content_palette_for_plugin(Some(&plugin_id));
+                            CustomColors::from_palette(&prev_pal)
+                        });
+                    if colors.set_field(&field, norm) {
+                        self.shell_settings.plugin_themes.insert(
+                            plugin_id,
+                            bough_core::PluginThemeOverride {
+                                theme: "custom".to_string(),
+                                custom_colors: Some(colors),
+                            },
+                        );
+                        self.save_shell_settings();
+                    }
+                }
                 Task::none()
             }
             ShellSettingsMessage::FilterKeybindsChanged(q) => {
@@ -2065,22 +2492,32 @@ impl BrowserShell {
                 action_name,
                 raw_csv,
             } => {
-                let parsed: Vec<String> = raw_csv
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .filter(|s| KeybindChord::parse(s).is_some())
-                    .map(str::to_string)
-                    .collect();
-                self.shell_settings
-                    .shell_keybinds
-                    .insert(action_name, parsed);
-                self.recompile_shell_keybinds();
-                self.save_shell_settings();
+                let draft_key = format!("shell:{action_name}");
+                self.keybind_drafts
+                    .insert(draft_key.clone(), raw_csv.clone());
+                if let Ok(parsed) = parse_shell_chord_csv(&raw_csv) {
+                    assign_shell_keybind_exclusive(
+                        &mut self.shell_settings.shell_keybinds,
+                        &action_name,
+                        parsed,
+                    );
+                    self.keybind_drafts
+                        .retain(|k, _| k == &draft_key || !k.starts_with("shell:"));
+                    self.recompile_shell_keybinds();
+                    self.save_shell_settings();
+                }
                 Task::none()
             }
             ShellSettingsMessage::ResetShellKeybind(action_name) => {
                 self.shell_settings.shell_keybinds.remove(&action_name);
+                self.keybind_drafts.remove(&format!("shell:{action_name}"));
+                self.recompile_shell_keybinds();
+                self.save_shell_settings();
+                Task::none()
+            }
+            ShellSettingsMessage::ResetAllShellKeybinds => {
+                self.shell_settings.shell_keybinds.clear();
+                self.keybind_drafts.retain(|k, _| !k.starts_with("shell:"));
                 self.recompile_shell_keybinds();
                 self.save_shell_settings();
                 Task::none()
@@ -2090,20 +2527,26 @@ impl BrowserShell {
                 action_id,
                 raw_csv,
             } => {
-                let parsed: Vec<String> = raw_csv
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .filter(|s| KeybindSequence::parse(s).is_some())
-                    .map(str::to_string)
-                    .collect();
-                self.shell_settings
-                    .plugin_keybinds
-                    .entry(plugin_id)
-                    .or_default()
-                    .insert(action_id, parsed);
-                self.router.recompile_plugin_keybinds(&self.shell_settings);
-                self.save_shell_settings();
+                let draft_key = format!("plugin:{plugin_id}:{action_id}");
+                let prefix = format!("plugin:{plugin_id}:");
+                self.keybind_drafts
+                    .insert(draft_key.clone(), raw_csv.clone());
+                if let Ok(parsed) = parse_plugin_sequence_csv(&raw_csv) {
+                    let specs = self.router.plugin_keybind_specs(&plugin_id);
+                    assign_plugin_keybind_exclusive(
+                        self.shell_settings
+                            .plugin_keybinds
+                            .entry(plugin_id)
+                            .or_default(),
+                        &specs,
+                        &action_id,
+                        parsed,
+                    );
+                    self.keybind_drafts
+                        .retain(|k, _| k == &draft_key || !k.starts_with(&prefix));
+                    self.router.recompile_plugin_keybinds(&self.shell_settings);
+                    self.save_shell_settings();
+                }
                 Task::none()
             }
             ShellSettingsMessage::ResetPluginKeybind {
@@ -2112,12 +2555,30 @@ impl BrowserShell {
             } => {
                 if let Some(m) = self.shell_settings.plugin_keybinds.get_mut(&plugin_id) {
                     m.remove(&action_id);
+                    if m.is_empty() {
+                        self.shell_settings.plugin_keybinds.remove(&plugin_id);
+                    }
                 }
+                self.keybind_drafts
+                    .remove(&format!("plugin:{plugin_id}:{action_id}"));
                 self.router.recompile_plugin_keybinds(&self.shell_settings);
                 self.save_shell_settings();
                 Task::none()
             }
+            ShellSettingsMessage::ResetAllPluginKeybinds(plugin_id) => {
+                self.shell_settings.plugin_keybinds.remove(&plugin_id);
+                let prefix = format!("plugin:{plugin_id}:");
+                self.keybind_drafts.retain(|k, _| !k.starts_with(&prefix));
+                self.router.recompile_plugin_keybinds(&self.shell_settings);
+                self.save_shell_settings();
+                Task::none()
+            }
+            ShellSettingsMessage::RequestResetAllKeybindings => {
+                self.set_pending_reset(Some(PendingSettingsReset::AllKeybindings));
+                Task::none()
+            }
             ShellSettingsMessage::SetFallbackBrowser(val) => {
+                self.fallback_browser_draft = val.clone();
                 let trimmed = val.trim();
                 self.shell_settings.fallback_browser_command = if trimmed.is_empty() {
                     None
@@ -2169,8 +2630,7 @@ impl BrowserShell {
                 };
                 if self.profile.is_sandboxed {
                     self.settings_backup_path = default_path.to_string_lossy().to_string();
-                    self.export_all_settings_to_path(&default_path);
-                    return Task::none();
+                    return self.export_all_settings_to_path(&default_path);
                 }
                 Task::perform(
                     pick_save_settings_file(default_path),
@@ -2201,8 +2661,7 @@ impl BrowserShell {
                 } else {
                     PathBuf::from(raw)
                 };
-                self.export_all_settings_to_path(&target);
-                Task::none()
+                self.export_all_settings_to_path(&target)
             }
             ShellSettingsMessage::ImportAllSettings => {
                 let raw = self.settings_backup_path.trim();
@@ -2215,15 +2674,169 @@ impl BrowserShell {
                 };
                 self.import_all_settings_from_path(&target)
             }
-            ShellSettingsMessage::RequestResetAllSettings => {
-                self.confirming_reset_all_settings = true;
+            ShellSettingsMessage::ProfileConfigDirChanged(val) => {
+                self.profile_config_dir_draft = val;
                 Task::none()
             }
-            ShellSettingsMessage::CancelResetAllSettings => {
-                self.confirming_reset_all_settings = false;
+            ShellSettingsMessage::SaveProfileConfigDir => {
+                let raw = self.profile_config_dir_draft.trim().to_string();
+                if raw.is_empty() {
+                    self.settings_backup_status = Some(SettingsStatus::Error(
+                        "Config Directory cannot be empty (use Reset to restore default)."
+                            .to_string(),
+                    ));
+                } else {
+                    self.apply_profile_config_dir(Some(PathBuf::from(raw)));
+                }
+                Task::none()
+            }
+            ShellSettingsMessage::BrowseProfileConfigDir => {
+                let raw = self.profile_config_dir_draft.trim();
+                let start = if raw.is_empty() {
+                    self.profile.config_dir.clone()
+                } else {
+                    PathBuf::from(raw)
+                };
+                if self.profile.is_sandboxed {
+                    self.apply_profile_config_dir(Some(start));
+                    return Task::none();
+                }
+                Task::perform(
+                    pick_directory("Select Config Directory", start),
+                    ShellMessage::ProfileConfigDirPicked,
+                )
+            }
+            ShellSettingsMessage::OpenProfileConfigFolder => {
+                let dir = self.profile.config_dir.clone();
+                self.open_or_record_profile_folder(dir);
+                Task::none()
+            }
+            ShellSettingsMessage::ResetProfileConfigDir => {
+                self.apply_profile_config_dir(None);
+                Task::none()
+            }
+            ShellSettingsMessage::ProfileDataDirChanged(val) => {
+                self.profile_data_dir_draft = val;
+                Task::none()
+            }
+            ShellSettingsMessage::SaveProfileDataDir => {
+                let raw = self.profile_data_dir_draft.trim().to_string();
+                if raw.is_empty() {
+                    self.settings_backup_status = Some(SettingsStatus::Error(
+                        "Data Directory cannot be empty (use Reset to restore default)."
+                            .to_string(),
+                    ));
+                } else {
+                    self.apply_profile_data_dir(Some(PathBuf::from(raw)));
+                }
+                Task::none()
+            }
+            ShellSettingsMessage::BrowseProfileDataDir => {
+                let raw = self.profile_data_dir_draft.trim();
+                let start = if raw.is_empty() {
+                    self.profile.data_dir.clone()
+                } else {
+                    PathBuf::from(raw)
+                };
+                if self.profile.is_sandboxed {
+                    self.apply_profile_data_dir(Some(start));
+                    return Task::none();
+                }
+                Task::perform(
+                    pick_directory("Select Data Directory", start),
+                    ShellMessage::ProfileDataDirPicked,
+                )
+            }
+            ShellSettingsMessage::OpenProfileDataFolder => {
+                let dir = self.profile.data_dir.clone();
+                self.open_or_record_profile_folder(dir);
+                Task::none()
+            }
+            ShellSettingsMessage::ResetProfileDataDir => {
+                self.apply_profile_data_dir(None);
+                Task::none()
+            }
+            ShellSettingsMessage::ProfileSessionFileChanged(val) => {
+                self.profile_session_file_draft = val;
+                Task::none()
+            }
+            ShellSettingsMessage::SaveProfileSessionFile => {
+                let raw = self.profile_session_file_draft.trim().to_string();
+                if raw.is_empty() {
+                    self.settings_backup_status = Some(SettingsStatus::Error(
+                        "Session File cannot be empty (use Reset to restore default).".to_string(),
+                    ));
+                } else {
+                    self.apply_profile_session_file(Some(PathBuf::from(raw)));
+                }
+                Task::none()
+            }
+            ShellSettingsMessage::BrowseProfileSessionFile => {
+                let raw = self.profile_session_file_draft.trim();
+                let start = if raw.is_empty() {
+                    self.profile.session_file_path()
+                } else {
+                    PathBuf::from(raw)
+                };
+                if self.profile.is_sandboxed {
+                    self.apply_profile_session_file(Some(start));
+                    return Task::none();
+                }
+                Task::perform(
+                    pick_save_file("Select Session File", start, "JSON Files", &["json"]),
+                    ShellMessage::ProfileSessionFilePicked,
+                )
+            }
+            ShellSettingsMessage::OpenProfileSessionFolder => {
+                let dir = self
+                    .profile
+                    .session_file_path()
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| self.profile.data_dir.clone());
+                self.open_or_record_profile_folder(dir);
+                Task::none()
+            }
+            ShellSettingsMessage::ResetProfileSessionFile => {
+                self.apply_profile_session_file(None);
+                Task::none()
+            }
+            ShellSettingsMessage::RequestResetPluginSettings {
+                plugin_id,
+                plugin_name,
+            } => {
+                self.set_pending_reset(Some(PendingSettingsReset::PluginSettings {
+                    plugin_id,
+                    plugin_name,
+                }));
+                Task::none()
+            }
+            ShellSettingsMessage::RequestResetAllSettings => {
+                self.set_pending_reset(Some(PendingSettingsReset::AllSettings));
+                Task::none()
+            }
+            ShellSettingsMessage::CancelResetAllSettings
+            | ShellSettingsMessage::CancelPendingReset => {
+                self.set_pending_reset(None);
                 Task::none()
             }
             ShellSettingsMessage::ConfirmResetAllSettings => self.reset_all_settings_to_default(),
+            ShellSettingsMessage::ConfirmPendingReset => match self.pending_settings_reset.clone() {
+                Some(PendingSettingsReset::AllSettings) => self.reset_all_settings_to_default(),
+                Some(PendingSettingsReset::PluginSettings {
+                    plugin_id,
+                    plugin_name,
+                }) => self.reset_plugin_settings_to_default(&plugin_id, &plugin_name),
+                Some(PendingSettingsReset::AllKeybindings) => {
+                    self.reset_all_keybindings_to_default();
+                    self.settings_backup_status = Some(SettingsStatus::Success(
+                        "Reset all Browser Shell and plugin keyboard shortcuts to factory defaults."
+                            .to_string(),
+                    ));
+                    Task::none()
+                }
+                None => Task::none(),
+            },
         }
     }
 
@@ -2256,13 +2869,20 @@ impl BrowserShell {
             DefaultViewMessage::SetContainerMode(cid, mode) => {
                 self.tab_tree.set_container_view_mode(cid, mode);
                 self.sync_and_save_session();
-                if mode == ContainerViewMode::PluginMerged {
+                if matches!(
+                    mode,
+                    ContainerViewMode::Auto
+                        | ContainerViewMode::PluginMerged
+                        | ContainerViewMode::UnifiedFeed
+                ) {
                     return self.activate_current_tab();
                 }
                 Task::none()
             }
             DefaultViewMessage::ToggleFeedSortOrder => {
                 self.feed_newest_first = !self.feed_newest_first;
+                self.shell_settings.unified_feed_newest_first = self.feed_newest_first;
+                self.save_shell_settings();
                 Task::none()
             }
             DefaultViewMessage::OpenFeedItem {
@@ -2438,8 +3058,8 @@ impl BrowserShell {
                 && !input.shift
                 && !input.command
             {
-                if self.confirming_reset_all_settings {
-                    self.confirming_reset_all_settings = false;
+                if self.pending_settings_reset.is_some() || self.confirming_reset_all_settings {
+                    self.set_pending_reset(None);
                     return Task::none();
                 }
                 if is_input_focused {
@@ -2512,29 +3132,8 @@ impl BrowserShell {
         // 3. BrowserShell shortcuts (`ShellCommand`).
         if let Some(cmd) = parse_action_with_compiled(&input, is_input_focused, &self.compiled_keybinds)
         {
-            // For `CloseOverlay` (`Escape`), if shell has no active transient chrome and an active
-            // plugin binds `close_overlay` (e.g. closing inline gallery/nested replies), let plugin
-            // handle it when no input is focused!
-            if cmd == ShellCommand::CloseOverlay
-                && !is_input_focused
-                && self.dragged_tab.is_none()
-                && self.pending_drag_tab.is_none()
-                && self.renaming_tab.is_none()
-                && self.context_menu_tab.is_none()
-                && !self.is_history_open
-                && !self.is_search_open
-                && self.key_seq_state.pending.is_empty()
-                && let Some(ref pid) = active_pid
-                && let Some(compiled) = self.router.compiled_keybinds_for(pid)
-                && let SequenceMatchOutcome::Matched(act_id) = compiled.match_input(
-                    pid,
-                    &input,
-                    is_input_focused,
-                    &mut self.key_seq_state,
-                )
-            {
-                let out = self.router.on_keybind_action(pid, &act_id, ctx);
-                return self.apply_plugin_outcome(Some(pid), out);
+            if cmd == ShellCommand::CloseOverlay {
+                return self.execute_close_overlay(window_id, is_input_focused);
             }
             self.key_seq_state.clear();
             return self.execute_shell_command(window_id, cmd);
@@ -2651,41 +3250,73 @@ impl BrowserShell {
         Task::none()
     }
 
+    fn execute_close_overlay(
+        &mut self,
+        current_window: Option<iced::window::Id>,
+        is_input_focused: bool,
+    ) -> Task<ShellMessage> {
+        if !self.key_seq_state.pending.is_empty() {
+            self.key_seq_state.clear();
+            return Task::none();
+        }
+        if self.dragged_tab.is_some() || self.pending_drag_tab.is_some() {
+            self.cancel_drag_state();
+            return Task::none();
+        }
+        if self.renaming_tab.is_some() {
+            self.renaming_tab = None;
+            self.renaming_title.clear();
+            return Task::none();
+        }
+        if self.context_menu_tab.is_some() {
+            self.context_menu_tab = None;
+            return Task::none();
+        }
+        if self.is_history_open {
+            self.is_history_open = false;
+            return Task::none();
+        }
+        if self.is_search_open {
+            return self.handle_search_bar_message(SearchBarMessage::Close);
+        }
+        if self.pending_settings_reset.is_some() || self.confirming_reset_all_settings {
+            self.set_pending_reset(None);
+            return Task::none();
+        }
+        let ctx = self.make_plugin_update_ctx(current_window);
+        let active_pid = self.active_plugin_for_tree(&self.tab_tree).map(str::to_string);
+        if let Some(ref pid) = active_pid
+            && let Some(out) = self.router.on_close_overlay(pid, is_input_focused, ctx)
+        {
+            return self.apply_plugin_outcome(Some(pid), out);
+        }
+        for reg_pid in self.router.registered_ids() {
+            if active_pid.as_deref() == Some(reg_pid) {
+                continue;
+            }
+            if !self.router.is_plugin_enabled(
+                reg_pid,
+                &self.shell_settings,
+                self.profile.is_standalone,
+            ) {
+                continue;
+            }
+            if let Some(out) = self.router.on_close_overlay(reg_pid, is_input_focused, ctx) {
+                return self.apply_plugin_outcome(Some(reg_pid), out);
+            }
+        }
+        iced::advanced::widget::operate(
+            iced::advanced::widget::operation::focusable::unfocus(),
+        )
+    }
+
     pub fn execute_shell_command(
         &mut self,
-        _current_window: Option<iced::window::Id>,
+        current_window: Option<iced::window::Id>,
         cmd: ShellCommand,
     ) -> Task<ShellMessage> {
         match cmd {
-            ShellCommand::CloseOverlay => {
-                if !self.key_seq_state.pending.is_empty() {
-                    self.key_seq_state.clear();
-                    return Task::none();
-                }
-                if self.dragged_tab.is_some() || self.pending_drag_tab.is_some() {
-                    self.cancel_drag_state();
-                    return Task::none();
-                }
-                if self.renaming_tab.is_some() {
-                    self.renaming_tab = None;
-                    self.renaming_title.clear();
-                    return Task::none();
-                }
-                if self.context_menu_tab.is_some() {
-                    self.context_menu_tab = None;
-                    return Task::none();
-                }
-                if self.is_history_open {
-                    self.is_history_open = false;
-                    return Task::none();
-                }
-                if self.is_search_open {
-                    return self.handle_search_bar_message(SearchBarMessage::Close);
-                }
-                iced::advanced::widget::operate(
-                    iced::advanced::widget::operation::focusable::unfocus(),
-                )
-            }
+            ShellCommand::CloseOverlay => self.execute_close_overlay(current_window, false),
             ShellCommand::OpenSettings => self.open_settings(None),
             ShellCommand::NewTab => {
                 self.sidebar_visible = true;
@@ -3615,6 +4246,15 @@ impl BrowserShell {
     pub fn view_settings_window(&self) -> Element<'_, ShellMessage> {
         let p = self.global_palette();
         let sec = self.settings_window_section.as_str();
+        let surface_size = iced::Size::new(
+            self.shell_settings
+                .settings_window_width
+                .max(MIN_SETTINGS_WINDOW_WIDTH),
+            self.shell_settings
+                .settings_window_height
+                .max(MIN_SETTINGS_WINDOW_HEIGHT),
+        );
+        let detail_size = settings_detail_pane_size(surface_size);
         let summaries = self
             .router
             .settings_summaries(&self.shell_settings, self.profile.is_standalone);
@@ -3623,10 +4263,16 @@ impl BrowserShell {
             &self.shell_settings,
             self.profile.is_standalone,
         );
+        let active_plugin = self.router.active_plugin_for_settings_section(
+            sec,
+            &self.shell_settings,
+            self.profile.is_standalone,
+        );
         let custom_body = self
             .router
             .view_plugin_settings_section(
                 sec,
+                detail_size,
                 p,
                 &self.shell_settings,
                 self.profile.is_standalone,
@@ -3638,14 +4284,28 @@ impl BrowserShell {
             confirming_reset_all: self.confirming_reset_all_settings,
             is_standalone_window: true,
         };
-        view_settings_tab(
-            sec,
-            self.profile.is_standalone,
-            &self.shell_settings,
-            &self.keybind_filter_query,
+        let settings_ctx = SettingsViewContext {
+            active_section: sec,
+            surface_size,
+            is_standalone: self.profile.is_standalone,
+            active_plugin,
+            pending_reset: self.pending_settings_reset.as_ref(),
+            settings_status: self.settings_backup_status.as_ref(),
+            profile: &self.profile,
+            shell_settings: &self.shell_settings,
+            config_dir_draft: &self.profile_config_dir_draft,
+            data_dir_draft: &self.profile_data_dir_draft,
+            session_file_draft: &self.profile_session_file_draft,
+            keybind_filter: &self.keybind_filter_query,
+            custom_color_drafts: &self.custom_color_drafts,
+            keybind_drafts: &self.keybind_drafts,
+            fallback_browser_draft: &self.fallback_browser_draft,
             backup_ui,
-            &summaries,
-            &collisions,
+            plugins: &summaries,
+            collisions: &collisions,
+        };
+        view_settings_tab(
+            settings_ctx,
             custom_body,
             ShellMessage::SettingsWindowUi,
             &p,
@@ -3799,6 +4459,16 @@ impl BrowserShell {
                     ShellTabKind::View(route) => {
                         if route.is_settings() {
                             let sec = route.settings_section().unwrap_or("appearance");
+                            let vis_sb = if sidebar_visible {
+                                sidebar_width + 5.0
+                            } else {
+                                0.0
+                            };
+                            let surface_size = iced::Size::new(
+                                (window_size.width - vis_sb).max(320.0),
+                                window_size.height.max(320.0),
+                            );
+                            let detail_size = settings_detail_pane_size(surface_size);
                             let summaries = self
                                 .router
                                 .settings_summaries(&self.shell_settings, self.profile.is_standalone);
@@ -3807,10 +4477,16 @@ impl BrowserShell {
                                 &self.shell_settings,
                                 self.profile.is_standalone,
                             );
+                            let active_plugin = self.router.active_plugin_for_settings_section(
+                                sec,
+                                &self.shell_settings,
+                                self.profile.is_standalone,
+                            );
                             let custom_body = self
                                 .router
                                 .view_plugin_settings_section(
                                     sec,
+                                    detail_size,
                                     p,
                                     &self.shell_settings,
                                     self.profile.is_standalone,
@@ -3822,14 +4498,28 @@ impl BrowserShell {
                                 confirming_reset_all: self.confirming_reset_all_settings,
                                 is_standalone_window: false,
                             };
-                            view_settings_tab(
-                                sec,
-                                self.profile.is_standalone,
-                                &self.shell_settings,
-                                &self.keybind_filter_query,
+                            let settings_ctx = SettingsViewContext {
+                                active_section: sec,
+                                surface_size,
+                                is_standalone: self.profile.is_standalone,
+                                active_plugin,
+                                pending_reset: self.pending_settings_reset.as_ref(),
+                                settings_status: self.settings_backup_status.as_ref(),
+                                profile: &self.profile,
+                                shell_settings: &self.shell_settings,
+                                config_dir_draft: &self.profile_config_dir_draft,
+                                data_dir_draft: &self.profile_data_dir_draft,
+                                session_file_draft: &self.profile_session_file_draft,
+                                keybind_filter: &self.keybind_filter_query,
+                                custom_color_drafts: &self.custom_color_drafts,
+                                keybind_drafts: &self.keybind_drafts,
+                                fallback_browser_draft: &self.fallback_browser_draft,
                                 backup_ui,
-                                &summaries,
-                                &collisions,
+                                plugins: &summaries,
+                                collisions: &collisions,
+                            };
+                            view_settings_tab(
+                                settings_ctx,
                                 custom_body,
                                 ShellMessage::SettingsUi,
                                 &p,
@@ -4006,6 +4696,7 @@ impl BrowserShell {
 
         let mode_bar = build_container_mode_bar(
             container_id,
+            explicit_mode,
             active_mode,
             can_plugin_merge,
             has_feed_items,

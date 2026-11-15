@@ -101,7 +101,7 @@ impl SearchBar {
         };
 
         let highlight_btn = button(text(highlight_label).size(11).color(if highlight_enabled {
-            iced::Color::BLACK
+            crate::theme::contrast_text_on_highlight(&p)
         } else {
             p.text_primary
         }))

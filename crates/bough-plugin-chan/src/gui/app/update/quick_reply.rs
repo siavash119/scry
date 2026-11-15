@@ -450,15 +450,24 @@ impl IcedApp {
                 }
                 Task::none()
             }
-            QuickReplyMessage::BrowseFile => Task::perform(
-                async move {
-                    tokio::task::spawn_blocking(pick_file_native_dialog)
-                        .await
-                        .ok()
-                        .flatten()
-                },
-                |path_opt| Message::QuickReply(QuickReplyMessage::FilePicked(path_opt)),
-            ),
+            QuickReplyMessage::BrowseFile => {
+                let start = self
+                    .tab_states
+                    .get(&target_id)
+                    .and_then(|s| s.draft.file_path.clone());
+                if self.plugin_ctx.as_ref().is_some_and(|c| c.is_sandboxed) {
+                    return Task::none();
+                }
+                Task::perform(
+                    bough_iced::pick_open_file(
+                        "Select Media Attachment",
+                        start,
+                        "Media Files",
+                        &["png", "jpg", "jpeg", "gif", "webp", "webm", "mp4", "pdf"],
+                    ),
+                    |path_opt| Message::QuickReply(QuickReplyMessage::FilePicked(path_opt)),
+                )
+            }
             QuickReplyMessage::FilePicked(path_opt) => {
                 if let Some(p) = path_opt {
                     let draft = &mut self.tab_states.entry(target_id).or_default().draft;
@@ -1191,44 +1200,4 @@ fn encode_clipboard_image(img: &iced::clipboard::Image) -> Result<(Vec<u8>, Path
         .map_err(|e| format!("Failed to save clipboard PNG: {}", e))?;
     let bytes = std::fs::read(&out_path).unwrap_or_default();
     Ok((bytes, out_path))
-}
-
-fn pick_file_native_dialog() -> Option<PathBuf> {
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(output) = std::process::Command::new("zenity")
-            .args(["--file-selection", "--title=Select Media Attachment"])
-            .output()
-            && output.status.success()
-        {
-            let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !s.is_empty() {
-                return Some(PathBuf::from(s));
-            }
-        }
-        if let Ok(output) = std::process::Command::new("kdialog")
-            .args(["--getopenfilename"])
-            .output()
-            && output.status.success()
-        {
-            let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !s.is_empty() {
-                return Some(PathBuf::from(s));
-            }
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(output) = std::process::Command::new("osascript")
-            .args(["-e", "POSIX path of (choose file)"])
-            .output()
-            && output.status.success()
-        {
-            let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !s.is_empty() {
-                return Some(PathBuf::from(s));
-            }
-        }
-    }
-    None
 }

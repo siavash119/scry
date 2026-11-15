@@ -120,9 +120,14 @@ impl IcedApp {
             }
             SettingsMessage::ResetStorageDirectoryToDefault => {
                 let default_dir = if let Some(ref ctx) = self.plugin_ctx {
-                    let dir = ctx.plugin_data_dir.join("archives");
+                    let dir = ctx.plugin_data_dir.join("storage");
                     self.settings.storage_directory = dir.clone();
                     self.settings_modal.storage_input = dir.to_string_lossy().to_string();
+                    self.settings_modal.set_plugin_section_status(
+                        "storage",
+                        SettingsTab::Storage,
+                        format!("✓ Reset to Default: {}", dir.display()),
+                    );
                     dir
                 } else {
                     self.settings_modal.reset_storage_path(&mut self.settings)
@@ -235,6 +240,12 @@ impl IcedApp {
                     let dir = ctx.plugin_data_dir.join("screenshots");
                     self.settings.screenshots_directory = dir.clone();
                     self.settings_modal.screenshots_input = dir.to_string_lossy().to_string();
+                    let active_tab = self.settings_modal.active_tab;
+                    self.settings_modal.set_plugin_section_status(
+                        "screenshots",
+                        active_tab,
+                        format!("✓ Screenshots Path Reset to Default: {}", dir.display()),
+                    );
                     dir
                 } else {
                     self.settings_modal

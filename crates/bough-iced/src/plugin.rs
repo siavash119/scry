@@ -300,6 +300,29 @@ impl<R: RouteMeta + Clone> AppWindowState<R> {
     }
 }
 
+/// Non-shifting status feedback displayed in the persistent bottom footer of `SettingsWindow` / `SettingsTab`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsStatus {
+    Success(String),
+    Error(String),
+}
+
+impl SettingsStatus {
+    pub fn is_success(&self) -> bool {
+        matches!(self, Self::Success(_))
+    }
+
+    pub fn is_error(&self) -> bool {
+        matches!(self, Self::Error(_))
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Success(m) | Self::Error(m) => m,
+        }
+    }
+}
+
 /// Declarative side-effect bundle returned by [`ViewPlugin`] update and lifecycle methods.
 pub struct PluginOutcome<R, M> {
     pub task: Task<M>,
@@ -310,6 +333,7 @@ pub struct PluginOutcome<R, M> {
     pub route_updates: Vec<RouteInPlaceUpdate<R>>,
     pub shell_commands: Vec<ShellCommand>,
     pub open_settings_section: Option<String>,
+    pub settings_status: Option<SettingsStatus>,
     pub aux_window_actions: Vec<AuxWindowAction>,
     pub save_settings: bool,
     pub clipboard_write: Option<iced::clipboard::Content>,
@@ -332,6 +356,7 @@ impl<R, M> PluginOutcome<R, M> {
             route_updates: Vec::new(),
             shell_commands: Vec::new(),
             open_settings_section: None,
+            settings_status: None,
             aux_window_actions: Vec::new(),
             save_settings: false,
             clipboard_write: None,
@@ -408,6 +433,11 @@ impl<R, M> PluginOutcome<R, M> {
         self
     }
 
+    pub fn with_settings_status(mut self, status: SettingsStatus) -> Self {
+        self.settings_status = Some(status);
+        self
+    }
+
     pub fn with_aux_window(mut self, action: AuxWindowAction) -> Self {
         self.aux_window_actions.push(action);
         self
@@ -465,6 +495,9 @@ pub trait ViewPlugin: Any + Send + 'static {
     fn init(&mut self, _ctx: &PluginContext, _settings: Self::Settings) -> Task<Self::Message> {
         Task::none()
     }
+
+    /// Notifies the plugin when the user changes or resets the active profile's `config_dir` or `data_dir` at runtime.
+    fn on_profile_paths_changed(&mut self, _ctx: &PluginContext) {}
 
     fn settings(&self) -> Self::Settings {
         Self::Settings::default()
@@ -688,6 +721,17 @@ pub trait ViewPlugin: Any + Send + 'static {
         None
     }
 
+    /// Invoked when `ShellCommand::CloseOverlay` (default `Escape`) triggers and `BrowserShell`
+    /// has no higher-priority shell popup open. Return `Some(outcome)` if the plugin dismissed
+    /// an active plugin overlay, composer, inline confirmation, or media/reply state.
+    fn on_close_overlay(
+        &mut self,
+        _is_input_focused: bool,
+        _ctx: PluginUpdateContext,
+    ) -> Option<PluginOutcome<Self::Route, Self::Message>> {
+        None
+    }
+
     fn on_mouse_nav(
         &mut self,
         _forward: bool,
@@ -736,6 +780,7 @@ pub trait ViewPlugin: Any + Send + 'static {
     fn view_settings_section<'a>(
         &'a self,
         _section_id: &str,
+        _viewport_size: iced::Size,
         _palette: AppPalette,
     ) -> Element<'a, Self::Message> {
         iced::widget::Space::new().boxed()

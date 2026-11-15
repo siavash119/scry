@@ -113,9 +113,12 @@ impl SettingsModal {
         let p = *palette;
         match section_id {
             "auth" => Self::view_auth_tab(state, settings, detail_width, &p),
-            "storage" => Self::view_storage_tab(state, settings, &p),
-            "filters" => Self::view_filters_tab(state, settings, detail_width, viewport_height, &p),
-            _ => Self::view_general_tab(state, settings, detail_width, &p),
+            "storage" => Self::view_plugin_archives_section(state, settings, detail_width, &p),
+            "screenshots" => Self::view_screenshots_card(state, settings, detail_width, &p),
+            "filters" => {
+                Self::view_filters_tab(state, settings, detail_width, viewport_height, &p)
+            }
+            _ => Self::view_plugin_general_section(state, settings, detail_width, &p),
         }
     }
 
@@ -418,7 +421,7 @@ impl SettingsModal {
         btn.boxed()
     }
 
-    fn view_general_tab<'a>(
+    fn view_browsing_appearance_card<'a>(
         state: &'a SettingsModalState,
         settings: &'a AppSettings,
         detail_width: f32,
@@ -426,7 +429,6 @@ impl SettingsModal {
     ) -> Element<'a, SettingsMessage> {
         let p = *p;
 
-        // 1. Card: Browsing & Appearance
         let font_controls = row![
             text(format!("{:.1}x", settings.post_font_scale))
                 .size(12)
@@ -516,7 +518,7 @@ impl SettingsModal {
         .align_y(Alignment::Center)
         .wrap();
 
-        let appearance_card = Self::section_card(
+        Self::section_card(
             "BROWSING & APPEARANCE",
             Some("Typography scale, post card horizontal width layout, and OP post preview height."),
             column![
@@ -552,16 +554,17 @@ impl SettingsModal {
             .spacing(10)
             .boxed(),
             &p,
-        );
+        )
+    }
 
-        // 2. Card: Thread Updates & Archiving
-        let archive_toggle = Self::toggle_button(
-            settings.auto_archive,
-            "Enabled",
-            "Disabled",
-            SettingsMessage::ToggleAutoArchive,
-            &p,
-        );
+    fn view_live_updates_card<'a>(
+        state: &'a SettingsModalState,
+        settings: &'a AppSettings,
+        detail_width: f32,
+        include_auto_archive: bool,
+        p: &AppPalette,
+    ) -> Element<'a, SettingsMessage> {
+        let p = *p;
 
         let update_toggle = Self::toggle_button(
             settings.auto_update_threads,
@@ -591,38 +594,130 @@ impl SettingsModal {
         .align_y(Alignment::Center)
         .wrap();
 
-        let archiving_card = Self::section_card(
-            "THREAD UPDATES & ARCHIVING",
-            Some("Offline-first thread persistence and background polling interval."),
-            column![
-                Self::setting_row(
-                    "Auto-Archive Viewed Threads",
-                    Some("Automatically save viewed thread JSON, thumbnails, and archive.db metadata."),
-                    archive_toggle,
-                    detail_width,
-                    &p,
-                ),
-                Self::setting_row(
-                    "Auto-Update Open Threads",
-                    Some("Poll open thread tabs in the background for new replies."),
-                    update_toggle,
-                    detail_width,
-                    &p,
-                ),
-                Self::setting_row(
-                    "Auto-Update Interval",
-                    Some("Polling interval in seconds for active thread auto-refresh (10s – 3600s)."),
-                    interval_controls.boxed(),
-                    detail_width,
-                    &p,
-                ),
-            ]
-            .spacing(10)
-            .boxed(),
+        let mut rows_col = column![].spacing(10);
+        if include_auto_archive {
+            let archive_toggle = Self::toggle_button(
+                settings.auto_archive,
+                "Enabled",
+                "Disabled",
+                SettingsMessage::ToggleAutoArchive,
+                &p,
+            );
+            rows_col = rows_col.push(Self::setting_row(
+                "Auto-Archive Viewed Threads",
+                Some("Automatically save viewed thread JSON, thumbnails, and archive.db metadata."),
+                archive_toggle,
+                detail_width,
+                &p,
+            ));
+        }
+        rows_col = rows_col
+            .push(Self::setting_row(
+                "Auto-Update Open Threads",
+                Some("Poll open thread tabs in the background for new replies."),
+                update_toggle,
+                detail_width,
+                &p,
+            ))
+            .push(Self::setting_row(
+                "Auto-Update Interval",
+                Some("Polling interval in seconds for active thread auto-refresh (10s – 3600s)."),
+                interval_controls.boxed(),
+                detail_width,
+                &p,
+            ));
+
+        Self::section_card(
+            if include_auto_archive {
+                "THREAD UPDATES & ARCHIVING"
+            } else {
+                "THREAD AUTO-UPDATES"
+            },
+            Some(if include_auto_archive {
+                "Offline-first thread persistence and background polling interval."
+            } else {
+                "Background polling behavior and refresh interval for open thread tabs."
+            }),
+            rows_col.boxed(),
+            &p,
+        )
+    }
+
+    fn view_plugin_general_section<'a>(
+        state: &'a SettingsModalState,
+        settings: &'a AppSettings,
+        detail_width: f32,
+        p: &AppPalette,
+    ) -> Element<'a, SettingsMessage> {
+        column![
+            Self::view_browsing_appearance_card(state, settings, detail_width, p),
+            Self::view_live_updates_card(state, settings, detail_width, false, p),
+        ]
+        .spacing(12)
+        .boxed()
+    }
+
+    fn view_plugin_archives_section<'a>(
+        state: &'a SettingsModalState,
+        settings: &'a AppSettings,
+        detail_width: f32,
+        p: &AppPalette,
+    ) -> Element<'a, SettingsMessage> {
+        let p = *p;
+        let archive_toggle = Self::toggle_button(
+            settings.auto_archive,
+            "Enabled",
+            "Disabled",
+            SettingsMessage::ToggleAutoArchive,
+            &p,
+        );
+        let auto_archive_card = Self::section_card(
+            "AUTOMATIC THREAD ARCHIVING",
+            Some("Offline-first persistence when browsing boards and threads."),
+            Self::setting_row(
+                "Auto-Archive Viewed Threads",
+                Some("Automatically save viewed thread JSON, thumbnails, and archive.db metadata."),
+                archive_toggle,
+                detail_width,
+                &p,
+            ),
             &p,
         );
 
-        // 3. Card: Screenshots (Single Unified Home)
+        let active_archive_str = settings.storage_directory.to_string_lossy();
+        let archive_dirty = state.storage_input.trim() != active_archive_str.as_ref();
+        let archive_dir_card = Self::section_card(
+            "LOCAL ARCHIVES & DATABASE (archive.db)",
+            Some("Root directory for archived thread JSON, downloaded media files, and SQLite index."),
+            Self::path_editor_block(
+                "Enter archive directory path...",
+                &state.storage_input,
+                SettingsMessage::StorageInputChanged,
+                SettingsMessage::SaveStorageDirectory,
+                archive_dirty,
+                format!(
+                    "Active: {}  •  SQLite DB: archive.db",
+                    settings.storage_directory.display()
+                ),
+                Some(SettingsMessage::OpenStorageDirectoryInFileManager),
+                SettingsMessage::ResetStorageDirectoryToDefault,
+                &p,
+            ),
+            &p,
+        );
+
+        column![auto_archive_card, archive_dir_card]
+            .spacing(12)
+            .boxed()
+    }
+
+    fn view_screenshots_card<'a>(
+        state: &'a SettingsModalState,
+        settings: &'a AppSettings,
+        detail_width: f32,
+        p: &AppPalette,
+    ) -> Element<'a, SettingsMessage> {
+        let p = *p;
         let is_shot_hard_path = settings.screenshot_storage_mode == ScreenshotStorageMode::HardPath;
         let is_shot_relative =
             settings.screenshot_storage_mode == ScreenshotStorageMode::RelativeToData;
@@ -860,16 +955,27 @@ impl SettingsModal {
 
         screenshots_rows = screenshots_rows.push(filename_templates_block);
 
-        let screenshots_card = Self::section_card(
+        Self::section_card(
             "SCREENSHOTS",
             Some("Offscreen PNG rendering destinations, directory routing, and filename templates."),
             screenshots_rows.boxed(),
             &p,
-        );
+        )
+    }
 
-        column![appearance_card, archiving_card, screenshots_card]
-            .spacing(12)
-            .boxed()
+    fn view_general_tab<'a>(
+        state: &'a SettingsModalState,
+        settings: &'a AppSettings,
+        detail_width: f32,
+        p: &AppPalette,
+    ) -> Element<'a, SettingsMessage> {
+        column![
+            Self::view_browsing_appearance_card(state, settings, detail_width, p),
+            Self::view_live_updates_card(state, settings, detail_width, true, p),
+            Self::view_screenshots_card(state, settings, detail_width, p),
+        ]
+        .spacing(12)
+        .boxed()
     }
 
     fn view_auth_tab<'a>(
@@ -2101,12 +2207,14 @@ impl SettingsModal {
 
     fn view_status_badge<'a>(msg: &'a str, palette: &AppPalette) -> Element<'a, SettingsMessage> {
         let p = *palette;
-        container(text(msg).size(11).color(p.accent_green))
+        let is_ok = msg.trim_start().starts_with('✓');
+        let badge_color = if is_ok { p.accent_green } else { p.danger };
+        container(text(msg).size(11).color(badge_color))
             .padding([4, 8])
             .style(move |_theme| iced::widget::container::Style {
                 background: Some(p.bg_input.into()),
                 border: iced::Border {
-                    color: p.accent_green,
+                    color: badge_color,
                     width: 1.0,
                     radius: 4.0.into(),
                 },

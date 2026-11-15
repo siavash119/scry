@@ -53,7 +53,7 @@ The user-configurable set of filename templates for `PostScreenshot` files acros
 _Avoid_: ScreenshotNamingRule, ImageFilenamePattern
 
 **ChanSettingsSection**:
-The imageboard configuration sections contributed by `ChanPlugin` into Bough's unified Settings view, covering posting defaults, authentication cookies, archive storage paths, screenshot templates, imageboard keybindings, and content filters.
+The imageboard configuration sections contributed by `ChanPlugin` into Bough's unified Settings view, covering reading and thread-update preferences, posting defaults and authentication, local archive storage, screenshot routing and filename templates, and content filters.
 _Avoid_: PreferencesDialog, OptionsPopup
 
 ### Archiving, Persistence & Auth
