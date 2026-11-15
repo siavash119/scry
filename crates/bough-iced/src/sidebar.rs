@@ -47,8 +47,8 @@ pub struct TabBlinkState {
 /// Host-supplied button descriptor for the sidebar's top action row.
 #[derive(Debug, Clone)]
 pub struct SidebarActionSpec<A> {
-    pub icon: &'static str,
-    pub label: &'static str,
+    pub icon: String,
+    pub label: String,
     pub is_active: bool,
     pub action: A,
 }
@@ -110,7 +110,7 @@ pub struct SidebarViewParams<'a, R, A = ()> {
     pub renaming_tab: Option<TabId>,
     pub renaming_title: &'a str,
     pub is_history_open: bool,
-    pub palette: &'a AppPalette,
+    pub palette: AppPalette,
     pub tab_blink: Option<&'a TabBlinkState>,
 }
 
@@ -232,7 +232,7 @@ impl Sidebar {
         let renaming_tab = params.renaming_tab;
         let renaming_title = params.renaming_title;
         let is_history_open = params.is_history_open;
-        let p = *params.palette;
+        let p = params.palette;
         let tab_blink = params.tab_blink;
 
         let can_go_back = tab_tree
@@ -316,9 +316,12 @@ impl Sidebar {
                 SidebarHeaderButton::Host(spec) => {
                     let is_active = spec.is_active;
                     let btn = button(
-                        row![text(spec.icon).size(11), text(spec.label).size(11)]
-                            .spacing(3)
-                            .align_y(Alignment::Center),
+                        row![
+                            text(spec.icon.clone()).size(11),
+                            text(spec.label.clone()).size(11),
+                        ]
+                        .spacing(3)
+                        .align_y(Alignment::Center),
                     )
                     .on_press(SidebarMessage::HeaderAction(spec.action.clone()))
                     .width(Length::FillPortion(1))

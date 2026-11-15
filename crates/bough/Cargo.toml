@@ -1,0 +1,19 @@
+[package]
+name = "bough"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["chan", "notes"]
+chan = ["dep:bough-plugin-chan"]
+notes = ["dep:bough-plugin-notes"]
+
+[dependencies]
+bough-core.workspace = true
+bough-iced.workspace = true
+bough-plugin-chan = { workspace = true, optional = true }
+bough-plugin-notes = { workspace = true, optional = true }
+iced.workspace = true
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

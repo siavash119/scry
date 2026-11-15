@@ -1,14 +1,19 @@
 # Keybindings & 4chan X Filter Engine Specification
 
-This document specifies the keyboard command registry, chord parsing rules, navigation state machines, and the 4chan X-compatible post filtering engine in `rschan`.
+This document specifies the two-layer shell + plugin keyboard command registry, multi-key chord sequence rules (`KeybindSequence`), navigation state machines, and the 4chan X-compatible post filtering engine in `bough` and `rschan`.
 
 ---
 
-## 1. Keybinding Engine (`model::command`)
+## 1. Two-Layer Keybinding Engine (`bough-core` & `bough-plugin-chan::model::command`)
 
-### Chord Format & Normalization (`KeybindChord`)
-- Stored in `settings.json` under `"keybinds": HashMap<String, Vec<String>>`.
-- Each action maps to a list of chord strings (e.g., `"navigate_next": ["j", "Down"]`).
+### Two-Layer Dispatch (`ShellCommand` vs Scoped Plugin `KeybindSequence`)
+1. **Global Shell Layer (`ShellCommand` in `ShellSettings::shell_keybinds`):** Evaluated across all windows and tabs by `BrowserShell` (`Ctrl+t` `NewTab`, `Ctrl+w` `CloseActiveTab`, `Ctrl+,` `OpenSettings`, `Alt+[`/`Alt+]` `NavigateBack`/`NavigateForward`, `Alt+Left`/`Alt+Right` `DecreaseIndent`/`IncreaseIndent`, etc.).
+2. **Plugin-Scoped Layer (`PluginKeybindSpec` / `AppCommand`):** Evaluated only when the active tab belongs to that plugin (`ChanPlugin`, `NotesPlugin`, etc.) or inside `bough://settings`. Supports **multi-key chord sequences** (`KeybindSequence`, e.g. `"g g"` in `NotesPlugin` via `CompiledSequenceMap`'s prefix state machine; pressing `Escape` cancels an in-progress prefix).
+3. **Collision Visibility:** `bough://settings/keybindings` detects and highlights any plugin sequence whose leading chord collides with a global `ShellCommand` (`find_shell_keybind_collisions`).
+
+### Chord & Sequence Format (`KeybindChord` & `KeybindSequence`)
+- Stored in `shell.json` (`shell_keybinds`) and per-plugin `<config_dir>/plugins/<id>.json` (`keybinds: HashMap<String, Vec<String>>`).
+- Space-separated chords form a multi-key sequence (e.g., `"g g"` -> `[KeybindChord("g"), KeybindChord("g")]`); single chords work identically (e.g., `"navigate_next": ["j", "Down"]`).
 - **Modifier Parsing:** Case-insensitive `Ctrl`, `Shift`, `Alt` prefixes separated by `+`.
 - **Single-Character Uppercase:** A single uppercase ASCII letter `"G"` or `"J"` automatically implies `shift = true` and normalizes `key = "g"` or `"j"`.
 - **Key Aliases:**
@@ -19,9 +24,9 @@ This document specifies the keyboard command registry, chord parsing rules, navi
   - `return` / `enter` -> `"enter"`, `slash` -> `"/"`
 - **Input Focus Guard:**
   - When a text input or text editor has focus (`is_input_focused == true`), single-character Vim keys and unmodified navigation keys are **ignored** so the user can type normally.
-  - `Escape` (`AppCommand::CloseOverlay`) **always** triggers even when an input is focused.
+  - `Escape` (`CloseOverlay`) **always** triggers even when an input is focused.
 - **Conflict Resolution:**
-  - Updating an action's keybindings in Settings removes any conflicting chords from all other actions so each chord maps deterministically to a single `AppCommand`.
+  - Updating an action's keybindings in `bough://settings/keybindings` removes any conflicting sequences within the same scope so each sequence maps deterministically to a single action.
 
 ---
 
@@ -131,7 +136,7 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 | `find_prev` | `FindPrev` | `["N", "Shift+n"]` | Jumps to previous search match in active view |
 | `focus_filter_input` | `FocusFilterInput` | `["f", "Ctrl+f"]` | Focuses top toolbar `Filter` text input |
 | `focus_url_input` | `FocusUrlInput` | `["Ctrl+l"]` | Unhides sidebar (if hidden) and focuses top URL input |
-| `open_settings` | `OpenSettings` | `["Ctrl+,"]` | Opens Settings Modal |
+| `open_settings` | `OpenSettings` (`ShellCommand::OpenSettings`) | `["Ctrl+,"]` | Opens or focuses the deduplicated `bough://settings` tab in the active window |
 | `open_archive` | `OpenArchive` | `["Ctrl+Shift+a"]` | Opens Local Archive Explorer tab |
 | `archive_cycle_board` | `ArchiveCycleBoard` | `["B", "Shift+b"]` | In Board Index, Thread, and Container views: aligns the bottom edge of just the focused post body (excluding preview replies or child nested replies) with the bottom of the viewport; in Archive View: toggles/cycles the board filter dropdown |
 | `archive_rescan` | `ArchiveRescan` | `["Alt+r"]` | Triggers incremental archive directory rescan in Archive View |

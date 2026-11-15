@@ -1,0 +1,379 @@
+use serde::{Deserialize, Serialize};
+
+/// Configurable endpoint and URL resolver for imageboards.
+/// Default implementation provides 4chan (https://github.com/4chan/4chan-API),
+/// but custom URLs can be configured to support other boards (Rule 2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChanSite {
+    pub name: String,
+    pub api_base: String,
+    pub image_base: String,
+    pub static_base: String,
+    #[serde(default = "default_sys_base")]
+    pub sys_base: String,
+}
+
+fn default_sys_base() -> String {
+    "https://sys.4chan.org".to_string()
+}
+
+impl Default for ChanSite {
+    fn default() -> Self {
+        Self::four_chan()
+    }
+}
+
+impl ChanSite {
+    /// Standard 4chan endpoint configuration.
+    pub fn four_chan() -> Self {
+        Self {
+            name: "4chan".to_string(),
+            api_base: "https://a.4cdn.org".to_string(),
+            image_base: "https://i.4cdn.org".to_string(),
+            static_base: "https://s.4cdn.org".to_string(),
+            sys_base: "https://sys.4chan.org".to_string(),
+        }
+    }
+
+    /// Flexible site constructor for alternative imageboards (e.g. 8chan/vichan/lynxchan).
+    pub fn custom(name: impl Into<String>, api_base: impl Into<String>, image_base: impl Into<String>, static_base: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            api_base: api_base.into().trim_end_matches('/').to_string(),
+            image_base: image_base.into().trim_end_matches('/').to_string(),
+            static_base: static_base.into().trim_end_matches('/').to_string(),
+            sys_base: default_sys_base(),
+        }
+    }
+
+    /// URL for boards list endpoint: `/boards.json`
+    pub fn boards_url(&self) -> String {
+        format!("{}/boards.json", self.api_base)
+    }
+
+    /// URL for catalog endpoint: `/{board}/catalog.json`
+    pub fn catalog_url(&self, board: &str) -> String {
+        format!("{}/{}/catalog.json", self.api_base, board.trim_matches('/'))
+    }
+
+    /// URL for threads index endpoint: `/{board}/threads.json`
+    pub fn threads_url(&self, board: &str) -> String {
+        format!("{}/{}/threads.json", self.api_base, board.trim_matches('/'))
+    }
+
+    /// URL for a single index page: `/{board}/{page}.json` (e.g. page 1 is `1.json`)
+    pub fn index_page_url(&self, board: &str, page: u32) -> String {
+        format!("{}/{}/{}.json", self.api_base, board.trim_matches('/'), page)
+    }
+
+    /// URL for a full thread endpoint: `/{board}/thread/{thread_no}.json`
+    pub fn thread_url(&self, board: &str, thread_no: u64) -> String {
+        format!("{}/{}/thread/{}.json", self.api_base, board.trim_matches('/'), thread_no)
+    }
+
+    /// URL for the archive endpoint: `/{board}/archive.json`
+    pub fn archive_url(&self, board: &str) -> String {
+        format!("{}/{}/archive.json", self.api_base, board.trim_matches('/'))
+    }
+
+    /// URL for full-size uploaded image: `/{board}/{tim}{ext}`
+    pub fn image_url(&self, board: &str, tim: u64, ext: &str) -> String {
+        let clean_ext = if ext.starts_with('.') { ext.to_string() } else { format!(".{}", ext) };
+        format!("{}/{}/{}{}", self.image_base, board.trim_matches('/'), tim, clean_ext)
+    }
+
+    /// URL for thumbnail image: `/{board}/{tim}s.jpg`
+    pub fn thumbnail_url(&self, board: &str, tim: u64) -> String {
+        format!("{}/{}/{}s.jpg", self.image_base, board.trim_matches('/'), tim)
+    }
+
+    /// URL for a media or thumbnail filename on a board: `/{board}/{filename}`
+    pub fn media_filename_url(&self, board: &str, filename: &str) -> String {
+        format!(
+            "{}/{}/{}",
+            self.image_base.trim_end_matches('/'),
+            board.trim_matches('/'),
+            filename
+        )
+    }
+
+    /// URL for spoiler placeholder image.
+    pub fn spoiler_url(&self, custom_spoiler: Option<u8>) -> String {
+        if let Some(cs) = custom_spoiler && cs > 0 {
+            format!("{}/image/spoiler-{}.png", self.static_base, cs)
+        } else {
+            format!("{}/image/spoiler.png", self.static_base)
+        }
+    }
+
+    /// URL for country flag icon.
+    pub fn country_flag_url(&self, country_code: &str) -> String {
+        format!("{}/image/country/{}.gif", self.static_base, country_code.to_lowercase())
+    }
+
+    /// URL for troll/board-specific country flag icon.
+    pub fn troll_flag_url(&self, country_code: &str) -> String {
+        format!(
+            "{}/image/country/troll/{}.gif",
+            self.static_base,
+            country_code.to_lowercase()
+        )
+    }
+
+    /// URL for submitting a new thread or reply (`mode=regist`).
+    pub fn post_url(&self, board: &str) -> String {
+        format!("{}/{}/post", self.sys_base, board.trim_matches('/'))
+    }
+
+    /// URL for deleting a post or its file attachment (`mode=usrdel` via `imgboard.php`).
+    pub fn delete_url(&self, board: &str) -> String {
+        format!("{}/{}/imgboard.php", self.sys_base, board.trim_matches('/'))
+    }
+
+    /// URL for fetching a 4chan T-Captcha challenge.
+    pub fn captcha_url(&self, board: &str, thread_no: u64) -> String {
+        self.captcha_url_with_ticket(board, thread_no, None)
+    }
+
+    /// URL for fetching a 4chan T-Captcha challenge with an optional persisted `ticket` token.
+    pub fn captcha_url_with_ticket(&self, board: &str, thread_no: u64, ticket: Option<&str>) -> String {
+        let b = board.trim_matches('/');
+        let mut url = if thread_no > 0 {
+            format!("{}/captcha?board={}&thread_id={}", self.sys_base, b, thread_no)
+        } else {
+            format!("{}/captcha?board={}", self.sys_base, b)
+        };
+        if let Some(t) = ticket
+            && !t.trim().is_empty()
+        {
+            url.push_str("&ticket=");
+            url.push_str(t.trim());
+        }
+        url
+    }
+
+    /// URL for authenticating a 4chan Pass Token and PIN.
+    pub fn auth_url(&self) -> String {
+        format!("{}/auth", self.sys_base)
+    }
+}
+
+/// A target destination parsed from user input (URL or shorthand format).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ParsedTarget {
+    Board { board_code: String },
+    Catalog { board_code: String },
+    Thread { board_code: String, thread_no: u64 },
+    Archive { board_code: Option<String> },
+}
+
+fn is_valid_board_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 16
+        && code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn strip_recognized_chan_host(s: &str) -> Option<&str> {
+    for prefix in [
+        "boards.4channel.org/",
+        "boards.4chan.org/",
+        "www.4channel.org/",
+        "www.4chan.org/",
+        "4channel.org/",
+        "4chan.org/",
+        "a.4cdn.org/",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            return Some(rest);
+        }
+    }
+    None
+}
+
+/// Parses an input string (full URL, shorthand `board`, or `board/thread_no`) into a board/thread target
+/// and an optional `#p<post_no>` fragment post number.
+pub fn parse_target_url_with_post(input: &str) -> Option<(ParsedTarget, Option<u64>)> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let fragment_post = trimmed.split_once('#').and_then(|(_, frag)| {
+        let f = frag.trim();
+        f.strip_prefix('p')
+            .or_else(|| f.strip_prefix('P'))
+            .unwrap_or(f)
+            .parse::<u64>()
+            .ok()
+    });
+
+    let path = if let Some(rest) = trimmed.strip_prefix("chan://") {
+        rest
+    } else if let Some(rest) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+    {
+        strip_recognized_chan_host(rest)?
+    } else if trimmed.contains("://") || trimmed.contains(':') {
+        return None;
+    } else if let Some(rest) = strip_recognized_chan_host(trimmed) {
+        rest
+    } else {
+        trimmed
+    };
+
+    // Strip any URL fragment (#p12345) or query string (?...) before splitting segments
+    let path = path.split(['#', '?']).next().unwrap_or(path);
+
+    // Split path into clean segments
+    let segments: Vec<&str> = path
+        .split('/')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let target = match segments.as_slice() {
+        // e.g. "archive" or "archives" or "local" -> Archive all boards
+        [cmd]
+            if cmd.eq_ignore_ascii_case("archive")
+                || cmd.eq_ignore_ascii_case("archives")
+                || cmd.eq_ignore_ascii_case("local") =>
+        {
+            Some(ParsedTarget::Archive { board_code: None })
+        }
+        // e.g. "g" -> Board
+        [board] if is_valid_board_code(board) => Some(ParsedTarget::Board {
+            board_code: board.to_lowercase(),
+        }),
+        // e.g. "g", "catalog" -> Catalog, or "g", "archive" -> Archive, or "g", "12345" -> Thread
+        [board, second] => {
+            if (second.eq_ignore_ascii_case("archive") || second.eq_ignore_ascii_case("archives"))
+                && is_valid_board_code(board)
+            {
+                Some(ParsedTarget::Archive {
+                    board_code: Some(board.to_lowercase()),
+                })
+            } else if second.eq_ignore_ascii_case("catalog") && is_valid_board_code(board) {
+                Some(ParsedTarget::Catalog {
+                    board_code: board.to_lowercase(),
+                })
+            } else if board.eq_ignore_ascii_case("catalog") && is_valid_board_code(second) {
+                Some(ParsedTarget::Catalog {
+                    board_code: second.to_lowercase(),
+                })
+            } else if is_valid_board_code(board)
+                && let Ok(thread_no) = second.parse::<u64>()
+            {
+                Some(ParsedTarget::Thread {
+                    board_code: board.to_lowercase(),
+                    thread_no,
+                })
+            } else {
+                None
+            }
+        }
+        // e.g. "g", "thread", "12345" or "g", "thread", "12345", "slug"
+        [board, "thread", thread_no_str, ..] if is_valid_board_code(board) => {
+            let clean_no = thread_no_str.strip_suffix(".json").unwrap_or(thread_no_str);
+            if let Ok(thread_no) = clean_no.parse::<u64>() {
+                Some(ParsedTarget::Thread {
+                    board_code: board.to_lowercase(),
+                    thread_no,
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }?;
+
+    Some((target, fragment_post))
+}
+
+/// Parses an input string (full URL, shorthand `board`, or `board/thread_no`) into a board or thread target.
+pub fn parse_target_url(input: &str) -> Option<ParsedTarget> {
+    parse_target_url_with_post(input).map(|(target, _)| target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_target_url_shorthands() {
+        // Shorthand board: "g", "/g/", "/g"
+        assert_eq!(
+            parse_target_url("g"),
+            Some(ParsedTarget::Board { board_code: "g".to_string() })
+        );
+        assert_eq!(
+            parse_target_url("/g/"),
+            Some(ParsedTarget::Board { board_code: "g".to_string() })
+        );
+        assert_eq!(
+            parse_target_url("/v"),
+            Some(ParsedTarget::Board { board_code: "v".to_string() })
+        );
+
+        // Shorthand thread: "g/123456", "/g/123456", "g/thread/123456"
+        assert_eq!(
+            parse_target_url("g/123456"),
+            Some(ParsedTarget::Thread { board_code: "g".to_string(), thread_no: 123456 })
+        );
+        assert_eq!(
+            parse_target_url("/g/123456"),
+            Some(ParsedTarget::Thread { board_code: "g".to_string(), thread_no: 123456 })
+        );
+        assert_eq!(
+            parse_target_url("g/thread/123456"),
+            Some(ParsedTarget::Thread { board_code: "g".to_string(), thread_no: 123456 })
+        );
+    }
+
+    #[test]
+    fn test_parse_target_url_full_urls() {
+        assert_eq!(
+            parse_target_url("https://boards.4channel.org/g/"),
+            Some(ParsedTarget::Board { board_code: "g".to_string() })
+        );
+        assert_eq!(
+            parse_target_url("https://boards.4chan.org/v/thread/998877"),
+            Some(ParsedTarget::Thread { board_code: "v".to_string(), thread_no: 998877 })
+        );
+        assert_eq!(
+            parse_target_url("https://boards.4channel.org/biz/thread/112233/crypto-general"),
+            Some(ParsedTarget::Thread { board_code: "biz".to_string(), thread_no: 112233 })
+        );
+        assert_eq!(
+            parse_target_url("chan://g"),
+            Some(ParsedTarget::Board { board_code: "g".to_string() })
+        );
+        assert_eq!(
+            parse_target_url("chan://g/123456"),
+            Some(ParsedTarget::Thread { board_code: "g".to_string(), thread_no: 123456 })
+        );
+        assert_eq!(
+            parse_target_url_with_post("https://boards.4chan.org/g/thread/123456#p123789"),
+            Some((
+                ParsedTarget::Thread {
+                    board_code: "g".to_string(),
+                    thread_no: 123456
+                },
+                Some(123789)
+            ))
+        );
+    }
+
+    #[test]
+    fn test_parse_target_url_rejects_foreign_domains_and_schemes() {
+        assert_eq!(parse_target_url("https://example.com"), None);
+        assert_eq!(parse_target_url("https://example.com/12345"), None);
+        assert_eq!(parse_target_url("https://notes.local/welcome"), None);
+        assert_eq!(parse_target_url("notes://welcome"), None);
+        assert_eq!(parse_target_url("note:todo"), None);
+        assert_eq!(parse_target_url("bough://settings"), None);
+        assert_eq!(parse_target_url("example.com"), None);
+    }
+}

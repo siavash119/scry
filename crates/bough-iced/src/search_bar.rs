@@ -13,19 +13,10 @@ pub struct SearchStatus {
 }
 
 /// Per-tab in-page search bar query and highlight toggle state owned by the shell.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TabSearchState {
     pub query: String,
     pub highlight_enabled: bool,
-}
-
-impl Default for TabSearchState {
-    fn default() -> Self {
-        Self {
-            query: String::new(),
-            highlight_enabled: true,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]

@@ -4,9 +4,9 @@ This document defines the complete visual layout, component hierarchy, theme tok
 
 ---
 
-## 1. Theme & Color System (`AppPalette`)
+## 1. Theme & Color System (`AppPalette`, `ThemePreset`, `PluginThemeOverride`)
 
-All UI components derive their colors dynamically from an active `AppPalette` struct containing **19 semantic color tokens**. No view may hardcode colors.
+All UI components derive their colors dynamically from an active `AppPalette` struct containing **19 semantic color tokens**. Built-in `ThemePreset` palettes in `bough-core` include `Dark`, `Light`, `Yotsuba`, `YotsubaB`, `Tomorrow`, `Photon`, `CatppuccinMocha`, `LightsOut`, and `Custom`. Each plugin can also have an optional `PluginThemeOverride` (`theme_preset` + `custom_colors`) in `ShellSettings`: when a window's active tab belongs to a plugin with an override, `BrowserShell` re-themes that window's content area (and sidebar too unless `ShellSettings::keep_sidebar_global_theme` is enabled). No view may hardcode colors.
 
 | Token Name | Dark Preset (`"dark"`) | Light Preset (`"light"`) | Semantic Usage |
 | :--- | :--- | :--- | :--- |
@@ -32,16 +32,16 @@ All UI components derive their colors dynamically from an active `AppPalette` st
 
 ---
 
-## 2. Root Application Shell Layout
+## 2. Root Application Shell Layout (`bough_iced::BrowserShell`)
 
-The root window (`1280x840` default, dynamic title `"rschan - {active_tab_title}"`) is organized as a layered stack:
+Each primary or secondary browser window (`1280x840` default, persisted dimensions in `ShellSettings`, dynamic title `"{display_name} - {active_tab_title}"`) is organized as a layered stack:
 
 1. **Base Layer (Horizontal Row):**
-   - **Left Sidebar (Conditional on `sidebar_visible`):** Fixed width `settings.sidebar_width` (default `250px`, clamped `[140px, 700px]`).
+   - **Left Sidebar (Conditional on `sidebar_visible`):** Fixed width `shell_settings.sidebar_width` (default `250px`, clamped `[140px, 700px]`, styled with global palette when `keep_sidebar_global_theme` is true or active tab's resolved palette otherwise).
    - **Resizable Divider (Conditional on `sidebar_visible`):** `5px` wide full-height interactive bar (`border_color` normally, `accent` while dragging). Dragging resizes the sidebar; double-clicking resets width to `250px`.
-   - **Main Content Area (Fill Remaining Width & Height):** Renders the active tab's view wrapped in a `PageLayout` (Top `Toolbar` + Scrollable Body + Conditional Bottom `SearchBar`).
-2. **Overlay Layer (Conditional):**
-   - **Settings Modal (`settings_modal.is_open`):** Centered `780px` wide modal (`SettingsModal::view`) over a semi-transparent dark backdrop (`rgba(0, 0, 0, 0.7)`).
+   - **Main Content Area (Fill Remaining Width & Height):** Renders the active tab (`Blank`, `bough://settings` `SettingsTab`, `bough://unclaimed` fallback card, dormant disabled-plugin placeholder card, 3-mode `Container` view, or active `ViewPlugin::view_tab`).
+2. **Plugin Overlay Layer (Conditional):**
+   - Renders `ViewPlugin::view_overlay` over the active window when a plugin presents a floating in-window overlay (such as docked `QuickReplyPanel`). Detached companion windows are hosted via `BrowserShell`'s `AuxiliaryWindow` lifecycle.
 
 ---
 
@@ -68,16 +68,16 @@ All toolbar buttons use `[4, 8]` padding, `12px` font size, `1px` border width, 
 
 ---
 
-## 4. Tree Style Tab Sidebar (`bough_iced::Sidebar` / `src/gui/components/sidebar.rs`)
+## 4. Tree Style Tab Sidebar (`bough_iced::Sidebar`)
 
 ### Header Controls
 1. **Navigation & URL Bar (`28px` `NAV_BOX_HEIGHT`, `SIDEBAR_URL_INPUT_ID`):** Compact horizontal bar `[◀][▶][URL input…][→]`:
    - `◀` Back (`SidebarMessage::NavigateBack`, `Alt+[`) and `▶` Forward (`SidebarMessage::NavigateForward`, `Alt+]`) buttons step through the active tab's per-tab `RouteHistory` (disabled via `toolbar_disabled_button_style` when `can_go_back` / `can_go_forward` is false).
-   - URL / Shorthand input focused via `Ctrl+l` (or `Ctrl+t` / `Ctrl+Alt+t` / `Ctrl+n` / `Ctrl+Alt+n`), paired with a `"→"` submit button (`accent` background). Submitting a URL or replacing a tab's route in-place (`open_or_replace_blank`, Board pagination, `Board <-> Catalog`, Archive board filter) pushes the prior route onto that tab's `RouteHistory`.
-2. **Quick Action Row:** Equal-width (`FillPortion(1)`) buttons directly below the URL input configured via `SidebarHeaderButton<A>` plus the built-in `🕓 History` toggle:
-   - `💾 Archive` (`SidebarMessage::HeaderAction(RschanSidebarAction::OpenArchives)` — opens Local Archive Explorer tab)
+   - URL / Shorthand input focused via `Ctrl+l` (or `Ctrl+t` / `Ctrl+Alt+t` / `Ctrl+n` / `Ctrl+Alt+n`), paired with a `"→"` submit button (`accent` background). Submitting a URL routes through `ViewRouter` in `ShellSettings::plugin_priority` order (`bough://settings[/<section>]` opens/focuses the Settings tab) and pushes the prior route onto that tab's `RouteHistory`.
+2. **Quick Action Row:** Equal-width (`FillPortion(1)`) buttons directly below the URL input configured via plugin `header_buttons()` plus built-in `🕓 History` and `⚙ Settings` controls:
+   - Plugin quick actions (e.g. `💾 Archive` from `ChanPlugin` opening the Local Archive Explorer tab)
    - `🕓 History` (`SidebarMessage::ToggleHistory` — toggles the inline `"RECENTLY CLOSED"` or `"🕶️ RECENTLY CLOSED PRIVATE"` panel listing up to 100 closed windows and 100 closed tabs with one-click reopen, per-entry `✕` delete, and `Clear` / `Clear All` buttons)
-   - `⚙ Settings` (`SidebarMessage::HeaderAction(RschanSidebarAction::OpenSettings)` — opens Settings Modal)
+   - `⚙ Settings` — opens or focuses the window's deduplicated `bough://settings` tab
 
 ### Hierarchical Tab Rows
 Rendered from `tab_tree.flatten_visible()` inside a vertical scrollable (headed by `"TABS"` in regular windows or `"🕶️ TABS [PRIVATE]"` in Private Windows):
@@ -147,15 +147,17 @@ All content view scrollables enable **native middle-click autoscrolling** (`.aut
     - **Replies Bar & Stream Index Cache (`StreamIndexData`):** `TabSession::stream_index()` precomputes and caches `replies_map: HashMap<u64, Vec<u64>>`, `clean_comments: HashMap<u64, String>`, `local_quotes_by_post: HashMap<u64, Vec<u64>>`, and `post_index_by_no: HashMap<u64, usize>` keyed by `(total_posts, first_no, last_no)` so `view()` never parses HTML or scans for quote links on every frame.
     - **2-Slice Viewport Virtualization (`VirtualStreamPlan`):** For large streams (`> 80` visible posts and `!for_screenshot`), `PostStreamView` mounts `PostCard` widget trees only for the 16-post quantized union of the scrolled viewport slice and the focused post slice (`scroll_range ∪ focus_range`, typically 32–96 cards), substituting top, middle, and bottom `Space` heights (`estimate_post_card_height`) for offscreen ranges so `find_bounds` (`j`/`k`/`g`/`G`/`n`/`N`/`]`) always resolves the focused card while keeping widget tree construction and layout O(1). Offscreen PNG screenshots (`for_screenshot == true`) bypass virtualization for 100% pixel fidelity.
 
-### 5.4 Merged Container View (`ContainerMergedView`, ID `"container_scrollable"`)
-- **Toolbar:** Title `"📁 {container_title}"`, `"{T} threads"`, `"{P} posts"`, `"{I} images"` pills, View Mode toggles (`All Posts`, `📷 Images`, `🖼 Gallery`), Filter input, Refresh button.
-- **Behavior:**
-  - Collects all posts from all descendant `TabKind::Thread` tabs of the container and sorts them chronologically by `(post.time, post.no)`.
-  - Switching to a Container tab immediately projects any child `thread_data` already loaded in `tab_states` (or cached on disk in `ArchiveStore`), and fetches any remaining child threads concurrently (`join_all` + `spawn_blocking`).
-  - Each post card displays a clickable source thread badge (`/{board}/{thread_no} — {title}`) in the header that switches focus to that specific child thread tab when clicked.
-  - Supports full media expansion, Gallery mode, O(1) reply backlink maps, and infinite recursive reply nesting across merged posts.
-  - Automatically invalidates and rebuilds when child threads are added, removed, or reordered (`merged_container_thread_ids`).
-  - Scrolling updates read state for each originating child thread and decrements unread badges on both the child tabs and the container folder.
+### 5.4 Container Folder Views (`ContainerViewMode`: `PluginMerged`, `UnifiedFeed`, `FolderOverview`)
+- **3-Mode Container Switcher (`bough-iced` `ViewRouter`):** Every `ShellTabKind::Container` tab includes a mode switcher (`Auto`, `PluginMerged` when all descendant tabs belong to a single plugin supporting custom container merging, cross-plugin chronological `UnifiedFeed` built from `ViewPlugin::collect_feed_items` `FeedItem`s sorted newest-first with clickable source badges, and `FolderOverview` child-tab list).
+- **`ChanPlugin` Merged Container View (`ContainerMergedView`, ID `"container_scrollable"`):**
+  - **Toolbar:** Title `"📁 {container_title}"`, `"{T} threads"`, `"{P} posts"`, `"{I} images"` pills, View Mode toggles (`All Posts`, `📷 Images`, `🖼 Gallery`), Filter input, Refresh button.
+  - **Behavior:**
+    - Collects all posts from all descendant `ChanRoute::Thread` tabs of the container and sorts them chronologically by `(post.time, post.no)` (and also projects `FeedItem`s when mixed with other plugins such as `NotesPlugin` in `UnifiedFeed` mode).
+    - Switching to a Container tab immediately projects any child `thread_data` already loaded in `tab_states` (or cached on disk in `ArchiveStore`), and fetches any remaining child threads concurrently (`join_all` + `spawn_blocking`).
+    - Each post card displays a clickable source thread badge (`/{board}/{thread_no} — {title}`) in the header that switches focus to that specific child thread tab when clicked.
+    - Supports full media expansion, Gallery mode, O(1) reply backlink maps, and infinite recursive reply nesting across merged posts.
+    - Automatically invalidates and rebuilds when child threads are added, removed, or reordered (`merged_container_thread_ids`).
+    - Scrolling updates read state for each originating child thread and decrements unread badges on both the child tabs and the container folder.
 
 ### 5.5 Local Archive Explorer (`ArchiveView`, ID `"archive_scrollable"`)
 - **Toolbar:** Title `"💾 Local Archive"` (or `"/{board}/ - Local Archive"`), `"{N} Threads"` pill, Board Picker Dropdown (`All Boards` or specific board), `💾 Full Media` filter toggle (`is_fully_archived`), Filter input, `🔄 Rescan Archive` button, `↺ Rebuild DB` button.
@@ -168,18 +170,22 @@ All content view scrollables enable **native middle-click autoscrolling** (`.aut
 ### 6.1 Bottom In-Page Search Bar (`SearchBar`, key `/`)
 - Floating bottom bar with regex query input (`BOTTOM_SEARCH_INPUT_ID`), match counter (`"{current}/{total}"` or `"No matches"` in `danger`), `▲` Prev (`N`), `▼` Next (`n`), `Highlight` toggle, and `✕` Close (`Escape`).
 
-### 6.2 Settings Window & Modal (`SettingsModal`, `src/gui/components/settings_modal.rs`, key `Ctrl+,` / `,`)
-Encapsulated in `SettingsModalState` (`src/model/settings.rs`) and `Message::Settings(SettingsMessage)`. In GUI daemon mode, opening Settings spawns or focuses a dedicated resizable native OS window (`"rschan — Settings"`, default `860×640`, `min_size: 540×420`, persisted dimensions in `AppSettings`), with responsive fallback in headless/in-window views. Adapts its layout to viewport dimensions: left `155px` vertical category navigation rail on wide viewports (`>= 680px`) or compact wrapping horizontal top tab bar on narrow viewports (`< 680px`), plus a scrollable section-card detail pane and persistent bottom status/action footer. Keyboard shortcuts `Ctrl+Tab`/`Ctrl+PageDown` and `Ctrl+Shift+Tab`/`Ctrl+PageUp` or `Alt+1`..`Alt+6` switch tabs; `Tab`/`Shift+Tab` cycles input focus; `Escape` closes Settings:
-1. **`⚙ General`:** Organized into three section cards: **Browsing & Appearance** (`Post Font Scale` `0.6x`–`2.5x`, `Post Card Width Mode` (`Tight (Hug Content)` / `Fixed Width` / `Expand (Full Width)`), `Post Card Max / Fixed Width` `0` default for unlimited/expand or `>= 240px` with no upper limit, `OP Post Max Height` `60..=2000px` or `0` for unlimited), **Thread Updates & Archiving** (`Auto-Archive` toggle, `Auto-Update` toggle, `Auto-Update Interval` `10..=3600s`), and **Screenshots** (`Save PNG to Disk` toggle, `Copy to Clipboard` toggle, `Storage Location Mode` (`Hard Path` vs `Relative to Data`), and the `Screenshots Directory` 3-tier path card when `Hard Path` is active).
-2. **`🔐 Auth & Posting`:** Organized into three section cards: **Posting Defaults & User-Agent** (auto-saving `Default Name`, `Deletion Password`, and `HTTP User-Agent`), **Email Verification & Cookie Jar (`cookies.json`)** (wrapping status pills for `4chan_pass` Email Verification, `pass_id` 4chan Pass, and `Captcha Ticket`, inline raw `Cookie:` / Firefox DevTools Request Headers JSON input + `📥 Import Cookies` submit button, and wrapping `🌐 Open sys.4chan.org/signin` + `🗑 Clear Cookies` actions), and **4chan Pass Login** (`Token` + `PIN` authentication against `https://sys.4chan.org/auth`).
-3. **`💾 Storage`:** Dedicated 3-tier section cards for **Local Archives & Database (`archive.db`)**, **Configuration File (`settings.json`)**, and **Tab Session State (`tab_tree_session.json`)**, pairing the path input with `💾 Save Path` on the first row, a full-width wrapped `Active: ...` path readout on the second row, and wrapping `📂 Open Folder` / `↺ Default` buttons on the third row so long paths never squish action buttons.
-4. **`🎨 Theme`:** **Active Theme Preset** selector (`Dark`, `Light`, `Custom`) with preset color initializers, plus 4 semantic token cards (**Backgrounds (7)**, **Borders (2)**, **Text (3)**, **Accents & Status (7)**) rendered in a responsive 2-column (or 1-column on narrow widths) grid of color swatches and hex inputs.
-5. **`⌨ Keybinds`:** Live **Filter & Manage Keybindings** search bar + `↺ Reset All to Default`, followed by 6 domain section cards (**Tab Tree & Sidebar**, **Post & Thread Navigation**, **View Modes, Media & Appearance**, **Posting, `(You)` & Deletion**, **Screenshots**, **Search, Archive & Application**) with per-row modified highlight and `↺` single-action reset (`ResetSingleActionKeybind`).
-6. **`🔍 Filters`:** Wrapping header bar with category dropdown displaying active rule counts per field (`FilterCategoryOption`), `↺ Clear Category` button (`ClearFilterCategory`), and total active rules badge, above a height-filling multiline 4chan X rule `text_editor`.
+### 6.2 Unified `bough://settings` Tab (`bough_iced::SettingsTab`, key `Ctrl+,`)
+Settings is rendered as a built-in `bough://settings` browser tab (`RouterRoute::Settings { section }`, deduplicated per window so opening Settings focuses the existing Settings tab in that window, deep-linkable via `bough://settings/<section>`, and tearable into a side-by-side window for live preview). Left category rail lists **Shell** categories followed by **Plugin** sections contributed dynamically via `ViewPlugin::settings_sections()` (`<plugin_id>:<section_id>`):
+1. **Shell — `Appearance` (`bough://settings` / `appearance`):** Global `ThemePreset` selector (`Dark`, `Light`, `Yotsuba`, `YotsubaB`, `Tomorrow`, `Photon`, `CatppuccinMocha`, `LightsOut`, `Custom`), 19 semantic hex color token editors, `"Keep sidebar on global theme when viewing plugin tabs"` toggle (`keep_sidebar_global_theme`), and per-plugin `PluginThemeOverride` cards.
+2. **Shell — `Keybindings` (`bough://settings/keybindings`):** Unified live search filter + `Reset Shell Defaults`, **Global Shell Shortcuts** (`ShellCommand`), and per-plugin **Scoped Shortcuts** (`PluginKeybindSpec` supporting multi-key chord sequences like `g g` and displaying warning badges whenever a plugin sequence's leading chord collides with a global `ShellCommand`).
+3. **Shell — `Session & Privacy` (`bough://settings/session`):** Profile config/data path readouts, fallback external browser command (`fallback_browser_command`), and session/closed-history controls.
+4. **Shell — `Plugins` (`bough://settings/plugins`, shown in multi-plugin profiles):** Ordered URL-routing priority list (`↑`/`↓` reorder) and runtime `Enable`/`Disable` toggles (disabling a plugin preserves its open tabs non-destructively as dormant placeholder cards with a one-click `Re-enable Plugin` button).
+5. **`ChanPlugin` Sections (`chan:general`, `chan:auth`, `chan:storage`, `chan:filters`):**
+   - **`⚙ General` (`chan:general`):** Browsing & Appearance (`Post Font Scale`, `Post Card Width Mode`, `Post Card Max / Fixed Width`, `OP Post Max Height`), Thread Updates & Archiving (`Auto-Archive`, `Auto-Update`, `Auto-Update Interval`), and Screenshots (`Save PNG to Disk`, `Copy to Clipboard`, `Storage Location Mode`, `Screenshots Directory`).
+   - **`🔐 Auth & Posting` (`chan:auth`):** Posting Defaults & User-Agent, Email Verification & Cookie Jar (`cookies.json` import/clear), and 4chan Pass Login.
+   - **`💾 Storage` (`chan:storage`):** Local Archives & Database (`archive.db`), plugin configuration (`plugins/chan.json`), and folder/reset controls.
+   - **`🔍 Filters` (`chan:filters`):** 14-category 4chan X post filter rule editor with active rule counts and per-category clear.
+6. **`NotesPlugin` Section (`notes:general`):** Default author name and live preview toggle persisted to `plugins/notes.json`.
 
-### 6.3 Floating & Detachable Quick Reply / New Thread Composer (`QuickReplyPanel`, `src/gui/components/quick_reply.rs`, keys `q` / `Q` / `a`)
-- **In-Window Floating Mode:** Anchored at bottom-right by default; draggable anywhere inside the main window via its `⠿` header bar, resizable via its bottom-right `◢` handle, and collapsible (`—` / `▢`) into a compact header bar.
-- **Detached Native OS Window Mode (`iced::daemon`):** Clicking `↗ Detach` (or pressing `Alt+d`) or dragging the floating panel past the outer edge of the main window spawns a standalone native OS window (`detached_window_id`) that can be moved freely across monitors and resized natively. Includes `📌 Pin` (`Alt+i`, locks composer to a specific tab across tab switches), `⬆ Top` (`AlwaysOnTop`), and `↙ Dock` (`Alt+d`, returns composer to the main window without losing draft state).
+### 6.3 Floating & Detachable Quick Reply / New Thread Composer (`QuickReplyPanel`, `crates/bough-plugin-chan/src/gui/components/quick_reply.rs`, keys `q` / `Q` / `a`)
+- **In-Window Floating Mode (`ViewPlugin::view_overlay`):** Anchored at bottom-right by default; draggable anywhere inside the main window via its `⠿` header bar, resizable via its bottom-right `◢` handle, and collapsible (`—` / `▢`) into a compact header bar.
+- **Detached Native OS Window Mode (`BrowserShell` `AuxiliaryWindow`):** Clicking `↗ Detach` (or pressing `Alt+d`) or dragging the floating panel past the outer edge of the main window requests an `AuxiliaryWindow` (`detached_window_id`) hosted by `BrowserShell` that can be moved freely across monitors and resized natively. Includes `📌 Pin` (`Alt+i`, locks composer to a specific tab across tab switches), `⬆ Top` (`AlwaysOnTop`), and `↙ Dock` (`Alt+d`, returns composer to the main window without losing draft state).
 - **Form Controls:** `Name`, `Options` + `[Sage]` toggle (`Alt+s`), `Subject` (always shown on New Thread, toggleable `[Subj]` on Reply), multiline `Comment` with `>>post_no` quote insertion and Edit/Preview toggle (`Ctrl+p`), file attachment (`📁` browse, drag-and-drop `FileDropped`, `📋 Img` / `Ctrl+v` clipboard paste, `[Spoiler]` (`Alt+p`), `[Randomize Filename]` (`Alt+f`)), CAPTCHA challenge loader (`Ctrl+r`) and focus toggle (`Ctrl+k`), and `Ctrl+Enter` / `Ctrl+s` submission.
 - **`(You)` Tracking & Inline Post Deletion (`mode=usrdel`):**
   - Submitted posts are automatically recorded in `archive.db` (`user_posts` table) and can be toggled manually on any post via `Y` or clicking the `(You)` header badge.
@@ -190,7 +196,7 @@ Encapsulated in `SettingsModalState` (`src/model/settings.rs`) and `Message::Set
 
 ## 7. `iced` (`0.15-dev` `master`) Widget, Layout & Offscreen Rendering Conventions
 
-When building or modifying GUI views (`src/gui/`) or headless offscreen rendering (`src/gui/screenshot.rs`, `tests/common/mod.rs`) against the pinned `iced` `0.15-dev` revision:
+When building or modifying GUI views (`crates/bough-iced/`, `crates/bough-plugin-*/src/`) or headless offscreen rendering (`crates/bough-plugin-chan/src/gui/screenshot.rs`, `tests/common/mod.rs`) against the pinned `iced` `0.15-dev` revision:
 
 - **Type-Erased `Element` Conversion (`.boxed()`, NOT `.into()`):** Widgets in `iced 0.15-dev` do **not** implement `Into<Element>`. Import `use iced::Widget;` and call `.boxed()` to convert any widget (`Container`, `Column`, `Row`, `Button`, `Text`, `Space`) into `Element<'a, Message>`. Likewise, `Column::new()` and `Row::new()` are generic over their child widget type `W` by default; when pushing heterogeneous widgets in a loop or conditional, call `.push(child.boxed())`.
 - **`text_input` Value Ownership:** `text_input(placeholder, value)` takes `value` via `IntoFragment<'a>` rather than `&str`. When constructing `text_input` inside a loop over borrowed locals, pass an owned `String` (`val.clone()`) so the returned `Element<'a, _>` does not borrow a stack-local variable.

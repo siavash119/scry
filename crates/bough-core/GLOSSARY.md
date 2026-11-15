@@ -7,8 +7,12 @@ General-purpose multi-window desktop browser shell with hierarchical Tree Style 
 ### Workspace & Windows
 
 **BrowserShell**:
-The multi-window browser runtime owning open application windows, cross-window tab drag-and-drop and tear-off, sidebar chrome, session persistence, closed history, and in-page search chrome.
+The multi-window browser runtime owning open application windows, single-instance command-line URL forwarding, cross-window tab drag-and-drop and tear-off, unified settings, sidebar chrome, session persistence, closed history, and in-page search chrome.
 _Avoid_: AppWrapper, WindowManager, BrowserFrame
+
+**ShellProfile**:
+The launch identity configuring a `BrowserShell` as either the multi-plugin Bough browser or a branded standalone single-plugin application, defining window branding, isolated configuration and data roots, bundled plugins, and plugin command-line subcommands.
+_Avoid_: BuildFlavor, AppMode, BrandingConfig
 
 **AppWindowState**:
 An open browser window owning its own `TabTree`, sidebar visibility and address bar state, history and search bar state, and window geometry while sharing global tab sessions and closed history.
@@ -48,20 +52,56 @@ _Avoid_: WindowBackup, SavedWindowState
 The per-tab back and forward stack of prior routes visited when a tab navigates in-place rather than opening a child tab.
 _Avoid_: JumpList, BrowserBackStack
 
-### Routing & Views
-
-**BrowserHost**:
-The seam satisfied by an embedding application to resolve address-bar input into `NavAction`s, manage per-tab domain state, render active tab views, and optionally participate in in-page search and Container overrides.
-_Avoid_: AppDelegate, ShellController
+### Routing & Plugins
 
 **ViewRouter**:
-A `BrowserHost` adapter that composes multiple independent `ViewPlugin`s in a single browser, dispatching URLs, tab states, and view rendering to whichever plugin owns a tab's route.
-_Avoid_: PluginManager, ViewRegistry
+The routing coordinator inside `BrowserShell` that composes one or more `ViewPlugin`s in user-configured priority order, dispatching URLs across enabled plugins, preserving tabs of disabled plugins as non-destructive dormant tabs, managing isolated plugin state and settings, resolving `PluginThemeOverride`s, routing `AuxiliaryWindow`s, and rendering `Container` views across `ContainerViewMode`s.
+_Avoid_: PluginManager, ViewRegistry, BrowserHost
+
+**SettingsWindow**:
+The singleton standalone preferences window hosting global shell configuration and plugin-contributed settings sections outside any browser window's `TabTree`, opened by the global settings shortcut and sidebar settings button.
+_Avoid_: SettingsModal, PreferencesPopup, OptionsDialog
+
+**SettingsTab**:
+An in-window browser tab navigated to a settings address (`bough://settings`) inside a `TabTree`, rendering the same global shell and plugin settings view inline within a browser window.
+_Avoid_: InlineSettingsModal, PreferencesPane
+
+**SettingsBundle**:
+A portable snapshot combining global shell preferences and every registered plugin's configuration into a single exportable and importable archive while excluding credentials, open tab sessions, and downloaded media archives.
+_Avoid_: ProfileDump, ConfigBackup
 
 **ViewPlugin**:
-A self-contained view module registered with a `ViewRouter` that claims matching URL patterns and owns the state, messages, and rendering for its tabs.
-_Avoid_: TabApplet, SubApp
+A self-contained site or domain module registered with `ViewRouter` that claims matching URL patterns and owns strongly-typed routes, tab state, messages, scoped keybindings, isolated settings, optional `AuxiliaryWindow`s, optional `FeedItem` projections, and view rendering.
+_Avoid_: TabApplet, SubApp, HostDelegate
+
+**PluginContext**:
+The isolated runtime environment supplied by `BrowserShell` to each `ViewPlugin`, providing plugin-scoped configuration, data, and cache storage paths along with standalone versus multi-plugin launch awareness.
+_Avoid_: PluginEnv, ServiceLocator
+
+**AuxiliaryWindow**:
+A secondary operating-system window owned by a `ViewPlugin` and hosted by `BrowserShell` outside the main `TabTree` windows, such as a detached reply composer or pop-out media player.
+_Avoid_: ChildPopup, FloatingDialog
+
+**ContainerViewMode**:
+The display mode for a `Container` folder tab: `PluginMerged` (delegated to a single plugin's custom stream when all descendants belong to it), `UnifiedFeed` (interleaving `FeedItem`s across multiple plugins chronologically), or `FolderOverview` (the structural list of child tabs).
+_Avoid_: FolderLayout, GroupStyle
+
+**NativePlugin**:
+A `ViewPlugin` compiled directly into a Bough or standalone binary with full access to native custom user interface views, background tasks, and headless command-line operations.
+_Avoid_: BuiltinView, StaticModule
+
+**RuntimeExtension**:
+A dynamically installed, sandboxed plugin hosted through a declarative Bough view adapter inside `ViewRouter` without recompiling the browser binary.
+_Avoid_: DynamicLibraryPlugin, UserScript
+
+**FeedItem**:
+A domain-neutral chronological stream entry (source badge, author, timestamp, title/body summary, media preview, unread state, and target `NavAction`) optionally projected by a `ViewPlugin` so `Container` folders spanning multiple plugins can render a `UnifiedFeed`.
+_Avoid_: GenericPost, UniversalCard
+
+**PluginThemeOverride**:
+An optional per-plugin palette preference that re-themes the active browser window (or content viewport when the sidebar is locked to the global theme) whenever its active tab belongs to that plugin.
+_Avoid_: SiteCss, TabSkin
 
 **NavAction**:
-A declarative navigation intent returned by URL submission or view interaction specifying whether to open a child tab (replacing an empty Blank tab), open in the background, focus an existing matching tab within the same privacy scope, or replace the active tab in-place.
+A declarative navigation intent returned by URL submission, cross-plugin link activation, or single-instance command-line URL dispatch specifying whether to open a child tab (replacing an empty Blank tab), open in the background, focus an existing matching tab within the same privacy scope, or replace the active tab in-place.
 _Avoid_: RouteCommand, OpenPolicy

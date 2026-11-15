@@ -477,6 +477,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bough"
+version = "0.1.0"
+dependencies = [
+ "bough-core",
+ "bough-iced",
+ "bough-plugin-chan",
+ "bough-plugin-notes",
+ "iced",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "bough-core"
 version = "0.1.0"
 dependencies = [
@@ -489,10 +502,42 @@ name = "bough-iced"
 version = "0.1.0"
 dependencies = [
  "bough-core",
+ "dirs",
  "iced",
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "bough-plugin-chan"
+version = "0.1.0"
+dependencies = [
+ "bough-core",
+ "bough-iced",
+ "chrono",
+ "dirs",
+ "httpdate",
+ "iced",
+ "image",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "bough-plugin-notes"
+version = "0.1.0"
+dependencies = [
+ "bough-core",
+ "bough-iced",
+ "iced",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3477,15 +3522,12 @@ version = "0.1.0"
 dependencies = [
  "bough-core",
  "bough-iced",
- "chrono",
- "dirs",
+ "bough-plugin-chan",
+ "bough-plugin-notes",
  "httpdate",
  "iced",
  "image",
- "regex",
  "reqwest",
- "rusqlite",
- "serde",
  "serde_json",
  "tokio",
  "tracing",

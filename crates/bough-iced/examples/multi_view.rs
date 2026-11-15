@@ -1,25 +1,36 @@
 //! Non-imageboard multi-view browser showcase built on `bough-iced`.
 //!
-//! Composes two independent `ViewPlugin`s inside a single `BrowserShell<ViewRouter>`:
+//! Composes two independent `ViewPlugin`s inside a single `BrowserShell`:
 //! 1. `NotesPlugin` (`note://<slug>`): interlinked workspace notes with live in-page `SearchBar`
-//!    match counting/stepping, in-place navigation (`[◀][▶]` `RouteHistory`), and child tree tabs.
+//!    match counting/stepping, in-place navigation (`[◀][▶]` `RouteHistory`), child tree tabs,
+//!    cross-plugin links (`bookmarks://all`), and `FeedItem` projection.
 //! 2. `BookmarksPlugin` (`bookmarks://<filter>`): reading list & service monitor demonstrating
-//!    `TabBadge` primary unread counts, `@pinned` highlight badges, and `OFFLINE` alert pills.
+//!    `TabBadge` primary unread counts, `@pinned` highlight badges, `OFFLINE` alert pills, and
+//!    `FeedItem` projection for cross-plugin `Container` `UnifiedFeed` folders.
 
 use std::collections::HashMap;
 
 use bough_iced::{
-    text_input_style, toolbar_pill, AppPalette, BrowserShell, HostOutcome, NavAction, PageLayout,
-    PluginRoute, SearchStatus, TabBadge, TabId, TabSearchState, Toolbar, ViewPlugin, ViewRouter,
+    BrowserShell, CrossUrlMode, ExternalOpenRequest, FeedItem, NavAction, PageLayout,
+    ParsedShellCli, PluginOutcome, PluginRouteMeta, PluginUpdateContext, PluginViewContext,
+    SearchStatus, ShellProfile, TabBadge, TabId, Toolbar, ViewPlugin, ViewRouter,
+    parse_shell_cli_args, send_external_open_if_running, text_input_style, toolbar_pill,
 };
-use iced::widget::{button, column, container, row, scrollable, text, text_input, Space};
+use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task, Widget};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct NoteRoute {
+    slug: String,
+}
 
 #[derive(Debug, Clone)]
 struct NoteDoc {
     title: String,
     lines: Vec<String>,
     links: Vec<(String, String)>,
+    updated_ts: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -46,15 +57,19 @@ impl NotesPlugin {
             NoteDoc {
                 title: "Welcome to Bough".to_string(),
                 lines: vec![
-                    "Bough is a general-purpose Tree Style Tab desktop browser shell for iced.".to_string(),
-                    "Every tab maintains its own Back/Forward RouteHistory stack in the sidebar.".to_string(),
-                    "Press Ctrl+F to search lines in this note and step matches with Enter.".to_string(),
-                    "Right-click any tab to indent, outdent, rename, or open a Private Tab.".to_string(),
+                    "Bough is a general-purpose Tree Style Tab desktop browser shell for iced."
+                        .to_string(),
+                    "Every tab maintains its own Back/Forward RouteHistory stack in the sidebar."
+                        .to_string(),
+                    "Press / to search lines in this note and step matches with Enter.".to_string(),
+                    "Open Settings in the sidebar to customize per-plugin themes or shortcuts."
+                        .to_string(),
                 ],
                 links: vec![
                     ("architecture".to_string(), "Architecture Notes".to_string()),
                     ("roadmap".to_string(), "Plugin Roadmap".to_string()),
                 ],
+                updated_ts: 1_700_000_200,
             },
         );
         docs.insert(
@@ -62,14 +77,18 @@ impl NotesPlugin {
             NoteDoc {
                 title: "Architecture Notes".to_string(),
                 lines: vec![
-                    "bough-core holds pure Rust tree, badge, keybind, and session state.".to_string(),
-                    "bough-iced renders the Tree Style Tab sidebar, Toolbar, PageLayout, and SearchBar.".to_string(),
-                    "ViewRouter dispatches URL schemes like note:// and bookmarks:// to ViewPlugins.".to_string(),
+                    "bough-core holds pure Rust tree, badge, keybind, feed, and session state."
+                        .to_string(),
+                    "bough-iced renders the Tree Style Tab sidebar, SettingsTab, and SearchBar."
+                        .to_string(),
+                    "ViewRouter dispatches URL schemes like note:// and bookmarks:// to ViewPlugins."
+                        .to_string(),
                 ],
                 links: vec![
                     ("welcome".to_string(), "Welcome to Bough".to_string()),
                     ("roadmap".to_string(), "Plugin Roadmap".to_string()),
                 ],
+                updated_ts: 1_700_000_150,
             },
         );
         docs.insert(
@@ -77,10 +96,13 @@ impl NotesPlugin {
             NoteDoc {
                 title: "Plugin Roadmap".to_string(),
                 lines: vec![
-                    "Custom views can represent knowledge bases, log viewers, dashboards, or feeds.".to_string(),
-                    "Container tabs group related research branches into collapsible folders.".to_string(),
+                    "Custom views can represent knowledge bases, log viewers, dashboards, or feeds."
+                        .to_string(),
+                    "Container tabs combine FeedItems across plugins into a Unified Feed."
+                        .to_string(),
                 ],
                 links: vec![("welcome".to_string(), "Welcome to Bough".to_string())],
+                updated_ts: 1_700_000_100,
             },
         );
         Self {
@@ -98,6 +120,7 @@ impl NotesPlugin {
                 title: format!("Note: {}", slug),
                 lines: vec![format!("Fresh workspace note for '{}'.", slug)],
                 links: vec![("welcome".to_string(), "Welcome to Bough".to_string())],
+                updated_ts: 1_700_000_050,
             })
     }
 
@@ -121,17 +144,42 @@ impl NotesPlugin {
 }
 
 impl ViewPlugin for NotesPlugin {
+    type Route = NoteRoute;
+    type Settings = ();
     type Message = NotesMessage;
 
     fn id(&self) -> &'static str {
         "notes"
     }
 
+    fn name(&self) -> &'static str {
+        "Workspace Notes"
+    }
+
+    fn description(&self) -> &'static str {
+        "Interlinked markdown-style notes (`note://<slug>`)."
+    }
+
+    fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+        let title = self
+            .docs
+            .get(&route.slug)
+            .map(|d| d.title.clone())
+            .unwrap_or_else(|| format!("Note: {}", route.slug));
+        PluginRouteMeta {
+            canonical_uri: Some(format!("note://{}", route.slug)),
+            default_title: title,
+            icon: "📝".to_string(),
+            display_type: "Note".to_string(),
+        }
+    }
+
     fn parse_url(
         &mut self,
         input: &str,
+        _active_route: Option<&Self::Route>,
         _is_private: bool,
-    ) -> Option<(PluginRoute, Task<Self::Message>)> {
+    ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
         let raw_slug = input.strip_prefix("note://")?;
         let slug = if raw_slug.trim().is_empty() {
             "welcome"
@@ -140,11 +188,12 @@ impl ViewPlugin for NotesPlugin {
         };
         let title = self.ensure_doc(slug).title.clone();
         Some((
-            PluginRoute {
-                plugin_id: "notes".to_string(),
-                uri: format!("note://{}", slug),
+            NavAction::FocusOrOpen {
+                route: NoteRoute {
+                    slug: slug.to_string(),
+                },
                 title,
-                icon: "📝".to_string(),
+                focus: true,
             },
             Task::none(),
         ))
@@ -153,20 +202,15 @@ impl ViewPlugin for NotesPlugin {
     fn on_tab_activated(
         &mut self,
         tab_id: TabId,
-        route: &PluginRoute,
+        route: &Self::Route,
         _is_private: bool,
-    ) -> Task<Self::Message> {
-        let slug = route
-            .uri
-            .strip_prefix("note://")
-            .unwrap_or("welcome")
-            .to_string();
-        self.ensure_doc(&slug);
-        self.active_slugs.insert(tab_id, slug);
-        Task::none()
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        self.ensure_doc(&route.slug);
+        self.active_slugs.insert(tab_id, route.slug.clone());
+        PluginOutcome::none()
     }
 
-    fn on_tab_closed(&mut self, tab_id: TabId, _is_private: bool) {
+    fn on_tab_stashed(&mut self, tab_id: TabId, _is_private: bool) {
         self.drafts.remove(&tab_id);
         self.active_slugs.remove(&tab_id);
         self.search_cursor.remove(&tab_id);
@@ -174,14 +218,13 @@ impl ViewPlugin for NotesPlugin {
 
     fn update(
         &mut self,
-        active_tab: Option<TabId>,
-        _is_private: bool,
+        ctx: PluginUpdateContext,
         msg: Self::Message,
-    ) -> HostOutcome<PluginRoute, Self::Message> {
+    ) -> PluginOutcome<Self::Route, Self::Message> {
         match msg {
             NotesMessage::DraftChanged(tid, val) => {
                 self.drafts.insert(tid, val);
-                HostOutcome::none()
+                PluginOutcome::none()
             }
             NotesMessage::AppendLine(tid) => {
                 let text_line = self.drafts.remove(&tid).unwrap_or_default();
@@ -191,50 +234,32 @@ impl ViewPlugin for NotesPlugin {
                 {
                     doc.lines.push(text_line.trim().to_string());
                 }
-                HostOutcome::none()
+                PluginOutcome::none()
             }
             NotesMessage::NavigateInPlace(slug, title) => {
                 self.ensure_doc(&slug);
-                HostOutcome::none().with_nav(
-                    active_tab,
+                PluginOutcome::none().with_nav(
+                    ctx.active_tab,
                     NavAction::ReplaceActive {
-                        route: PluginRoute {
-                            plugin_id: "notes".to_string(),
-                            uri: format!("note://{}", slug),
-                            title: title.clone(),
-                            icon: "📝".to_string(),
-                        },
+                        route: NoteRoute { slug },
                         title,
                     },
                 )
             }
             NotesMessage::OpenChildTab(slug, title) => {
                 self.ensure_doc(&slug);
-                HostOutcome::none().with_nav(
-                    active_tab,
+                PluginOutcome::none().with_nav(
+                    ctx.active_tab,
                     NavAction::OpenNew {
-                        route: PluginRoute {
-                            plugin_id: "notes".to_string(),
-                            uri: format!("note://{}", slug),
-                            title: title.clone(),
-                            icon: "📝".to_string(),
-                        },
+                        route: NoteRoute { slug },
                         title,
                     },
                 )
             }
-            NotesMessage::OpenBookmarks => HostOutcome::none().with_nav(
-                active_tab,
-                NavAction::FocusOrOpen {
-                    route: PluginRoute {
-                        plugin_id: "bookmarks".to_string(),
-                        uri: "bookmarks://all".to_string(),
-                        title: "Bookmarks & Monitor".to_string(),
-                        icon: "🔖".to_string(),
-                    },
-                    title: "Bookmarks & Monitor".to_string(),
-                    focus: true,
-                },
+            NotesMessage::OpenBookmarks => PluginOutcome::none().with_cross_url(
+                ctx.active_tab,
+                "bookmarks://all",
+                CrossUrlMode::OpenChild,
             ),
         }
     }
@@ -242,27 +267,27 @@ impl ViewPlugin for NotesPlugin {
     fn view<'a>(
         &'a self,
         tab_id: TabId,
-        route: &'a PluginRoute,
-        is_private: bool,
-        search: Option<&'a TabSearchState>,
-        palette: &'a AppPalette,
+        route: &Self::Route,
+        ctx: PluginViewContext<'a>,
     ) -> Element<'a, Self::Message> {
-        let p = *palette;
-        let slug = route.uri.strip_prefix("note://").unwrap_or("welcome");
-        let doc_opt = self.docs.get(slug);
+        let p = ctx.palette;
+        let doc_opt = self.docs.get(&route.slug);
+        let title_str = doc_opt
+            .map(|d| d.title.clone())
+            .unwrap_or_else(|| format!("Note: {}", route.slug));
         let line_count = doc_opt.map(|d| d.lines.len()).unwrap_or(0);
 
-        let mut toolbar = Toolbar::new(palette)
-            .title(format!("📝 {}", route.title))
+        let mut toolbar = Toolbar::new(&p)
+            .title(format!("📝 {}", title_str))
             .push_pill(format!("{} paragraphs", line_count))
             .push_right_button("🔖 Bookmarks", NotesMessage::OpenBookmarks);
 
-        if is_private {
+        if ctx.is_private {
             toolbar = toolbar.push_pill("🕶️ Private");
         }
 
-        let query = search.map(|s| s.query.as_str()).unwrap_or("");
-        let highlight_on = search.map(|s| s.highlight_enabled).unwrap_or(true);
+        let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
+        let highlight_on = ctx.search.map(|s| s.highlight_enabled).unwrap_or(true);
         let matches = self.matching_line_indices(tab_id, query);
         let active_match_line = self
             .search_cursor
@@ -296,7 +321,11 @@ impl ViewPlugin for NotesPlugin {
                         .into(),
                     ),
                     border: iced::Border {
-                        color: if is_match { p.match_highlight } else { p.border_color },
+                        color: if is_match {
+                            p.match_highlight
+                        } else {
+                            p.border_color
+                        },
                         width: 1.0,
                         radius: 6.0.into(),
                     },
@@ -319,9 +348,10 @@ impl ViewPlugin for NotesPlugin {
 
                     let s2 = target_slug.clone();
                     let t2 = target_title.clone();
-                    let child_btn = button(text(format!("↳ {} (Child Tab)", target_title)).size(12))
-                        .padding([4, 8])
-                        .on_press(NotesMessage::OpenChildTab(s2, t2));
+                    let child_btn =
+                        button(text(format!("↳ {} (Child Tab)", target_title)).size(12))
+                            .padding([4, 8])
+                            .on_press(NotesMessage::OpenChildTab(s2, t2));
 
                     links_row = links_row.push(in_place_btn.boxed()).push(child_btn.boxed());
                 }
@@ -352,8 +382,31 @@ impl ViewPlugin for NotesPlugin {
         PageLayout::view(
             toolbar.view(),
             scrollable(body_col).height(Length::Fill).boxed(),
-            palette,
+            &p,
         )
+    }
+
+    fn feed_items(&self, tab_id: TabId, route: &Self::Route) -> Vec<FeedItem> {
+        let Some(doc) = self.docs.get(&route.slug) else {
+            return Vec::new();
+        };
+        let summary = doc.lines.first().cloned().unwrap_or_default();
+        vec![FeedItem {
+            id: route.slug.clone(),
+            plugin_id: "notes".to_string(),
+            plugin_badge: "📝 Notes".to_string(),
+            source_tab_id: tab_id,
+            source_label: format!("note://{}", route.slug),
+            timestamp_unix: doc.updated_ts,
+            timestamp_display: "Workspace".to_string(),
+            author: None,
+            title: Some(doc.title.clone()),
+            body_summary: summary,
+            thumbnail_path: None,
+            target_url: format!("note://{}", route.slug),
+            is_unread: false,
+            is_highlighted: false,
+        }]
     }
 
     fn search_status(&self, tab_id: TabId, query: &str) -> SearchStatus {
@@ -378,9 +431,9 @@ impl ViewPlugin for NotesPlugin {
         &mut self,
         tab_id: TabId,
         _query: &str,
-    ) -> Task<Self::Message> {
+    ) -> PluginOutcome<Self::Route, Self::Message> {
         self.search_cursor.insert(tab_id, 0);
-        Task::none()
+        PluginOutcome::none()
     }
 
     fn on_search_step(
@@ -388,7 +441,7 @@ impl ViewPlugin for NotesPlugin {
         tab_id: TabId,
         forward: bool,
         query: &str,
-    ) -> Task<Self::Message> {
+    ) -> PluginOutcome<Self::Route, Self::Message> {
         let count = self.matching_line_indices(tab_id, query).len();
         if count > 0 {
             let cur = self.search_cursor.get(&tab_id).copied().unwrap_or(0);
@@ -401,8 +454,13 @@ impl ViewPlugin for NotesPlugin {
             };
             self.search_cursor.insert(tab_id, next);
         }
-        Task::none()
+        PluginOutcome::none()
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct BookmarksRoute {
+    filter: String,
 }
 
 #[derive(Debug, Clone)]
@@ -419,7 +477,7 @@ enum BookmarksMessage {
     ToggleUnread(TabId, usize),
     TogglePinned(TabId, usize),
     ToggleOffline(TabId, usize),
-    OpenTarget(String, String),
+    OpenTarget(String),
 }
 
 struct BookmarksPlugin {
@@ -469,17 +527,37 @@ impl BookmarksPlugin {
 }
 
 impl ViewPlugin for BookmarksPlugin {
+    type Route = BookmarksRoute;
+    type Settings = ();
     type Message = BookmarksMessage;
 
     fn id(&self) -> &'static str {
         "bookmarks"
     }
 
+    fn name(&self) -> &'static str {
+        "Bookmarks & Service Monitor"
+    }
+
+    fn description(&self) -> &'static str {
+        "Reading list and service status monitor (`bookmarks://<filter>`)."
+    }
+
+    fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+        PluginRouteMeta {
+            canonical_uri: Some(format!("bookmarks://{}", route.filter)),
+            default_title: format!("Bookmarks ({})", route.filter),
+            icon: "🔖".to_string(),
+            display_type: "Bookmarks".to_string(),
+        }
+    }
+
     fn parse_url(
         &mut self,
         input: &str,
+        _active_route: Option<&Self::Route>,
         _is_private: bool,
-    ) -> Option<(PluginRoute, Task<Self::Message>)> {
+    ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
         let filter = input.strip_prefix("bookmarks://")?;
         let clean = if filter.trim().is_empty() {
             "all"
@@ -487,11 +565,12 @@ impl ViewPlugin for BookmarksPlugin {
             filter.trim()
         };
         Some((
-            PluginRoute {
-                plugin_id: "bookmarks".to_string(),
-                uri: format!("bookmarks://{}", clean),
+            NavAction::FocusOrOpen {
+                route: BookmarksRoute {
+                    filter: clean.to_string(),
+                },
                 title: format!("Bookmarks ({})", clean),
-                icon: "🔖".to_string(),
+                focus: true,
             },
             Task::none(),
         ))
@@ -499,56 +578,44 @@ impl ViewPlugin for BookmarksPlugin {
 
     fn update(
         &mut self,
-        active_tab: Option<TabId>,
-        _is_private: bool,
+        ctx: PluginUpdateContext,
         msg: Self::Message,
-    ) -> HostOutcome<PluginRoute, Self::Message> {
+    ) -> PluginOutcome<Self::Route, Self::Message> {
         match msg {
             BookmarksMessage::ToggleUnread(tid, idx) => {
                 if let Some(entry) = self.entries.get_mut(idx) {
                     entry.unread = !entry.unread;
                 }
-                HostOutcome::none().with_badge(tid, self.compute_badge())
+                PluginOutcome::none().with_badge(tid, self.compute_badge())
             }
             BookmarksMessage::TogglePinned(tid, idx) => {
                 if let Some(entry) = self.entries.get_mut(idx) {
                     entry.pinned = !entry.pinned;
                 }
-                HostOutcome::none().with_badge(tid, self.compute_badge())
+                PluginOutcome::none().with_badge(tid, self.compute_badge())
             }
             BookmarksMessage::ToggleOffline(tid, idx) => {
                 if let Some(entry) = self.entries.get_mut(idx) {
                     entry.offline = !entry.offline;
                 }
-                HostOutcome::none().with_badge(tid, self.compute_badge())
+                PluginOutcome::none().with_badge(tid, self.compute_badge())
             }
-            BookmarksMessage::OpenTarget(uri, title) => HostOutcome::none().with_nav(
-                active_tab,
-                NavAction::OpenNew {
-                    route: PluginRoute {
-                        plugin_id: String::new(),
-                        uri,
-                        title: title.clone(),
-                        icon: "📝".to_string(),
-                    },
-                    title,
-                },
-            ),
+            BookmarksMessage::OpenTarget(uri) => {
+                PluginOutcome::none().with_cross_url(ctx.active_tab, uri, CrossUrlMode::OpenChild)
+            }
         }
     }
 
     fn view<'a>(
         &'a self,
         tab_id: TabId,
-        route: &'a PluginRoute,
-        _is_private: bool,
-        _search: Option<&'a TabSearchState>,
-        palette: &'a AppPalette,
+        route: &Self::Route,
+        ctx: PluginViewContext<'a>,
     ) -> Element<'a, Self::Message> {
-        let p = *palette;
+        let p = ctx.palette;
         let badge = self.compute_badge();
-        let toolbar = Toolbar::new(palette)
-            .title(format!("🔖 {}", route.title))
+        let toolbar = Toolbar::new(&p)
+            .title(format!("🔖 Bookmarks ({})", route.filter))
             .push_pill(format!("{} unread", badge.primary_count))
             .push_pill(format!("{} pinned", badge.highlight_count))
             .view();
@@ -567,22 +634,17 @@ impl ViewPlugin for BookmarksPlugin {
             )
             .width(Length::Fill)
             .padding([8, 12])
-            .on_press(BookmarksMessage::OpenTarget(
-                item.target_uri.clone(),
-                item.title.clone(),
-            ));
+            .on_press(BookmarksMessage::OpenTarget(item.target_uri.clone()));
 
-            let unread_btn = button(
-                text(if item.unread { "Unread: ON" } else { "Unread: OFF" }).size(11),
-            )
-            .padding([6, 10])
-            .on_press(BookmarksMessage::ToggleUnread(tab_id, idx));
+            let unread_btn =
+                button(text(if item.unread { "Unread: ON" } else { "Unread: OFF" }).size(11))
+                    .padding([6, 10])
+                    .on_press(BookmarksMessage::ToggleUnread(tab_id, idx));
 
-            let pin_btn = button(
-                text(if item.pinned { "Pinned: ON" } else { "Pinned: OFF" }).size(11),
-            )
-            .padding([6, 10])
-            .on_press(BookmarksMessage::TogglePinned(tab_id, idx));
+            let pin_btn =
+                button(text(if item.pinned { "Pinned: ON" } else { "Pinned: OFF" }).size(11))
+                    .padding([6, 10])
+                    .on_press(BookmarksMessage::TogglePinned(tab_id, idx));
 
             let off_btn = button(
                 text(if item.offline {
@@ -596,9 +658,9 @@ impl ViewPlugin for BookmarksPlugin {
             .on_press(BookmarksMessage::ToggleOffline(tab_id, idx));
 
             let status_pill = if item.offline {
-                toolbar_pill("OFFLINE", palette)
+                toolbar_pill("OFFLINE", &p)
             } else {
-                toolbar_pill("READY", palette)
+                toolbar_pill("READY", &p)
             };
 
             list = list.push(
@@ -609,42 +671,64 @@ impl ViewPlugin for BookmarksPlugin {
             );
         }
 
-        PageLayout::view(toolbar, scrollable(list).height(Length::Fill).boxed(), palette)
+        PageLayout::view(
+            toolbar,
+            scrollable(list).height(Length::Fill).boxed(),
+            &p,
+        )
     }
 }
 
 fn build_demo_router() -> ViewRouter {
-    ViewRouter::new("Bough Multi-View")
-        .with_url_placeholder("Open note://<slug> or bookmarks://all...")
+    ViewRouter::new()
         .with_plugin(NotesPlugin::new())
         .with_plugin(BookmarksPlugin::new())
-        .with_initial_tab(
+        .with_initial_typed_tab::<NotesPlugin>(
+            "notes",
             None,
-            PluginRoute {
-                plugin_id: "notes".to_string(),
-                uri: "note://welcome".to_string(),
-                title: "Welcome to Bough".to_string(),
-                icon: "📝".to_string(),
+            &NoteRoute {
+                slug: "welcome".to_string(),
             },
         )
-        .with_initial_tab(
+        .with_initial_typed_tab::<BookmarksPlugin>(
+            "bookmarks",
             Some(0),
-            PluginRoute {
-                plugin_id: "bookmarks".to_string(),
-                uri: "bookmarks://all".to_string(),
-                title: "Bookmarks (all)".to_string(),
-                icon: "🔖".to_string(),
+            &BookmarksRoute {
+                filter: "all".to_string(),
             },
         )
 }
 
 fn main() -> iced::Result {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let req = match parse_shell_cli_args(&args, None, &[]) {
+        Ok(ParsedShellCli::GuiLaunch(r)) => r,
+        Ok(_) | Err(_) => ExternalOpenRequest::default(),
+    };
+    let profile = ShellProfile::multi_plugin("bough-multi-view", "Bough Multi-View")
+        .with_url_placeholder("Open note://<slug> or bookmarks://all...");
+
+    if !req.is_empty_default() && send_external_open_if_running(&profile.runtime_socket_path, &req)
+    {
+        return Ok(());
+    }
     iced::daemon(
-        || BrowserShell::boot_daemon(build_demo_router()),
+        move || {
+            if req.private_window {
+                BrowserShell::boot_daemon_private(
+                    profile.clone(),
+                    build_demo_router(),
+                    Some(req.clone()),
+                )
+            } else {
+                BrowserShell::boot_daemon(profile.clone(), build_demo_router(), Some(req.clone()))
+            }
+        },
         BrowserShell::update,
         BrowserShell::view_window,
     )
     .title(BrowserShell::window_title)
+    .theme(BrowserShell::theme)
     .subscription(BrowserShell::subscription)
     .run()
 }
@@ -652,36 +736,43 @@ fn main() -> iced::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bough_iced::{RouterMessage, ShellCommand, ShellMessage};
+    use bough_iced::{ShellCommand, ShellMessage};
 
     #[test]
     fn test_multi_view_cross_plugin_routing_and_badges() {
-        let (mut shell, _) = BrowserShell::new(build_demo_router());
+        let tmp = std::env::temp_dir().join(format!(
+            "bough-multi-view-example-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(2)
+        ));
+        let profile =
+            ShellProfile::sandboxed("bough-multi-view", "Bough Multi-View", false, &tmp);
+        let (mut shell, _) = BrowserShell::new(profile, build_demo_router());
         assert_eq!(shell.tab_tree.nodes.len(), 2);
 
         // Select child bookmarks tab and toggle offline alert badge
         let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::SelectNextTab));
         let bookmarks_tab = shell.tab_tree.active_tab_id.unwrap_or(0);
-        let _ = shell.update(ShellMessage::View(RouterMessage {
-            plugin_id: "bookmarks".to_string(),
-            payload: Box::new(BookmarksMessage::ToggleOffline(bookmarks_tab, 0)),
-        }));
+        let _ = shell.send_plugin_message::<BookmarksPlugin>(
+            "bookmarks",
+            BookmarksMessage::ToggleOffline(bookmarks_tab, 0),
+        );
         let node = shell.tab_tree.nodes.get(&bookmarks_tab);
         assert_eq!(
             node.and_then(|n| n.badge.alert_label.as_deref()),
             Some("OFFLINE")
         );
 
-        // Cross-plugin navigation from BookmarksPlugin -> NotesPlugin via URI resolution
-        let _ = shell.update(ShellMessage::View(RouterMessage {
-            plugin_id: "bookmarks".to_string(),
-            payload: Box::new(BookmarksMessage::OpenTarget(
-                "note://roadmap".to_string(),
-                "Plugin Roadmap".to_string(),
-            )),
-        }));
+        // Cross-plugin navigation from BookmarksPlugin -> NotesPlugin via CrossUrlRequest
+        let _ = shell.send_plugin_message::<BookmarksPlugin>(
+            "bookmarks",
+            BookmarksMessage::OpenTarget("note://roadmap".to_string()),
+        );
         assert_eq!(shell.tab_tree.nodes.len(), 3);
         assert_eq!(shell.sidebar_url_input, "note://roadmap");
         let _ = shell.view();
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

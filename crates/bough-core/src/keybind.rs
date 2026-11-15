@@ -337,13 +337,17 @@ impl<C: KeybindAction> CompiledKeybinds<C> {
     }
 }
 
-/// Compiles a raw string-to-chord-list map into a [`HashMap<KeybindChord, C>`].
+/// Compiles a raw string-to-chord-list map into a [`HashMap<KeybindChord, C>`] in deterministic key order.
 pub fn compile_action_map<C: KeybindAction>(
     config: &HashMap<String, Vec<String>>,
 ) -> HashMap<KeybindChord, C> {
+    let mut keys: Vec<&String> = config.keys().collect();
+    keys.sort();
     let mut map = HashMap::new();
-    for (action_name, chords) in config {
-        if let Some(cmd) = C::from_action_name(action_name) {
+    for action_name in keys {
+        if let Some(chords) = config.get(action_name)
+            && let Some(cmd) = C::from_action_name(action_name)
+        {
             for chord_str in chords {
                 if let Some(chord) = KeybindChord::parse(chord_str) {
                     map.insert(chord, cmd);
@@ -352,6 +356,293 @@ pub fn compile_action_map<C: KeybindAction>(
         }
     }
     map
+}
+
+/// Ordered sequence of one or more [`KeybindChord`]s (e.g. single-stroke `"Ctrl+t"` or multi-stroke `"g g"`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct KeybindSequence {
+    pub steps: Vec<KeybindChord>,
+}
+
+impl KeybindSequence {
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let mut steps = Vec::new();
+        for token in trimmed.split_whitespace() {
+            steps.push(KeybindChord::parse(token)?);
+        }
+        if steps.is_empty() {
+            None
+        } else {
+            Some(Self { steps })
+        }
+    }
+
+    pub fn format_display(&self) -> String {
+        self.steps
+            .iter()
+            .map(KeybindChord::format_display)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+impl KeybindChord {
+    pub fn format_display(&self) -> String {
+        let mut parts = Vec::new();
+        if self.ctrl {
+            parts.push("Ctrl".to_string());
+        }
+        if self.alt {
+            parts.push("Alt".to_string());
+        }
+        if self.shift {
+            if self.key.len() == 1
+                && self.key.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+                && !self.ctrl
+                && !self.alt
+            {
+                return self.key.to_ascii_uppercase();
+            }
+            parts.push("Shift".to_string());
+        }
+        parts.push(self.key.clone());
+        parts.join("+")
+    }
+}
+
+/// Remappable keybind action specification declared by a plugin for unified Settings UI and sequence matching.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginKeybindSpec {
+    pub action_id: String,
+    pub label: String,
+    pub default_sequences: Vec<String>,
+    pub allow_while_input_focused: bool,
+}
+
+/// Collision report when a plugin's first-stroke chord overlaps a global [`ShellCommand`] chord.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeybindCollision {
+    pub plugin_id: String,
+    pub plugin_action_id: String,
+    pub shell_command: ShellCommand,
+    pub chord: KeybindChord,
+}
+
+#[derive(Debug, Clone)]
+struct CompiledPluginEntry {
+    action_id: String,
+    sequence: KeybindSequence,
+    allow_while_input_focused: bool,
+}
+
+/// Compiled multi-key sequence table for a single plugin, supporting single-chord (`"j"`, `"Ctrl+r"`)
+/// and multi-stroke (`"g g"`, `"Ctrl+k Ctrl+c"`) bindings.
+#[derive(Debug, Clone, Default)]
+pub struct CompiledPluginKeybinds {
+    entries: Vec<CompiledPluginEntry>,
+}
+
+/// Result of feeding a [`KeyPressInput`] into [`CompiledPluginKeybinds::match_input`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SequenceMatchOutcome {
+    None,
+    PendingPrefix,
+    Matched(String),
+}
+
+/// Per-window or per-shell pending multi-key chord prefix buffer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeySequenceState {
+    pub pending: Vec<KeybindChord>,
+    pub plugin_id: Option<String>,
+}
+
+impl KeySequenceState {
+    pub fn clear(&mut self) {
+        self.pending.clear();
+        self.plugin_id = None;
+    }
+}
+
+impl CompiledPluginKeybinds {
+    pub fn compile(
+        specs: &[PluginKeybindSpec],
+        user_overrides: &HashMap<String, Vec<String>>,
+    ) -> Self {
+        let mut effective: HashMap<String, (Vec<String>, bool)> = HashMap::new();
+        for spec in specs {
+            effective.insert(
+                spec.action_id.clone(),
+                (
+                    spec.default_sequences.clone(),
+                    spec.allow_while_input_focused,
+                ),
+            );
+        }
+
+        let overridden_seqs: Vec<KeybindSequence> = user_overrides
+            .values()
+            .flat_map(|list| list.iter().filter_map(|s| KeybindSequence::parse(s)))
+            .collect();
+
+        for (action_id, (seqs, _)) in effective.iter_mut() {
+            if !user_overrides.contains_key(action_id) {
+                seqs.retain(|raw| {
+                    KeybindSequence::parse(raw)
+                        .map(|parsed| !overridden_seqs.contains(&parsed))
+                        .unwrap_or(true)
+                });
+            }
+        }
+
+        for (action_id, custom_seqs) in user_overrides {
+            let allow_in_input = specs
+                .iter()
+                .find(|s| s.action_id == *action_id)
+                .map(|s| s.allow_while_input_focused)
+                .unwrap_or(false);
+            effective.insert(action_id.clone(), (custom_seqs.clone(), allow_in_input));
+        }
+
+        let mut sorted_keys: Vec<String> = effective.keys().cloned().collect();
+        sorted_keys.sort();
+
+        let mut entries = Vec::new();
+        for action_id in sorted_keys {
+            if let Some((raw_seqs, allow_while_input_focused)) = effective.get(&action_id) {
+                for raw in raw_seqs {
+                    if let Some(sequence) = KeybindSequence::parse(raw) {
+                        entries.push(CompiledPluginEntry {
+                            action_id: action_id.clone(),
+                            sequence,
+                            allow_while_input_focused: *allow_while_input_focused,
+                        });
+                    }
+                }
+            }
+        }
+        Self { entries }
+    }
+
+    fn step_candidates(
+        &self,
+        prefix: &[KeybindChord],
+        candidates: &[KeybindChord],
+        is_input_focused: bool,
+    ) -> Result<Option<String>, KeybindChord> {
+        for cand in candidates {
+            let mut exact_match: Option<String> = None;
+            let mut has_longer_prefix = false;
+
+            for entry in &self.entries {
+                if is_input_focused
+                    && (!entry.allow_while_input_focused
+                        || is_editing_chord_blocked_in_input(cand))
+                {
+                    continue;
+                }
+                let steps = &entry.sequence.steps;
+                if steps.len() > prefix.len()
+                    && steps[..prefix.len()] == *prefix
+                    && &steps[prefix.len()] == cand
+                {
+                    if steps.len() == prefix.len() + 1 {
+                        if exact_match.is_none() {
+                            exact_match = Some(entry.action_id.clone());
+                        }
+                    } else {
+                        has_longer_prefix = true;
+                    }
+                }
+            }
+            if has_longer_prefix {
+                return Err(cand.clone());
+            }
+            if let Some(act) = exact_match {
+                return Ok(Some(act));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn match_input(
+        &self,
+        plugin_id: &str,
+        input: &KeyPressInput,
+        is_input_focused: bool,
+        state: &mut KeySequenceState,
+    ) -> SequenceMatchOutcome {
+        if matches!(input.key, DomainKey::Named(DomainNamedKey::Escape))
+            || input.code == DomainKeyCode::Escape
+        {
+            state.clear();
+            return SequenceMatchOutcome::None;
+        }
+
+        if state.plugin_id.as_deref() != Some(plugin_id) {
+            state.clear();
+        }
+
+        let candidates = extract_candidate_chords(input);
+        if candidates.is_empty() {
+            return SequenceMatchOutcome::None;
+        }
+
+        if !state.pending.is_empty() {
+            match self.step_candidates(&state.pending, &candidates, is_input_focused) {
+                Ok(Some(act)) => {
+                    state.clear();
+                    return SequenceMatchOutcome::Matched(act);
+                }
+                Err(next_chord) => {
+                    state.plugin_id = Some(plugin_id.to_string());
+                    state.pending.push(next_chord);
+                    return SequenceMatchOutcome::PendingPrefix;
+                }
+                Ok(None) => {
+                    state.clear();
+                }
+            }
+        }
+
+        match self.step_candidates(&[], &candidates, is_input_focused) {
+            Ok(Some(act)) => {
+                state.clear();
+                SequenceMatchOutcome::Matched(act)
+            }
+            Err(first_chord) => {
+                state.plugin_id = Some(plugin_id.to_string());
+                state.pending.push(first_chord);
+                SequenceMatchOutcome::PendingPrefix
+            }
+            Ok(None) => SequenceMatchOutcome::None,
+        }
+    }
+
+    pub fn detect_shell_collisions(
+        &self,
+        plugin_id: &str,
+        shell: &CompiledKeybinds<ShellCommand>,
+    ) -> Vec<KeybindCollision> {
+        let mut collisions = Vec::new();
+        for entry in &self.entries {
+            if let Some(first) = entry.sequence.steps.first()
+                && let Some(shell_cmd) = shell.get(first)
+            {
+                collisions.push(KeybindCollision {
+                    plugin_id: plugin_id.to_string(),
+                    plugin_action_id: entry.action_id.clone(),
+                    shell_command: shell_cmd,
+                    chord: first.clone(),
+                });
+            }
+        }
+        collisions
+    }
 }
 
 /// Extracts candidate [`KeybindChord`]s from an incoming [`KeyPressInput`], accounting for
@@ -813,6 +1104,7 @@ pub enum ShellCommand {
     OpenSearch,
     FindNext,
     FindPrev,
+    OpenSettings,
     CloseOverlay,
 }
 
@@ -848,6 +1140,7 @@ impl ShellCommand {
         Self::OpenSearch,
         Self::FindNext,
         Self::FindPrev,
+        Self::OpenSettings,
         Self::CloseOverlay,
     ];
 
@@ -883,6 +1176,7 @@ impl ShellCommand {
             Self::OpenSearch => "open_search",
             Self::FindNext => "find_next",
             Self::FindPrev => "find_prev",
+            Self::OpenSettings => "open_settings",
             Self::CloseOverlay => "close_overlay",
         }
     }
@@ -919,6 +1213,7 @@ impl ShellCommand {
             Self::OpenSearch => "Open In-Page Search Bar",
             Self::FindNext => "Next Search Match",
             Self::FindPrev => "Previous Search Match",
+            Self::OpenSettings => "Open Settings Tab",
             Self::CloseOverlay => "Close Overlay / Cancel",
         }
     }
@@ -972,7 +1267,7 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     );
     m.insert(
         "close_active_tab".to_string(),
-        vec!["Ctrl+w".to_string()],
+        vec!["Ctrl+w".to_string(), "x".to_string()],
     );
     m.insert(
         "reopen_closed_tab".to_string(),
@@ -1018,6 +1313,8 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
             "Ctrl+]".to_string(),
             "Ctrl+ArrowRight".to_string(),
             "Ctrl+Right".to_string(),
+            "Alt+ArrowRight".to_string(),
+            "Alt+Right".to_string(),
         ],
     );
     m.insert(
@@ -1028,50 +1325,33 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
             "Ctrl+[".to_string(),
             "Ctrl+ArrowLeft".to_string(),
             "Ctrl+Left".to_string(),
+            "Alt+ArrowLeft".to_string(),
+            "Alt+Left".to_string(),
         ],
     );
     m.insert(
         "collapse_active_tab".to_string(),
-        vec!["ArrowLeft".to_string(), "Left".to_string()],
+        vec!["h".to_string(), "ArrowLeft".to_string(), "Left".to_string()],
     );
     m.insert(
         "expand_active_tab".to_string(),
-        vec!["ArrowRight".to_string(), "Right".to_string()],
+        vec![
+            "l".to_string(),
+            "ArrowRight".to_string(),
+            "Right".to_string(),
+        ],
     );
     m.insert("rename_active_tab".to_string(), vec!["F2".to_string()]);
     m.insert("focus_url_input".to_string(), vec!["Ctrl+l".to_string()]);
-    m.insert(
-        "navigate_back".to_string(),
-        vec![
-            "Alt+ArrowLeft".to_string(),
-            "Alt+Left".to_string(),
-            "Alt+[".to_string(),
-        ],
-    );
-    m.insert(
-        "navigate_forward".to_string(),
-        vec![
-            "Alt+ArrowRight".to_string(),
-            "Alt+Right".to_string(),
-            "Alt+]".to_string(),
-        ],
-    );
-    m.insert(
-        "open_search".to_string(),
-        vec!["Ctrl+f".to_string(), "/".to_string()],
-    );
-    m.insert(
-        "find_next".to_string(),
-        vec!["n".to_string(), "Ctrl+g".to_string()],
-    );
+    m.insert("navigate_back".to_string(), vec!["Alt+[".to_string()]);
+    m.insert("navigate_forward".to_string(), vec!["Alt+]".to_string()]);
+    m.insert("open_search".to_string(), vec!["/".to_string()]);
+    m.insert("find_next".to_string(), vec!["n".to_string()]);
     m.insert(
         "find_prev".to_string(),
-        vec![
-            "N".to_string(),
-            "Shift+n".to_string(),
-            "Ctrl+Shift+g".to_string(),
-        ],
+        vec!["N".to_string(), "Shift+n".to_string()],
     );
+    m.insert("open_settings".to_string(), vec!["Ctrl+,".to_string()]);
     m.insert("close_overlay".to_string(), vec!["Escape".to_string()]);
     m
 }
@@ -1109,6 +1389,7 @@ impl KeybindAction for ShellCommand {
             "open_search" => Some(Self::OpenSearch),
             "find_next" => Some(Self::FindNext),
             "find_prev" => Some(Self::FindPrev),
+            "open_settings" => Some(Self::OpenSettings),
             "close_overlay" => Some(Self::CloseOverlay),
             _ => None,
         }

@@ -1,0 +1,206 @@
+pub mod sidebar;
+pub mod content;
+pub mod archive_view;
+pub mod board_view;
+pub mod catalog_view;
+pub mod post_stream_view;
+pub mod thread_view;
+pub mod container_merged_view;
+pub mod search_bar;
+pub mod post_card;
+pub mod rich_comment;
+pub mod toolbar;
+pub mod gallery_card;
+pub mod nested_replies;
+pub mod page_layout;
+pub mod quick_reply;
+pub mod settings_modal;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use iced::Widget;
+use iced::widget::{container, image, text, tooltip};
+use iced::{Element, Length};
+use crate::gui::app::TabSession;
+use crate::gui::gif::GifAnimation;
+use crate::gui::theme::AppPalette;
+use crate::model::api::client::spawn_background_flag_download;
+use crate::model::api::post::QuoteTarget;
+use crate::model::archive_store::ArchiveStore;
+use crate::model::filter::FilterRule;
+use crate::model::session::ThreadViewMode;
+use crate::model::settings::PostCardWidthMode;
+
+/// Shared rendering context passed across all view components (`ThreadView`, `ContainerMergedView`,
+/// `BoardView`, `CatalogView`, `ArchiveView`, `nested_replies`, and `post_card`).
+#[derive(Clone, Copy)]
+pub struct ViewContext<'a, 'h> {
+    pub tab_state: &'a TabSession,
+    pub storage_dir: &'a Path,
+    pub gif_cache: &'a HashMap<PathBuf, GifAnimation>,
+    pub elapsed: Duration,
+    pub viewport_width: f32,
+    pub viewport_height: f32,
+    pub max_thumbnail_size: f32,
+    pub highlight_matches: Option<&'h [usize]>,
+    pub font_scale: f32,
+    pub op_comment_max_height: f32,
+    pub post_card_width_mode: PostCardWidthMode,
+    pub post_card_max_width: f32,
+    pub palette: &'h AppPalette,
+    pub filters: &'a [FilterRule],
+    pub is_refreshing: bool,
+}
+
+impl<'a, 'h> ViewContext<'a, 'h> {
+    pub fn with_layout(self, viewport_width: f32, viewport_height: f32, max_thumbnail_size: f32) -> Self {
+        Self {
+            viewport_width,
+            viewport_height,
+            max_thumbnail_size,
+            ..self
+        }
+    }
+
+    pub fn with_thumbnail_size(self, max_thumbnail_size: f32) -> Self {
+        Self {
+            max_thumbnail_size,
+            ..self
+        }
+    }
+
+    /// Returns the maximum outer width in pixels for a post card inside an available stream width.
+    pub fn effective_max_card_width(&self, available_stream_width: f32) -> f32 {
+        let avail = available_stream_width.max(180.0);
+        match self.post_card_width_mode {
+            PostCardWidthMode::Expand => avail,
+            PostCardWidthMode::Tight | PostCardWidthMode::Fixed => {
+                if self.post_card_max_width > 0.0 {
+                    self.post_card_max_width.min(avail).max(180.0)
+                } else {
+                    avail
+                }
+            }
+        }
+    }
+}
+
+/// Unified interaction messages for post stream views (`ThreadView` and `ContainerMergedView`).
+#[derive(Debug, Clone)]
+pub enum PostStreamMessage {
+    ViewModeChanged(ThreadViewMode),
+    FilterChanged(String),
+    Refresh,
+    ToggleAutoUpdate,
+    BackToBoard,
+    ToggleExpandMedia(Vec<u64>),
+    PlayVideo(String),
+    StopVideo,
+    CloseOverlay,
+    BacklinkClicked(u64),
+    PostFocused(usize),
+    NestedPostFocused(Vec<u64>),
+    Scrolled(iced::widget::scrollable::Viewport),
+    JumpToNewPosts,
+    JumpToNextYouReply,
+    RequestLoadGif(PathBuf),
+    QuoteLeftClicked {
+        path: Vec<u64>,
+        target: QuoteTarget,
+    },
+    QuoteRightClicked {
+        target: QuoteTarget,
+    },
+    CommentAction {
+        path: Vec<u64>,
+        post_no: u64,
+        action: iced::widget::text_editor::Action,
+    },
+    CommentRightClicked {
+        path: Vec<u64>,
+        post_no: u64,
+        point: iced::Point,
+    },
+    OpenMediaExternal(u64),
+    SelectPostAndSwitchView {
+        post_no: u64,
+        mode: ThreadViewMode,
+    },
+    OpenThread {
+        board_code: String,
+        thread_no: u64,
+        post_no: u64,
+    },
+    ToggleQuickReply,
+    QuotePost(u64),
+    TogglePostYou(u64),
+    OpenDeletePost(u64),
+    ToggleSelectPost(u64),
+    ClearSelectedPosts,
+    ScreenshotSelectedPosts,
+    ScreenshotThread,
+    QuickReply(crate::gui::components::quick_reply::QuickReplyMessage),
+}
+
+/// Converts a 2-letter ISO country code into its Unicode flag emoji representation (e.g. "US" -> "🇺🇸").
+pub fn country_code_to_emoji(code: &str) -> String {
+    let clean = code.trim().to_uppercase();
+    if clean.len() == 2 {
+        let chars: Vec<char> = clean.chars().collect();
+        if chars[0].is_ascii_alphabetic() && chars[1].is_ascii_alphabetic() {
+            let b0 = chars[0] as u32 - 'A' as u32 + 0x1F1E6;
+            let b1 = chars[1] as u32 - 'A' as u32 + 0x1F1E6;
+            if let (Some(c0), Some(c1)) = (char::from_u32(b0), char::from_u32(b1)) {
+                return format!("{}{}", c0, c1);
+            }
+        }
+    }
+    format!("[{}]", code)
+}
+
+/// Renders a country flag badge showing only the flag icon, displaying the country name on mouse hover via tooltip.
+pub fn render_flag_badge<'a, Message: 'a>(
+    storage_dir: &Path,
+    country_code: &str,
+    country_name: Option<&str>,
+    palette: &AppPalette,
+) -> Element<'a, Message> {
+    let store = ArchiveStore::new(storage_dir);
+    let flag_path = store.country_flag_path(country_code);
+    let has_image = ArchiveStore::is_real_media_file(&flag_path);
+
+    if !has_image {
+        spawn_background_flag_download(country_code, &flag_path);
+    }
+
+    let label = country_name.unwrap_or(country_code).to_string();
+
+    let flag_content: Element<'a, Message> = if has_image {
+        image(crate::gui::media::cached_image_handle(&flag_path))
+            .width(Length::Fixed(16.0))
+            .height(Length::Fixed(11.0))
+            .boxed()
+    } else {
+        text(country_code_to_emoji(country_code))
+            .size(13)
+            .boxed()
+    };
+
+    let p = *palette;
+    let tooltip_content = container(text(label).size(11).color(p.text_primary))
+        .padding([3, 6])
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(p.bg_card.into()),
+            border: iced::Border {
+                color: p.accent,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        });
+
+    tooltip(flag_content, tooltip_content, tooltip::Position::Top)
+        .gap(4.0)
+        .boxed()
+}
