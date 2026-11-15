@@ -844,3 +844,471 @@ async fn test_download_and_open_video_opens_local_file() {
     assert!(res.is_ok());
     assert_eq!(res.unwrap(), target);
 }
+
+#[test]
+fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_in_viewport() {
+    use iced::advanced::widget::Operation;
+    use iced::advanced::Widget;
+    use rschan::gui::components::post_card::post_media_id;
+    use rschan::gui::components::thread_view::{post_body_card_id, THREAD_SCROLLABLE_ID};
+    use rschan::gui::components::PostStreamMessage;
+    use rschan::gui::operation::find_expanded_media_bounds;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::command::AppCommand;
+
+    let mut app = create_test_app();
+    app.sidebar_visible = false;
+
+    let long_comment = (0..45)
+        .map(|i| format!("Long comment line {} below the expanded image.", i))
+        .collect::<Vec<_>>()
+        .join("<br>");
+
+    let thread = Thread {
+        posts: vec![
+            // Post #500 (OP): spacer post at top (~220px tall)
+            Post {
+                no: 500,
+                resto: 0,
+                time: 1700000500,
+                com: Some(
+                    (0..10)
+                        .map(|i| format!("OP spacer line {}", i))
+                        .collect::<Vec<_>>()
+                        .join("<br>"),
+                ),
+                ..Default::default()
+            },
+            // Post #501: wide image (720x360) + moderate 7-line comment (~140px) pushed underneath
+            // because remaining text width (`960 - 720 - 8 = 232px`) is `< 300px`.
+            // Before expansion, #501 fits completely inside a 720px-tall viewport.
+            // Expanding #501's 360px image keeps the image itself inside the viewport, while
+            // pushing the bottom of #501 below win_bottom — and matching #501's bottom to
+            // win_bottom still keeps the 360px expanded image 100% inside [win_top, win_bottom]!
+            Post {
+                no: 501,
+                resto: 500,
+                time: 1700000501,
+                tim: Some(1700000501001),
+                ext: Some(".png".to_string()),
+                filename: Some("diagram".to_string()),
+                w: Some(720),
+                h: Some(360),
+                tn_w: Some(150),
+                tn_h: Some(75),
+                com: Some(
+                    "Line 1<br>Line 2<br>Line 3<br>Line 4<br>Line 5<br>Line 6<br>Line 7"
+                        .to_string(),
+                ),
+                ..Default::default()
+            },
+            // Post #502: wide image (720x360) + 45-line comment (~900px) + trailing spacer posts below
+            Post {
+                no: 502,
+                resto: 500,
+                time: 1700000502,
+                tim: Some(1700000502001),
+                ext: Some(".png".to_string()),
+                filename: Some("diagram_long_com".to_string()),
+                w: Some(720),
+                h: Some(360),
+                tn_w: Some(150),
+                tn_h: Some(75),
+                com: Some(long_comment),
+                ..Default::default()
+            },
+            Post {
+                no: 503,
+                resto: 500,
+                time: 1700000503,
+                com: Some(
+                    (0..25)
+                        .map(|i| format!("Bottom spacer line {}", i))
+                        .collect::<Vec<_>>()
+                        .join("<br>"),
+                ),
+                ..Default::default()
+            },
+        ],
+    };
+
+    let tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #500".to_string(),
+        TabKind::thread("g", 500, "Expand Scroll Test", "4chan"),
+    );
+    app.tab_tree.select_tab(tab_id);
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id,
+        result: Ok(thread),
+    });
+
+    let renderer = iced::futures::executor::block_on(
+        <iced::Renderer as iced::advanced::renderer::Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        ),
+    )
+    .expect("tiny-skia renderer");
+    let limits = iced::advanced::layout::Limits::new(
+        iced::Size::new(1000.0, 720.0),
+        iced::Size::new(1000.0, 720.0),
+    );
+
+    let resolve_bounds =
+        |app: &rschan::gui::app::IcedApp, post_no: u64| -> rschan::gui::operation::ExpandedMediaPlacement {
+            let mut elem = app.view();
+            let mut tree = iced::advanced::widget::Tree::empty();
+            tree.diff(&mut elem);
+            elem.layout(&mut tree, &renderer, &limits);
+            let root_layout = iced::advanced::Layout::new(tree.size);
+            let vp_rect = root_layout.bounds();
+            let mut op = find_expanded_media_bounds(
+                post_media_id(&[post_no]),
+                Some(post_body_card_id(post_no)),
+            );
+            elem.operate(
+                &mut tree,
+                root_layout,
+                &vp_rect,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            match op.finish() {
+                iced::advanced::widget::operation::Outcome::Some(Some(p)) => p,
+                _ => panic!("expected ExpandedMediaPlacement for post #{}", post_no),
+            }
+        };
+
+    // --- Case 1: Select #501 (`focused_idx = 1`) at scroll_y = 0 and expand its image via 'o' ---
+    let _ = app.update(Message::PostStream(PostStreamMessage::PostFocused(1)));
+    if let Some(state) = app.tab_states.get_mut(&tab_id) {
+        state.viewport_width = 1000.0;
+        state.viewport_height = 720.0;
+        state.scroll_y = 0.0;
+    }
+
+    let before_501 = resolve_bounds(&app, 501);
+    let win_top = before_501.viewport_screen_bounds.y + 12.0;
+    let win_bottom =
+        before_501.viewport_screen_bounds.y + before_501.viewport_screen_bounds.height - 12.0;
+    let before_501_post = before_501.post_screen_bounds.unwrap();
+    assert!(
+        before_501_post.y + before_501_post.height <= win_bottom,
+        "Precondition: #501 before image expansion fits inside viewport ({} <= {})",
+        before_501_post.y + before_501_post.height,
+        win_bottom
+    );
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenSelected));
+    assert!(app.tab_states[&tab_id].is_media_path_expanded(&[501]));
+    let _ = app.update(Message::ProcessPendingFrameLifecycle);
+
+    let expanded_501 = resolve_bounds(&app, 501);
+    let exp_501_post = expanded_501.post_screen_bounds.unwrap();
+    // Image itself fits above win_bottom, while comment below pushes post_bottom > win_bottom
+    assert!(
+        exp_501_post.y + exp_501_post.height > win_bottom + 20.0,
+        "Expanding #501 image must push #501 post bottom ({}) below win_bottom ({})",
+        exp_501_post.y + exp_501_post.height,
+        win_bottom
+    );
+
+    let expected_delta = (exp_501_post.y + exp_501_post.height) - win_bottom;
+    let _ = app.update(Message::ExpandedMediaPlacementResolved {
+        placement: Some(expanded_501),
+        is_expanded: true,
+        is_selected_post: true,
+        scroller_id: iced::widget::Id::new(THREAD_SCROLLABLE_ID),
+    });
+
+    assert!(
+        (app.tab_states[&tab_id].scroll_y - expected_delta).abs() < 1.0,
+        "Selected post #501 must scroll up by post_bottom - win_bottom ({}), got scroll_y = {}",
+        expected_delta,
+        app.tab_states[&tab_id].scroll_y
+    );
+    // Verify post bottom now matches win_bottom AND expanded image remains 100% inside [win_top, win_bottom]
+    let new_media_top = expanded_501.media_screen_bounds.y - app.tab_states[&tab_id].scroll_y;
+    let new_media_bottom = new_media_top + expanded_501.media_screen_bounds.height;
+    assert!(
+        new_media_top >= win_top && new_media_bottom <= win_bottom,
+        "Expanded image [{}, {}] must remain fully inside [{}, {}] after matching post bottom",
+        new_media_top,
+        new_media_bottom,
+        win_top,
+        win_bottom
+    );
+
+    // --- Case 2: Collapse #501, focus #502 near top of viewport, and expand #502 (45-line comment) ---
+    // #502's expanded image is already fully inside [win_top, win_bottom], while matching #502's
+    // bottom edge to win_bottom would push #502's expanded image above win_top -> must NOT scroll!
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenSelected));
+    let _ = app.update(Message::PostStream(PostStreamMessage::PostFocused(2)));
+    if let Some(state) = app.tab_states.get_mut(&tab_id) {
+        state.pending_media_check_path = None;
+        state.scroll_y = 0.0;
+    }
+    let unexp_502 = resolve_bounds(&app, 502);
+    let align_502_top = (unexp_502.post_screen_bounds.unwrap().y - win_top).max(0.0);
+    if let Some(state) = app.tab_states.get_mut(&tab_id) {
+        state.scroll_y = align_502_top;
+    }
+
+    let _ = app.update(Message::CommandTriggered(AppCommand::OpenSelected));
+    let _ = app.update(Message::ProcessPendingFrameLifecycle);
+    let mut expanded_502 = resolve_bounds(&app, 502);
+    // Simulate scrolled screen coordinates at `scroll_y = align_502_top`
+    expanded_502.media_screen_bounds.y -= align_502_top;
+    if let Some(ref mut pb) = expanded_502.post_screen_bounds {
+        pb.y -= align_502_top;
+    }
+    assert!(expanded_502.media_screen_bounds.y >= win_top);
+    assert!(
+        expanded_502.media_screen_bounds.y + expanded_502.media_screen_bounds.height <= win_bottom,
+        "Precondition: #502 expanded image fits inside viewport"
+    );
+    assert!(
+        expanded_502.post_screen_bounds.unwrap().y
+            + expanded_502.post_screen_bounds.unwrap().height
+            > win_bottom + 300.0,
+        "Precondition: #502 long comment extends well below win_bottom"
+    );
+
+    let _ = app.update(Message::ExpandedMediaPlacementResolved {
+        placement: Some(expanded_502),
+        is_expanded: true,
+        is_selected_post: true,
+        scroller_id: iced::widget::Id::new(THREAD_SCROLLABLE_ID),
+    });
+    assert!(
+        (app.tab_states[&tab_id].scroll_y - align_502_top).abs() < 0.5,
+        "Must NOT scroll to post_bottom when doing so would push the expanded image out of the viewport! Expected {}, got {}",
+        align_502_top,
+        app.tab_states[&tab_id].scroll_y
+    );
+}
+
+#[test]
+fn test_expanded_media_pushes_down_text_only_below_min_text_width() {
+    use iced::advanced::widget::Operation;
+    use iced::advanced::Widget;
+    use rschan::gui::app::state::ScreenshotScope;
+    use rschan::gui::components::post_card::post_media_id;
+    use rschan::gui::components::settings_modal::SettingsMessage;
+    use rschan::gui::components::thread_view::post_body_card_id;
+    use rschan::gui::operation::find_expanded_media_bounds;
+    use rschan::gui::screenshot::capture_tab_screenshot;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::settings::PostCardWidthMode;
+
+    let mut app = create_test_app();
+    app.sidebar_visible = false;
+
+    let seven_lines = "Line 1 side-by-side check<br>Line 2 side-by-side check<br>Line 3 side-by-side check<br>Line 4 side-by-side check<br>Line 5 side-by-side check<br>Line 6 side-by-side check<br>Line 7 side-by-side check";
+
+    let thread = Thread {
+        posts: vec![
+            // Post #600: 436x458 image + backlinks + 7-line comment (matches user screenshot geometry)
+            Post {
+                no: 600,
+                resto: 0,
+                time: 1700000600,
+                name: "Anonymous".to_string(),
+                tim: Some(1700000600001),
+                ext: Some(".png".to_string()),
+                filename: Some("portrait_chart".to_string()),
+                fsize: Some(67_600),
+                w: Some(436),
+                h: Some(458),
+                tn_w: Some(119),
+                tn_h: Some(125),
+                com: Some(seven_lines.to_string()),
+                ..Default::default()
+            },
+            // Post #601: wide 1350x458 image + 7-line comment (`1560 - 1350 - 8 = 202 < 300` -> pushes down)
+            Post {
+                no: 601,
+                resto: 600,
+                time: 1700000601,
+                name: "Anonymous".to_string(),
+                tim: Some(1700000601001),
+                ext: Some(".png".to_string()),
+                filename: Some("wide_banner".to_string()),
+                fsize: Some(120_000),
+                w: Some(1350),
+                h: Some(458),
+                tn_w: Some(125),
+                tn_h: Some(42),
+                com: Some(format!(
+                    "<a href=\"#p600\" class=\"quotelink\">&gt;&gt;600</a><br>{}",
+                    seven_lines
+                )),
+                ..Default::default()
+            },
+        ],
+    };
+
+    // Write local images so ExpandedImage decodes exact handles
+    let store = rschan::model::archive_store::ArchiveStore::new(&app.settings.storage_directory);
+    let thread_dir = store.thread_dir("g", 1700000600, 600);
+    std::fs::create_dir_all(&thread_dir).unwrap();
+    image::RgbaImage::from_pixel(436, 458, image::Rgba([45, 95, 165, 255]))
+        .save(thread_dir.join("1700000600001.png"))
+        .unwrap();
+    image::RgbaImage::from_pixel(675, 229, image::Rgba([165, 95, 45, 255]))
+        .save(thread_dir.join("1700000601001.png"))
+        .unwrap();
+    rschan::model::archive_store::ArchiveStore::invalidate_negative_media_caches();
+
+    let tab_id = app.tab_tree.add_tab(
+        None,
+        "/g/ - #600".to_string(),
+        TabKind::thread("g", 600, "Min Text Width Pushdown", "4chan"),
+    );
+    app.tab_tree.select_tab(tab_id);
+    let _ = app.update(Message::ThreadLoaded {
+        tab_id,
+        result: Ok(thread),
+    });
+    if let Some(state) = app.tab_states.get_mut(&tab_id) {
+        state.viewport_width = 1600.0;
+        state.viewport_height = 1000.0;
+        state.expanded_media.push(vec![600]);
+        state.expanded_media.push(vec![601]);
+    }
+
+    let renderer = iced::futures::executor::block_on(
+        <iced::Renderer as iced::advanced::renderer::Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        ),
+    )
+    .expect("tiny-skia renderer");
+    let limits = iced::advanced::layout::Limits::new(
+        iced::Size::new(1600.0, 1000.0),
+        iced::Size::new(1600.0, 1000.0),
+    );
+
+    let measure_post = |app: &rschan::gui::app::IcedApp, post_no: u64| -> (iced::Rectangle, iced::Rectangle) {
+        let mut elem = app.view();
+        let mut tree = iced::advanced::widget::Tree::empty();
+        tree.diff(&mut elem);
+        elem.layout(&mut tree, &renderer, &limits);
+        let root_layout = iced::advanced::Layout::new(tree.size);
+        let vp_rect = root_layout.bounds();
+        let mut op = find_expanded_media_bounds(
+            post_media_id(&[post_no]),
+            Some(post_body_card_id(post_no)),
+        );
+        elem.operate(
+            &mut tree,
+            root_layout,
+            &vp_rect,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+        match op.finish() {
+            iced::advanced::widget::operation::Outcome::Some(Some(p)) => {
+                (p.media_screen_bounds, p.post_screen_bounds.unwrap())
+            }
+            _ => panic!("expected placement for post #{}", post_no),
+        }
+    };
+
+    // 1. On 1600x1000 viewport, #600 (436x458) leaves >1100px >= 300px for text, so text stays
+    // side-by-side in Tight(0), Fixed(1200), and Expand modes (card height wraps ~515px, NOT ~670px!),
+    // while #601 (1350x458) leaves 202px < 300px, so #601 pushes text underneath!
+    for (mode, max_w_str) in [
+        (PostCardWidthMode::Tight, "0"),
+        (PostCardWidthMode::Fixed, "1200"),
+        (PostCardWidthMode::Expand, "0"),
+    ] {
+        let _ = app.update(Message::Settings(
+            SettingsMessage::PostCardWidthModeSelected(mode),
+        ));
+        let _ = app.update(Message::Settings(
+            SettingsMessage::PostCardMaxWidthInputChanged(max_w_str.to_string()),
+        ));
+        let (media_600, post_600) = measure_post(&app, 600);
+        assert!(
+            (media_600.width - 436.0).abs() < 1.5 && (media_600.height - 458.0).abs() < 1.5,
+            "Mode {:?}: #600 expanded image should be 436x458, got {}x{}",
+            mode,
+            media_600.width,
+            media_600.height
+        );
+        assert!(
+            post_600.height < 545.0,
+            "Mode {:?}: #600 text must stay side-by-side (post height < 545px, got {})",
+            mode,
+            post_600.height
+        );
+        if mode == PostCardWidthMode::Tight {
+            assert!(
+                post_600.width > 560.0 && post_600.width < 950.0,
+                "Tight(0): #600 card should hug side-by-side image + natural comment width (560..950px), got {}",
+                post_600.width
+            );
+        }
+    }
+
+    let (_, post_601_expand) = measure_post(&app, 601);
+    assert!(
+        post_601_expand.height > 610.0,
+        "#601 (1350x458 leaving <300px text width) must push 8-line comment underneath (height > 610px, got {})",
+        post_601_expand.height
+    );
+
+    // Offscreen single-post screenshot of #600 in Tight(0) must also keep text side-by-side
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
+    ));
+    let shot_600 = capture_tab_screenshot(&mut app, tab_id, ScreenshotScope::SelectedOrFocused)
+        .expect("screenshot of side-by-side expanded post #600");
+    assert!(
+        shot_600.height < 565,
+        "Single-post screenshot of #600 must keep text side-by-side (height < 565px, got {})",
+        shot_600.height
+    );
+
+    // 2. In Fixed(600) (`584 - 436 - 8 = 140 < 300`), #600 must push text underneath
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Fixed),
+    ));
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardMaxWidthInputChanged("600".to_string()),
+    ));
+    let (_, post_600_narrow) = measure_post(&app, 600);
+    assert!(
+        post_600_narrow.height > 600.0,
+        "Fixed(600) leaves 140px < 300px for text, so #600 must push text underneath (height > 600px, got {})",
+        post_600_narrow.height
+    );
+
+    // 3. Font scale scaling (`min_text_width = 300 * post_font_scale`):
+    // In Fixed(820) (`max_card_inner_w = 804`, `804 - 436 - 8 = 360px`):
+    // - At 1.0x (`360 >= 300`), text stays side-by-side (`height < 545px`).
+    // - At 1.5x (`360 < 450`), text pushes underneath (`height > 620px`).
+    let _ = app.update(Message::Settings(
+        SettingsMessage::PostCardMaxWidthInputChanged("820".to_string()),
+    ));
+    let (_, post_600_scale_1_0) = measure_post(&app, 600);
+    assert!(
+        post_600_scale_1_0.height < 545.0,
+        "Fixed(820) at 1.0x font scale (360px >= 300px) must keep text side-by-side, got {}",
+        post_600_scale_1_0.height
+    );
+
+    for _ in 0..5 {
+        let _ = app.update(Message::Settings(SettingsMessage::IncreaseFontSize));
+    }
+    let (_, post_600_scale_1_5) = measure_post(&app, 600);
+    assert!(
+        post_600_scale_1_5.height > 620.0,
+        "Fixed(820) at 1.5x font scale (360px < 450px) must push text underneath, got {}",
+        post_600_scale_1_5.height
+    );
+}

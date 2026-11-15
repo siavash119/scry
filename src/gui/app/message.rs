@@ -7,7 +7,7 @@ use crate::gui::components::search_bar::SearchBarMessage;
 use crate::gui::components::settings_modal::SettingsMessage;
 use crate::gui::components::sidebar::SidebarMessage;
 use crate::gui::components::PostStreamMessage;
-use crate::gui::operation::WidgetPlacement;
+use crate::gui::operation::{ExpandedMediaPlacement, WidgetPlacement};
 use crate::model::api::index::IndexPage;
 use crate::model::api::Thread;
 use crate::model::command::AppCommand;
@@ -40,6 +40,12 @@ pub enum Message {
     ProcessPendingFrameLifecycle,
     CheckMediaExpandedBounds(Vec<u64>),
     MediaExpandedBoundsResolved(Option<WidgetPlacement>),
+    ExpandedMediaPlacementResolved {
+        placement: Option<ExpandedMediaPlacement>,
+        is_expanded: bool,
+        is_selected_post: bool,
+        scroller_id: Id,
+    },
     ExpandBoundsResolved {
         placement: Option<WidgetPlacement>,
         scroller_id: Id,

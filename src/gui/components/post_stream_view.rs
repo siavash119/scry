@@ -11,7 +11,8 @@ use crate::gui::components::container_merged_view::{
     CONTAINER_SCROLLABLE_ID,
 };
 use crate::gui::components::post_card::{
-    build_thread_post_media, resolve_post_card_width, PostCard, PostCardWidthSpec,
+    build_thread_post_media_configured, resolve_post_card_width, HeaderItemSpec, PostCard,
+    PostCardWidthSpec, PostMediaLayoutConfig,
 };
 use crate::gui::components::rich_comment::{
     measure_exact_text_height, render_selectable_comment, QuoteAction,
@@ -387,6 +388,7 @@ impl PostStreamView {
         } else {
             let geometry_key = ctx.tab_state.layout_geometry_key_with_card_width(
                 ctx.viewport_width,
+                ctx.viewport_height,
                 variant.is_container(),
                 ctx.font_scale,
                 ctx.post_card_width_mode,
@@ -427,18 +429,16 @@ impl PostStreamView {
                 let rendered_count = visible_items.len();
                 if rendered_count <= 80 {
                     for item in visible_items {
-                        post_list.push(
-                            item.post.no,
-                            Self::view_single_post(
-                                variant,
-                                stream,
-                                item,
-                                replies_map,
-                                &stream_index,
-                                false,
-                                ctx,
-                            ),
+                        let (card_el, _) = Self::view_single_post(
+                            variant,
+                            stream,
+                            item,
+                            replies_map,
+                            &stream_index,
+                            false,
+                            ctx,
                         );
+                        post_list.push(item.post.no, card_el);
                     }
                 } else {
                     Self::premeasure_window_post_heights(
@@ -518,18 +518,16 @@ impl PostStreamView {
                         );
                     }
                     for &item in &visible_items[vplan.first_range] {
-                        post_list.push(
-                            item.post.no,
-                            Self::view_single_post(
-                                variant,
-                                stream,
-                                item,
-                                replies_map,
-                                &stream_index,
-                                false,
-                                ctx,
-                            ),
+                        let (card_el, _) = Self::view_single_post(
+                            variant,
+                            stream,
+                            item,
+                            replies_map,
+                            &stream_index,
+                            false,
+                            ctx,
                         );
+                        post_list.push(item.post.no, card_el);
                     }
                     if let Some(second_range) = vplan.second_range {
                         if vplan.middle_spacer_px > 0.0 {
@@ -542,18 +540,16 @@ impl PostStreamView {
                             );
                         }
                         for &item in &visible_items[second_range] {
-                            post_list.push(
-                                item.post.no,
-                                Self::view_single_post(
-                                    variant,
-                                    stream,
-                                    item,
-                                    replies_map,
-                                    &stream_index,
-                                    false,
-                                    ctx,
-                                ),
+                            let (card_el, _) = Self::view_single_post(
+                                variant,
+                                stream,
+                                item,
+                                replies_map,
+                                &stream_index,
+                                false,
+                                ctx,
                             );
+                            post_list.push(item.post.no, card_el);
                         }
                     }
                     if vplan.bottom_spacer_px > 0.0 {
@@ -687,15 +683,8 @@ impl PostStreamView {
                 })
                 .boxed()
         } else {
-            let root_w = if ctx.post_card_width_mode == PostCardWidthMode::Expand {
-                Length::Fixed(ctx.viewport_width)
-            } else {
-                Length::Shrink
-            };
-            let mut post_list = column![]
-                .spacing(12)
-                .padding(12)
-                .width(root_w);
+            let mut max_card_outer_w = 0.0_f32;
+            let mut post_cards = Vec::new();
             if let Some(ref stream) = stream {
                 let stream_index = ctx.tab_state.stream_index();
                 let replies_map = &stream_index.replies_map;
@@ -703,7 +692,7 @@ impl PostStreamView {
                     if !post_nos.contains(&item.post.no) {
                         continue;
                     }
-                    post_list = post_list.push(Self::view_single_post(
+                    let (card_el, card_w) = Self::view_single_post(
                         variant,
                         stream,
                         item,
@@ -711,9 +700,22 @@ impl PostStreamView {
                         &stream_index,
                         true,
                         ctx,
-                    ));
+                    );
+                    max_card_outer_w = max_card_outer_w.max(card_w);
+                    post_cards.push(card_el);
                 }
             }
+            let root_w = if ctx.post_card_width_mode == PostCardWidthMode::Expand
+                || max_card_outer_w <= 0.0
+            {
+                Length::Fixed(ctx.viewport_width)
+            } else {
+                Length::Fixed((max_card_outer_w + 24.0).min(ctx.viewport_width).max(224.0))
+            };
+            let post_list = column(post_cards)
+                .spacing(12)
+                .padding(12)
+                .width(root_w);
             container(post_list)
                 .width(root_w)
                 .style(move |_theme| iced::widget::container::Style {
@@ -832,6 +834,10 @@ impl PostStreamView {
 
         let is_you = ctx.tab_state.is_you_post(post.no);
         let quotes_you = ctx.tab_state.quotes_you_post(post);
+        let is_matched = ctx
+            .highlight_matches
+            .map(|m| m.contains(&item.index))
+            .unwrap_or(false);
         let is_expanded_media = post.has_file()
             && ctx
                 .tab_state
@@ -844,14 +850,25 @@ impl PostStreamView {
             .get(&post.no)
             .map_or(0, Vec::len);
         let clean_com = stream_index.clean_comments.get(&post.no).map(String::as_str);
-        let mut extra_hdr_w = 28.0; // select checkbox button
-        if is_container {
-            extra_hdr_w += 72.0;
-        }
-        if is_you || quotes_you {
-            extra_hdr_w += 56.0;
+        let source_label = if is_container {
+            Some(format!("/{}/#{}", item.board_code, item.thread_no))
+        } else {
+            None
+        };
+        let mut leading_items = Vec::new();
+        if let Some(ref lbl) = source_label {
+            leading_items.push(HeaderItemSpec {
+                label: lbl,
+                font_size: 11.0,
+                horizontal_padding: 8.0,
+            });
         }
         let avail_stream_w = (ctx.viewport_width - 24.0).max(200.0);
+        let max_card_outer_w = ctx.effective_max_card_width(avail_stream_w);
+        let max_card_inner_w = (max_card_outer_w - 16.0)
+            .min(ctx.viewport_width - 40.0)
+            .max(160.0);
+        let max_exp_h = (ctx.viewport_height - 140.0).max(200.0);
         let (_, card_outer_w) = resolve_post_card_width(
             ctx,
             avail_stream_w,
@@ -860,20 +877,35 @@ impl PostStreamView {
                 font_scale: ctx.font_scale,
                 is_compact: false,
                 horizontal_padding: 16.0,
-                max_outer_width: ctx.effective_max_card_width(avail_stream_w),
+                max_outer_width: max_card_outer_w,
+                max_stream_width: avail_stream_w,
+                max_expanded_height: max_exp_h,
                 max_thumb_box,
                 is_expanded_media,
                 show_file_info: true,
                 replies_count,
                 clean_comment: clean_com,
-                extra_header_width: extra_hdr_w,
+                number_prefix: "#",
+                has_number_button: true,
+                has_select_button: true,
+                has_delete_button: true,
+                is_you,
+                quotes_you,
+                is_matched,
+                show_op_badge: true,
+                show_sticky_badge: true,
+                show_deleted_badge: true,
+                leading_header_items: &leading_items,
+                trailing_header_items: &[],
+                right_header_items: &[],
                 min_inner_width: 0.0,
+                body_footer_min_width: 0.0,
             },
         );
         let inner_width = (card_outer_w - 16.0).max(160.0);
 
         let has_tall_badge = post.is_op() || post.is_sticky() || post.is_deleted();
-        let has_you_badge = is_you || quotes_you;
+        let has_you_badge = is_you || quotes_you || is_matched;
         let mut header_row_h = line_h.max(16.3);
         if has_tall_badge {
             header_row_h = header_row_h.max(18.3);
@@ -886,32 +918,45 @@ impl PostStreamView {
             top_header_col_h += 2.0 + 14.3;
         }
 
+        let is_exp_image = is_expanded_media && !post.is_video();
         let (media_w, media_h) = if post.has_file() {
-            let max_box = if is_expanded_media {
-                450.0
-            } else {
-                max_thumb_box
-            };
             let (tw, th) = match (post.tn_w, post.tn_h, post.w, post.h) {
-                (_, _, Some(w), Some(h)) if is_expanded_media && w > 0 && h > 0 => {
+                (_, _, Some(w), Some(h)) if is_exp_image && w > 0 && h > 0 => {
                     (w as f32, h as f32)
                 }
                 (Some(tw), Some(th), _, _) if tw > 0 && th > 0 => (tw as f32, th as f32),
                 (_, _, Some(w), Some(h)) if w > 0 && h > 0 => (w as f32, h as f32),
-                _ => (max_box, max_box * 0.75),
+                _ => (max_thumb_box, max_thumb_box * 0.75),
             };
-            let scale_f = (max_box / tw.max(1.0)).min(max_box / th.max(1.0)).min(1.0);
-            (
-                (tw * scale_f).max(48.0),
-                (th * scale_f).round().max(48.0),
-            )
+            if is_exp_image {
+                crate::model::session::compute_fitted_expanded_image_dims(
+                    tw.round().max(1.0) as u32,
+                    th.round().max(1.0) as u32,
+                    max_card_inner_w,
+                    max_exp_h,
+                )
+            } else {
+                let scale_f = (max_thumb_box / tw.max(1.0))
+                    .min(max_thumb_box / th.max(1.0))
+                    .min(1.0);
+                let h = (th * scale_f).round().max(35.0)
+                    + if post.is_video() { 22.3 } else { 0.0 };
+                ((tw * scale_f).round().max(35.0), h)
+            }
         } else {
             (0.0, 0.0)
         };
 
-        let should_push_down = is_expanded_media || (post.has_file() && media_w > inner_width * 0.45);
+        let should_push_down = is_exp_image
+            && crate::model::session::should_push_down_expanded_media(
+                max_card_inner_w,
+                media_w,
+                8.0,
+                scale,
+                0.0,
+            );
         let right_col_width = if post.has_file() && !should_push_down {
-            (inner_width - media_w - 8.0).max(120.0)
+            (inner_width - media_w - 8.0).max(40.0)
         } else {
             inner_width
         };
@@ -955,7 +1000,11 @@ impl PostStreamView {
 
         let body_section_h = if post.has_file() {
             if should_push_down {
-                media_h + 6.0 + right_col_h
+                if right_col_items > 0 {
+                    media_h + 6.0 + right_col_h
+                } else {
+                    media_h
+                }
             } else {
                 media_h.max(right_col_h)
             }
@@ -974,7 +1023,7 @@ impl PostStreamView {
         stream_index: &StreamIndexData,
         for_screenshot: bool,
         ctx: ViewContext<'a, '_>,
-    ) -> Element<'a, PostStreamMessage> {
+    ) -> (Element<'a, PostStreamMessage>, f32) {
         let palette = ctx.palette;
         let p = *palette;
         let post = item.post;
@@ -990,15 +1039,28 @@ impl PostStreamView {
                 .unwrap_or(false);
 
         let thumb_size = if variant.is_container() { 175.0 } else { 200.0 };
-        let (file_info_element, media_element, should_push_down) = build_thread_post_media(
-            ctx.with_thumbnail_size(thumb_size),
-            board_code,
-            thread_no,
-            post,
-            &current_path,
-            PostStreamMessage::ToggleExpandMedia(current_path.clone()),
-            Some(PostStreamMessage::OpenMediaExternal(post.no)),
-        );
+        let avail_stream_w = (ctx.viewport_width - 24.0).max(200.0);
+        let max_card_outer_w = ctx.effective_max_card_width(avail_stream_w);
+        let max_card_inner_w = (max_card_outer_w - 16.0)
+            .min(ctx.viewport_width - 40.0)
+            .max(160.0);
+        let max_exp_h = (ctx.viewport_height - 140.0).max(200.0);
+        let (file_info_element, media_element, should_push_down, _) =
+            build_thread_post_media_configured(
+                ctx.with_thumbnail_size(thumb_size),
+                board_code,
+                thread_no,
+                post,
+                &current_path,
+                PostStreamMessage::ToggleExpandMedia(current_path.clone()),
+                Some(PostStreamMessage::OpenMediaExternal(post.no)),
+                PostMediaLayoutConfig {
+                    max_inner_width: max_card_inner_w,
+                    max_expanded_height: max_exp_h,
+                    col_gap: 8.0,
+                    extra_min_text_width: 0.0,
+                },
+            );
 
         let empty_replies = Vec::new();
         let replies_to_this = replies_map.get(&post.no).unwrap_or(&empty_replies);
@@ -1038,13 +1100,14 @@ impl PostStreamView {
         let quotes_you = ctx.tab_state.quotes_you_post(post);
         let is_selected = !for_screenshot && ctx.tab_state.is_post_selected(post.no);
         let avail_stream_w = (ctx.viewport_width - 24.0).max(200.0);
-        let card_width_len = match ctx.post_card_width_mode {
-            PostCardWidthMode::Expand => Length::Fill,
+        let (card_width_len, card_outer_w) = match ctx.post_card_width_mode {
+            PostCardWidthMode::Expand => (Length::Fill, avail_stream_w),
             PostCardWidthMode::Fixed => {
                 if ctx.post_card_max_width > 0.0 {
-                    Length::Fixed(ctx.effective_max_card_width(avail_stream_w))
+                    let w = ctx.effective_max_card_width(avail_stream_w);
+                    (Length::Fixed(w), w)
                 } else {
-                    Length::Fill
+                    (Length::Fill, avail_stream_w)
                 }
             }
             PostCardWidthMode::Tight => {
@@ -1065,12 +1128,18 @@ impl PostStreamView {
                             .expanded_media
                             .iter()
                             .any(|p| p.len() == 1 && p[0] == post.no);
-                    let mut extra_hdr_w = if for_screenshot { 0.0 } else { 28.0 };
-                    if variant.is_container() {
-                        extra_hdr_w += 72.0;
-                    }
-                    if is_you || quotes_you {
-                        extra_hdr_w += 56.0;
+                    let source_label = if variant.is_container() {
+                        Some(format!("/{}/#{}", board_code, thread_no))
+                    } else {
+                        None
+                    };
+                    let mut leading_items = Vec::new();
+                    if let Some(ref lbl) = source_label {
+                        leading_items.push(HeaderItemSpec {
+                            label: lbl,
+                            font_size: 11.0,
+                            horizontal_padding: 8.0,
+                        });
                     }
                     let (_, w) = resolve_post_card_width(
                         ctx,
@@ -1081,6 +1150,8 @@ impl PostStreamView {
                             is_compact: false,
                             horizontal_padding: 16.0,
                             max_outer_width: ctx.effective_max_card_width(avail_stream_w),
+                            max_stream_width: avail_stream_w,
+                            max_expanded_height: (ctx.viewport_height - 140.0).max(200.0),
                             max_thumb_box: thumb_size,
                             is_expanded_media,
                             show_file_info: true,
@@ -1089,18 +1160,32 @@ impl PostStreamView {
                                 .clean_comments
                                 .get(&post.no)
                                 .map(String::as_str),
-                            extra_header_width: extra_hdr_w,
+                            number_prefix: "#",
+                            has_number_button: true,
+                            has_select_button: !for_screenshot,
+                            has_delete_button: true,
+                            is_you,
+                            quotes_you,
+                            is_matched,
+                            show_op_badge: true,
+                            show_sticky_badge: true,
+                            show_deleted_badge: true,
+                            leading_header_items: &leading_items,
+                            trailing_header_items: &[],
+                            right_header_items: &[],
                             min_inner_width: nested_max_row_w,
+                            body_footer_min_width: 0.0,
                         },
                     );
-                    if nested_max_row_w <= 0.0
+                    if !for_screenshot
+                        && nested_max_row_w <= 0.0
                         && let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write()
                     {
                         guard.card_widths.insert(post.no, w);
                     }
                     w
                 };
-                Length::Fixed(tight_w)
+                (Length::Fixed(tight_w), tight_w)
             }
         };
         let delete_bar = if for_screenshot {
@@ -1145,6 +1230,7 @@ impl PostStreamView {
                 container(
                     text(format!("/{}/#{}", board_code, thread_no))
                         .size(11)
+                        .wrapping(Wrapping::None)
                         .color(p.accent),
                 )
                 .padding([1, 4])
@@ -1175,7 +1261,7 @@ impl PostStreamView {
             post_card = post_card.push_extra_child(nested_el);
         }
 
-        post_card.view()
+        (post_card.view(), card_outer_w)
     }
 
     fn render_nested_replies<'a>(

@@ -1,13 +1,14 @@
 use iced::Widget;
 use std::path::Path;
-use iced::widget::{button, column, container, image, mouse_area, row, text, Id, Space};
+use iced::widget::text::Wrapping;
+use iced::widget::{button, column, container, image, mouse_area, row, text, Id};
 use iced::{Alignment, ContentFit, Element, Length};
 
 use crate::gui::components::rich_comment::measure_exact_text_size;
 use crate::gui::components::ViewContext;
 use crate::gui::media::{
-    calculate_expanded_image_size, calculate_thumbnail_size, get_existing_thread_media,
-    resolve_board_thumbnail, resolve_thread_thumbnail,
+    calculate_thumbnail_size, get_existing_thread_media, resolve_board_thumbnail,
+    resolve_thread_thumbnail, ExpandedImage,
 };
 use crate::gui::theme::AppPalette;
 use crate::model::api::post::Post;
@@ -33,8 +34,18 @@ fn wrap_media_interactive<'a, Message: 'a + Clone>(
     }
 }
 
+/// Layout bounds used to size an expanded image and decide whether post body text
+/// stays side-by-side on the right or pushes underneath the expanded image.
+#[derive(Debug, Clone, Copy)]
+pub struct PostMediaLayoutConfig {
+    pub max_inner_width: f32,
+    pub max_expanded_height: f32,
+    pub col_gap: f32,
+    pub extra_min_text_width: f32,
+}
+
 /// Builds media display widgets (thumbnail, expanded image/gif/video, file info line)
-/// for a post in a thread, merged container, or board view.
+/// for a post in a thread, merged container, or board view using default root-card bounds.
 pub fn build_thread_post_media<'a, Message: 'a + Clone>(
     ctx: ViewContext<'a, '_>,
     board_code: &'a str,
@@ -44,15 +55,58 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
     on_toggle_media: Message,
     on_open_external: Option<Message>,
 ) -> (Option<Element<'a, Message>>, Option<Element<'a, Message>>, bool) {
+    let avail_stream_w = (ctx.viewport_width - 24.0).max(200.0);
+    let max_card_outer_w = ctx.effective_max_card_width(avail_stream_w);
+    let max_inner_width = (max_card_outer_w - 16.0)
+        .min(ctx.viewport_width - 40.0)
+        .max(160.0);
+    let max_expanded_height = (ctx.viewport_height - 140.0).max(200.0);
+    let (file_info, media, should_push_down, _) = build_thread_post_media_configured(
+        ctx,
+        board_code,
+        thread_no,
+        post,
+        current_path,
+        on_toggle_media,
+        on_open_external,
+        PostMediaLayoutConfig {
+            max_inner_width,
+            max_expanded_height,
+            col_gap: 8.0,
+            extra_min_text_width: 0.0,
+        },
+    );
+    (file_info, media, should_push_down)
+}
+
+/// Return tuple `(file_info, media_widget, should_push_down, resolved_dims)` for [`build_thread_post_media_configured`].
+pub type PostMediaConfiguredOutput<'a, Message> = (
+    Option<Element<'a, Message>>,
+    Option<Element<'a, Message>>,
+    bool,
+    Option<(u32, u32)>,
+);
+
+/// Builds media display widgets (thumbnail, expanded image/gif/video, file info line)
+/// with explicit card layout constraints, returning `(file_info, media_widget, should_push_down, resolved_dims)`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_thread_post_media_configured<'a, Message: 'a + Clone>(
+    ctx: ViewContext<'a, '_>,
+    board_code: &'a str,
+    thread_no: u64,
+    post: &Post,
+    current_path: &[u64],
+    on_toggle_media: Message,
+    on_open_external: Option<Message>,
+    layout_cfg: PostMediaLayoutConfig,
+) -> PostMediaConfiguredOutput<'a, Message> {
     if !post.has_file() {
-        return (None, None, false);
+        return (None, None, false, None);
     }
 
     let storage_dir = ctx.storage_dir;
     let gif_cache = ctx.gif_cache;
     let elapsed = ctx.elapsed;
-    let viewport_width = ctx.viewport_width;
-    let viewport_height = ctx.viewport_height;
     let max_thumbnail_size = ctx.max_thumbnail_size;
     let palette = ctx.palette;
     let is_expanded = ctx
@@ -65,20 +119,20 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
     let ext = post.ext.clone().unwrap_or_default();
     let dim = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
     let is_video = post.is_video();
-    let is_gif = post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".gif")).unwrap_or(false);
+    let is_gif = post
+        .ext
+        .as_deref()
+        .map(|e| e.eq_ignore_ascii_case(".gif"))
+        .unwrap_or(false);
 
     let file_info = text(format!("📁 {}{} ({})", fname, ext, dim))
         .size(11)
         .color(palette.text_muted);
 
-    let available_w = (viewport_width - 48.0).max(200.0);
-    let available_h = (viewport_height - 140.0).max(200.0);
-    let (img_w, img_h) = calculate_expanded_image_size(post.w, post.h, available_w, available_h);
-    let expanded_pixel_w = match img_w {
-        Length::Fixed(w) => w,
-        _ => 0.0,
-    };
-    let should_push_down = is_expanded && (expanded_pixel_w > available_w * 0.55 || (available_w - expanded_pixel_w - 8.0) < 300.0);
+    let available_w = layout_cfg.max_inner_width.max(160.0);
+    let available_h = layout_cfg.max_expanded_height.max(200.0);
+    let natural_dims = post.w.zip(post.h).filter(|&(w, h)| w > 0 && h > 0);
+    let mut resolved_dims = natural_dims;
 
     let p = *palette;
     let resolve_thumb = || {
@@ -87,7 +141,8 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
     };
 
     let media_widget: Element<'a, Message> = if is_video {
-        let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, max_thumbnail_size);
+        let (t_w, t_h) =
+            calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, max_thumbnail_size);
         let thumb_content: Element<'a, Message> = if let Some(thumb_path) = resolve_thumb() {
             image(crate::gui::media::cached_image_handle(&thumb_path))
                 .width(t_w)
@@ -115,11 +170,18 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
         let interactive_thumb = wrap_media_interactive(thumb_btn, on_open_external.clone());
 
         let video_tag = container(
-            text(if post.ext.as_deref().map(|e| e.eq_ignore_ascii_case(".mp4")).unwrap_or(false) {
-                "▶ MP4"
-            } else {
-                "▶ WEBM"
-            })
+            text(
+                if post
+                    .ext
+                    .as_deref()
+                    .map(|e| e.eq_ignore_ascii_case(".mp4"))
+                    .unwrap_or(false)
+                {
+                    "▶ MP4"
+                } else {
+                    "▶ WEBM"
+                },
+            )
             .size(11)
             .color(p.text_primary),
         )
@@ -135,15 +197,22 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
 
         column![interactive_thumb, video_tag].spacing(4).boxed()
     } else if is_expanded {
-        let (local_path, _remote_url) = get_existing_thread_media(storage_dir, board_code, thread_no, post);
+        let (local_path, _remote_url) =
+            get_existing_thread_media(storage_dir, board_code, thread_no, post);
 
         if is_gif {
             if let Some(anim) = local_path.as_ref().and_then(|path| gif_cache.get(path)) {
                 let handle = anim.frame_at(elapsed);
-                let gif_img = image(handle.clone())
-                    .width(img_w)
-                    .height(img_h)
-                    .content_fit(ContentFit::Contain);
+                if resolved_dims.is_none() {
+                    resolved_dims = crate::gui::media::handle_pixel_dimensions(handle);
+                }
+                let gif_img = ExpandedImage::new(
+                    handle.clone(),
+                    natural_dims,
+                    false,
+                    available_w,
+                    available_h,
+                );
 
                 let btn = button(gif_img)
                     .on_press(on_toggle_media)
@@ -151,10 +220,17 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                     .style(|_theme, _status| iced::widget::button::Style::default());
                 wrap_media_interactive(btn, on_open_external.clone())
             } else if let Some(thumb_path) = resolve_thumb() {
-                let img_widget = image(crate::gui::media::cached_image_handle(&thumb_path))
-                    .width(img_w)
-                    .height(img_h)
-                    .content_fit(ContentFit::Contain);
+                let handle = crate::gui::media::cached_image_handle(&thumb_path);
+                if resolved_dims.is_none() {
+                    resolved_dims = crate::gui::media::handle_pixel_dimensions(&handle);
+                }
+                let img_widget = ExpandedImage::new(
+                    handle,
+                    natural_dims,
+                    true,
+                    available_w,
+                    available_h,
+                );
 
                 let btn = button(img_widget)
                     .on_press(on_toggle_media)
@@ -162,13 +238,31 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                     .style(|_theme, _status| iced::widget::button::Style::default());
                 wrap_media_interactive(btn, on_open_external.clone())
             } else {
-                Space::new().boxed()
+                let placeholder = ExpandedImage::new(
+                    crate::gui::media::fallback_transparent_handle(),
+                    natural_dims,
+                    true,
+                    available_w,
+                    available_h,
+                );
+                let btn = button(placeholder)
+                    .on_press(on_toggle_media)
+                    .padding(0)
+                    .style(|_theme, _status| iced::widget::button::Style::default());
+                wrap_media_interactive(btn, on_open_external.clone())
             }
         } else if let Some(path) = local_path {
-            let full_img = image(crate::gui::media::cached_image_handle(&path))
-                .width(img_w)
-                .height(img_h)
-                .content_fit(ContentFit::Contain);
+            let handle = crate::gui::media::cached_image_handle(&path);
+            if resolved_dims.is_none() {
+                resolved_dims = crate::gui::media::handle_pixel_dimensions(&handle);
+            }
+            let full_img = ExpandedImage::new(
+                handle,
+                natural_dims,
+                false,
+                available_w,
+                available_h,
+            );
 
             let btn = button(full_img)
                 .on_press(on_toggle_media)
@@ -176,10 +270,17 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                 .style(|_theme, _status| iced::widget::button::Style::default());
             wrap_media_interactive(btn, on_open_external.clone())
         } else if let Some(thumb_path) = resolve_thumb() {
-            let img_widget = image(crate::gui::media::cached_image_handle(&thumb_path))
-                .width(img_w)
-                .height(img_h)
-                .content_fit(ContentFit::Contain);
+            let handle = crate::gui::media::cached_image_handle(&thumb_path);
+            if resolved_dims.is_none() {
+                resolved_dims = crate::gui::media::handle_pixel_dimensions(&handle);
+            }
+            let img_widget = ExpandedImage::new(
+                handle,
+                natural_dims,
+                true,
+                available_w,
+                available_h,
+            );
 
             let btn = button(img_widget)
                 .on_press(on_toggle_media)
@@ -187,10 +288,22 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
                 .style(|_theme, _status| iced::widget::button::Style::default());
             wrap_media_interactive(btn, on_open_external.clone())
         } else {
-            Space::new().boxed()
+            let placeholder = ExpandedImage::new(
+                crate::gui::media::fallback_transparent_handle(),
+                natural_dims,
+                true,
+                available_w,
+                available_h,
+            );
+            let btn = button(placeholder)
+                .on_press(on_toggle_media)
+                .padding(0)
+                .style(|_theme, _status| iced::widget::button::Style::default());
+            wrap_media_interactive(btn, on_open_external.clone())
         }
     } else if let Some(thumb_path) = resolve_thumb() {
-        let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, max_thumbnail_size);
+        let (t_w, t_h) =
+            calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, max_thumbnail_size);
         let img_widget = image(crate::gui::media::cached_image_handle(&thumb_path))
             .width(t_w)
             .height(t_h)
@@ -207,7 +320,8 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
 
         wrap_media_interactive(thumb_btn, on_open_external.clone())
     } else {
-        let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, max_thumbnail_size);
+        let (t_w, t_h) =
+            calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, max_thumbnail_size);
         container(text("📷 Loading...").size(11).color(p.text_muted))
             .width(t_w)
             .height(t_h)
@@ -216,11 +330,34 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
             .boxed()
     };
 
+    let should_push_down = if is_expanded && !is_video {
+        let expanded_media_w = if let Some((w, h)) = resolved_dims {
+            crate::model::session::compute_fitted_expanded_image_dims(w, h, available_w, available_h)
+                .0
+        } else {
+            available_w
+        };
+        crate::model::session::should_push_down_expanded_media(
+            available_w,
+            expanded_media_w,
+            layout_cfg.col_gap,
+            ctx.font_scale,
+            layout_cfg.extra_min_text_width,
+        )
+    } else {
+        false
+    };
+
     let media_with_id = container(media_widget)
         .id(post_media_id(current_path))
         .boxed();
 
-    (Some(file_info.boxed()), Some(media_with_id), should_push_down)
+    (
+        Some(file_info.boxed()),
+        Some(media_with_id),
+        should_push_down,
+        resolved_dims,
+    )
 }
 
 /// A flexible, reusable PostCard builder that unifies post presentation across
@@ -494,6 +631,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             let sel_btn = button(
                 text(if is_sel { "✓" } else { "☐" })
                     .size(11)
+                    .wrapping(Wrapping::None)
                     .color(if is_sel { p.text_primary } else { p.text_muted }),
             )
             .padding([1, 4])
@@ -526,6 +664,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
 
         let post_num_text = text(format!("{}{}", self.number_prefix, self.post.no))
             .size(s_body)
+            .wrapping(Wrapping::None)
             .color(num_color);
         let post_num_widget: Element<'a, Message> = if let Some(quote_msg) = self.on_number_click {
             button(post_num_text)
@@ -543,16 +682,21 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
         header_row = header_row.push(post_num_widget);
 
         if self.is_you {
-            let you_pill = container(text("(You)").size(10).color(p.text_primary))
-                .padding([2, 5])
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.accent_green.into()),
-                    border: iced::Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
+            let you_pill = container(
+                text("(You)")
+                    .size(10)
+                    .wrapping(Wrapping::None)
+                    .color(p.text_primary),
+            )
+            .padding([2, 5])
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.accent_green.into()),
+                border: iced::Border {
+                    radius: 3.0.into(),
                     ..Default::default()
-                });
+                },
+                ..Default::default()
+            });
             if let Some(toggle_msg) = self.on_toggle_you.clone() {
                 header_row = header_row.push(
                     button(you_pill)
@@ -568,81 +712,106 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
 
         if self.quotes_you && !self.is_you {
             header_row = header_row.push(
-                container(text("↩ (You)").size(10).color(iced::Color::BLACK))
-                    .padding([2, 5])
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.accent_orange.into()),
-                        border: iced::Border {
-                            radius: 3.0.into(),
-                            ..Default::default()
-                        },
+                container(
+                    text("↩ (You)")
+                        .size(10)
+                        .wrapping(Wrapping::None)
+                        .color(iced::Color::BLACK),
+                )
+                .padding([2, 5])
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.accent_orange.into()),
+                    border: iced::Border {
+                        radius: 3.0.into(),
                         ..Default::default()
-                    })
-                    .boxed(),
+                    },
+                    ..Default::default()
+                })
+                .boxed(),
             );
         }
 
         if self.is_matched {
             header_row = header_row.push(
-                container(text("MATCH").size(10).color(iced::Color::BLACK))
-                    .padding([2, 5])
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.match_highlight.into()),
-                        border: iced::Border {
-                            radius: 3.0.into(),
-                            ..Default::default()
-                        },
+                container(
+                    text("MATCH")
+                        .size(10)
+                        .wrapping(Wrapping::None)
+                        .color(iced::Color::BLACK),
+                )
+                .padding([2, 5])
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.match_highlight.into()),
+                    border: iced::Border {
+                        radius: 3.0.into(),
                         ..Default::default()
-                    })
-                    .boxed(),
+                    },
+                    ..Default::default()
+                })
+                .boxed(),
             );
         }
 
         if self.show_op_badge && self.post.is_op() {
             header_row = header_row.push(
-                container(text("OP").size(11).color(p.text_primary))
-                    .padding([2, 6])
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.accent.into()),
-                        border: iced::Border {
-                            radius: 3.0.into(),
-                            ..Default::default()
-                        },
+                container(
+                    text("OP")
+                        .size(11)
+                        .wrapping(Wrapping::None)
+                        .color(p.text_primary),
+                )
+                .padding([2, 6])
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.accent.into()),
+                    border: iced::Border {
+                        radius: 3.0.into(),
                         ..Default::default()
-                    })
-                    .boxed(),
+                    },
+                    ..Default::default()
+                })
+                .boxed(),
             );
         }
 
         if self.show_sticky_badge && self.post.is_sticky() {
             header_row = header_row.push(
-                container(text("📌 Sticky").size(11).color(p.text_primary))
-                    .padding([2, 6])
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.accent_green.into()),
-                        border: iced::Border {
-                            radius: 3.0.into(),
-                            ..Default::default()
-                        },
+                container(
+                    text("📌 Sticky")
+                        .size(11)
+                        .wrapping(Wrapping::None)
+                        .color(p.text_primary),
+                )
+                .padding([2, 6])
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.accent_green.into()),
+                    border: iced::Border {
+                        radius: 3.0.into(),
                         ..Default::default()
-                    })
-                    .boxed(),
+                    },
+                    ..Default::default()
+                })
+                .boxed(),
             );
         }
 
         if self.show_deleted_badge && self.post.is_deleted() {
             header_row = header_row.push(
-                container(text("🗑 Deleted").size(11).color(p.text_primary))
-                    .padding([2, 6])
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.danger.into()),
-                        border: iced::Border {
-                            radius: 3.0.into(),
-                            ..Default::default()
-                        },
+                container(
+                    text("🗑 Deleted")
+                        .size(11)
+                        .wrapping(Wrapping::None)
+                        .color(p.text_primary),
+                )
+                .padding([2, 6])
+                .style(move |_theme| iced::widget::container::Style {
+                    background: Some(p.danger.into()),
+                    border: iced::Border {
+                        radius: 3.0.into(),
                         ..Default::default()
-                    })
-                    .boxed(),
+                    },
+                    ..Default::default()
+                })
+                .boxed(),
             );
         }
 
@@ -664,11 +833,23 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
         );
 
         if let Some(trip) = &self.post.trip {
-            header_row = header_row.push(text(trip.clone()).size(s_body).color(p.accent_green).boxed());
+            header_row = header_row.push(
+                text(trip.clone())
+                    .size(s_body)
+                    .wrapping(Wrapping::None)
+                    .color(p.accent_green)
+                    .boxed(),
+            );
         }
 
         if let Some(now) = &self.post.now {
-            header_row = header_row.push(text(now.clone()).size(s_meta).color(p.text_muted).boxed());
+            header_row = header_row.push(
+                text(now.clone())
+                    .size(s_meta)
+                    .wrapping(Wrapping::None)
+                    .color(p.text_muted)
+                    .boxed(),
+            );
         }
 
         for item in self.trailing_header_items {
@@ -681,27 +862,32 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             && self.is_you
         {
             right_header_items.push(
-                button(text("🗑").size(11).color(p.text_muted))
-                    .padding([1, 4])
-                    .style(move |_t, status| iced::widget::button::Style {
-                        background: if matches!(status, iced::widget::button::Status::Hovered) {
-                            Some(p.bg_card_hover.into())
-                        } else {
-                            None
-                        },
-                        text_color: if matches!(status, iced::widget::button::Status::Hovered) {
-                            p.danger
-                        } else {
-                            p.text_muted
-                        },
-                        border: iced::Border {
-                            radius: 3.0.into(),
-                            ..Default::default()
-                        },
+                button(
+                    text("🗑")
+                        .size(11)
+                        .wrapping(Wrapping::None)
+                        .color(p.text_muted),
+                )
+                .padding([1, 4])
+                .style(move |_t, status| iced::widget::button::Style {
+                    background: if matches!(status, iced::widget::button::Status::Hovered) {
+                        Some(p.bg_card_hover.into())
+                    } else {
+                        None
+                    },
+                    text_color: if matches!(status, iced::widget::button::Status::Hovered) {
+                        p.danger
+                    } else {
+                        p.text_muted
+                    },
+                    border: iced::Border {
+                        radius: 3.0.into(),
                         ..Default::default()
-                    })
-                    .on_press(del_msg)
-                    .boxed(),
+                    },
+                    ..Default::default()
+                })
+                .on_press(del_msg)
+                .boxed(),
             );
         }
 
@@ -734,6 +920,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
         let mut body_col = column![top_header_col].spacing(6);
 
         let mut right_col: iced::widget::Column<Element<'a, Message>> = column![].spacing(4).width(Length::Fill);
+        let mut has_right_col_items = false;
 
         if !is_compact
             && let Some(sub) = self.post.clean_sub()
@@ -746,31 +933,39 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
                     .color(sub_color)
                     .boxed(),
             );
+            has_right_col_items = true;
         }
 
         if let Some(r_row) = self.replies_row {
             right_col = right_col.push(r_row);
+            has_right_col_items = true;
         }
 
         if let Some(com) = self.comment {
             right_col = right_col.push(com);
+            has_right_col_items = true;
         }
 
         if let Some(footer) = self.body_footer {
             right_col = right_col.push(footer);
+            has_right_col_items = true;
         }
 
         if let Some(media) = self.media {
             if self.should_push_down {
                 body_col = body_col.push(media);
-                body_col = body_col.push(right_col.boxed());
-            } else {
+                if has_right_col_items {
+                    body_col = body_col.push(right_col.boxed());
+                }
+            } else if has_right_col_items {
                 let body_row = row![media, right_col.boxed()]
                     .spacing(if is_compact { 6 } else { 8 })
                     .align_y(Alignment::Start);
                 body_col = body_col.push(body_row.boxed());
+            } else {
+                body_col = body_col.push(media);
             }
-        } else {
+        } else if has_right_col_items {
             body_col = body_col.push(right_col.boxed());
         }
 
@@ -890,109 +1085,284 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
     }
 }
 
+/// Describes an extra pill, badge, or button item in a post card header for exact single-row width measurement.
+#[derive(Debug, Clone, Copy)]
+pub struct HeaderItemSpec<'a> {
+    pub label: &'a str,
+    pub font_size: f32,
+    pub horizontal_padding: f32,
+}
+
 /// Parameters describing a post card's content and chrome for exact horizontal width computation.
+#[derive(Clone, Copy)]
 pub struct PostCardWidthSpec<'a> {
     pub post: &'a Post,
     pub font_scale: f32,
     pub is_compact: bool,
     pub horizontal_padding: f32,
     pub max_outer_width: f32,
+    pub max_stream_width: f32,
+    pub max_expanded_height: f32,
     pub max_thumb_box: f32,
     pub is_expanded_media: bool,
     pub show_file_info: bool,
     pub replies_count: usize,
     pub clean_comment: Option<&'a str>,
-    pub extra_header_width: f32,
+    pub number_prefix: &'a str,
+    pub has_number_button: bool,
+    pub has_select_button: bool,
+    pub has_delete_button: bool,
+    pub is_you: bool,
+    pub quotes_you: bool,
+    pub is_matched: bool,
+    pub show_op_badge: bool,
+    pub show_sticky_badge: bool,
+    pub show_deleted_badge: bool,
+    pub leading_header_items: &'a [HeaderItemSpec<'a>],
+    pub trailing_header_items: &'a [HeaderItemSpec<'a>],
+    pub right_header_items: &'a [HeaderItemSpec<'a>],
     pub min_inner_width: f32,
+    pub body_footer_min_width: f32,
+}
+
+/// Computes the exact single-row inner pixel width required to keep all header elements
+/// of `spec` on a single horizontal row without wrapping.
+pub fn compute_single_row_header_width(spec: &PostCardWidthSpec<'_>) -> f32 {
+    let post = spec.post;
+    let scale = spec.font_scale.clamp(0.5, 3.0);
+    let s_body = ((if spec.is_compact { 11.0 } else { 13.0 }) * scale).round();
+    let s_meta = ((if spec.is_compact { 10.0 } else { 12.0 }) * scale).round();
+    let row_gap = if spec.is_compact { 6.0 } else { 8.0 };
+
+    let mut left_count = 0usize;
+    let mut left_sum = 0.0_f32;
+    let mut push_left = |w: f32| {
+        left_sum += w;
+        left_count += 1;
+    };
+
+    if spec.has_select_button {
+        let box_w = measure_exact_text_size("☐", 11.0, f32::INFINITY)
+            .width
+            .max(measure_exact_text_size("✓", 11.0, f32::INFINITY).width)
+            .ceil();
+        push_left(box_w + 8.0);
+    }
+
+    for item in spec.leading_header_items {
+        let w = measure_exact_text_size(item.label, item.font_size, f32::INFINITY)
+            .width
+            .ceil()
+            + item.horizontal_padding;
+        push_left(w);
+    }
+
+    let num_str = format!("{}{}", spec.number_prefix, post.no);
+    let num_w = measure_exact_text_size(&num_str, s_body, f32::INFINITY)
+        .width
+        .ceil()
+        + if spec.has_number_button { 4.0 } else { 0.0 };
+    push_left(num_w);
+
+    let s_you_badge = 10.0_f32.max((9.0 * scale).round());
+    if spec.is_you {
+        let w = measure_exact_text_size("(You)", s_you_badge, f32::INFINITY)
+            .width
+            .ceil()
+            + 10.0;
+        push_left(w);
+    } else if spec.quotes_you {
+        let w = measure_exact_text_size("↩ (You)", s_you_badge, f32::INFINITY)
+            .width
+            .ceil()
+            + 10.0;
+        push_left(w);
+    }
+
+    if spec.is_matched {
+        let w = measure_exact_text_size("MATCH", 10.0, f32::INFINITY)
+            .width
+            .ceil()
+            + 10.0;
+        push_left(w);
+    }
+
+    if spec.show_op_badge && post.is_op() {
+        let w = measure_exact_text_size("OP", 11.0, f32::INFINITY)
+            .width
+            .ceil()
+            + 12.0;
+        push_left(w);
+    }
+
+    if spec.show_sticky_badge && post.is_sticky() {
+        let w = measure_exact_text_size("📌 Sticky", 11.0, f32::INFINITY)
+            .width
+            .ceil()
+            + 12.0;
+        push_left(w);
+    }
+
+    if spec.show_deleted_badge && post.is_deleted() {
+        let w = measure_exact_text_size("🗑 Deleted", 11.0, f32::INFINITY)
+            .width
+            .ceil()
+            + 12.0;
+        push_left(w);
+    }
+
+    if let Some(code) = &post.country {
+        let emoji = crate::gui::components::country_code_to_emoji(code);
+        let flag_w = measure_exact_text_size(&emoji, 13.0, f32::INFINITY)
+            .width
+            .ceil()
+            .max(16.0);
+        push_left(flag_w);
+    }
+
+    let name_w = measure_exact_text_size(&post.clean_name(), s_body, f32::INFINITY)
+        .width
+        .ceil();
+    push_left(name_w);
+
+    if let Some(trip) = &post.trip {
+        let trip_w = measure_exact_text_size(trip, s_body, f32::INFINITY)
+            .width
+            .ceil();
+        push_left(trip_w);
+    }
+
+    if let Some(now) = &post.now {
+        let now_w = measure_exact_text_size(now, s_meta, f32::INFINITY)
+            .width
+            .ceil();
+        push_left(now_w);
+    }
+
+    for item in spec.trailing_header_items {
+        let w = measure_exact_text_size(item.label, item.font_size, f32::INFINITY)
+            .width
+            .ceil()
+            + item.horizontal_padding;
+        push_left(w);
+    }
+
+    let left_total = left_sum + (left_count.saturating_sub(1) as f32) * row_gap;
+
+    let mut right_count = 0usize;
+    let mut right_sum = 0.0_f32;
+    let mut push_right = |w: f32| {
+        right_sum += w;
+        right_count += 1;
+    };
+
+    for item in spec.right_header_items {
+        let w = measure_exact_text_size(item.label, item.font_size, f32::INFINITY)
+            .width
+            .ceil()
+            + item.horizontal_padding;
+        push_right(w);
+    }
+
+    if spec.has_delete_button && !post.is_deleted() && spec.is_you {
+        let del_w = measure_exact_text_size("🗑", 11.0, f32::INFINITY)
+            .width
+            .ceil()
+            + 8.0;
+        push_right(del_w);
+    }
+
+    if right_count > 0 {
+        let right_total = right_sum + ((right_count - 1) as f32) * 8.0;
+        left_total + 8.0 + right_total + 4.0
+    } else {
+        left_total + 4.0
+    }
 }
 
 /// Computes the exact natural outer width in pixels of a post card in `PostCardWidthMode::Tight`,
-/// measuring the header row, file info line, media + `cosmic_text` wrapped subject/backlinks/comment,
-/// and any extra children / footer minimum inner width, clamped to `[200.0, max_outer_width]`.
+/// measuring the single-row header, file info line, media + `cosmic_text` wrapped subject/backlinks/comment,
+/// and any extra children / footer minimum inner width. Body content is capped at `max_outer_width`,
+/// while the card expands up to `max_stream_width` when needed to keep the post header on one row.
 pub fn compute_natural_post_card_width(spec: &PostCardWidthSpec<'_>) -> f32 {
     let post = spec.post;
     let scale = spec.font_scale.clamp(0.5, 3.0);
     let s_body = ((if spec.is_compact { 11.0 } else { 13.0 }) * scale).round();
     let s_sub = (15.0 * scale).round();
-    let s_meta = ((if spec.is_compact { 10.0 } else { 12.0 }) * scale).round();
-    let max_outer = spec.max_outer_width.max(200.0);
-    let max_inner = (max_outer - spec.horizontal_padding).max(140.0);
+    let max_body_outer = spec.max_outer_width.max(200.0);
+    let max_stream_outer = if spec.max_stream_width > 0.0 {
+        spec.max_stream_width.max(max_body_outer)
+    } else {
+        max_body_outer
+    };
+    let max_inner = (max_body_outer - spec.horizontal_padding).max(140.0);
 
-    // 1. Header natural width
-    let mut header_w = spec.extra_header_width;
-    let num_name = format!(
-        "#{} {}",
-        post.no,
-        post.clean_name()
-    );
-    header_w += measure_exact_text_size(&num_name, s_body, f32::INFINITY).width + 12.0;
-    if let Some(trip) = &post.trip {
-        header_w += measure_exact_text_size(trip, s_body, f32::INFINITY).width + 8.0;
-    }
-    if let Some(now) = &post.now {
-        header_w += measure_exact_text_size(now, s_meta, f32::INFINITY).width + 8.0;
-    }
-    if post.country.is_some() {
-        header_w += 26.0;
-    }
-    if post.is_op() {
-        header_w += 36.0;
-    }
-    if post.is_sticky() {
-        header_w += 68.0;
-    }
-    if post.is_deleted() {
-        header_w += 76.0;
-    }
+    // 1. Single-row header natural width
+    let header_w = compute_single_row_header_width(spec);
 
     // 2. File info natural width
     let file_info_w = if spec.show_file_info && post.has_file() {
-        let raw_name = post.clean_filename().unwrap_or_default();
-        let truncated_name = if raw_name.chars().count() > 35 {
-            format!("{}...", raw_name.chars().take(32).collect::<String>())
-        } else {
-            raw_name
-        };
+        let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
         let ext = post.ext.as_deref().unwrap_or("");
-        let size_kb = post.fsize.unwrap_or(0) / 1024;
-        let dims = match (post.w, post.h) {
-            (Some(w), Some(h)) => format!(", {}x{}", w, h),
-            _ => String::new(),
-        };
-        let file_label = format!("{}{} ({} KB{})", truncated_name, ext, size_kb, dims);
-        let s_file = (11.0 * scale).round();
-        measure_exact_text_size(&file_label, s_file, max_inner).width + 32.0
+        let file_label = format!(
+            "📁 {}{} ({}x{})",
+            fname,
+            ext,
+            post.w.unwrap_or(0),
+            post.h.unwrap_or(0)
+        );
+        measure_exact_text_size(&file_label, 11.0, max_inner)
+            .width
+            .ceil()
+            + 4.0
     } else {
         0.0
     };
 
     // 3. Media width and push-down status
+    let col_gap = if spec.is_compact { 6.0 } else { 8.0 };
     let (media_w, should_push_down) = if post.has_file() {
+        let is_exp_image = spec.is_expanded_media && !post.is_video();
         let (tw, th) = match (post.tn_w, post.tn_h, post.w, post.h) {
-            (_, _, Some(w), Some(h)) if spec.is_expanded_media && w > 0 && h > 0 => {
-                (w as f32, h as f32)
-            }
+            (_, _, Some(w), Some(h)) if is_exp_image && w > 0 && h > 0 => (w as f32, h as f32),
             (Some(tw), Some(th), _, _) if tw > 0 && th > 0 => (tw as f32, th as f32),
             (_, _, Some(w), Some(h)) if w > 0 && h > 0 => (w as f32, h as f32),
             _ => (spec.max_thumb_box, spec.max_thumb_box * 0.75),
         };
-        if spec.is_expanded_media {
-            let max_exp_w = (max_inner - 20.0).max(200.0);
-            let scale_f = (max_exp_w / tw.max(1.0)).min(700.0 / th.max(1.0)).min(1.0);
-            ((tw * scale_f).max(48.0), true)
+        if is_exp_image {
+            let max_exp_w = max_inner.max(160.0);
+            let max_exp_h = if spec.max_expanded_height > 0.0 {
+                spec.max_expanded_height.max(200.0)
+            } else {
+                800.0_f32
+            };
+            let (mw, _) = crate::model::session::compute_fitted_expanded_image_dims(
+                tw.round().max(1.0) as u32,
+                th.round().max(1.0) as u32,
+                max_exp_w,
+                max_exp_h,
+            );
+            let media_w = mw.max(48.0);
+            let push_down = crate::model::session::should_push_down_expanded_media(
+                max_exp_w,
+                media_w,
+                col_gap,
+                scale,
+                spec.body_footer_min_width,
+            );
+            (media_w, push_down)
         } else {
             let scale_f = (spec.max_thumb_box / tw.max(1.0))
                 .min(spec.max_thumb_box / th.max(1.0))
                 .min(1.0);
-            let w = (tw * scale_f).max(48.0);
-            (w, w > max_inner * 0.45)
+            let w = (tw * scale_f).round().max(48.0);
+            (w, false)
         }
     } else {
         (0.0, false)
     };
 
     // 4. Right column natural width
-    let col_gap = if spec.is_compact { 6.0 } else { 8.0 };
     let avail_right_w = if post.has_file() && !should_push_down {
         (max_inner - media_w - col_gap).max(120.0)
     } else {
@@ -1031,7 +1401,8 @@ pub fn compute_natural_post_card_width(spec: &PostCardWidthSpec<'_>) -> f32 {
         0.0
     };
 
-    let right_col_w = sub_w.max(replies_w).max(com_w);
+    let footer_w = spec.body_footer_min_width.min(avail_right_w);
+    let right_col_w = sub_w.max(replies_w).max(com_w).max(footer_w);
     let body_w = if post.has_file() {
         if should_push_down {
             media_w.max(right_col_w)
@@ -1044,13 +1415,13 @@ pub fn compute_natural_post_card_width(spec: &PostCardWidthSpec<'_>) -> f32 {
         right_col_w
     };
 
-    let inner_w = header_w
-        .max(file_info_w)
-        .max(body_w)
-        .max(spec.min_inner_width);
-    (spec.horizontal_padding + inner_w)
+    let body_outer = (spec.horizontal_padding + file_info_w.max(body_w))
         .ceil()
-        .clamp(200.0, max_outer)
+        .clamp(200.0, max_body_outer);
+    let header_and_children_outer = (spec.horizontal_padding + header_w.max(spec.min_inner_width))
+        .ceil()
+        .clamp(200.0, max_stream_outer);
+    body_outer.max(header_and_children_outer)
 }
 
 /// Resolves the `Length` and effective outer pixel width for a `PostCard` according to `ctx.post_card_width_mode`
@@ -1061,7 +1432,12 @@ pub fn resolve_post_card_width(
     spec: &PostCardWidthSpec<'_>,
 ) -> (Length, f32) {
     let avail = available_stream_width.max(200.0);
-    let max_outer = ctx.effective_max_card_width(avail);
+    let max_outer = if spec.max_outer_width > 0.0 {
+        ctx.effective_max_card_width(avail)
+            .min(spec.max_outer_width.max(200.0))
+    } else {
+        ctx.effective_max_card_width(avail)
+    };
     match ctx.post_card_width_mode {
         PostCardWidthMode::Expand => (Length::Fill, avail),
         PostCardWidthMode::Fixed => {
@@ -1072,8 +1448,20 @@ pub fn resolve_post_card_width(
             }
         }
         PostCardWidthMode::Tight => {
+            let max_exp_h = if spec.max_expanded_height > 0.0 {
+                spec.max_expanded_height
+            } else {
+                (ctx.viewport_height - 140.0).max(200.0)
+            };
+            let max_stream_w = if spec.max_stream_width > 0.0 {
+                spec.max_stream_width.min(avail).max(200.0)
+            } else {
+                avail
+            };
             let tight_w = compute_natural_post_card_width(&PostCardWidthSpec {
                 max_outer_width: max_outer,
+                max_stream_width: max_stream_w,
+                max_expanded_height: max_exp_h,
                 ..*spec
             });
             (Length::Fixed(tight_w), tight_w)

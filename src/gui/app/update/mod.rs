@@ -17,7 +17,10 @@ use crate::gui::app::state::PendingFrameRequest;
 use crate::gui::app::IcedApp;
 use crate::gui::components::board_view::BOARD_SCROLLABLE_ID;
 use crate::gui::components::thread_view::THREAD_SCROLLABLE_ID;
-use crate::gui::operation::{compute_placement_scroll_delta, find_bounds, ScrollAlignmentMode, WidgetPlacement};
+use crate::gui::operation::{
+    compute_expanded_media_scroll_delta, compute_placement_scroll_delta, find_bounds,
+    find_expanded_media_bounds, ExpandedMediaPlacement, ScrollAlignmentMode, WidgetPlacement,
+};
 use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::ChanSite;
 use crate::model::command::{resolve_key_press, KeyPressAction, KeyPressContext};
@@ -38,6 +41,7 @@ impl IcedApp {
                 | Message::ExpandBoundsResolved { .. }
                 | Message::CollapseBoundsResolved { .. }
                 | Message::MediaExpandedBoundsResolved(_)
+                | Message::ExpandedMediaPlacementResolved { .. }
                 | Message::AnimationTick
                 | Message::ModifiersChanged(_)
                 | Message::WindowResized { .. }
@@ -134,20 +138,47 @@ impl IcedApp {
             Message::GifLoaded { path, animation } => {
                 if let Ok(anim) = animation {
                     self.gif_cache.insert(path, anim);
+                    for state in self.tab_states.values() {
+                        if !state.expanded_media.is_empty()
+                            && let Ok(mut guard) = state.measured_layout_cache.write()
+                        {
+                            guard.card_heights.clear();
+                            guard.card_widths.clear();
+                        }
+                    }
                 }
                 Task::none()
             }
             Message::ThreadAutoUpdated { tab_id, result, .. } => {
                 self.apply_thread_fetch_result(tab_id, result, true)
             }
-            Message::OriginalMediaDownloaded { result, .. } => {
+            Message::OriginalMediaDownloaded { tab_id, post_no, result } => {
                 crate::model::archive_store::ArchiveStore::invalidate_negative_media_caches();
+                if let Some(state) = self.tab_states.get(&tab_id)
+                    && let Ok(mut guard) = state.measured_layout_cache.write()
+                {
+                    guard.card_heights.remove(&post_no);
+                    guard.card_widths.remove(&post_no);
+                }
                 if let Ok(path) = &result
                     && path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("gif")).unwrap_or(false)
                         && !self.gif_cache.contains_key(path)
                             && let Ok(anim) = crate::gui::gif::GifAnimation::load_from_file(path) {
                                 self.gif_cache.insert(path.clone(), anim);
                             }
+                if result.is_ok()
+                    && Some(tab_id) == self.tab_tree.active_tab_id
+                    && let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone())
+                    && let Some(state) = self.tab_states.get_mut(&tab_id)
+                    && let Some(exp_path) = state
+                        .expanded_media
+                        .iter()
+                        .find(|p| p.last() == Some(&post_no))
+                        .cloned()
+                    && state.is_focused_media_path(&tab_kind, &exp_path, &self.compiled_filters)
+                {
+                    state.pending_media_check_path = Some(exp_path);
+                }
                 Task::none()
             }
             Message::CopyMediaReady {
@@ -184,6 +215,11 @@ impl IcedApp {
                 self.process_pending_frame_request()
             }
             Message::CheckMediaExpandedBounds(path) => {
+                if let Some(id) = self.tab_tree.active_tab_id
+                    && let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone())
+                {
+                    return self.check_expanded_media_bounds_task(id, &tab_kind, path);
+                }
                 let target_id = crate::gui::components::post_card::post_media_id(&path);
                 iced::advanced::widget::operate(find_bounds(target_id))
                     .map(Message::MediaExpandedBoundsResolved)
@@ -201,6 +237,17 @@ impl IcedApp {
                     false,
                 )
             }
+            Message::ExpandedMediaPlacementResolved {
+                placement,
+                is_expanded,
+                is_selected_post,
+                scroller_id,
+            } => self.apply_resolved_expanded_media_bounds(
+                placement,
+                is_expanded,
+                is_selected_post,
+                scroller_id,
+            ),
             Message::ExpandBoundsResolved {
                 placement,
                 scroller_id,
@@ -1381,6 +1428,112 @@ impl IcedApp {
         Task::none()
     }
 
+    pub(crate) fn check_expanded_media_bounds_task(
+        &self,
+        tab_id: crate::model::tab::TabId,
+        tab_kind: &TabKind,
+        path: Vec<u64>,
+    ) -> Task<Message> {
+        let scroller_id = Self::scroller_id_for_kind(tab_kind)
+            .unwrap_or_else(|| Id::new(THREAD_SCROLLABLE_ID));
+        let (view_mode, is_expanded, is_selected_post, post_target) =
+            if let Some(state) = self.tab_states.get(&tab_id) {
+                let vm = state.view_mode;
+                let expanded = state.is_media_path_expanded(&path);
+                let selected =
+                    state.is_focused_media_path(tab_kind, &path, &self.compiled_filters);
+                let p_target = if matches!(tab_kind, TabKind::Board { .. }) {
+                    if let Some(ref nested) = state.focused_nested_path
+                        && nested.len() > 1
+                        && (path == nested.as_slice()
+                            || (path.len() == 1 && nested.last() == path.first()))
+                    {
+                        Some(crate::gui::components::thread_view::post_path_card_id(nested))
+                    } else {
+                        path.first().and_then(|&no| {
+                            Self::card_body_id_for_kind(tab_kind, vm, no, None)
+                        })
+                    }
+                } else {
+                    path.first().and_then(|&no| {
+                        Self::card_body_id_for_kind(tab_kind, vm, no, Some(&path))
+                    })
+                };
+                (vm, expanded, selected, p_target)
+            } else {
+                let p_target = path.first().and_then(|&no| {
+                    Self::card_body_id_for_kind(
+                        tab_kind,
+                        crate::gui::components::thread_view::ThreadViewMode::All,
+                        no,
+                        Some(&path),
+                    )
+                });
+                (
+                    crate::gui::components::thread_view::ThreadViewMode::All,
+                    false,
+                    false,
+                    p_target,
+                )
+            };
+        let _ = view_mode;
+        let media_target = crate::gui::components::post_card::post_media_id(&path);
+        iced::advanced::widget::operate(find_expanded_media_bounds(media_target, post_target)).map(
+            move |placement| Message::ExpandedMediaPlacementResolved {
+                placement,
+                is_expanded,
+                is_selected_post,
+                scroller_id: scroller_id.clone(),
+            },
+        )
+    }
+
+    pub(crate) fn apply_resolved_expanded_media_bounds(
+        &mut self,
+        placement: Option<ExpandedMediaPlacement>,
+        is_expanded: bool,
+        is_selected_post: bool,
+        scroller_id: Id,
+    ) -> Task<Message> {
+        if let Some(placement) = placement
+            && let Some(delta) =
+                compute_expanded_media_scroll_delta(&placement, is_expanded, is_selected_post)
+        {
+            if let Some(id) = self.tab_tree.active_tab_id {
+                let state = self.tab_states.entry(id).or_default();
+                if let Some(live_content_h) = placement.content_height.filter(|&h| h > 0.0) {
+                    state.content_height = live_content_h;
+                } else if let Ok(guard) = state.measured_layout_cache.read()
+                    && guard.total_content_height > 0.0
+                {
+                    state.content_height = guard.total_content_height;
+                }
+                if placement.viewport_screen_bounds.height > 0.0 {
+                    state.viewport_height = placement.viewport_screen_bounds.height;
+                }
+                let max_scroll = (state.content_height - state.viewport_height).max(0.0);
+                let base_y = if state.content_height > 0.0 && state.scroll_y >= state.content_height
+                {
+                    max_scroll
+                } else {
+                    state.scroll_y
+                };
+                state.scroll_y = if max_scroll > 0.0 && delta > 0.0 {
+                    (base_y + delta).clamp(0.0, max_scroll)
+                } else {
+                    (base_y + delta).max(0.0)
+                };
+                state.suppress_next_scroll_focus_clamp = true;
+            }
+            return scroll_by(
+                scroller_id,
+                AbsoluteOffset { x: 0.0, y: delta },
+                iced::widget::operation::Animation::Instant,
+            );
+        }
+        Task::none()
+    }
+
     pub(crate) fn process_pending_frame_request(&mut self) -> Task<Message> {
         let Some(id) = self.tab_tree.active_tab_id else {
             return Task::none();
@@ -1410,9 +1563,7 @@ impl IcedApp {
                 }
             }
             PendingFrameRequest::CheckExpandedMedia(path) => {
-                let target_id = crate::gui::components::post_card::post_media_id(&path);
-                return iced::advanced::widget::operate(find_bounds(target_id))
-                    .map(Message::MediaExpandedBoundsResolved);
+                return self.check_expanded_media_bounds_task(id, &tab_kind, path);
             }
             PendingFrameRequest::CheckExpandedCard(path) => {
                 if let Some(&item_no) = path.first()
