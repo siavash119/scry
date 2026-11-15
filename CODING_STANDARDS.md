@@ -6,8 +6,8 @@
 - Use saturating or checked arithmetic (`saturating_add`, `saturating_sub`, `.max(1)`) for layout dimensions, pixel buffers, and scroll offset calculations.
 
 ## 2. Strict Domain / GUI Boundary
-- `src/model/` and `src/cli.rs` must remain 100% independent of `src/gui/` and `iced`.
-- Put state machines, selection resolution, command dispatch tables, archive path resolution, and CLI flag/target parsing in `src/model/` or `src/cli.rs` (`TabSession<C>`, `ArchiveStore`, `ChanSite`).
+- `crates/bough-core/`, `src/model/`, and `src/cli.rs` must remain 100% independent of `crates/bough-iced/`, `src/gui/`, and `iced` (`bough-core` depends only on `serde` and `serde_json`).
+- Put generic browser shell state (`TabTree<R>`, `ShellTabKind<R>`, `RouteHistory<R>`, `TabBadge`, `CustomColors`, `CompiledKeybinds<C>`) in `crates/bough-core`, reusable Iced shell widgets (`Sidebar`, `Toolbar`, `PageLayout`, `SearchBar`, `BrowserShell`, `ViewRouter`) in `crates/bough-iced`, and imageboard domain state (`ChanRoute`, `TabSession<C>`, `ArchiveStore`, `ChanSite`) in `src/model/` or `src/cli.rs`.
 - When a CLI command requires offscreen GUI rendering (e.g. `rschan screenshot`), prepare pure domain inputs in `src/cli.rs` and invoke the renderer from `src/main.rs` or `src/gui/`.
 
 ## 3. Endpoint & Archive Path Routing

@@ -1,164 +1,11 @@
 use crate::model::tab::TabId;
+pub use bough_core::{
+    DomainKey, DomainKeyCode, DomainNamedKey, KeyPressInput, KeybindAction, KeybindChord,
+    compile_action_map, extract_candidate_chords, is_editing_chord_blocked_in_input,
+    parse_action_with_compiled,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-
-/// Pure domain representation of named non-character keys.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum DomainNamedKey {
-    Tab,
-    Escape,
-    Enter,
-    Space,
-    Backspace,
-    Delete,
-    ArrowUp,
-    ArrowDown,
-    ArrowLeft,
-    ArrowRight,
-    PageUp,
-    PageDown,
-    Home,
-    End,
-    F2,
-    Other,
-}
-
-/// Pure domain representation of a logical keyboard key.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum DomainKey {
-    Character(String),
-    Named(DomainNamedKey),
-    Unidentified,
-}
-
-/// Pure domain representation of a physical keyboard key code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum DomainKeyCode {
-    KeyA,
-    KeyB,
-    KeyC,
-    KeyD,
-    KeyE,
-    KeyF,
-    KeyG,
-    KeyH,
-    KeyI,
-    KeyJ,
-    KeyK,
-    KeyL,
-    KeyM,
-    KeyN,
-    KeyO,
-    KeyP,
-    KeyQ,
-    KeyR,
-    KeyS,
-    KeyT,
-    KeyU,
-    KeyV,
-    KeyW,
-    KeyX,
-    KeyY,
-    KeyZ,
-    Digit0,
-    Digit1,
-    Digit2,
-    Digit3,
-    Digit4,
-    Digit5,
-    Digit6,
-    Digit7,
-    Digit8,
-    Digit9,
-    Numpad0,
-    Numpad1,
-    Numpad2,
-    Numpad3,
-    Numpad4,
-    Numpad5,
-    Numpad6,
-    Numpad7,
-    Numpad8,
-    Numpad9,
-    NumpadAdd,
-    NumpadSubtract,
-    Equal,
-    Minus,
-    BracketLeft,
-    BracketRight,
-    Slash,
-    Comma,
-    Tab,
-    Escape,
-    Enter,
-    Space,
-    Backspace,
-    Delete,
-    ArrowUp,
-    ArrowDown,
-    ArrowLeft,
-    ArrowRight,
-    PageUp,
-    PageDown,
-    F2,
-    Other,
-}
-
-/// Pure domain keyboard input snapshot decoupling `src/model/` from GUI toolkit key types.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyPressInput {
-    pub key: DomainKey,
-    pub code: DomainKeyCode,
-    pub ctrl: bool,
-    pub shift: bool,
-    pub alt: bool,
-    pub command: bool,
-}
-
-impl KeyPressInput {
-    pub fn new(key: DomainKey, code: DomainKeyCode) -> Self {
-        Self {
-            key,
-            code,
-            ctrl: false,
-            shift: false,
-            alt: false,
-            command: false,
-        }
-    }
-
-    pub fn char(ch: impl Into<String>, code: DomainKeyCode) -> Self {
-        Self::new(DomainKey::Character(ch.into()), code)
-    }
-
-    pub fn named(named: DomainNamedKey, code: DomainKeyCode) -> Self {
-        Self::new(DomainKey::Named(named), code)
-    }
-
-    pub fn with_ctrl(mut self) -> Self {
-        self.ctrl = true;
-        self
-    }
-
-    pub fn with_shift(mut self) -> Self {
-        self.shift = true;
-        self
-    }
-
-    pub fn with_alt(mut self) -> Self {
-        self.alt = true;
-        self
-    }
-
-    pub fn with_command(mut self) -> Self {
-        self.command = true;
-        self
-    }
-
-    pub fn has_ctrl_or_cmd(&self) -> bool {
-        self.ctrl || self.command
-    }
-}
 
 /// Grouping of [`AppCommand`] items for UI presentation in the Keybinds settings tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,6 +108,8 @@ pub enum AppCommand {
     ReopenClosedTab,
     ReopenClosedWindow,
     ClearClosedHistory,
+    NavigateBack,
+    NavigateForward,
 }
 
 impl AppCommand {
@@ -277,6 +126,8 @@ impl AppCommand {
                 AppCommand::ReopenClosedTab,
                 AppCommand::ReopenClosedWindow,
                 AppCommand::ClearClosedHistory,
+                AppCommand::NavigateBack,
+                AppCommand::NavigateForward,
                 AppCommand::MoveTabToNewWindow,
                 AppCommand::RenameActiveTab,
                 AppCommand::SelectNextTab,
@@ -475,6 +326,8 @@ impl AppCommand {
             AppCommand::ReopenClosedTab,
             AppCommand::ReopenClosedWindow,
             AppCommand::ClearClosedHistory,
+            AppCommand::NavigateBack,
+            AppCommand::NavigateForward,
         ]
     }
 
@@ -568,6 +421,8 @@ impl AppCommand {
             AppCommand::ReopenClosedTab => "reopen_closed_tab",
             AppCommand::ReopenClosedWindow => "reopen_closed_window",
             AppCommand::ClearClosedHistory => "clear_closed_history",
+            AppCommand::NavigateBack => "navigate_back",
+            AppCommand::NavigateForward => "navigate_forward",
         }
     }
 
@@ -661,6 +516,8 @@ impl AppCommand {
             AppCommand::ReopenClosedTab => "Reopen Closed Tab",
             AppCommand::ReopenClosedWindow => "Reopen Closed Window",
             AppCommand::ClearClosedHistory => "Clear Closed Tab / Window History",
+            AppCommand::NavigateBack => "Navigate Back",
+            AppCommand::NavigateForward => "Navigate Forward",
         }
     }
 
@@ -754,6 +611,8 @@ impl AppCommand {
             "reopen_closed_tab" => Some(AppCommand::ReopenClosedTab),
             "reopen_closed_window" => Some(AppCommand::ReopenClosedWindow),
             "clear_closed_history" => Some(AppCommand::ClearClosedHistory),
+            "navigate_back" => Some(AppCommand::NavigateBack),
+            "navigate_forward" => Some(AppCommand::NavigateForward),
             _ => None,
         }
     }
@@ -773,133 +632,24 @@ impl CommandEvent {
     }
 }
 
-/// A parsed representation of a key chord combination.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct KeybindChord {
-    pub key: String,
-    pub ctrl: bool,
-    pub shift: bool,
-    pub alt: bool,
-}
-
-impl KeybindChord {
-    pub fn parse(s: &str) -> Option<Self> {
-        let s_trimmed = s.trim();
-        if s_trimmed.is_empty() {
-            return None;
-        }
-
-        let (mods_part, key_part) = if s_trimmed.ends_with("++") {
-            (&s_trimmed[..s_trimmed.len() - 1], "+")
-        } else if s_trimmed == "+" {
-            ("", "+")
-        } else if let Some(last_plus) = s_trimmed.rfind('+') {
-            (&s_trimmed[..last_plus], &s_trimmed[last_plus + 1..])
-        } else {
-            ("", s_trimmed)
-        };
-
-        let mut ctrl = false;
-        let mut shift = false;
-        let mut alt = false;
-
-        if !mods_part.is_empty() {
-            for m in mods_part.split('+') {
-                match m.trim().to_lowercase().as_str() {
-                    "ctrl" | "control" => ctrl = true,
-                    "shift" => shift = true,
-                    "alt" => alt = true,
-                    _ => {}
-                }
-            }
-        }
-
-        let key_trim = key_part.trim();
-        if key_trim.len() == 1 {
-            let ch = key_trim.chars().next().unwrap();
-            if (ch.is_ascii_uppercase() || ch == '}' || ch == '{') && !shift {
-                shift = true;
-            }
-        }
-
-        let key_lower = key_trim.to_lowercase();
-        let norm_key = match key_lower.as_str() {
-            "esc" | "escape" => "escape",
-            "up" | "arrowup" => "arrowup",
-            "down" | "arrowdown" => "arrowdown",
-            "left" | "arrowleft" => "arrowleft",
-            "right" | "arrowright" => "arrowright",
-            "pageup" | "pgup" => "pageup",
-            "pagedown" | "pgdn" => "pagedown",
-            "space" => "space",
-            "enter" | "return" => "enter",
-            "del" | "delete" => "delete",
-            "tab" => "tab",
-            "slash" => "/",
-            "]" | "}" | "bracketright" => "]",
-            "[" | "{" | "bracketleft" => "[",
-            other => other,
-        };
-
-        Some(Self {
-            key: norm_key.to_string(),
-            ctrl,
-            shift,
-            alt,
-        })
-    }
-}
-
 /// Pre-compiled lookup table mapping normalized [`KeybindChord`]s to [`AppCommand`]s.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompiledKeybinds {
-    map: HashMap<KeybindChord, AppCommand>,
-}
+pub type CompiledKeybinds = bough_core::CompiledKeybinds<AppCommand>;
 
-impl Default for CompiledKeybinds {
-    fn default() -> Self {
-        Self::compile(&default_keybinds())
-    }
-}
-
-impl CompiledKeybinds {
-    /// Compiles user-configured keybindings merged with [`default_keybinds()`],
-    /// stripping any user-overridden chords from conflicting default actions.
-    pub fn compile(user_overrides: &HashMap<String, Vec<String>>) -> Self {
-        let mut effective_config = default_keybinds();
-
-        let user_chords: Vec<KeybindChord> = user_overrides
-            .values()
-            .flat_map(|chords| chords.iter().filter_map(|c| KeybindChord::parse(c)))
-            .collect();
-
-        for (action, chords) in effective_config.iter_mut() {
-            if !user_overrides.contains_key(action) {
-                chords.retain(|c| {
-                    if let Some(chord) = KeybindChord::parse(c) {
-                        !user_chords.contains(&chord)
-                    } else {
-                        true
-                    }
-                });
-            }
-        }
-
-        for (action, chords) in user_overrides {
-            effective_config.insert(action.clone(), chords.clone());
-        }
-
-        Self {
-            map: compile_keybinds(&effective_config),
-        }
+impl KeybindAction for AppCommand {
+    fn from_action_name(name: &str) -> Option<Self> {
+        AppCommand::from_action_name(name)
     }
 
-    pub fn get(&self, chord: &KeybindChord) -> Option<AppCommand> {
-        self.map.get(chord).copied()
+    fn default_keybinds() -> HashMap<String, Vec<String>> {
+        default_keybinds()
     }
 
-    pub fn as_map(&self) -> &HashMap<KeybindChord, AppCommand> {
-        &self.map
+    fn close_overlay_action() -> Option<Self> {
+        Some(AppCommand::CloseOverlay)
+    }
+
+    fn is_blocked_while_input_focused(&self, candidate: &KeybindChord) -> bool {
+        is_blocked_while_input_focused(candidate, *self)
     }
 }
 
@@ -939,6 +689,8 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
         vec!["Ctrl+Shift+w".to_string(), "Alt+w".to_string()],
     );
     m.insert("clear_closed_history".to_string(), Vec::new());
+    m.insert("navigate_back".to_string(), vec!["Alt+[".to_string()]);
+    m.insert("navigate_forward".to_string(), vec!["Alt+]".to_string()]);
     m.insert("toggle_sidebar".to_string(), vec!["Ctrl+b".to_string()]);
     m.insert(
         "move_tab_up".to_string(),
@@ -1113,229 +865,7 @@ pub fn default_keybinds() -> HashMap<String, Vec<String>> {
 
 /// Compiles a user-configured keybindings map into a lookup table.
 pub fn compile_keybinds(config: &HashMap<String, Vec<String>>) -> HashMap<KeybindChord, AppCommand> {
-    let mut map = HashMap::new();
-    for (action_name, chords) in config {
-        if let Some(cmd) = AppCommand::from_action_name(action_name) {
-            for chord_str in chords {
-                if let Some(chord) = KeybindChord::parse(chord_str) {
-                    map.insert(chord, cmd);
-                }
-            }
-        }
-    }
-    map
-}
-
-/// Extracts candidate chords from incoming domain key, code, and modifier states.
-pub fn extract_candidate_chords(input: &KeyPressInput) -> Vec<KeybindChord> {
-    let ctrl = input.ctrl;
-    let shift = input.shift;
-    let alt = input.alt;
-    let key = &input.key;
-    let code = &input.code;
-    let mut candidates = Vec::new();
-
-    let is_tab = *code == DomainKeyCode::Tab
-        || matches!(key, DomainKey::Named(DomainNamedKey::Tab))
-        || matches!(key, DomainKey::Character(s) if s.eq_ignore_ascii_case("tab") || s.eq_ignore_ascii_case("backtab") || s == "ISO_Left_Tab");
-
-    if is_tab {
-        candidates.push(KeybindChord {
-            key: "tab".to_string(),
-            ctrl,
-            shift,
-            alt,
-        });
-        if matches!(key, DomainKey::Character(s) if s.eq_ignore_ascii_case("backtab") || s == "ISO_Left_Tab") {
-            candidates.push(KeybindChord {
-                key: "tab".to_string(),
-                ctrl,
-                shift: true,
-                alt,
-            });
-        }
-    }
-
-    match key {
-        DomainKey::Character(c) => {
-            let ch = c.chars().next().unwrap_or(' ');
-            if ch.is_ascii_uppercase() {
-                candidates.push(KeybindChord {
-                    key: c.to_lowercase(),
-                    ctrl,
-                    shift: true,
-                    alt,
-                });
-            } else {
-                candidates.push(KeybindChord {
-                    key: c.to_lowercase(),
-                    ctrl,
-                    shift,
-                    alt,
-                });
-            }
-
-            if c == "+" || c == "=" {
-                candidates.push(KeybindChord { key: "+".to_string(), ctrl, shift, alt });
-                candidates.push(KeybindChord { key: "=".to_string(), ctrl, shift, alt });
-            }
-            if c == "-" || c == "_" {
-                candidates.push(KeybindChord { key: "-".to_string(), ctrl, shift, alt });
-                candidates.push(KeybindChord { key: "_".to_string(), ctrl, shift, alt });
-            }
-            if c == "]" || c == "\u{1d}" {
-                candidates.push(KeybindChord { key: "]".to_string(), ctrl, shift, alt });
-            }
-            if c == "}" {
-                candidates.push(KeybindChord { key: "]".to_string(), ctrl, shift: true, alt });
-            }
-            if c == "[" || c == "\u{1b}" {
-                candidates.push(KeybindChord { key: "[".to_string(), ctrl, shift, alt });
-            }
-            if c == "{" {
-                candidates.push(KeybindChord { key: "[".to_string(), ctrl, shift: true, alt });
-            }
-        }
-        DomainKey::Named(DomainNamedKey::Escape) => {
-            candidates.push(KeybindChord { key: "escape".to_string(), ctrl, shift, alt });
-        }
-        DomainKey::Named(DomainNamedKey::Enter) => {
-            candidates.push(KeybindChord { key: "enter".to_string(), ctrl, shift, alt });
-        }
-        DomainKey::Named(DomainNamedKey::Space) => {
-            candidates.push(KeybindChord { key: "space".to_string(), ctrl, shift, alt });
-        }
-        DomainKey::Named(DomainNamedKey::ArrowUp) => {
-            candidates.push(KeybindChord { key: "arrowup".to_string(), ctrl, shift, alt });
-            candidates.push(KeybindChord { key: "up".to_string(), ctrl, shift, alt });
-        }
-        DomainKey::Named(DomainNamedKey::ArrowDown) => {
-            candidates.push(KeybindChord { key: "arrowdown".to_string(), ctrl, shift, alt });
-            candidates.push(KeybindChord { key: "down".to_string(), ctrl, shift, alt });
-        }
-        DomainKey::Named(DomainNamedKey::ArrowLeft) => {
-            candidates.push(KeybindChord { key: "arrowleft".to_string(), ctrl, shift, alt });
-            candidates.push(KeybindChord { key: "left".to_string(), ctrl, shift, alt });
-        }
-        DomainKey::Named(DomainNamedKey::ArrowRight) => {
-            candidates.push(KeybindChord { key: "arrowright".to_string(), ctrl, shift, alt });
-            candidates.push(KeybindChord { key: "right".to_string(), ctrl, shift, alt });
-        }
-        DomainKey::Named(DomainNamedKey::PageUp) => {
-            candidates.push(KeybindChord { key: "pageup".to_string(), ctrl, shift, alt });
-        }
-        DomainKey::Named(DomainNamedKey::PageDown) => {
-            candidates.push(KeybindChord { key: "pagedown".to_string(), ctrl, shift, alt });
-        }
-        DomainKey::Named(DomainNamedKey::F2) => {
-            candidates.push(KeybindChord { key: "f2".to_string(), ctrl, shift, alt });
-        }
-        DomainKey::Named(DomainNamedKey::Delete) => {
-            candidates.push(KeybindChord { key: "delete".to_string(), ctrl, shift, alt });
-        }
-        _ => {}
-    }
-
-    let code_key = match code {
-        DomainKeyCode::KeyA => Some("a"),
-        DomainKeyCode::KeyB => Some("b"),
-        DomainKeyCode::KeyC => Some("c"),
-        DomainKeyCode::KeyD => Some("d"),
-        DomainKeyCode::KeyE => Some("e"),
-        DomainKeyCode::KeyF => Some("f"),
-        DomainKeyCode::KeyG => Some("g"),
-        DomainKeyCode::KeyH => Some("h"),
-        DomainKeyCode::KeyI => Some("i"),
-        DomainKeyCode::KeyJ => Some("j"),
-        DomainKeyCode::KeyK => Some("k"),
-        DomainKeyCode::KeyL => Some("l"),
-        DomainKeyCode::KeyM => Some("m"),
-        DomainKeyCode::KeyN => Some("n"),
-        DomainKeyCode::KeyO => Some("o"),
-        DomainKeyCode::KeyP => Some("p"),
-        DomainKeyCode::KeyQ => Some("q"),
-        DomainKeyCode::KeyR => Some("r"),
-        DomainKeyCode::KeyS => Some("s"),
-        DomainKeyCode::KeyT => Some("t"),
-        DomainKeyCode::KeyU => Some("u"),
-        DomainKeyCode::KeyV => Some("v"),
-        DomainKeyCode::KeyW => Some("w"),
-        DomainKeyCode::KeyX => Some("x"),
-        DomainKeyCode::KeyY => Some("y"),
-        DomainKeyCode::KeyZ => Some("z"),
-        DomainKeyCode::Digit0 | DomainKeyCode::Numpad0 => Some("0"),
-        DomainKeyCode::Digit1 | DomainKeyCode::Numpad1 => Some("1"),
-        DomainKeyCode::Digit2 | DomainKeyCode::Numpad2 => Some("2"),
-        DomainKeyCode::Digit3 | DomainKeyCode::Numpad3 => Some("3"),
-        DomainKeyCode::Digit4 | DomainKeyCode::Numpad4 => Some("4"),
-        DomainKeyCode::Digit5 | DomainKeyCode::Numpad5 => Some("5"),
-        DomainKeyCode::Digit6 | DomainKeyCode::Numpad6 => Some("6"),
-        DomainKeyCode::Digit7 | DomainKeyCode::Numpad7 => Some("7"),
-        DomainKeyCode::Digit8 | DomainKeyCode::Numpad8 => Some("8"),
-        DomainKeyCode::Digit9 | DomainKeyCode::Numpad9 => Some("9"),
-        DomainKeyCode::BracketRight => Some("]"),
-        DomainKeyCode::BracketLeft => Some("["),
-        DomainKeyCode::Slash => Some("/"),
-        DomainKeyCode::Comma => Some(","),
-        DomainKeyCode::Tab => Some("tab"),
-        DomainKeyCode::Escape => Some("escape"),
-        DomainKeyCode::Enter => Some("enter"),
-        DomainKeyCode::Space => Some("space"),
-        DomainKeyCode::ArrowUp => Some("arrowup"),
-        DomainKeyCode::ArrowDown => Some("arrowdown"),
-        DomainKeyCode::ArrowLeft => Some("arrowleft"),
-        DomainKeyCode::ArrowRight => Some("arrowright"),
-        DomainKeyCode::PageUp => Some("pageup"),
-        DomainKeyCode::PageDown => Some("pagedown"),
-        DomainKeyCode::F2 => Some("f2"),
-        DomainKeyCode::Delete => Some("delete"),
-        _ => None,
-    };
-
-    if let Some(ck) = code_key {
-        let code_chord = KeybindChord {
-            key: ck.to_string(),
-            ctrl,
-            shift,
-            alt,
-        };
-        if !candidates.contains(&code_chord) {
-            candidates.push(code_chord);
-        }
-    }
-
-    if *code == DomainKeyCode::Equal || *code == DomainKeyCode::NumpadAdd {
-        candidates.push(KeybindChord { key: "=".to_string(), ctrl, shift, alt });
-        candidates.push(KeybindChord { key: "+".to_string(), ctrl, shift, alt });
-    }
-    if *code == DomainKeyCode::Minus || *code == DomainKeyCode::NumpadSubtract {
-        candidates.push(KeybindChord { key: "-".to_string(), ctrl, shift, alt });
-        candidates.push(KeybindChord { key: "_".to_string(), ctrl, shift, alt });
-    }
-    if *code == DomainKeyCode::BracketRight {
-        candidates.push(KeybindChord { key: "]".to_string(), ctrl, shift, alt });
-    }
-    if *code == DomainKeyCode::BracketLeft {
-        candidates.push(KeybindChord { key: "[".to_string(), ctrl, shift, alt });
-    }
-    if *code == DomainKeyCode::ArrowRight {
-        candidates.push(KeybindChord { key: "arrowright".to_string(), ctrl, shift, alt });
-        candidates.push(KeybindChord { key: "right".to_string(), ctrl, shift, alt });
-    }
-    if *code == DomainKeyCode::ArrowLeft {
-        candidates.push(KeybindChord { key: "arrowleft".to_string(), ctrl, shift, alt });
-        candidates.push(KeybindChord { key: "left".to_string(), ctrl, shift, alt });
-    }
-    if *code == DomainKeyCode::ArrowUp {
-        candidates.push(KeybindChord { key: "arrowup".to_string(), ctrl, shift, alt });
-        candidates.push(KeybindChord { key: "up".to_string(), ctrl, shift, alt });
-    }
-    if *code == DomainKeyCode::ArrowDown {
-        candidates.push(KeybindChord { key: "arrowdown".to_string(), ctrl, shift, alt });
-        candidates.push(KeybindChord { key: "down".to_string(), ctrl, shift, alt });
-    }
-
-    candidates
+    compile_action_map(config)
 }
 
 /// Translates a domain keyboard event into a high-level application command using pre-compiled keybindings.
@@ -1344,25 +874,7 @@ pub fn parse_key_command_with_compiled(
     is_input_focused: bool,
     compiled: &CompiledKeybinds,
 ) -> Option<AppCommand> {
-    // Escape always closes overlays/modals regardless of focus
-    if matches!(input.key, DomainKey::Named(DomainNamedKey::Escape))
-        || input.code == DomainKeyCode::Escape
-    {
-        return Some(AppCommand::CloseOverlay);
-    }
-
-    let candidates = extract_candidate_chords(input);
-
-    for candidate in &candidates {
-        if let Some(cmd) = compiled.get(candidate) {
-            if is_input_focused && is_blocked_while_input_focused(candidate, cmd) {
-                continue;
-            }
-            return Some(cmd);
-        }
-    }
-
-    None
+    parse_action_with_compiled(input, is_input_focused, compiled)
 }
 
 /// Translates a domain keyboard event into a high-level application command
@@ -1380,38 +892,7 @@ pub fn parse_key_command_with_config(
 /// comment editor has keyboard focus so typing, cursor movement, word selection, and clipboard
 /// shortcuts never leak into background thread/sidebar actions.
 fn is_blocked_while_input_focused(candidate: &KeybindChord, cmd: AppCommand) -> bool {
-    // Any chord without Ctrl or Alt (single keys, Shift+keys, Enter, Arrows, Tab, Delete, PageUp/Down)
-    // is reserved for the focused text editor/input.
-    if !candidate.ctrl && !candidate.alt {
-        return true;
-    }
-
-    // Cursor movement, selection, and editing keys must never trigger app commands even with Ctrl/Alt
-    // (e.g. Ctrl+ArrowLeft/Right word navigation, Ctrl+Backspace/Delete word deletion, Ctrl+Home/End).
-    let k = candidate.key.as_str();
-    if matches!(
-        k,
-        "arrowup"
-            | "up"
-            | "arrowdown"
-            | "down"
-            | "arrowleft"
-            | "left"
-            | "arrowright"
-            | "right"
-            | "home"
-            | "end"
-            | "pageup"
-            | "pagedown"
-            | "backspace"
-            | "delete"
-            | "space"
-    ) {
-        return true;
-    }
-
-    // Standard clipboard / selection / undo shortcuts inside text editors
-    if candidate.ctrl && !candidate.alt && !candidate.shift && matches!(k, "a" | "c" | "x" | "v" | "z" | "y") {
+    if is_editing_chord_blocked_in_input(candidate) {
         return true;
     }
 
@@ -1442,6 +923,8 @@ fn is_blocked_while_input_focused(candidate: &KeybindChord, cmd: AppCommand) -> 
             | AppCommand::OpenThreadBackground
             | AppCommand::JumpBackward
             | AppCommand::JumpForward
+            | AppCommand::NavigateBack
+            | AppCommand::NavigateForward
             | AppCommand::DeleteSelectedPost
             | AppCommand::TogglePostYou
             | AppCommand::NavigateNextYouReply

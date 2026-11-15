@@ -3,12 +3,12 @@ use common::create_test_app;
 
 use rschan::gui::app::Message;
 use rschan::gui::components::board_view::BoardMessage;
-use rschan::gui::components::sidebar::SidebarMessage;
+use rschan::gui::components::sidebar::{RschanSidebarAction, SidebarMessage};
 use rschan::gui::components::thread_view::ThreadViewMode;
 use rschan::gui::components::PostStreamMessage;
 use rschan::model::command::{parse_key_command, AppCommand};
 use rschan::model::settings::AppSettings;
-use rschan::model::tab::{TabKind, TabTree};
+use rschan::model::tab::{ChanRoute, ChanTabKindExt, ChanTabTreeExt, TabKind, TabTree};
 use iced::keyboard::key::{Code, Named};
 use iced::keyboard::{Key, Modifiers};
 
@@ -817,7 +817,9 @@ fn test_refactored_toolbar_builder() {
 
 #[test]
 fn test_theme_resolution_and_custom_palette() {
-    use rschan::gui::theme::{hex_to_color, color_to_hex, DARK_PALETTE, LIGHT_PALETTE};
+    use rschan::gui::theme::{
+        color_to_hex, hex_to_color, CustomColorsExt, DARK_PALETTE, LIGHT_PALETTE,
+    };
     use rschan::model::settings::{AppSettings, CustomColors};
 
     // 1. Default settings resolves to DARK_PALETTE
@@ -1175,11 +1177,11 @@ fn test_refresh_board_with_first_post_filtered_selects_first_visible_thread() {
     let board_tab = app.tab_tree.add_tab(
         None,
         "/g/ - Board Index".to_string(),
-        TabKind::Board {
+        TabKind::View(ChanRoute::Board {
             board_code: "g".to_string(),
             page: 1,
             site: "4chan".to_string(),
-        },
+        }),
     );
     app.tab_tree.select_tab(board_tab);
 
@@ -1254,7 +1256,7 @@ fn test_refresh_board_with_first_post_filtered_selects_first_visible_thread() {
     // 4. Pressing OpenSelected must open thread 1 (#105076685), NOT the filtered thread 0
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
     let new_active_tab = app.tab_tree.get_active_tab().unwrap();
-    if let TabKind::Thread { thread_no, .. } = &new_active_tab.kind {
+    if let TabKind::View(ChanRoute::Thread { thread_no, .. }) = &new_active_tab.kind {
         assert_eq!(*thread_no, 105076685, "OpenSelected must open the first visible thread");
     } else {
         panic!("Expected active tab to be the opened thread");
@@ -1494,7 +1496,7 @@ fn test_archive_view_rendering_and_filtering() {
     let tab_id = app.tab_tree.add_tab(
         None,
         "Local Archive".to_string(),
-        TabKind::Archive { board_code: None },
+        TabKind::View(ChanRoute::Archive { board_code: None }),
     );
     app.tab_tree.select_tab(tab_id);
 
@@ -1598,7 +1600,7 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
     let tab_id = app.tab_tree.add_tab(
         None,
         "Local Archive".to_string(),
-        TabKind::Archive { board_code: None },
+        TabKind::View(ChanRoute::Archive { board_code: None }),
     );
     app.tab_tree.select_tab(tab_id);
 
@@ -1741,7 +1743,7 @@ fn test_archive_view_delete_thread_and_files() {
     let tab_id = app.tab_tree.add_tab(
         None,
         "Local Archive".to_string(),
-        TabKind::Archive { board_code: None },
+        TabKind::View(ChanRoute::Archive { board_code: None }),
     );
     app.tab_tree.select_tab(tab_id);
     app.tab_states.entry(tab_id).or_default().archive_threads = Some(vec![record]);
@@ -1776,25 +1778,25 @@ fn test_archive_url_shorthand_and_navbar_routing() {
     app.sidebar_url_input = "archive".to_string();
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
     let active = app.tab_tree.get_active_tab().unwrap();
-    assert!(matches!(active.kind, TabKind::Archive { board_code: None }));
+    assert!(matches!(active.kind, TabKind::View(ChanRoute::Archive { board_code: None })));
 
     // 2. URL bar shorthand "/g/archive"
     app.sidebar_url_input = "/g/archive".to_string();
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
     let active2 = app.tab_tree.get_active_tab().unwrap();
-    assert!(matches!(&active2.kind, TabKind::Archive { board_code: Some(b) } if b == "g"));
+    assert!(matches!(&active2.kind, TabKind::View(ChanRoute::Archive { board_code: Some(b) }) if b == "g"));
 
     // 3. Navbar OpenArchive message
     let _ = app.update(Message::OpenArchive { board_code: Some("pol".to_string()) });
     let active3 = app.tab_tree.get_active_tab().unwrap();
-    assert!(matches!(&active3.kind, TabKind::Archive { board_code: Some(b) } if b == "pol"));
+    assert!(matches!(&active3.kind, TabKind::View(ChanRoute::Archive { board_code: Some(b) }) if b == "pol"));
 
     // 4. BoardView OpenArchive
     use rschan::gui::components::board_view::BoardMessage;
     let _ = app.update(Message::Board(BoardMessage::OpenArchive("v".to_string())));
     let active4 = app.tab_tree.get_active_tab().unwrap();
     let v_arch_1 = active4.id;
-    assert!(matches!(&active4.kind, TabKind::Archive { board_code: Some(b) } if b == "v"));
+    assert!(matches!(&active4.kind, TabKind::View(ChanRoute::Archive { board_code: Some(b) }) if b == "v"));
 
     // 5. Duplicate archive view tabs are allowed via OpenArchive and URL bar
     let count_before = app.tab_tree.nodes.len();
@@ -1802,7 +1804,7 @@ fn test_archive_url_shorthand_and_navbar_routing() {
     assert_eq!(app.tab_tree.nodes.len(), count_before + 1);
     let active5 = app.tab_tree.get_active_tab().unwrap();
     assert_ne!(active5.id, v_arch_1);
-    assert!(matches!(&active5.kind, TabKind::Archive { board_code: Some(b) } if b == "v"));
+    assert!(matches!(&active5.kind, TabKind::View(ChanRoute::Archive { board_code: Some(b) }) if b == "v"));
 
     app.sidebar_url_input = "/g/archive".to_string();
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
@@ -1938,8 +1940,10 @@ fn test_user_settings_storage_directory_workflow() {
     let _ = app.update(Message::Settings(SettingsMessage::Close));
     assert!(!app.settings_modal.is_open);
 
-    // 9. Open via SidebarMessage::OpenSettings and dismiss via Esc (CloseOverlay)
-    let _ = app.update(Message::Sidebar(SidebarMessage::OpenSettings));
+    // 9. Open via SidebarMessage::HeaderAction(RschanSidebarAction::OpenSettings) and dismiss via Esc (CloseOverlay)
+    let _ = app.update(Message::Sidebar(SidebarMessage::HeaderAction(
+        RschanSidebarAction::OpenSettings,
+    )));
     assert!(app.settings_modal.is_open);
     let _ = app.update(Message::CommandTriggered(AppCommand::CloseOverlay));
     assert!(!app.settings_modal.is_open);
@@ -1975,7 +1979,7 @@ fn test_background_thread_open_and_blink_in_archive_view() {
     let archive_tab_id = app.tab_tree.add_tab(
         None,
         "Local Archive Explorer".to_string(),
-        TabKind::Archive { board_code: None },
+        TabKind::View(ChanRoute::Archive { board_code: None }),
     );
     app.tab_tree.select_tab(archive_tab_id);
 
@@ -2042,7 +2046,7 @@ fn test_background_thread_open_and_blink_in_archive_view() {
     let _ = app.update(Message::CommandTriggered(AppCommand::OpenThreadBackground));
     assert_eq!(app.tab_tree.active_tab_id, Some(archive_tab_id), "Active tab must not change");
     let thread_3001_id = app.tab_tree.nodes.iter().find_map(|(id, node)| match &node.kind {
-        TabKind::Thread { thread_no: 3001, .. } => Some(*id),
+        TabKind::View(ChanRoute::Thread { thread_no: 3001, .. }) => Some(*id),
         _ => None,
     }).expect("Thread 3001 must be opened as tab");
     assert_eq!(app.tab_tree.nodes.get(&thread_3001_id).unwrap().parent_id, Some(archive_tab_id));
@@ -2066,7 +2070,7 @@ fn test_background_thread_open_and_blink_in_archive_view() {
     }));
     assert_eq!(app.tab_tree.active_tab_id, Some(archive_tab_id));
     let thread_3002_id = app.tab_tree.nodes.iter().find_map(|(id, node)| match &node.kind {
-        TabKind::Thread { thread_no: 3002, .. } => Some(*id),
+        TabKind::View(ChanRoute::Thread { thread_no: 3002, .. }) => Some(*id),
         _ => None,
     }).expect("Thread 3002 must be opened");
 
@@ -2088,7 +2092,7 @@ fn test_background_thread_open_and_blink_in_archive_view() {
     }));
     assert_eq!(app.tab_tree.active_tab_id, Some(archive_tab_id));
     let thread_3003_id = app.tab_tree.nodes.iter().find_map(|(id, node)| match &node.kind {
-        TabKind::Thread { thread_no: 3003, .. } => Some(*id),
+        TabKind::View(ChanRoute::Thread { thread_no: 3003, .. }) => Some(*id),
         _ => None,
     }).expect("Thread 3003 must be opened via Ctrl-click");
 
@@ -2105,16 +2109,16 @@ fn test_background_thread_open_and_blink_in_archive_view() {
 fn test_archive_view_configurable_keybinds() {
     let mut app = create_test_app();
     let board_tab_id = app.tab_tree.active_tab_id.unwrap();
-    assert!(matches!(app.tab_tree.nodes[&board_tab_id].kind, TabKind::Board { .. }));
+    assert!(matches!(app.tab_tree.nodes[&board_tab_id].kind, TabKind::View(ChanRoute::Board { .. })));
 
     // 1. OpenArchive command opens the local archive tab
     let _ = app.update(Message::CommandTriggered(AppCommand::OpenArchive));
     let archive_id = app.tab_tree.active_tab_id.expect("Must switch to archive tab");
-    assert!(matches!(app.tab_tree.nodes[&archive_id].kind, TabKind::Archive { .. }));
+    assert!(matches!(app.tab_tree.nodes[&archive_id].kind, TabKind::View(ChanRoute::Archive { .. })));
 
     // Initial archive opened from /g/ board has /g/ selected
     let initial_node = app.tab_tree.get_active_tab().unwrap();
-    if let TabKind::Archive { board_code } = &initial_node.kind {
+    if let TabKind::View(ChanRoute::Archive { board_code }) = &initial_node.kind {
         assert_eq!(board_code.as_deref(), Some("g"), "Archive opened from /g/ should start on /g/");
     } else {
         panic!("Active tab must be Archive");
@@ -2151,7 +2155,7 @@ fn test_archive_view_configurable_keybinds() {
     let state = app.tab_states.get(&archive_id).unwrap();
     assert!(!state.archive_board_picker_open, "Selecting board must close dropdown");
     let active_node = app.tab_tree.get_active_tab().unwrap();
-    if let TabKind::Archive { board_code } = &active_node.kind {
+    if let TabKind::View(ChanRoute::Archive { board_code }) = &active_node.kind {
         assert_eq!(board_code.as_deref(), Some("v"), "Must select /v/");
     } else {
         panic!("Active tab must remain Archive");
@@ -2237,18 +2241,18 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
     // 2. ToggleCatalog ('V') switches Board <-> Catalog and Thread -> Board
     let mut app = create_test_app();
     let board_tab_id = app.tab_tree.active_tab_id.unwrap();
-    assert!(matches!(app.tab_tree.get_active_tab().unwrap().kind, TabKind::Board { .. }));
+    assert!(matches!(app.tab_tree.get_active_tab().unwrap().kind, TabKind::View(ChanRoute::Board { .. })));
 
     let _ = app.update(Message::CommandTriggered(AppCommand::ToggleCatalog));
     assert!(matches!(
         app.tab_tree.get_active_tab().unwrap().kind,
-        TabKind::Catalog { ref board_code, .. } if board_code == "g"
+        TabKind::View(ChanRoute::Catalog { ref board_code, .. }) if board_code == "g"
     ));
 
     let _ = app.update(Message::CommandTriggered(AppCommand::ToggleCatalog));
     assert!(matches!(
         app.tab_tree.get_active_tab().unwrap().kind,
-        TabKind::Board { ref board_code, .. } if board_code == "g"
+        TabKind::View(ChanRoute::Board { ref board_code, .. }) if board_code == "g"
     ));
 
     let thread_tab_id = app.tab_tree.add_tab(
@@ -2260,7 +2264,7 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
     let _ = app.update(Message::CommandTriggered(AppCommand::ToggleCatalog));
     assert!(matches!(
         app.tab_tree.get_active_tab().unwrap().kind,
-        TabKind::Board { ref board_code, .. } if board_code == "g"
+        TabKind::View(ChanRoute::Board { ref board_code, .. }) if board_code == "g"
     ));
     app.tab_tree.select_tab(thread_tab_id);
 

@@ -19,38 +19,17 @@ use std::path::PathBuf;
 use iced::{Subscription, Task};
 
 use crate::gui::app::tasks::{fetch_archive_threads, fetch_board, fetch_catalog, fetch_container, fetch_thread};
-use crate::gui::components::navbar::Navbar;
 use crate::gui::components::sidebar::{DropTarget, SidebarMessage};
 use crate::gui::video::VideoPlayer;
 use crate::model::settings::AppSettings;
-use crate::model::tab::{TabId, TabKind, TabTree};
+use crate::model::tab::{ChanRoute, ChanTabNodeExt, ChanTabTreeExt, TabId, TabKind, TabTree};
 
-#[derive(Debug, Clone)]
-pub struct TabBlinkState {
-    pub tab_id: TabId,
-    pub start_time: std::time::Instant,
-}
-
-#[derive(Debug, Clone)]
-pub struct AppWindowState {
-    pub window_id: iced::window::Id,
-    pub tab_tree: TabTree,
-    pub sidebar_url_input: String,
-    pub sidebar_visible: bool,
-    pub is_search_open: bool,
-    pub is_history_open: bool,
-    pub context_menu_tab: Option<TabId>,
-    pub renaming_tab: Option<TabId>,
-    pub renaming_title: String,
-    pub window_width: f32,
-    pub window_height: f32,
-    pub window_position: Option<iced::Point>,
-}
+pub use bough_iced::{TabBlinkState, key_press_input_from_iced};
+pub type AppWindowState = bough_iced::AppWindowState<ChanRoute>;
 
 pub struct IcedApp {
     pub tab_tree: TabTree,
     pub settings: AppSettings,
-    pub navbar: Navbar,
     pub tab_states: HashMap<TabId, TabSession>,
     pub default_state: TabSession,
     pub sidebar_url_input: String,
@@ -163,19 +142,19 @@ impl IcedApp {
                 Some(storage_dir.clone())
             };
             match &tab.kind {
-                TabKind::Board {
+                TabKind::View(ChanRoute::Board {
                     board_code, page, ..
-                } => fetch_board(tab_id, board_code, *page, fetch_dir),
-                TabKind::Catalog { board_code, .. } => {
+                }) => fetch_board(tab_id, board_code, *page, fetch_dir),
+                TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                     fetch_catalog(tab_id, board_code, fetch_dir)
                 }
-                TabKind::Thread {
+                TabKind::View(ChanRoute::Thread {
                     board_code,
                     thread_no,
                     ..
-                } => fetch_thread(tab_id, board_code, *thread_no, fetch_dir),
+                }) => fetch_thread(tab_id, board_code, *thread_no, fetch_dir),
                 TabKind::Container => fetch_container(tab_id, tab_tree, tab.id, fetch_dir),
-                TabKind::Archive { board_code } => {
+                TabKind::View(ChanRoute::Archive { board_code }) => {
                     fetch_archive_threads(tab_id, board_code.clone(), storage_dir)
                 }
                 _ => Task::none(),
@@ -210,11 +189,11 @@ impl IcedApp {
 
         let mut tab_states = HashMap::new();
         for (&id, node) in &tab_tree.nodes {
-            if node.unread_count > 0 || node.unread_you_count > 0 || node.is_dead {
+            if node.unread_count() > 0 || node.unread_you_count() > 0 || node.is_dead() {
                 let state = TabSession {
-                    unread_count: node.unread_count,
-                    unread_you_count: node.unread_you_count,
-                    is_dead: node.is_dead,
+                    unread_count: node.unread_count(),
+                    unread_you_count: node.unread_you_count(),
+                    is_dead: node.is_dead(),
                     viewport_width: (1280.0_f32 - 250.0).max(400.0),
                     viewport_height: (840.0_f32 - 80.0).max(300.0),
                     ..Default::default()
@@ -233,7 +212,6 @@ impl IcedApp {
         let mut app = Self {
             tab_tree,
             settings,
-            navbar: Navbar::new(),
             tab_states,
             default_state: TabSession {
                 viewport_width: (1280.0_f32 - 250.0).max(400.0),
@@ -305,13 +283,13 @@ impl IcedApp {
                 let w_sidebar = snap.sidebar_visible;
                 let sec_tree = TabTree::from_window_snapshot(snap, next_id);
                 for (&id, node) in &sec_tree.nodes {
-                    if node.unread_count > 0 || node.unread_you_count > 0 || node.is_dead {
+                    if node.unread_count() > 0 || node.unread_you_count() > 0 || node.is_dead() {
                         app.tab_states.insert(
                             id,
                             TabSession {
-                                unread_count: node.unread_count,
-                                unread_you_count: node.unread_you_count,
-                                is_dead: node.is_dead,
+                                unread_count: node.unread_count(),
+                                unread_you_count: node.unread_you_count(),
+                                is_dead: node.is_dead(),
                                 viewport_width: (w_width - 250.0).max(400.0),
                                 viewport_height: (w_height - 80.0).max(300.0),
                                 ..Default::default()
@@ -803,7 +781,7 @@ impl IcedApp {
         let store = crate::model::archive_store::ArchiveStore::new(&storage_dir);
         if let Some(tab) = self.tab_tree.get_active_tab() {
             match &tab.kind {
-                TabKind::Thread { board_code, thread_no, .. } => {
+                TabKind::View(ChanRoute::Thread { board_code, thread_no, .. }) => {
                     let op_time = self
                         .tab_tree
                         .active_tab_id
@@ -813,7 +791,7 @@ impl IcedApp {
                         .unwrap_or(1729324800);
                     store.resolve_thread_dir(board_code, op_time, *thread_no)
                 }
-                TabKind::Board { board_code, .. } => {
+                TabKind::View(ChanRoute::Board { board_code, .. }) => {
                     storage_dir.join(crate::model::archive_store::ArchiveStore::clean_board(board_code))
                 }
                 TabKind::Container => {
@@ -826,7 +804,7 @@ impl IcedApp {
                         storage_dir
                     }
                 }
-                TabKind::Archive { board_code } => {
+                TabKind::View(ChanRoute::Archive { board_code }) => {
                     if let Some(b) = board_code {
                         storage_dir.join(crate::model::archive_store::ArchiveStore::clean_board(b))
                     } else {
@@ -970,8 +948,8 @@ impl IcedApp {
                     .flat_map(|w| w.tab_tree.nodes.iter()),
             )
             .any(|(&id, node)| {
-                !node.is_dead
-                    && matches!(node.kind, TabKind::Thread { .. })
+                !node.is_dead()
+                    && matches!(node.kind, TabKind::View(ChanRoute::Thread { .. }))
                     && self
                         .tab_states
                         .get(&id)
@@ -1034,120 +1012,6 @@ impl IcedApp {
         }
 
         Subscription::batch(subs)
-    }
-}
-
-/// Converts an `iced::keyboard` key event into the `iced`-free [`crate::model::command::KeyPressInput`] domain struct.
-pub fn key_press_input_from_iced(
-    key: &iced::keyboard::Key,
-    code: &iced::keyboard::key::Code,
-    modifiers: &iced::keyboard::Modifiers,
-) -> crate::model::command::KeyPressInput {
-    use crate::model::command::{DomainKey, DomainKeyCode, DomainNamedKey, KeyPressInput};
-    use iced::keyboard::key::{Code, Named};
-    use iced::keyboard::Key;
-
-    let domain_key = match key {
-        Key::Character(s) => DomainKey::Character(s.to_string()),
-        Key::Named(named) => DomainKey::Named(match named {
-            Named::Tab => DomainNamedKey::Tab,
-            Named::Escape => DomainNamedKey::Escape,
-            Named::Enter => DomainNamedKey::Enter,
-            Named::Space => DomainNamedKey::Space,
-            Named::Backspace => DomainNamedKey::Backspace,
-            Named::Delete => DomainNamedKey::Delete,
-            Named::ArrowUp => DomainNamedKey::ArrowUp,
-            Named::ArrowDown => DomainNamedKey::ArrowDown,
-            Named::ArrowLeft => DomainNamedKey::ArrowLeft,
-            Named::ArrowRight => DomainNamedKey::ArrowRight,
-            Named::PageUp => DomainNamedKey::PageUp,
-            Named::PageDown => DomainNamedKey::PageDown,
-            Named::Home => DomainNamedKey::Home,
-            Named::End => DomainNamedKey::End,
-            Named::F2 => DomainNamedKey::F2,
-            _ => DomainNamedKey::Other,
-        }),
-        Key::Unidentified => DomainKey::Unidentified,
-    };
-
-    let domain_code = match code {
-        Code::KeyA => DomainKeyCode::KeyA,
-        Code::KeyB => DomainKeyCode::KeyB,
-        Code::KeyC => DomainKeyCode::KeyC,
-        Code::KeyD => DomainKeyCode::KeyD,
-        Code::KeyE => DomainKeyCode::KeyE,
-        Code::KeyF => DomainKeyCode::KeyF,
-        Code::KeyG => DomainKeyCode::KeyG,
-        Code::KeyH => DomainKeyCode::KeyH,
-        Code::KeyI => DomainKeyCode::KeyI,
-        Code::KeyJ => DomainKeyCode::KeyJ,
-        Code::KeyK => DomainKeyCode::KeyK,
-        Code::KeyL => DomainKeyCode::KeyL,
-        Code::KeyM => DomainKeyCode::KeyM,
-        Code::KeyN => DomainKeyCode::KeyN,
-        Code::KeyO => DomainKeyCode::KeyO,
-        Code::KeyP => DomainKeyCode::KeyP,
-        Code::KeyQ => DomainKeyCode::KeyQ,
-        Code::KeyR => DomainKeyCode::KeyR,
-        Code::KeyS => DomainKeyCode::KeyS,
-        Code::KeyT => DomainKeyCode::KeyT,
-        Code::KeyU => DomainKeyCode::KeyU,
-        Code::KeyV => DomainKeyCode::KeyV,
-        Code::KeyW => DomainKeyCode::KeyW,
-        Code::KeyX => DomainKeyCode::KeyX,
-        Code::KeyY => DomainKeyCode::KeyY,
-        Code::KeyZ => DomainKeyCode::KeyZ,
-        Code::Digit0 => DomainKeyCode::Digit0,
-        Code::Digit1 => DomainKeyCode::Digit1,
-        Code::Digit2 => DomainKeyCode::Digit2,
-        Code::Digit3 => DomainKeyCode::Digit3,
-        Code::Digit4 => DomainKeyCode::Digit4,
-        Code::Digit5 => DomainKeyCode::Digit5,
-        Code::Digit6 => DomainKeyCode::Digit6,
-        Code::Digit7 => DomainKeyCode::Digit7,
-        Code::Digit8 => DomainKeyCode::Digit8,
-        Code::Digit9 => DomainKeyCode::Digit9,
-        Code::Numpad0 => DomainKeyCode::Numpad0,
-        Code::Numpad1 => DomainKeyCode::Numpad1,
-        Code::Numpad2 => DomainKeyCode::Numpad2,
-        Code::Numpad3 => DomainKeyCode::Numpad3,
-        Code::Numpad4 => DomainKeyCode::Numpad4,
-        Code::Numpad5 => DomainKeyCode::Numpad5,
-        Code::Numpad6 => DomainKeyCode::Numpad6,
-        Code::Numpad7 => DomainKeyCode::Numpad7,
-        Code::Numpad8 => DomainKeyCode::Numpad8,
-        Code::Numpad9 => DomainKeyCode::Numpad9,
-        Code::NumpadAdd => DomainKeyCode::NumpadAdd,
-        Code::NumpadSubtract => DomainKeyCode::NumpadSubtract,
-        Code::Equal => DomainKeyCode::Equal,
-        Code::Minus => DomainKeyCode::Minus,
-        Code::BracketLeft => DomainKeyCode::BracketLeft,
-        Code::BracketRight => DomainKeyCode::BracketRight,
-        Code::Slash => DomainKeyCode::Slash,
-        Code::Comma => DomainKeyCode::Comma,
-        Code::Tab => DomainKeyCode::Tab,
-        Code::Escape => DomainKeyCode::Escape,
-        Code::Enter => DomainKeyCode::Enter,
-        Code::Space => DomainKeyCode::Space,
-        Code::Backspace => DomainKeyCode::Backspace,
-        Code::Delete => DomainKeyCode::Delete,
-        Code::ArrowUp => DomainKeyCode::ArrowUp,
-        Code::ArrowDown => DomainKeyCode::ArrowDown,
-        Code::ArrowLeft => DomainKeyCode::ArrowLeft,
-        Code::ArrowRight => DomainKeyCode::ArrowRight,
-        Code::PageUp => DomainKeyCode::PageUp,
-        Code::PageDown => DomainKeyCode::PageDown,
-        Code::F2 => DomainKeyCode::F2,
-        _ => DomainKeyCode::Other,
-    };
-
-    KeyPressInput {
-        key: domain_key,
-        code: domain_code,
-        ctrl: modifiers.control(),
-        shift: modifiers.shift(),
-        alt: modifiers.alt(),
-        command: modifiers.command(),
     }
 }
 

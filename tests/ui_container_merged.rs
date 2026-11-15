@@ -3,7 +3,9 @@ use common::create_test_app;
 
 use rschan::gui::app::Message;
 use rschan::gui::components::thread_view::ThreadViewMode;
-use rschan::model::tab::TabKind;
+use rschan::model::tab::{
+    ChanFlatTabItemExt, ChanTabKindExt, ChanTabNodeExt, ChanTabTreeExt, TabKind,
+};
 
 #[test]
 fn test_container_tab_jk_navigation_and_images() {
@@ -314,7 +316,7 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
         ],
     });
     state_t1.unread_count = 2;
-    app.tab_tree.nodes.get_mut(&t1).unwrap().unread_count = 2;
+    app.tab_tree.nodes.get_mut(&t1).unwrap().set_unread_count(2);
 
     // Populate t2 state (3 posts, 2 unread)
     let state_t2 = app.tab_states.entry(t2).or_default();
@@ -326,7 +328,7 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
         ],
     });
     state_t2.unread_count = 2;
-    app.tab_tree.nodes.get_mut(&t2).unwrap().unread_count = 2;
+    app.tab_tree.nodes.get_mut(&t2).unwrap().set_unread_count(2);
 
     // Cumulative unread count of container in sidebar is 4
     assert_eq!(app.tab_tree.total_unread_count(c1), 4);
@@ -371,10 +373,10 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
     let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::PostFocused(2)));
 
     // Thread 100 was read up to post 101 (index 1 of 3 -> 1 unread remaining)
-    assert_eq!(app.tab_tree.nodes[&t1].unread_count, 1);
+    assert_eq!(app.tab_tree.nodes[&t1].unread_count(), 1);
     assert_eq!(app.tab_states[&t1].unread_count, 1);
     // Thread 200 has only seen post 200 (index 0 of 3 -> 2 unread remaining)
-    assert_eq!(app.tab_tree.nodes[&t2].unread_count, 2);
+    assert_eq!(app.tab_tree.nodes[&t2].unread_count(), 2);
     assert_eq!(app.tab_states[&t2].unread_count, 2);
     // Container cumulative unread is now 1 + 2 = 3
     assert_eq!(app.tab_tree.total_unread_count(c1), 3);
@@ -387,9 +389,9 @@ fn test_viewing_posts_in_merged_container_updates_child_tab_unread_counts() {
     app.update_container_unread_counts(c1);
 
     // Both threads must now have unread_count = 0
-    assert_eq!(app.tab_tree.nodes[&t1].unread_count, 0);
+    assert_eq!(app.tab_tree.nodes[&t1].unread_count(), 0);
     assert_eq!(app.tab_states[&t1].unread_count, 0);
-    assert_eq!(app.tab_tree.nodes[&t2].unread_count, 0);
+    assert_eq!(app.tab_tree.nodes[&t2].unread_count(), 0);
     assert_eq!(app.tab_states[&t2].unread_count, 0);
     // Container cumulative unread is now 0
     assert_eq!(app.tab_tree.total_unread_count(c1), 0);
@@ -491,11 +493,11 @@ fn test_container_multi_level_nested_threads_unread_badge() {
 
     // Set unread counts:
     // t1 has 2 unread
-    tree.nodes.get_mut(&t1).unwrap().unread_count = 2;
+    tree.nodes.get_mut(&t1).unwrap().set_unread_count(2);
     // t2 has 3 unread
-    tree.nodes.get_mut(&t2).unwrap().unread_count = 3;
+    tree.nodes.get_mut(&t2).unwrap().set_unread_count(3);
     // t3 has 5 unread
-    tree.nodes.get_mut(&t3).unwrap().unread_count = 5;
+    tree.nodes.get_mut(&t3).unwrap().set_unread_count(5);
 
     // Verify total_unread_count for each node:
     // t3 has no children -> 5
@@ -510,13 +512,13 @@ fn test_container_multi_level_nested_threads_unread_badge() {
     // Sidebar flattened representation check
     let flat = tree.flatten_visible();
     let flat_c1 = flat.iter().find(|item| item.id == c1).unwrap();
-    assert_eq!(flat_c1.total_unread_count, 10, "Container sidebar badge must show 10 across all nested levels");
+    assert_eq!(flat_c1.total_unread_count(), 10, "Container sidebar badge must show 10 across all nested levels");
 
     let flat_t1 = flat.iter().find(|item| item.id == t1).unwrap();
-    assert_eq!(flat_t1.total_unread_count, 10);
+    assert_eq!(flat_t1.total_unread_count(), 10);
 
     let flat_t2 = flat.iter().find(|item| item.id == t2).unwrap();
-    assert_eq!(flat_t2.total_unread_count, 8);
+    assert_eq!(flat_t2.total_unread_count(), 8);
 }
 
 #[test]
@@ -541,8 +543,8 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
     );
 
     // Initial unread counts on nodes (unvisited tabs: tab_states have no thread_data)
-    app.tab_tree.nodes.get_mut(&t1).unwrap().unread_count = 2;
-    app.tab_tree.nodes.get_mut(&t2).unwrap().unread_count = 4;
+    app.tab_tree.nodes.get_mut(&t1).unwrap().set_unread_count(2);
+    app.tab_tree.nodes.get_mut(&t2).unwrap().set_unread_count(4);
     assert_eq!(app.tab_tree.total_unread_count(c1), 6);
 
     // 3. Populate container merged posts:
@@ -587,10 +589,10 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
     let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::PostFocused(3)));
 
     // t1 has no posts remaining after index 3 in the container -> unread_count MUST be 0 even if unvisited!
-    assert_eq!(app.tab_tree.nodes[&t1].unread_count, 0, "t1 unread count must update to 0 when we are past all its posts");
+    assert_eq!(app.tab_tree.nodes[&t1].unread_count(), 0, "t1 unread count must update to 0 when we are past all its posts");
 
     // t2 still has posts 202 and 203 remaining -> unread_count is 2
-    assert_eq!(app.tab_tree.nodes[&t2].unread_count, 2);
+    assert_eq!(app.tab_tree.nodes[&t2].unread_count(), 2);
 
     // Container cumulative unread is now 0 + 2 = 2
     assert_eq!(app.tab_tree.total_unread_count(c1), 2);
@@ -600,8 +602,8 @@ fn test_container_unread_updates_when_past_child_thread_posts() {
     app.update_container_unread_counts(c1);
 
     // All unreads must be 0
-    assert_eq!(app.tab_tree.nodes[&t1].unread_count, 0);
-    assert_eq!(app.tab_tree.nodes[&t2].unread_count, 0);
+    assert_eq!(app.tab_tree.nodes[&t1].unread_count(), 0);
+    assert_eq!(app.tab_tree.nodes[&t2].unread_count(), 0);
     assert_eq!(app.tab_tree.total_unread_count(c1), 0);
 }
 

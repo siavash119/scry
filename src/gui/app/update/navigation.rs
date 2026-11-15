@@ -20,16 +20,16 @@ use crate::gui::operation::find_bounds;
 use crate::model::api::{parse_catalog, parse_index_page, CatalogExt};
 use crate::model::archive_store::ArchiveStore;
 use crate::model::session::NavTarget;
-use crate::model::tab::TabKind;
+use crate::model::tab::{ChanRoute, ChanTabKindExt, ChanTabNodeExt, ChanTabTreeExt, TabKind};
 
 impl IcedApp {
     pub(crate) fn scroller_id_for_kind(tab_kind: &TabKind) -> Option<Id> {
         match tab_kind {
-            TabKind::Thread { .. } => Some(Id::new(THREAD_SCROLLABLE_ID)),
-            TabKind::Board { .. } => Some(Id::new(BOARD_SCROLLABLE_ID)),
-            TabKind::Catalog { .. } => Some(Id::new(CATALOG_SCROLLABLE_ID)),
+            TabKind::View(ChanRoute::Thread { .. }) => Some(Id::new(THREAD_SCROLLABLE_ID)),
+            TabKind::View(ChanRoute::Board { .. }) => Some(Id::new(BOARD_SCROLLABLE_ID)),
+            TabKind::View(ChanRoute::Catalog { .. }) => Some(Id::new(CATALOG_SCROLLABLE_ID)),
             TabKind::Container => Some(Id::new(CONTAINER_SCROLLABLE_ID)),
-            TabKind::Archive { .. } => Some(Id::new(ARCHIVE_SCROLLABLE_ID)),
+            TabKind::View(ChanRoute::Archive { .. }) => Some(Id::new(ARCHIVE_SCROLLABLE_ID)),
             _ => None,
         }
     }
@@ -46,7 +46,7 @@ impl IcedApp {
             return Some(post_path_card_id(path));
         }
         match tab_kind {
-            TabKind::Thread { .. } => Some(if view_mode == ThreadViewMode::Gallery {
+            TabKind::View(ChanRoute::Thread { .. }) => Some(if view_mode == ThreadViewMode::Gallery {
                 gallery_post_card_id(item_no)
             } else {
                 post_card_id(item_no)
@@ -56,13 +56,13 @@ impl IcedApp {
             } else {
                 container_post_card_id(item_no)
             }),
-            TabKind::Board { .. } => Some(if nested_path.is_some() {
+            TabKind::View(ChanRoute::Board { .. }) => Some(if nested_path.is_some() {
                 board_op_card_id(item_no)
             } else {
                 thread_card_id(item_no)
             }),
-            TabKind::Catalog { .. } => Some(catalog_thread_card_id(item_no)),
-            TabKind::Archive { .. } => Some(archive_thread_card_id(item_no)),
+            TabKind::View(ChanRoute::Catalog { .. }) => Some(catalog_thread_card_id(item_no)),
+            TabKind::View(ChanRoute::Archive { .. }) => Some(archive_thread_card_id(item_no)),
             _ => None,
         }
     }
@@ -76,14 +76,14 @@ impl IcedApp {
         if let Some(path) = nested_path
             && path.len() > 1
         {
-            return Some(if matches!(tab_kind, TabKind::Board { .. }) {
+            return Some(if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
                 post_path_card_id(path)
             } else {
                 post_body_path_card_id(path)
             });
         }
         match tab_kind {
-            TabKind::Thread { .. } => Some(if view_mode == ThreadViewMode::Gallery {
+            TabKind::View(ChanRoute::Thread { .. }) => Some(if view_mode == ThreadViewMode::Gallery {
                 gallery_post_card_id(item_no)
             } else {
                 post_body_card_id(item_no)
@@ -93,9 +93,9 @@ impl IcedApp {
             } else {
                 container_post_body_card_id(item_no)
             }),
-            TabKind::Board { .. } => Some(board_op_card_id(item_no)),
-            TabKind::Catalog { .. } => Some(catalog_thread_card_id(item_no)),
-            TabKind::Archive { .. } => Some(archive_thread_card_id(item_no)),
+            TabKind::View(ChanRoute::Board { .. }) => Some(board_op_card_id(item_no)),
+            TabKind::View(ChanRoute::Catalog { .. }) => Some(catalog_thread_card_id(item_no)),
+            TabKind::View(ChanRoute::Archive { .. }) => Some(archive_thread_card_id(item_no)),
             _ => None,
         }
     }
@@ -127,7 +127,7 @@ impl IcedApp {
                     state.suppress_next_scroll_focus_clamp = true;
                     if matches!(tab_kind, TabKind::Container) {
                         self.update_container_unread_counts(active_id);
-                    } else if matches!(tab_kind, TabKind::Thread { .. }) {
+                    } else if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
                         self.update_thread_unread_count(active_id);
                     }
                 }
@@ -142,7 +142,7 @@ impl IcedApp {
                     }
                     if matches!(tab_kind, TabKind::Container) {
                         self.update_container_unread_counts(active_id);
-                    } else if matches!(tab_kind, TabKind::Thread { .. }) {
+                    } else if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
                         self.update_thread_unread_count(active_id);
                     }
                 }
@@ -280,8 +280,8 @@ impl IcedApp {
             let is_private = self.is_tab_private(tab_id);
             let fetch_dir = self.fetch_storage_dir_for_tab(tab_id);
             self.load_you_posts_for_tab(tab_id);
-            let node_unread = self.tab_tree.nodes.get(&tab_id).map(|n| n.unread_count).unwrap_or(0);
-            let node_unread_you = self.tab_tree.nodes.get(&tab_id).map(|n| n.unread_you_count).unwrap_or(0);
+            let node_unread = self.tab_tree.nodes.get(&tab_id).map(|n| n.unread_count()).unwrap_or(0);
+            let node_unread_you = self.tab_tree.nodes.get(&tab_id).map(|n| n.unread_you_count()).unwrap_or(0);
             let state = self.tab_states.entry(tab_id).or_default();
             if state.unread_count == 0 && node_unread > 0 {
                 state.unread_count = node_unread;
@@ -289,7 +289,7 @@ impl IcedApp {
             }
 
             match &tab_kind {
-                TabKind::Board { board_code, page, .. } => {
+                TabKind::View(ChanRoute::Board { board_code, page, .. }) => {
                     if state.board_data.is_some() {
                         self.is_refreshing = false;
                         let scroll_y = state.scroll_y;
@@ -310,7 +310,7 @@ impl IcedApp {
                     self.is_refreshing = true;
                     return fetch_board(tab_id, board_code, *page, fetch_dir);
                 }
-                TabKind::Thread { board_code, thread_no, .. } => {
+                TabKind::View(ChanRoute::Thread { board_code, thread_no, .. }) => {
                     if let Some(thread) = &state.thread_data {
                         self.is_refreshing = false;
                         if let Some(target_post) = state.pending_target_post.take()
@@ -339,7 +339,7 @@ impl IcedApp {
                                 if thread.is_dead() {
                                     state.is_dead = true;
                                     if let Some(node) = self.tab_tree.nodes.get_mut(&tab_id) {
-                                        node.is_dead = true;
+                                        node.set_dead(true);
                                     }
                                 }
                                 state.thread_data = Some(thread);
@@ -372,7 +372,7 @@ impl IcedApp {
                     self.is_refreshing = true;
                     return fetch_thread(tab_id, board_code, *thread_no, fetch_dir);
                 }
-                TabKind::Catalog { board_code, .. } => {
+                TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                     if state.catalog_data.is_some() {
                         self.is_refreshing = false;
                         let scroll_y = state.scroll_y;
@@ -444,7 +444,7 @@ impl IcedApp {
                     self.is_refreshing = true;
                     return fetch_container(tab_id, &self.tab_tree, tab_id, fetch_dir);
                 }
-                TabKind::Archive { board_code } => {
+                TabKind::View(ChanRoute::Archive { board_code }) => {
                     if state.archive_threads.is_some() {
                         self.is_refreshing = false;
                         let scroll_y = state.scroll_y;
@@ -541,7 +541,7 @@ impl IcedApp {
         if let Some((tab_id, tab_kind)) = self.tab_tree.get_active_tab().map(|t| (t.id, t.kind.clone())) {
             let fetch_dir = self.fetch_storage_dir_for_tab(tab_id);
             match &tab_kind {
-                TabKind::Board { board_code, page, .. } => {
+                TabKind::View(ChanRoute::Board { board_code, page, .. }) => {
                     self.is_refreshing = true;
                     if let Some(state) = self.tab_states.get_mut(&tab_id) {
                         state.scroll_y = 0.0;
@@ -552,14 +552,14 @@ impl IcedApp {
                     let fetch_task = fetch_board(tab_id, board_code, *page, fetch_dir);
                     return Task::batch(vec![scroll_task, fetch_task]);
                 }
-                TabKind::Thread { board_code, thread_no, .. } => {
+                TabKind::View(ChanRoute::Thread { board_code, thread_no, .. }) => {
                     self.is_refreshing = true;
                     let state = self.tab_states.entry(tab_id).or_default();
                     state.reset_refresh_timer();
                     state.is_auto_updating = false;
                     return fetch_thread(tab_id, board_code, *thread_no, fetch_dir);
                 }
-                TabKind::Catalog { board_code, .. } => {
+                TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                     self.is_refreshing = true;
                     if let Some(state) = self.tab_states.get_mut(&tab_id) {
                         state.scroll_y = 0.0;
@@ -579,7 +579,7 @@ impl IcedApp {
                     }
                     return fetch_container(tab_id, &self.tab_tree, tab_id, fetch_dir);
                 }
-                TabKind::Archive { board_code } => {
+                TabKind::View(ChanRoute::Archive { board_code }) => {
                     self.is_refreshing = true;
                     return fetch_archive_threads(tab_id, board_code.clone(), storage_dir);
                 }
@@ -605,14 +605,14 @@ impl IcedApp {
                     .flat_map(|w| w.tab_tree.nodes.iter()),
             )
             .filter_map(|(&tab_id, node)| {
-                if node.is_dead {
+                if node.is_dead() {
                     return None;
                 }
-                if let TabKind::Thread {
+                if let TabKind::View(ChanRoute::Thread {
                     board_code,
                     thread_no,
                     ..
-                } = &node.kind
+                }) = &node.kind
                 {
                     Some((tab_id, board_code.clone(), *thread_no))
                 } else {
@@ -666,5 +666,31 @@ impl IcedApp {
         };
         let state = self.tab_states.entry(tab_id).or_default();
         state.ensure_focused_visible(&tab_kind, &self.compiled_filters);
+    }
+
+    /// Steps backward one entry in the active tab's per-tab [`RouteHistory`].
+    pub(crate) fn navigate_tab_back(&mut self) -> Task<Message> {
+        let Some(active_id) = self.tab_tree.active_tab_id else {
+            return Task::none();
+        };
+        if self.tab_tree.go_back(active_id).is_some() {
+            self.tab_states_reset_for_replaced_tab(active_id);
+            self.sync_and_save_session();
+            return self.switch_to_active_tab();
+        }
+        Task::none()
+    }
+
+    /// Steps forward one entry in the active tab's per-tab [`RouteHistory`].
+    pub(crate) fn navigate_tab_forward(&mut self) -> Task<Message> {
+        let Some(active_id) = self.tab_tree.active_tab_id else {
+            return Task::none();
+        };
+        if self.tab_tree.go_forward(active_id).is_some() {
+            self.tab_states_reset_for_replaced_tab(active_id);
+            self.sync_and_save_session();
+            return self.switch_to_active_tab();
+        }
+        Task::none()
     }
 }

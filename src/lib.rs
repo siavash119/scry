@@ -31,9 +31,9 @@ mod architecture_tests {
     #[test]
     fn test_domain_and_cli_have_zero_gui_or_iced_dependencies() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let command_file = manifest_dir.join("src/model/command.rs");
         let mut files = Vec::new();
         collect_rs_files(&manifest_dir.join("src/model"), &mut files);
+        collect_rs_files(&manifest_dir.join("crates/bough-core/src"), &mut files);
         files.push(manifest_dir.join("src/cli.rs"));
 
         for file in files {
@@ -45,13 +45,11 @@ mod architecture_tests {
                 "{} must not depend on crate::gui",
                 file.display()
             );
-            if file != command_file {
-                assert!(
-                    !non_test.contains("iced::") && !non_test.contains("use iced"),
-                    "{} must not depend on iced",
-                    file.display()
-                );
-            }
+            assert!(
+                !non_test.contains("iced::") && !non_test.contains("use iced"),
+                "{} must not depend on iced",
+                file.display()
+            );
         }
     }
 
@@ -84,6 +82,7 @@ mod architecture_tests {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let mut files = Vec::new();
         collect_rs_files(&manifest_dir.join("src/gui/components"), &mut files);
+        collect_rs_files(&manifest_dir.join("crates/bough-iced/src"), &mut files);
 
         for file in files {
             let content = std::fs::read_to_string(&file)

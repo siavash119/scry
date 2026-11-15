@@ -11,7 +11,7 @@ use crate::model::api::posting::{
 use crate::model::api::{CaptchaChallenge, Thread};
 use crate::model::db::ArchivedThreadRecord;
 use crate::model::filter::FilterRule;
-use crate::model::tab::TabKind;
+use crate::model::tab::{ChanRoute, TabKind};
 
 /// Base minimum horizontal width (in logical pixels at `1.0x` font scale) required to keep
 /// post body text side-by-side to the right of an inline-expanded image.
@@ -1443,11 +1443,11 @@ impl<C: CommentContent> TabSession<C> {
     /// Returns a unified `PostStream` view when `tab_kind` is `TabKind::Thread` or `TabKind::Container`.
     pub fn post_stream<'a>(&'a self, tab_kind: &'a TabKind) -> Option<PostStream<'a>> {
         match tab_kind {
-            TabKind::Thread {
+            TabKind::View(ChanRoute::Thread {
                 board_code,
                 thread_no,
                 ..
-            } => self.thread_data.as_ref().map(|thread| PostStream::SingleThread {
+            }) => self.thread_data.as_ref().map(|thread| PostStream::SingleThread {
                 board_code,
                 thread_no: *thread_no,
                 thread,
@@ -2021,7 +2021,7 @@ impl<C: CommentContent> TabSession<C> {
         if let Some(stream) = self.post_stream(tab_kind) {
             let is_container = matches!(tab_kind, TabKind::Container);
             let default_board = match tab_kind {
-                TabKind::Thread { board_code, .. } => board_code.as_str(),
+                TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
                 _ => "",
             };
             let vis = self.stream_visibility(default_board, filters);
@@ -2052,7 +2052,7 @@ impl<C: CommentContent> TabSession<C> {
             }
         } else {
             match tab_kind {
-                TabKind::Board { board_code, .. } => {
+                TabKind::View(ChanRoute::Board { board_code, .. }) => {
                     if let Some(ref index) = self.board_data {
                         let mut cursor = 16.0f32;
                         for (idx, thread) in index.threads.iter().enumerate() {
@@ -2068,7 +2068,7 @@ impl<C: CommentContent> TabSession<C> {
                         raw_total_h = cursor.max(1.0);
                     }
                 }
-                TabKind::Archive { .. } => {
+                TabKind::View(ChanRoute::Archive { .. }) => {
                     if let Some(ref records) = self.archive_threads {
                         let mut cursor = 12.0f32;
                         for (idx, record) in records.iter().enumerate() {
@@ -2437,15 +2437,15 @@ impl<C: CommentContent> TabSession<C> {
             return stream.len();
         }
         match tab_kind {
-            TabKind::Board { .. } => self
+            TabKind::View(ChanRoute::Board { .. }) => self
                 .board_data
                 .as_ref()
                 .map(|index| index.threads.len())
                 .unwrap_or(0),
-            TabKind::Catalog { board_code, .. } => {
+            TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 self.visible_catalog_threads(board_code, filters).len()
             }
-            TabKind::Archive { .. } => self
+            TabKind::View(ChanRoute::Archive { .. }) => self
                 .archive_threads
                 .as_ref()
                 .map(|records| records.len())
@@ -2466,15 +2466,15 @@ impl<C: CommentContent> TabSession<C> {
                 .is_some_and(|item| self.is_post_visible_in_tab(item.post, item.board_code, filters));
         }
         match tab_kind {
-            TabKind::Board { board_code, .. } => self
+            TabKind::View(ChanRoute::Board { board_code, .. }) => self
                 .board_data
                 .as_ref()
                 .and_then(|index| index.threads.get(idx))
                 .is_some_and(|t| is_thread_visible(t, board_code, &self.search_filter, filters)),
-            TabKind::Catalog { board_code, .. } => {
+            TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 idx < self.visible_catalog_threads(board_code, filters).len()
             }
-            TabKind::Archive { .. } => self
+            TabKind::View(ChanRoute::Archive { .. }) => self
                 .archive_threads
                 .as_ref()
                 .and_then(|records| records.get(idx))
@@ -2493,17 +2493,17 @@ impl<C: CommentContent> TabSession<C> {
             return stream.get(idx).map(|item| item.post.no);
         }
         match tab_kind {
-            TabKind::Board { .. } => self
+            TabKind::View(ChanRoute::Board { .. }) => self
                 .board_data
                 .as_ref()
                 .and_then(|index| index.threads.get(idx))
                 .and_then(|t| t.op())
                 .map(|op| op.no),
-            TabKind::Catalog { board_code, .. } => self
+            TabKind::View(ChanRoute::Catalog { board_code, .. }) => self
                 .visible_catalog_threads(board_code, filters)
                 .get(idx)
                 .map(|t| t.no),
-            TabKind::Archive { .. } => self
+            TabKind::View(ChanRoute::Archive { .. }) => self
                 .archive_threads
                 .as_ref()
                 .and_then(|records| records.get(idx))
@@ -2517,9 +2517,9 @@ impl<C: CommentContent> TabSession<C> {
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> Option<usize> {
-        if matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
+        if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container) {
             let default_board = match tab_kind {
-                TabKind::Thread { board_code, .. } => board_code.as_str(),
+                TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
                 _ => "",
             };
             return self
@@ -2537,9 +2537,9 @@ impl<C: CommentContent> TabSession<C> {
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> Option<usize> {
-        if matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
+        if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container) {
             let default_board = match tab_kind {
-                TabKind::Thread { board_code, .. } => board_code.as_str(),
+                TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
                 _ => "",
             };
             return self
@@ -2564,7 +2564,7 @@ impl<C: CommentContent> TabSession<C> {
             return Some((item.post.clone(), item.thread_no, item.board_code.to_string()));
         }
         match tab_kind {
-            TabKind::Board { board_code, .. } => {
+            TabKind::View(ChanRoute::Board { board_code, .. }) => {
                 let index = self.board_data.as_ref()?;
                 index.threads.iter().find_map(|t| {
                     let op_no = t.op().map(|o| o.no).unwrap_or(post_no);
@@ -2574,7 +2574,7 @@ impl<C: CommentContent> TabSession<C> {
                         .map(|p| (p.clone(), op_no, board_code.clone()))
                 })
             }
-            TabKind::Archive { .. } => {
+            TabKind::View(ChanRoute::Archive { .. }) => {
                 let records = self.archive_threads.as_ref()?;
                 let record = records.iter().find(|r| r.thread_no == post_no)?;
                 Some((record.to_op_post(), record.thread_no, record.board.clone()))
@@ -2634,7 +2634,7 @@ impl<C: CommentContent> TabSession<C> {
             return Some((item.post.clone(), item.thread_no, item.board_code.to_string()));
         }
         match tab_kind {
-            TabKind::Board { board_code, .. } => {
+            TabKind::View(ChanRoute::Board { board_code, .. }) => {
                 let index = self.board_data.as_ref()?;
                 let thread = index
                     .threads
@@ -2656,7 +2656,7 @@ impl<C: CommentContent> TabSession<C> {
                 };
                 Some((post.clone(), op.no, board_code.clone()))
             }
-            TabKind::Catalog { board_code, .. } => {
+            TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 let visible = self.visible_catalog_threads(board_code, filters);
                 let ct = visible.get(self.focused_idx).or_else(|| visible.first())?;
                 let post = Post {
@@ -2670,7 +2670,7 @@ impl<C: CommentContent> TabSession<C> {
                 };
                 Some((post, ct.no, board_code.clone()))
             }
-            TabKind::Archive { .. } => {
+            TabKind::View(ChanRoute::Archive { .. }) => {
                 let records = self.archive_threads.as_ref()?;
                 let is_vis = |r: &ArchivedThreadRecord| {
                     (!self.archive_full_media_only || r.is_fully_archived)
@@ -2697,7 +2697,7 @@ impl<C: CommentContent> TabSession<C> {
         if path.is_empty() {
             return false;
         }
-        if matches!(tab_kind, TabKind::Board { .. }) {
+        if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
             if let Some(ref nested_path) = self.focused_nested_path {
                 return path == nested_path.as_slice()
                     || (path.len() == 1 && nested_path.last() == path.first());
@@ -2727,7 +2727,7 @@ impl<C: CommentContent> TabSession<C> {
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> Option<String> {
-        if let TabKind::Catalog { board_code, .. } = tab_kind {
+        if let TabKind::View(ChanRoute::Catalog { board_code, .. }) = tab_kind {
             let visible = self.visible_catalog_threads(board_code, filters);
             let cat_thread = visible.get(self.focused_idx).or_else(|| visible.first())?;
             let com = cat_thread.clean_com();
@@ -2809,7 +2809,7 @@ impl<C: CommentContent> TabSession<C> {
         filters: &[FilterRule],
     ) -> Option<(String, u64, String)> {
         match tab_kind {
-            TabKind::Board { board_code, .. } => {
+            TabKind::View(ChanRoute::Board { board_code, .. }) => {
                 let index = self.board_data.as_ref()?;
                 let thread = index
                     .threads
@@ -2828,7 +2828,7 @@ impl<C: CommentContent> TabSession<C> {
                     .unwrap_or_else(|| format!("Thread #{}", op.no));
                 Some((board_code.clone(), op.no, subject))
             }
-            TabKind::Catalog { board_code, .. } => {
+            TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 let visible = self.visible_catalog_threads(board_code, filters);
                 let ct = visible.get(self.focused_idx).or_else(|| visible.first())?;
                 let subject = {
@@ -2846,7 +2846,7 @@ impl<C: CommentContent> TabSession<C> {
                 };
                 Some((board_code.clone(), ct.no, subject))
             }
-            TabKind::Archive { .. } => {
+            TabKind::View(ChanRoute::Archive { .. }) => {
                 let records = self.archive_threads.as_ref()?;
                 let is_vis = |r: &ArchivedThreadRecord| {
                     (!self.archive_full_media_only || r.is_fully_archived)
@@ -2879,14 +2879,14 @@ impl<C: CommentContent> TabSession<C> {
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> SelectionAction {
-        if matches!(tab_kind, TabKind::Archive { .. }) && self.archive_board_picker_open {
+        if matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. })) && self.archive_board_picker_open {
             let choice = self.selected_archive_board_choice();
             self.archive_board_picker_open = false;
             return SelectionAction::SelectArchiveBoard(choice);
         }
 
         match tab_kind {
-            TabKind::Board { .. } | TabKind::Catalog { .. } | TabKind::Archive { .. } => {
+            TabKind::View(ChanRoute::Board { .. }) | TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. }) => {
                 if let Some((board_code, thread_no, subject)) =
                     self.resolve_open_thread_target(tab_kind, filters)
                 {
@@ -2899,7 +2899,7 @@ impl<C: CommentContent> TabSession<C> {
                     SelectionAction::None
                 }
             }
-            TabKind::Thread { .. } | TabKind::Container => {
+            TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container => {
                 let target_path = if let Some(ref path) = self.focused_nested_path {
                     Some(path.clone())
                 } else {
@@ -3032,7 +3032,7 @@ impl<C: CommentContent> TabSession<C> {
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> Option<(u64, bool)> {
-        if !matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
+        if !matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container) {
             return None;
         }
         let root_no = if let Some(first) = self.focused_nested_path.as_ref().and_then(|p| p.first()) {
@@ -3120,11 +3120,11 @@ impl<C: CommentContent> TabSession<C> {
             .all(|(_, b, t)| b == first_thread.0 && *t == first_thread.1);
 
         let single_thread = match tab_kind {
-            TabKind::Thread {
+            TabKind::View(ChanRoute::Thread {
                 board_code,
                 thread_no,
                 ..
-            } => Some((board_code.clone(), *thread_no)),
+            }) => Some((board_code.clone(), *thread_no)),
             TabKind::Container => {
                 if all_same_thread {
                     Some((first_thread.0.clone(), first_thread.1))
@@ -3212,12 +3212,12 @@ impl<C: CommentContent> TabSession<C> {
             viewport_height: 900.0,
             ..Default::default()
         };
-        let tab_kind = TabKind::Thread {
+        let tab_kind = TabKind::View(ChanRoute::Thread {
             board_code: board.to_string(),
             thread_no,
             title: String::new(),
             site: "4chan".to_string(),
-        };
+        });
 
         if expand_images {
             for p in &thread.posts {
@@ -3572,7 +3572,7 @@ impl<C: CommentContent> TabSession<C> {
         }
         if self.thread_data.is_some()
             || !self.merged_posts.is_empty()
-            || matches!(tab_kind, Some(TabKind::Thread { .. } | TabKind::Container))
+            || matches!(tab_kind, Some(TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container))
         {
             if path.len() > 1 {
                 self.focused_nested_path = Some(path.clone());
@@ -3611,7 +3611,7 @@ impl<C: CommentContent> TabSession<C> {
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> Option<u64> {
-        if !matches!(tab_kind, TabKind::Board { .. } | TabKind::Archive { .. }) {
+        if !matches!(tab_kind, TabKind::View(ChanRoute::Board { .. }) | TabKind::View(ChanRoute::Archive { .. })) {
             return None;
         }
         let (post, _, _) = self.focused_post_with_context(tab_kind, filters)?;
@@ -3631,7 +3631,7 @@ impl<C: CommentContent> TabSession<C> {
         filters: &[FilterRule],
     ) -> bool {
         let visible_ids: Vec<u64> = match tab_kind {
-            TabKind::Board { board_code, .. } => {
+            TabKind::View(ChanRoute::Board { board_code, .. }) => {
                 let Some(index) = &self.board_data else {
                     return false;
                 };
@@ -3644,7 +3644,7 @@ impl<C: CommentContent> TabSession<C> {
                     .map(|op| op.no)
                     .collect()
             }
-            TabKind::Archive { .. } => {
+            TabKind::View(ChanRoute::Archive { .. }) => {
                 let Some(records) = &self.archive_threads else {
                     return false;
                 };
@@ -3758,7 +3758,7 @@ impl<C: CommentContent> TabSession<C> {
 
         if require_visible_if_root
             && path.len() == 1
-            && matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container)
+            && matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container)
             && !self.is_post_visible_in_tab(&post, &board_code, filters)
         {
             return MediaToggleOutcome::None;
@@ -3820,7 +3820,7 @@ impl<C: CommentContent> TabSession<C> {
                     .collect()
             };
 
-            if matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container)
+            if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container)
                 && let Some(p_no) = focused_post_no
             {
                 self.pending_media_check_path = Some(vec![p_no]);
@@ -3834,7 +3834,7 @@ impl<C: CommentContent> TabSession<C> {
             return downloads;
         }
         match tab_kind {
-            TabKind::Archive { .. } => {
+            TabKind::View(ChanRoute::Archive { .. }) => {
                 let Some(ref threads) = self.archive_threads else {
                     return Vec::new();
                 };
@@ -4111,7 +4111,7 @@ impl<C: CommentContent> TabSession<C> {
                 nested_path,
                 ..
             } => {
-                if matches!(tab_kind, TabKind::Catalog { .. }) {
+                if matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. })) {
                     self.ensure_comment_content_for_post_no(*item_no);
                 } else {
                     self.ensure_comment_content_at(self.focused_idx);
@@ -4141,8 +4141,8 @@ impl<C: CommentContent> TabSession<C> {
         }
         let total_items = self.stream_item_len(tab_kind, filters);
         if total_items == 0 {
-            return if matches!(tab_kind, TabKind::Catalog { .. })
-                || (matches!(tab_kind, TabKind::Archive { .. }) && self.archive_threads.is_some())
+            return if matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }))
+                || (matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. })) && self.archive_threads.is_some())
             {
                 self.scroll_y = self.content_height.max(1_000_000.0);
                 NavTarget::SnapEnd
@@ -4151,9 +4151,9 @@ impl<C: CommentContent> TabSession<C> {
             };
         }
         let cur_i = self.focused_idx.min(total_items - 1);
-        let next_idx = if matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
+        let next_idx = if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container) {
             let default_board = match tab_kind {
-                TabKind::Thread { board_code, .. } => board_code.as_str(),
+                TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
                 _ => "",
             };
             let vis = self.stream_visibility(default_board, filters);
@@ -4175,10 +4175,10 @@ impl<C: CommentContent> TabSession<C> {
         };
         if let Some(idx) = next_idx {
             self.focused_idx = idx;
-            if !matches!(tab_kind, TabKind::Catalog { .. } | TabKind::Archive { .. }) {
+            if !matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })) {
                 self.focused_nested_path = None;
             }
-            if matches!(tab_kind, TabKind::Thread { .. }) {
+            if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
                 let first_unread = total_items.saturating_sub(self.unread_count);
                 if idx >= first_unread {
                     let remaining = total_items.saturating_sub(idx + 1);
@@ -4195,7 +4195,7 @@ impl<C: CommentContent> TabSession<C> {
             }
             return NavTarget::None;
         }
-        if matches!(tab_kind, TabKind::Thread { .. }) {
+        if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
             self.unread_count = 0;
             self.unread_you_count = 0;
         }
@@ -4221,21 +4221,21 @@ impl<C: CommentContent> TabSession<C> {
         }
         if !matches!(
             tab_kind,
-            TabKind::Thread { .. }
+            TabKind::View(ChanRoute::Thread { .. })
                 | TabKind::Container
-                | TabKind::Board { .. }
-                | TabKind::Catalog { .. }
-                | TabKind::Archive { .. }
-        ) || (matches!(tab_kind, TabKind::Archive { .. }) && self.archive_threads.is_none())
+                | TabKind::View(ChanRoute::Board { .. })
+                | TabKind::View(ChanRoute::Catalog { .. })
+                | TabKind::View(ChanRoute::Archive { .. })
+        ) || (matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. })) && self.archive_threads.is_none())
         {
             return NavTarget::None;
         }
         let total_items = self.stream_item_len(tab_kind, filters);
         let bound = self.focused_idx.min(total_items);
         let prev_idx = if total_items > 0 && self.focused_idx > 0 {
-            if matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
+            if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container) {
                 let default_board = match tab_kind {
-                    TabKind::Thread { board_code, .. } => board_code.as_str(),
+                    TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
                     _ => "",
                 };
                 let vis = self.stream_visibility(default_board, filters);
@@ -4250,7 +4250,7 @@ impl<C: CommentContent> TabSession<C> {
         };
         if let Some(idx) = prev_idx {
             self.focused_idx = idx;
-            if !matches!(tab_kind, TabKind::Catalog { .. } | TabKind::Archive { .. }) {
+            if !matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })) {
                 self.focused_nested_path = None;
             }
             if let Some(item_no) = self.stream_item_id_at(idx, tab_kind, filters) {
@@ -4277,22 +4277,22 @@ impl<C: CommentContent> TabSession<C> {
         self.scroll_y = 0.0;
         if !matches!(
             tab_kind,
-            TabKind::Thread { .. }
+            TabKind::View(ChanRoute::Thread { .. })
                 | TabKind::Container
-                | TabKind::Board { .. }
-                | TabKind::Catalog { .. }
-                | TabKind::Archive { .. }
+                | TabKind::View(ChanRoute::Board { .. })
+                | TabKind::View(ChanRoute::Catalog { .. })
+                | TabKind::View(ChanRoute::Archive { .. })
         ) {
             return NavTarget::None;
         }
-        if matches!(tab_kind, TabKind::Board { .. }) {
+        if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
             self.focused_nested_path = None;
         }
         if let Some(first_idx) = self.first_visible_stream_idx(tab_kind, filters) {
             self.focused_idx = first_idx;
         } else if matches!(
             tab_kind,
-            TabKind::Container | TabKind::Catalog { .. } | TabKind::Archive { .. }
+            TabKind::Container | TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })
         ) {
             self.focused_idx = 0;
         }
@@ -4308,7 +4308,7 @@ impl<C: CommentContent> TabSession<C> {
 
     fn navigate_bottom_inner(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
         match tab_kind {
-            TabKind::Thread { .. } => {
+            TabKind::View(ChanRoute::Thread { .. }) => {
                 if self.post_stream(tab_kind).is_none() {
                     return NavTarget::None;
                 }
@@ -4329,7 +4329,7 @@ impl<C: CommentContent> TabSession<C> {
                 self.scroll_y = self.content_height.max(1_000_000.0);
                 NavTarget::SnapEnd
             }
-            TabKind::Board { .. } => {
+            TabKind::View(ChanRoute::Board { .. }) => {
                 self.focused_nested_path = None;
                 if self.board_data.is_none() {
                     return NavTarget::None;
@@ -4340,14 +4340,14 @@ impl<C: CommentContent> TabSession<C> {
                 self.scroll_y = self.content_height.max(1_000_000.0);
                 NavTarget::SnapEnd
             }
-            TabKind::Catalog { .. } => {
+            TabKind::View(ChanRoute::Catalog { .. }) => {
                 if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
                     self.focused_idx = idx;
                 }
                 self.scroll_y = self.content_height.max(1_000_000.0);
                 NavTarget::SnapEnd
             }
-            TabKind::Archive { .. } => {
+            TabKind::View(ChanRoute::Archive { .. }) => {
                 if let Some(threads) = &self.archive_threads
                     && !threads.is_empty()
                 {
@@ -4384,7 +4384,7 @@ impl<C: CommentContent> TabSession<C> {
         };
         let nested_path = if matches!(
             tab_kind,
-            TabKind::Thread { .. } | TabKind::Container | TabKind::Board { .. }
+            TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container | TabKind::View(ChanRoute::Board { .. })
         ) {
             self.focused_nested_path.clone()
         } else {
@@ -4521,7 +4521,7 @@ impl<C: CommentContent> TabSession<C> {
                 root_no,
                 collect_nested_paths_in_order(root_no, &self.nested_quotes),
             )
-        } else if let TabKind::Board { .. } = tab_kind {
+        } else if let TabKind::View(ChanRoute::Board { .. }) = tab_kind {
             let Some(thread) = self
                 .board_data
                 .as_ref()
@@ -4579,7 +4579,7 @@ impl<C: CommentContent> TabSession<C> {
         };
 
         self.focused_nested_path = target_path.clone();
-        let scroll_nested_path = if target_path.is_none() && matches!(tab_kind, TabKind::Board { .. }) {
+        let scroll_nested_path = if target_path.is_none() && matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
             Some(vec![root_post_no])
         } else {
             target_path
@@ -4612,9 +4612,9 @@ impl<C: CommentContent> TabSession<C> {
         is_forward: bool,
     ) -> NavTarget {
         let board_code = match tab_kind {
-            TabKind::Board { board_code, .. }
-            | TabKind::Thread { board_code, .. }
-            | TabKind::Catalog { board_code, .. } => board_code.as_str(),
+            TabKind::View(ChanRoute::Board { board_code, .. })
+            | TabKind::View(ChanRoute::Thread { board_code, .. })
+            | TabKind::View(ChanRoute::Catalog { board_code, .. }) => board_code.as_str(),
             _ => "",
         };
         let matches = self.matching_visible_post_indices(board_code, filters);
@@ -4655,7 +4655,7 @@ impl<C: CommentContent> TabSession<C> {
         if len == 0 {
             return;
         }
-        if matches!(tab_kind, TabKind::Catalog { .. }) {
+        if matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. })) {
             if self.focused_idx >= len {
                 self.focused_idx = len - 1;
             }
@@ -4673,11 +4673,11 @@ impl<C: CommentContent> TabSession<C> {
         if self.you_posts.is_empty() {
             return Vec::new();
         }
-        if !matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
+        if !matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container) {
             return Vec::new();
         }
         let default_board = match tab_kind {
-            TabKind::Thread { board_code, .. } => board_code.as_str(),
+            TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
             _ => "",
         };
         self.stream_visibility(default_board, filters)
@@ -4751,7 +4751,7 @@ impl<C: CommentContent> TabSession<C> {
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> NavTarget {
-        if let TabKind::Thread { board_code, .. } = tab_kind
+        if let TabKind::View(ChanRoute::Thread { board_code, .. }) = tab_kind
             && let Some(thread) = &self.thread_data
         {
             let total_posts = thread.posts.len();
@@ -5248,6 +5248,7 @@ pub fn is_catalog_thread_visible(
 mod tests {
     use super::*;
     use crate::model::api::Thread;
+    use crate::model::tab::ChanTabKindExt;
 
     fn sample_thread() -> Thread {
         Thread {
@@ -5859,7 +5860,7 @@ mod tests {
             in_page_search_query: "match token".to_string(),
             ..Default::default()
         };
-        let kind = TabKind::Archive { board_code: None };
+        let kind = TabKind::View(ChanRoute::Archive { board_code: None });
 
         // ensure_focused_visible advances from hidden #500 (idx 0) to first full-media thread #501 (idx 1)
         session.ensure_focused_visible(&kind, &[]);

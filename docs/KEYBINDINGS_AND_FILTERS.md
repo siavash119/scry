@@ -96,6 +96,8 @@ This document specifies the keyboard command registry, chord parsing rules, navi
 ### Tab Tree, Multi-Window & Hierarchy Management
 | Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
 | :--- | :--- | :--- | :--- |
+| `navigate_back` | `NavigateBack` | `["Alt+["]` | Steps backward one entry in the active tab's per-tab `RouteHistory` (`back_stack`) |
+| `navigate_forward` | `NavigateForward` | `["Alt+]"]` | Steps forward one entry in the active tab's per-tab `RouteHistory` (`forward_stack`) |
 | `select_next_tab` | `SelectNextTab` | `["Ctrl+Tab", "Ctrl+PageDown"]` | Switches to next visible tab in flattened tree order (wraps around) |
 | `select_prev_tab` | `SelectPrevTab` | `["Ctrl+Shift+Tab", "Ctrl+PageUp"]` | Switches to previous visible tab in flattened tree order (wraps around) |
 | `new_tab` | `NewTab` | `["Ctrl+t"]` | Creates a new blank tab and focuses the URL input (navigating on a childless blank tab replaces it in-place) |

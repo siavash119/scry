@@ -2,10 +2,12 @@ mod common;
 use common::create_test_app;
 
 use rschan::gui::app::{IcedApp, Message};
-use rschan::gui::components::sidebar::SidebarMessage;
+use rschan::gui::components::sidebar::{RschanSidebarAction, SidebarMessage};
 use rschan::gui::components::thread_view::ThreadViewMode;
 use rschan::model::command::AppCommand;
-use rschan::model::tab::{TabKind, TabTree};
+use rschan::model::tab::{
+    ChanFlatTabItemExt, ChanRoute, ChanTabKindExt, ChanTabNodeExt, TabKind, TabTree,
+};
 
 #[test]
 fn test_iced_app_initialization_and_default_tab() {
@@ -15,7 +17,7 @@ fn test_iced_app_initialization_and_default_tab() {
 
     let active_tab = app.tab_tree.get_active_tab().unwrap();
     assert_eq!(active_tab.title, "/g/ - Technology");
-    assert!(matches!(active_tab.kind, TabKind::Board { .. }));
+    assert!(matches!(active_tab.kind, TabKind::View(ChanRoute::Board { .. })));
 }
 
 #[test]
@@ -33,7 +35,7 @@ fn test_sidebar_url_input_opens_boards_and_threads() {
     let v_tab_id = app.tab_tree.active_tab_id.unwrap();
     let active_tab = app.tab_tree.get_active_tab().unwrap();
     assert_eq!(active_tab.title, "/v/ - Board");
-    assert!(matches!(active_tab.kind, TabKind::Board { ref board_code, .. } if board_code == "v"));
+    assert!(matches!(active_tab.kind, TabKind::View(ChanRoute::Board { ref board_code, .. }) if board_code == "v"));
 
     // 2. Shorthand thread "a/445566"
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("a/445566".to_string())));
@@ -42,7 +44,7 @@ fn test_sidebar_url_input_opens_boards_and_threads() {
     let a_thread_tab_id = app.tab_tree.active_tab_id.unwrap();
     let active_tab2 = app.tab_tree.get_active_tab().unwrap();
     assert_eq!(active_tab2.title, "/a/ - #445566");
-    assert!(matches!(active_tab2.kind, TabKind::Thread { ref board_code, thread_no, .. } if board_code == "a" && thread_no == 445566));
+    assert!(matches!(active_tab2.kind, TabKind::View(ChanRoute::Thread { ref board_code, thread_no, .. }) if board_code == "a" && thread_no == 445566));
 
     // 3. Full 4chan URL "https://boards.4channel.org/biz/thread/998811"
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("https://boards.4channel.org/biz/thread/998811/crypto".to_string())));
@@ -51,7 +53,7 @@ fn test_sidebar_url_input_opens_boards_and_threads() {
     let biz_thread_tab_id = app.tab_tree.active_tab_id.unwrap();
     let active_tab3 = app.tab_tree.get_active_tab().unwrap();
     assert_eq!(active_tab3.title, "/biz/ - #998811");
-    assert!(matches!(active_tab3.kind, TabKind::Thread { ref board_code, thread_no, .. } if board_code == "biz" && thread_no == 998811));
+    assert!(matches!(active_tab3.kind, TabKind::View(ChanRoute::Thread { ref board_code, thread_no, .. }) if board_code == "biz" && thread_no == 998811));
 
     // 4. Submitting an already-open board ("g") opens a duplicate board index tab and clears the input
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("g".to_string())));
@@ -61,7 +63,7 @@ fn test_sidebar_url_input_opens_boards_and_threads() {
     assert_ne!(app.tab_tree.active_tab_id, Some(initial_g_tab_id));
     let dup_g_tab = app.tab_tree.get_active_tab().unwrap();
     assert_eq!(dup_g_tab.title, "/g/ - Board");
-    assert!(matches!(dup_g_tab.kind, TabKind::Board { ref board_code, .. } if board_code == "g"));
+    assert!(matches!(dup_g_tab.kind, TabKind::View(ChanRoute::Board { ref board_code, .. }) if board_code == "g"));
 
     // 5. Submitting an already-open thread ("a/445566#p445566") focuses the existing thread tab and clears the input
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("a/445566#p445566".to_string())));
@@ -245,29 +247,29 @@ fn test_background_tab_auto_updates_and_shows_unread_count() {
 
     // Verify Tab 2 unread_count incremented by 3 in background
     let node = app.tab_tree.get_node(t2).unwrap();
-    assert_eq!(node.unread_count, 3);
+    assert_eq!(node.unread_count(), 3);
 
     // 3. Select Tab 2: unread_count is PRESERVED (still 3) because user has not scrolled to new posts!
     let _ = app.update(Message::TabSelected(t2));
     let node_after = app.tab_tree.get_node(t2).unwrap();
-    assert_eq!(node_after.unread_count, 3);
+    assert_eq!(node_after.unread_count(), 3);
     assert_eq!(app.tab_states[&t2].unread_count, 3);
     assert!(app.tab_states[&t2].thread_data.is_some());
     assert_eq!(app.tab_states[&t2].thread_data.as_ref().unwrap().posts.len(), 5);
 
     // 4. Focus post index 2 (first new post): unread_count decrements to 2
     let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::PostFocused(2)));
-    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 2);
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count(), 2);
     assert_eq!(app.tab_states[&t2].unread_count, 2);
 
     // 5. Focus post index 3: unread_count decrements to 1
     let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::PostFocused(3)));
-    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 1);
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count(), 1);
     assert_eq!(app.tab_states[&t2].unread_count, 1);
 
     // 6. Focus post index 4 (last new post): unread_count decrements to 0
     let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::PostFocused(4)));
-    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 0);
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count(), 0);
     assert_eq!(app.tab_states[&t2].unread_count, 0);
 }
 
@@ -298,7 +300,7 @@ fn test_new_posts_badge_counter_lifecycle() {
         result: Ok(initial_thread),
     });
 
-    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 0, "Initial thread load must not show unread badge");
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count(), 0, "Initial thread load must not show unread badge");
     assert_eq!(app.tab_states[&t1].unread_count, 0);
 
     // 2. User is reading at post 0; 2 new posts arrive
@@ -320,20 +322,20 @@ fn test_new_posts_badge_counter_lifecycle() {
         result: Ok(updated_thread),
     });
 
-    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 2, "Unread badge must increment by exactly 2");
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count(), 2, "Unread badge must increment by exactly 2");
     assert_eq!(app.tab_states[&t1].unread_count, 2);
 
     // 3. User clicks JumpToNewPosts -> jumps to first new post (index 3, post #4), NOT the bottom (index 4),
     //    and decrements unread_count to 1 remaining unread post (#5 at index 4)
     let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::JumpToNewPosts));
     assert_eq!(app.tab_states[&t1].focused_idx, 3, "Must jump to the first new post (index 3), not the bottom (index 4)");
-    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 1);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count(), 1);
     assert_eq!(app.tab_states[&t1].unread_count, 1);
 
     // 4. Triggering AppCommand::JumpToNewPosts keybind advances to the remaining unread post (index 4) and clears unread_count
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::JumpToNewPosts));
     assert_eq!(app.tab_states[&t1].focused_idx, 4);
-    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 0);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count(), 0);
     assert_eq!(app.tab_states[&t1].unread_count, 0);
 
     // 5. Ctrl+o (JumpBackward) returns through jump_list back to index 3 and then index 0
@@ -867,7 +869,7 @@ fn test_unread_count_decreases_as_user_scrolls_to_new_posts() {
     });
 
     assert_eq!(app.tab_states[&t1].unread_count, 4);
-    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 4);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count(), 4);
 
     // Scrolling down using NavigateNext ('j'):
     // Indices 0..9 are old posts. Index 10 is first new post.
@@ -876,7 +878,7 @@ fn test_unread_count_decreases_as_user_scrolls_to_new_posts() {
     // Focused index 10 (post 11) -> 3 remaining unread
     assert_eq!(app.tab_states[&t1].focused_idx, 10);
     assert_eq!(app.tab_states[&t1].unread_count, 3);
-    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 3);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count(), 3);
 
     // NavigateNext to index 11 (post 12) -> 2 remaining unread
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
@@ -891,7 +893,7 @@ fn test_unread_count_decreases_as_user_scrolls_to_new_posts() {
     // Scrolling to the bottom clears all unread
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateBottom));
     assert_eq!(app.tab_states[&t1].unread_count, 0);
-    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 0);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count(), 0);
 }
 
 #[test]
@@ -943,13 +945,13 @@ fn test_switching_to_tab_with_unread_posts_preserves_badge() {
     });
 
     // Verify unread count is 5 on both node and state
-    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 5);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count(), 5);
     assert_eq!(app.tab_states[&t1].unread_count, 5);
 
     // 4. Switch back to Tab 1: badge MUST NOT be cleared!
     let _ = app.update(Message::TabSelected(t1));
     assert_eq!(app.tab_tree.active_tab_id, Some(t1));
-    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 5, "Unread badge must be preserved on tab switch");
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count(), 5, "Unread badge must be preserved on tab switch");
     assert_eq!(app.tab_states[&t1].unread_count, 5);
 
     // 5. Scrollable reports initial viewport at restored position (scroll_y = 200.0, viewport_height = 700.0, content_height = 5000.0)
@@ -960,7 +962,7 @@ fn test_switching_to_tab_with_unread_posts_preserves_badge() {
     app.update_thread_unread_count(t1);
 
     // Badge MUST STILL be 5 because user is at y = 200.0 and hasn't scrolled to new posts!
-    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 5);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count(), 5);
     assert_eq!(app.tab_states[&t1].unread_count, 5);
 
     // 6. User scrolls down towards the bottom (y = 4280.0 where bottom is 5000 - 700 = 4300)
@@ -969,7 +971,7 @@ fn test_switching_to_tab_with_unread_posts_preserves_badge() {
     app.update_thread_unread_count(t1);
 
     // Now that the user actually scrolled to the bottom of the new posts, unread_count clears!
-    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count, 0);
+    assert_eq!(app.tab_tree.get_node(t1).unwrap().unread_count(), 0);
     assert_eq!(app.tab_states[&t1].unread_count, 0);
 }
 
@@ -981,21 +983,21 @@ fn test_first_tab_switch_after_launch_preserves_unread_count() {
     let mut tree = TabTree::new();
     let t1 = tree.add_tab(None, "/v/ - Board".to_string(), TabKind::board("v".to_string(), "4chan".to_string()));
     let t2 = tree.add_tab(None, "/g/ - #12345".to_string(), TabKind::thread("g".to_string(), 12345, "".to_string(), "4chan".to_string()));
-    tree.nodes.get_mut(&t2).unwrap().unread_count = 5;
+    tree.nodes.get_mut(&t2).unwrap().set_unread_count(5);
     tree.select_tab(t1);
 
     // 2. Launch application with restored session tree
     let (mut app, _) = rschan::gui::app::IcedApp::new_with_tree(tree);
-    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 5);
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count(), 5);
 
     let flat = app.tab_tree.flatten_visible();
     let flat_t2 = flat.iter().find(|item| item.id == t2).unwrap();
-    assert_eq!(flat_t2.total_unread_count, 5, "Sidebar must show 5 unread posts on launch");
+    assert_eq!(flat_t2.total_unread_count(), 5, "Sidebar must show 5 unread posts on launch");
 
     // 3. Switch to Tab 2 for the first time
     let _ = app.update(Message::TabSelected(t2));
     assert_eq!(app.tab_tree.active_tab_id, Some(t2));
-    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 5, "Tab selection must preserve unread count");
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count(), 5, "Tab selection must preserve unread count");
 
     // 4. Thread finishes loading from network / archive
     let posts: Vec<_> = (1..=20)
@@ -1008,7 +1010,7 @@ fn test_first_tab_switch_after_launch_preserves_unread_count() {
 
     // Unread count MUST STILL BE 5 (user has not scrolled down yet!)
     assert_eq!(app.tab_states[&t2].unread_count, 5);
-    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 5);
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count(), 5);
 
     // 5. Initial scroller mount report (at scroll_y = 0.0, top of thread)
     let state = app.tab_states.get_mut(&t2).unwrap();
@@ -1019,7 +1021,7 @@ fn test_first_tab_switch_after_launch_preserves_unread_count() {
 
     // Must still be 5!
     assert_eq!(app.tab_states[&t2].unread_count, 5);
-    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 5);
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count(), 5);
 
     // 6. User scrolls down to the bottom
     let state = app.tab_states.get_mut(&t2).unwrap();
@@ -1028,7 +1030,7 @@ fn test_first_tab_switch_after_launch_preserves_unread_count() {
 
     // Now unread count clears
     assert_eq!(app.tab_states[&t2].unread_count, 0);
-    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count, 0);
+    assert_eq!(app.tab_tree.get_node(t2).unwrap().unread_count(), 0);
 }
 
 #[test]
@@ -1132,10 +1134,10 @@ fn test_native_text_ellipsis_for_tab_titles_and_catalog_content() {
     let cat_id = app.tab_tree.add_tab(
         None,
         "/g/ - Catalog".to_string(),
-        TabKind::Catalog {
+        TabKind::View(ChanRoute::Catalog {
             board_code: "g".to_string(),
             site: "4chan".to_string(),
-        },
+        }),
     );
     app.tab_tree.select_tab(cat_id);
 
@@ -1169,15 +1171,18 @@ fn test_dynamic_window_title_and_sidebar_archive_settings_controls() {
     assert_eq!(app.title(), "rschan - Custom Tab Name");
 
     // 4. Sidebar OpenArchives button opens Local Archive tab and updates window title
-    use rschan::gui::components::sidebar::SidebarMessage;
-    let _ = app.update(Message::Sidebar(SidebarMessage::OpenArchives));
+    let _ = app.update(Message::Sidebar(SidebarMessage::HeaderAction(
+        RschanSidebarAction::OpenArchives,
+    )));
     let active = app.tab_tree.get_active_tab().unwrap();
-    assert!(matches!(active.kind, TabKind::Archive { board_code: None }));
+    assert!(matches!(active.kind, TabKind::View(ChanRoute::Archive { board_code: None })));
     assert_eq!(app.title(), "rschan - Local Archive");
 
     // 5. Sidebar OpenSettings button opens settings modal
     assert!(!app.settings_modal.is_open);
-    let _ = app.update(Message::Sidebar(SidebarMessage::OpenSettings));
+    let _ = app.update(Message::Sidebar(SidebarMessage::HeaderAction(
+        RschanSidebarAction::OpenSettings,
+    )));
     assert!(app.settings_modal.is_open);
 
     // 6. View rendering succeeds without top navbar
@@ -1293,7 +1298,7 @@ fn test_multi_window_new_window_tear_off_cross_window_drag_and_closed_history() 
     );
     assert!(matches!(
         app.tab_tree.get_node(blank_id).unwrap().kind,
-        TabKind::Board { ref board_code, .. } if board_code == "v"
+        TabKind::View(ChanRoute::Board { ref board_code, .. }) if board_code == "v"
     ));
 
     // 3. Spawn a new window via Ctrl+n (AppCommand::NewWindow)
@@ -1751,4 +1756,89 @@ fn test_private_tabs_and_private_windows_ephemeral_storage_and_history_cleanup()
     assert!(priv_app.tab_tree.is_private_window);
     assert!(priv_app.title().starts_with("rschan [Private]"));
     assert!(priv_app.tab_tree.nodes.values().all(|n| n.is_private));
+}
+
+#[test]
+fn test_per_tab_route_history_back_and_forward_via_sidebar_and_commands() {
+    use rschan::gui::components::board_view::BoardMessage;
+
+    let mut app = create_test_app();
+    app.tab_tree = TabTree::new();
+
+    // 1. Start with a Blank tab (simulating Ctrl+T)
+    let tab_id = app
+        .tab_tree
+        .add_tab(None, "New Tab".to_string(), TabKind::Blank);
+    app.tab_tree.select_tab(tab_id);
+    assert!(!app.tab_tree.get_node(tab_id).unwrap().route_history.can_go_back());
+    assert!(!app.tab_tree.get_node(tab_id).unwrap().route_history.can_go_forward());
+
+    // 2. Submit URL "g" -> replaces Blank in-place with /g/ Board (Page 1), pushing Blank onto back_stack
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged(
+        "g".to_string(),
+    )));
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
+    assert_eq!(app.tab_tree.active_tab_id, Some(tab_id));
+    assert!(matches!(
+        app.tab_tree.get_node(tab_id).unwrap().kind,
+        TabKind::View(ChanRoute::Board { ref board_code, page: 1, .. }) if board_code == "g"
+    ));
+    assert!(app.tab_tree.get_node(tab_id).unwrap().route_history.can_go_back());
+    assert!(!app.tab_tree.get_node(tab_id).unwrap().route_history.can_go_forward());
+
+    // 3. Advance to Page 2 -> pushes Page 1 onto back_stack
+    let _ = app.update(Message::Board(BoardMessage::NextPage));
+    assert!(matches!(
+        app.tab_tree.get_node(tab_id).unwrap().kind,
+        TabKind::View(ChanRoute::Board { ref board_code, page: 2, .. }) if board_code == "g"
+    ));
+
+    // 4. Toggle Catalog -> replaces in-place with /g/ Catalog, pushing Page 2 onto back_stack
+    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleCatalog));
+    assert!(matches!(
+        app.tab_tree.get_node(tab_id).unwrap().kind,
+        TabKind::View(ChanRoute::Catalog { ref board_code, .. }) if board_code == "g"
+    ));
+
+    // Render view with active back button enabled and forward button disabled
+    let _ = app.view();
+
+    // 5. Sidebar NavigateBack -> steps back to /g/ Board Page 2
+    let _ = app.update(Message::Sidebar(SidebarMessage::NavigateBack));
+    assert!(matches!(
+        app.tab_tree.get_node(tab_id).unwrap().kind,
+        TabKind::View(ChanRoute::Board { ref board_code, page: 2, .. }) if board_code == "g"
+    ));
+    assert!(app.tab_tree.get_node(tab_id).unwrap().route_history.can_go_back());
+    assert!(app.tab_tree.get_node(tab_id).unwrap().route_history.can_go_forward());
+
+    // 6. AppCommand::NavigateBack (Alt+[) -> steps back to /g/ Board Page 1
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateBack));
+    assert!(matches!(
+        app.tab_tree.get_node(tab_id).unwrap().kind,
+        TabKind::View(ChanRoute::Board { ref board_code, page: 1, .. }) if board_code == "g"
+    ));
+
+    // 7. Message::NavigateBack -> steps all the way back to Blank
+    let _ = app.update(Message::NavigateBack);
+    assert_eq!(app.tab_tree.get_node(tab_id).unwrap().kind, TabKind::Blank);
+    assert!(!app.tab_tree.get_node(tab_id).unwrap().route_history.can_go_back());
+    assert!(app.tab_tree.get_node(tab_id).unwrap().route_history.can_go_forward());
+
+    // Render Blank view and sidebar with forward enabled
+    let _ = app.view();
+
+    // 8. Sidebar NavigateForward + AppCommand::NavigateForward (Alt+]) -> steps forward to Page 1 then Page 2
+    let _ = app.update(Message::Sidebar(SidebarMessage::NavigateForward));
+    assert!(matches!(
+        app.tab_tree.get_node(tab_id).unwrap().kind,
+        TabKind::View(ChanRoute::Board { ref board_code, page: 1, .. }) if board_code == "g"
+    ));
+    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateForward));
+    assert!(matches!(
+        app.tab_tree.get_node(tab_id).unwrap().kind,
+        TabKind::View(ChanRoute::Board { ref board_code, page: 2, .. }) if board_code == "g"
+    ));
+    assert!(app.tab_tree.get_node(tab_id).unwrap().route_history.can_go_back());
+    assert!(app.tab_tree.get_node(tab_id).unwrap().route_history.can_go_forward());
 }

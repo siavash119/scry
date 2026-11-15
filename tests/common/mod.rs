@@ -1,6 +1,6 @@
 use rschan::gui::app::IcedApp;
 use rschan::model::settings::{AppSettings, TestSandbox};
-use rschan::model::tab::{TabKind, TabTree};
+use rschan::model::tab::{ChanTabKindExt, TabKind, TabTree};
 
 pub fn create_test_app() -> IcedApp {
     let sandbox = TestSandbox::lazy("env");

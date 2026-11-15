@@ -6,21 +6,28 @@ This document specifies the framework-agnostic domain model, network engine, loc
 
 ## 1. Architectural Separation of Concerns
 
-To allow the GUI layer to be swapped or rebuilt in any framework (e.g., Iced, egui, gpui, Slint, GTK4, Qt, Dioxus), the application is strictly divided into two layers:
+To allow the Tree Style Tab browser shell to be reused in arbitrary non-imageboard applications and allow the GUI layer to be swapped or rebuilt in any framework, the workspace is divided into four strictly layered crates/modules (see [`docs/adr/0001-extract-bough-browser-shell.md`](adr/0001-extract-bough-browser-shell.md)):
 
-1. **Core Model Layer (`src/model/` & `src/cli.rs`):**
+1. **Toolkit-Free Browser Shell Core (`crates/bough-core`):**
+   - Zero GUI, HTTP, or SQLite dependencies (`serde` + `serde_json` only).
+   - Owns `TabId`, `RouteMeta`, `ShellTabKind<R>` (`Blank`, `Container`, `View(R)`), `TabBadge` (with ancestor rollups across collapsed/container subtrees), per-tab `RouteHistory<R>` (`back_stack` / `forward_stack`, max 50 each), `NavAction<R>`, `TabNode<R>`, `FlatTabItem<R>`, `TabTree<R>`, `TabSubtree<R>`, `ClosedTabEntry<R>`, `ClosedWindowEntry<R>`, `WindowTreeSnapshot<R>`, private tab/window sanitization, 19-token `CustomColors`, and toolkit-free keybind types (`DomainKey`, `KeyPressInput`, `KeybindChord`, `KeybindAction`, `ShellCommand`, `CompiledKeybinds<C>`).
+
+2. **Reusable Iced Browser Shell (`crates/bough-iced`):**
+   - Re-exports `bough-core` and implements `AppPalette` (`DARK_PALETTE`, `LIGHT_PALETTE`, `CustomColorsExt`), `Toolbar`, `PageLayout`, `SearchBar`, `Sidebar` (with inline `[◀][▶][URL input…][→]` and pluggable header quick-action buttons), `capture_focused_keyboard`, default `Blank`/`Container` views, `BrowserHost`, multi-window `BrowserShell<H>`, and heterogeneous `ViewPlugin` + `ViewRouter` composition (demonstrated in `crates/bough-iced/examples/multi_view.rs`).
+
+3. **Imageboard Core Model Layer (`src/model/` & `src/cli.rs`):**
    - **API & Multi-Site Engine (`model::api`):** URL routing, unified conditional-GET pipeline (`fetch_cached_json`) over a local-substitutable `TransportBackend` seam (`Reqwest` or `Fixture`), JSON deserialization, HTML sanitization, comment tokenization, and background media downloading.
    - **Canonical Local Archive Coordinator (`model::archive_store`):** Single owner (`ArchiveStore`) of the `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/` directory layout, atomic `.part` file writes, magic-byte media validation (`is_real_media_file`), ghost-post merging, and SQLite indexing.
    - **Local Archive Database (`model::db`):** SQLite index (`archive.db`) for instant local search, filtering, and directory rescanning.
    - **Per-Tab Session Domain State (`model::session`):** Framework-independent `TabSession<C>` owning per-tab data, view mode (`ThreadViewMode`), catalog sort (`CatalogSort`), inline quote nesting (`nested_quotes`), media expansion (`expanded_media`), Jump List (`JumpList`), and domain transitions (`navigate_next`, `navigate_prev`, `navigate_top`, `navigate_bottom`, `navigate_nested`, `toggle_root_post_nesting`, `toggle_sub_post_nesting`, `step_search_match`, `apply_loaded_thread`, `build_merged_posts`, `compute_container_unread_progress`, `reconcile_child_unread`, `toggle_quote_at_path`, `toggle_media_at_path`, `toggle_all_inline_media`, `apply_view_mode`, `apply_search_filter`, `jump_to_local_post`, `focused_post_with_context`, `focused_text_for_copy`, `update_unread_count`).
-   - **Tab Tree & Multi-Window State (`model::tab`):** Hierarchical n-ary tab tree with drag-and-drop reordering, cross-window subtree extraction/insertion (`TabSubtree`, `extract_subtree`, `insert_subtree`), in-place `TabKind::Blank` replacement (`open_or_replace_blank`), indentation, branch collapsing, unread & `(You)` unread counters (`unread_you_count`), centralized tab deduplication (`find_thread_tab`, `find_board_tab`, `find_catalog_tab`, `find_archive_tab`), bounded closed-tab & closed-window history stacks (`ClosedTabEntry` / `ClosedWindowEntry`, max 100 each), and multi-window JSON session persistence (`secondary_windows: Vec<WindowTreeSnapshot>`).
+   - **Imageboard Route & Tab Tree Adapter (`model::tab`):** Defines `ChanRoute` (`Board`, `Thread`, `Catalog`, `Archive`, `Custom` implementing `bough_core::RouteMeta`), aliases `TabKind = ShellTabKind<ChanRoute>` and `TabTree = bough_core::TabTree<ChanRoute>`, and provides extension traits (`ChanTabKindExt`, `ChanTabNodeExt`, `ChanFlatTabItemExt`, `ChanTabTreeExt`) for unread / `(You)` / `404` `TabBadge` projection, route deduplication (`find_thread_tab`, `find_board_tab`, `find_catalog_tab`, `find_archive_tab`), `collect_child_threads`, and `RSCHAN_SESSION_PATH` persistence.
    - **Cookie & Auth Store (`model::cookie_store`):** Dedicated `dirs::data_local_dir()/rschan/cookies.json` (`0600` Unix permissions, auto-isolated in `std::env::temp_dir()` under `cargo test`) storing `pass_id`, `pass_enabled`, `4chan_pass`, `cf_clearance`, `captcha_ticket`, and `Set-Cookie` headers.
-   - **Command & Keybinding Engine (`model::command`):** 64 semantic application commands (`AppCommand`), chord parser (`KeybindChord`), and user-configurable multi-chord mapping.
+   - **Command & Keybinding Engine (`model::command`):** Semantic application commands (`AppCommand` implementing `bough_core::KeybindAction`, including `NavigateBack` / `NavigateForward`), chord parser (`bough_core::KeybindChord`), and user-configurable multi-chord mapping (`bough_core::CompiledKeybinds<AppCommand>`).
    - **4chan X Filter Engine (`model::filter`):** Regex and exact-string rule compiler and post matcher across 14 filter categories.
-   - **Settings & Theme Data (`model::settings`):** JSON-serialized user preferences, path overrides, 19 hex color tokens (`CustomColors::set_field`), and keybind chord conflict resolution (`AppSettings::update_action_keybinds`).
+   - **Settings & Theme Data (`model::settings`):** JSON-serialized user preferences, path overrides, 19 hex color tokens (`bough_core::CustomColors`), and keybind chord conflict resolution (`AppSettings::update_action_keybinds`).
 
-2. **Presentation / GUI Layer (`src/gui/`):**
-   - Instantiates `TabSession<iced::widget::text_editor::Content>` (adding unified comment interaction adapters `apply_comment_action` and `apply_comment_right_click`), dispatches asynchronous tasks, handles unified post-stream messages (`PostStreamMessage`) and settings messages (`SettingsMessage`), and renders declarative views using `ViewContext` and `SettingsModal`.
+4. **Imageboard Presentation / GUI Layer (`src/gui/`):**
+   - Composes `bough-iced` shell widgets (`Sidebar`, `Toolbar`, `PageLayout`, `SearchBar`, `AppPalette`, `capture_focused_keyboard`), instantiates `TabSession<iced::widget::text_editor::Content>`, dispatches asynchronous tasks, handles unified post-stream messages (`PostStreamMessage`) and settings messages (`SettingsMessage`), and renders imageboard views and offscreen PNG screenshots.
 
 ---
 
@@ -189,23 +196,28 @@ A thread is marked `is_fully_archived = true` if and only if `thread.json` exist
 
 ---
 
-## 6. Hierarchical Tab Tree (`model::tab`)
+## 6. Hierarchical Tab Tree (`bough_core::tab` & `model::tab`)
 
 ### Data Structures
 - `TabId`: `u64` (monotonically increasing unique ID).
-- `TabKind`:
-  - `Container`: Folder tab that merges all descendant `Thread` tabs into a single chronological stream.
-  - `Blank`: Empty new tab.
-  - `Board { board_code, page, site }`
-  - `Thread { board_code, thread_no, title, site }`
-  - `Catalog { board_code, site }`
-  - `Archive { board_code: Option<String> }`
-  - `Custom { url, title }`
-- `TabNode`:
+- `ShellTabKind<R>` (aliased in `rschan` as `TabKind = ShellTabKind<ChanRoute>`):
+  - `Container`: Folder tab; in `rschan`, merges all descendant `Thread` tabs into a single chronological stream (`ContainerMergedView`), while `bough-iced` provides a default clickable child-tab list view (`default_views::view_container_tab`).
+  - `Blank`: Empty new tab (`default_views::view_blank_tab`).
+  - `View(ChanRoute)`:
+    - `ChanRoute::Board { board_code, page, site }`
+    - `ChanRoute::Thread { board_code, thread_no, title, site }`
+    - `ChanRoute::Catalog { board_code, site }`
+    - `ChanRoute::Archive { board_code: Option<String> }`
+    - `ChanRoute::Custom { url, title }`
+- `TabBadge`:
+  - `primary_count: usize`, `highlight_count: usize`, `highlight_label: Option<String>`, `alert_label: Option<String>` (projected in `rschan` to `unread_count`, `unread_you_count` with `"You"`, and `"404"` when `is_dead`).
+- `RouteHistory<R>`:
+  - `back_stack: Vec<RouteHistoryEntry<R>>` and `forward_stack: Vec<RouteHistoryEntry<R>>` (bounded to `MAX_ROUTE_HISTORY = 50`), tracking in-place route transitions (`navigate_tab_in_place` / `replace_tab_in_place`, `go_back`, `go_forward`) independently per tab.
+- `TabNode<R>`:
   - `id: TabId`, `parent_id: Option<TabId>`, `children: Vec<TabId>`
-  - `title: String`, `kind: TabKind`, `is_collapsed: bool`, `unread_count: usize`, `is_dead: bool`
-- `TabTree`:
-  - `nodes: HashMap<TabId, TabNode>`, `root_tabs: Vec<TabId>`, `active_tab_id: Option<TabId>`, `next_id: TabId`.
+  - `title: String`, `kind: ShellTabKind<R>`, `is_collapsed: bool`, `is_private: bool`, `badge: TabBadge`, `route_history: RouteHistory<R>`
+- `TabTree<R>`:
+  - `nodes: HashMap<TabId, TabNode<R>>`, `root_tabs: Vec<TabId>`, `active_tab_id: Option<TabId>`, `next_id: TabId`, `closed_tabs`, `closed_windows`, `secondary_windows`, `is_private_window`, plus `#[serde(skip)]` `private_closed_tabs` and `private_closed_windows`.
 
 ### Tree Operations & Invariants
 1. **Flattening (`flatten_visible`):** Depth-first traversal starting from `root_tabs`. If a node has `is_collapsed == true`, its descendants are omitted from the visible list, and `total_unread_count` aggregates the node's own `unread_count` plus all hidden descendants' unread counts.

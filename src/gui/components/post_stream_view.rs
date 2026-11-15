@@ -29,7 +29,7 @@ use crate::model::session::{
     StreamPostRef,
 };
 use crate::model::settings::PostCardWidthMode;
-use crate::model::tab::TabKind;
+use crate::model::tab::{ChanRoute, TabKind};
 
 /// Identifies whether `PostStreamView` is rendering a single thread or a merged container stream.
 #[derive(Clone, Copy)]
@@ -98,12 +98,12 @@ impl<'a> PostStreamVariant<'a> {
                 board_code,
                 thread_no,
                 ..
-            } => TabKind::Thread {
+            } => TabKind::View(ChanRoute::Thread {
                 board_code: (*board_code).to_string(),
                 thread_no: *thread_no,
                 title: String::new(),
                 site: "4chan".to_string(),
-            },
+            }),
             Self::Container { .. } => TabKind::Container,
         }
     }

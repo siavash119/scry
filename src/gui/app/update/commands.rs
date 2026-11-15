@@ -13,12 +13,18 @@ use crate::gui::components::thread_view::ThreadViewMode;
 use crate::gui::components::PostStreamMessage;
 use crate::model::command::AppCommand;
 use crate::model::session::NavTarget;
-use crate::model::tab::TabKind;
+use crate::model::tab::{ChanRoute, ChanTabNodeExt, TabKind};
 
 impl IcedApp {
     pub(crate) fn handle_command(&mut self, cmd: AppCommand) -> Task<Message> {
         let active_id = self.tab_tree.active_tab_id;
         match cmd {
+            AppCommand::NavigateBack => {
+                return self.navigate_tab_back();
+            }
+            AppCommand::NavigateForward => {
+                return self.navigate_tab_forward();
+            }
             AppCommand::SelectNextTab => {
                 self.tab_tree.select_next();
                 return self.switch_to_active_tab();
@@ -189,7 +195,7 @@ impl IcedApp {
                         let nav = state.navigate_next(&tab_kind, &self.compiled_filters);
                         (nav, state.view_mode)
                     };
-                    if matches!(tab_kind, TabKind::Thread { .. }) {
+                    if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
                         self.sync_tab_unread_badges(id);
                     }
                     return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
@@ -234,7 +240,7 @@ impl IcedApp {
                         let nav = state.navigate_bottom(&tab_kind, &self.compiled_filters);
                         (nav, state.view_mode)
                     };
-                    if matches!(tab_kind, TabKind::Thread { .. }) {
+                    if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
                         self.sync_tab_unread_badges(id);
                     }
                     return self.scroll_to_nav_target(&tab_kind, view_mode, nav);
@@ -277,7 +283,7 @@ impl IcedApp {
                         let view_mode = state.view_mode;
                         let gallery_post_no = if view_mode == ThreadViewMode::Gallery
                             && state.focused_nested_path.is_none()
-                            && matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container)
+                            && matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container)
                         {
                             state
                                 .focused_post_with_context(&tab_kind, &self.compiled_filters)
@@ -490,15 +496,15 @@ impl IcedApp {
                     && let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone())
                     && matches!(
                         tab_kind,
-                        TabKind::Thread { .. }
+                        TabKind::View(ChanRoute::Thread { .. })
                             | TabKind::Container
-                            | TabKind::Board { .. }
-                            | TabKind::Archive { .. }
+                            | TabKind::View(ChanRoute::Board { .. })
+                            | TabKind::View(ChanRoute::Archive { .. })
                     )
                 {
                     let target_path = {
                         let state = self.tab_states.entry(id).or_default();
-                        if matches!(tab_kind, TabKind::Board { .. }) {
+                        if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
                             state
                                 .focused_post_with_context(&tab_kind, &self.compiled_filters)
                                 .map(|(p, _, _)| vec![p.no])
@@ -547,15 +553,15 @@ impl IcedApp {
             AppCommand::ToggleCatalog => {
                 if let Some(tab) = self.tab_tree.get_active_tab().cloned() {
                     match tab.kind {
-                        TabKind::Board { board_code, .. } => {
+                        TabKind::View(ChanRoute::Board { board_code, .. }) => {
                             return self.update(Message::Board(BoardMessage::OpenCatalog(board_code)));
                         }
-                        TabKind::Catalog { .. } => {
+                        TabKind::View(ChanRoute::Catalog { .. }) => {
                             return self.update(Message::Catalog(
                                 crate::gui::components::catalog_view::CatalogMessage::BackToBoard,
                             ));
                         }
-                        TabKind::Thread { .. } => {
+                        TabKind::View(ChanRoute::Thread { .. }) => {
                             return self.update(Message::PostStream(PostStreamMessage::BackToBoard));
                         }
                         _ => {}
@@ -581,7 +587,7 @@ impl IcedApp {
             AppCommand::ToggleAutoUpdate => {
                 if let Some(id) = active_id
                     && let Some(tab) = self.tab_tree.get_active_tab()
-                    && matches!(tab.kind, TabKind::Thread { .. })
+                    && matches!(tab.kind, TabKind::View(ChanRoute::Thread { .. }))
                 {
                     let global_default = self.settings.auto_update_threads;
                     let state = self.tab_states.entry(id).or_default();
@@ -629,9 +635,9 @@ impl IcedApp {
             }
             AppCommand::OpenArchive => {
                 let current_board = self.tab_tree.get_active_tab().and_then(|t| match &t.kind {
-                    TabKind::Board { board_code, .. }
-                    | TabKind::Catalog { board_code, .. }
-                    | TabKind::Thread { board_code, .. } => Some(board_code.clone()),
+                    TabKind::View(ChanRoute::Board { board_code, .. })
+                    | TabKind::View(ChanRoute::Catalog { board_code, .. })
+                    | TabKind::View(ChanRoute::Thread { board_code, .. }) => Some(board_code.clone()),
                     _ => None,
                 });
                 return self.update(Message::OpenArchive { board_code: current_board });
@@ -640,7 +646,7 @@ impl IcedApp {
                 if let Some(id) = active_id
                     && let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone())
                 {
-                    if let TabKind::Archive { board_code } = &tab_kind {
+                    if let TabKind::View(ChanRoute::Archive { board_code }) = &tab_kind {
                         let current =
                             board_code.as_ref().map(|b| b.trim_start_matches('/').to_string());
                         let state = self.tab_states.entry(id).or_default();
@@ -661,13 +667,13 @@ impl IcedApp {
             }
             AppCommand::ArchiveRescan => {
                 if let Some(tab) = self.tab_tree.get_active_tab()
-                    && matches!(tab.kind, TabKind::Archive { .. }) {
+                    && matches!(tab.kind, TabKind::View(ChanRoute::Archive { .. })) {
                         return self.handle_archive_message(crate::gui::components::archive_view::ArchiveMessage::RescanArchive);
                     }
             }
             AppCommand::ArchiveToggleFullMedia => {
                 if let Some(tab) = self.tab_tree.get_active_tab()
-                    && matches!(tab.kind, TabKind::Archive { .. }) {
+                    && matches!(tab.kind, TabKind::View(ChanRoute::Archive { .. })) {
                         return self.handle_archive_message(crate::gui::components::archive_view::ArchiveMessage::ToggleFullMediaOnly);
                     }
             }
@@ -752,7 +758,7 @@ impl IcedApp {
                         None => return Task::none(),
                     };
                     let state = self.tab_states.entry(id).or_default();
-                    if matches!(tab_kind, TabKind::Board { .. } | TabKind::Archive { .. }) {
+                    if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. }) | TabKind::View(ChanRoute::Archive { .. })) {
                         state.toggle_focused_op_comment_expansion(&tab_kind, &self.compiled_filters);
                     } else {
                         state.toggle_root_post_nesting(&tab_kind);
@@ -794,7 +800,7 @@ impl IcedApp {
                         None => return Task::none(),
                     };
                     let state = self.tab_states.entry(id).or_default();
-                    if matches!(tab_kind, TabKind::Board { .. } | TabKind::Archive { .. }) {
+                    if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. }) | TabKind::View(ChanRoute::Archive { .. })) {
                         state.toggle_all_op_comment_expansion(&tab_kind, &self.compiled_filters);
                     } else {
                         state.toggle_sub_post_nesting(&tab_kind);
@@ -830,7 +836,7 @@ impl IcedApp {
                     && let Some(tab_kind) = self.tab_tree.get_active_tab().map(|t| t.kind.clone())
                 {
                     match tab_kind {
-                        TabKind::Catalog { .. } => {
+                        TabKind::View(ChanRoute::Catalog { .. }) => {
                             let state = self.tab_states.entry(id).or_default();
                             let next_sort = match state.catalog_sort {
                                 crate::gui::app::state::CatalogSort::BumpOrder => {
@@ -848,7 +854,7 @@ impl IcedApp {
                             };
                             return self.update(Message::CatalogSortChanged(next_sort));
                         }
-                        TabKind::Thread { .. } | TabKind::Container => {
+                        TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container => {
                             let state = self.tab_states.entry(id).or_default();
                             state.toggle_focused_post_selection(&tab_kind, &self.compiled_filters);
                             state.ensure_focused_visible(&tab_kind, &self.compiled_filters);
@@ -1002,7 +1008,7 @@ impl IcedApp {
             AppCommand::DeleteSelectedPost => {
                 if let Some(id) = active_id {
                     let archive_target = self.tab_tree.get_active_tab().and_then(|tab| {
-                        if matches!(tab.kind, TabKind::Archive { .. }) {
+                        if matches!(tab.kind, TabKind::View(ChanRoute::Archive { .. })) {
                             let state = self.tab_states.entry(id).or_default();
                             state
                                 .archive_threads
@@ -1116,7 +1122,7 @@ impl IcedApp {
                     let node_unread = self
                         .tab_tree
                         .get_node(id)
-                        .map(|n| n.unread_count)
+                        .map(|n| n.unread_count())
                         .unwrap_or(0);
                     let (nav, view_mode) = {
                         let state = self.tab_states.entry(id).or_default();

@@ -24,7 +24,7 @@ use crate::gui::operation::{
 use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::ChanSite;
 use crate::model::command::{resolve_key_press, KeyPressAction, KeyPressContext};
-use crate::model::tab::TabKind;
+use crate::model::tab::{ChanRoute, ChanTabKindExt, ChanTabNodeExt, ChanTabTreeExt, TabKind};
 
 impl IcedApp {
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -78,14 +78,14 @@ impl IcedApp {
                             .flat_map(|w| w.tab_tree.nodes.iter()),
                     )
                     .filter_map(|(&tab_id, node)| {
-                        if node.is_dead {
+                        if node.is_dead() {
                             return None;
                         }
-                        if let TabKind::Thread {
+                        if let TabKind::View(ChanRoute::Thread {
                             board_code,
                             thread_no,
                             ..
-                        } = &node.kind
+                        }) = &node.kind
                         {
                             Some((tab_id, board_code.clone(), *thread_no))
                         } else {
@@ -503,8 +503,8 @@ impl IcedApp {
                 Task::none()
             }
             Message::Settings(settings_msg) => self.handle_settings_message(settings_msg),
-            Message::NavigateBack => Task::none(),
-            Message::NavigateForward => Task::none(),
+            Message::NavigateBack => self.navigate_tab_back(),
+            Message::NavigateForward => self.navigate_tab_forward(),
             Message::RefreshCurrentTab => self.manual_refresh_active_tab(),
             Message::BoardLoaded { tab_id, result } => {
                 self.is_refreshing = false;
@@ -563,17 +563,17 @@ impl IcedApp {
                         .get_node(active_id)
                         .map(|n| &n.kind)
                     {
-                        Some(TabKind::Board { page, site, .. }) => (site.clone(), *page != 1),
-                        Some(TabKind::Catalog { site, .. }) => (site.clone(), false),
+                        Some(TabKind::View(ChanRoute::Board { page, site, .. })) => (site.clone(), *page != 1),
+                        Some(TabKind::View(ChanRoute::Catalog { site, .. })) => (site.clone(), false),
                         _ => ("4chan".to_string(), false),
                     };
                     self.tab_tree.replace_tab_in_place(
                         active_id,
                         format!("/{}/ - Catalog", clean_board),
-                        TabKind::Catalog {
+                        TabKind::View(ChanRoute::Catalog {
                             board_code: clean_board,
                             site,
-                        },
+                        }),
                     );
                     if let Some(state) = self.tab_states.get_mut(&active_id) {
                         if was_non_page_one_board {
@@ -587,10 +587,10 @@ impl IcedApp {
                     self.tab_tree.add_tab(
                         None,
                         format!("/{}/ - Catalog", clean_board),
-                        TabKind::Catalog {
+                        TabKind::View(ChanRoute::Catalog {
                             board_code: clean_board,
                             site: "4chan".to_string(),
-                        },
+                        }),
                     );
                 }
                 self.switch_to_active_tab()
@@ -612,9 +612,9 @@ impl IcedApp {
                 let tab_id = self.tab_tree.open_or_replace_blank(
                     replace_target,
                     title,
-                    TabKind::Archive {
+                    TabKind::View(ChanRoute::Archive {
                         board_code: clean_board,
-                    },
+                    }),
                 );
                 if want_private
                     && let Some(node) = self.tab_tree.nodes.get_mut(&tab_id)
@@ -1120,7 +1120,7 @@ impl IcedApp {
             CatalogMessage::BackToBoard => {
                 if let Some((active_id, board_code, site)) =
                     self.tab_tree.get_active_tab().and_then(|tab| {
-                        if let TabKind::Catalog { board_code, site } = &tab.kind {
+                        if let TabKind::View(ChanRoute::Catalog { board_code, site }) = &tab.kind {
                             Some((tab.id, board_code.clone(), site.clone()))
                         } else {
                             None
@@ -1193,7 +1193,7 @@ impl IcedApp {
             ArchiveMessage::ToggleBoardPicker => {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let current_board = self.tab_tree.get_active_tab().and_then(|tab| {
-                        if let TabKind::Archive { board_code } = &tab.kind {
+                        if let TabKind::View(ChanRoute::Archive { board_code }) = &tab.kind {
                             board_code.as_ref().map(|b| b.trim_start_matches('/').to_string())
                         } else {
                             None
@@ -1219,7 +1219,7 @@ impl IcedApp {
                 };
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let current_board = self.tab_tree.get_active_tab().and_then(|tab| {
-                        if let TabKind::Archive { board_code } = &tab.kind {
+                        if let TabKind::View(ChanRoute::Archive { board_code }) = &tab.kind {
                             board_code.as_ref().map(|b| b.trim_start_matches('/').to_lowercase())
                         } else {
                             None
@@ -1233,14 +1233,18 @@ impl IcedApp {
                     if already_loaded {
                         return Task::none();
                     }
-                    if let Some(node) = self.tab_tree.nodes.get_mut(&id) {
-                        node.kind = TabKind::Archive { board_code: board_code.clone() };
-                        node.title = if let Some(ref b) = board_code {
-                            format!("/{}/ - Archive", b)
-                        } else {
-                            "Local Archive".to_string()
-                        };
-                    }
+                    let new_title = if let Some(ref b) = board_code {
+                        format!("/{}/ - Archive", b)
+                    } else {
+                        "Local Archive".to_string()
+                    };
+                    self.tab_tree.navigate_tab_in_place(
+                        id,
+                        new_title,
+                        TabKind::View(ChanRoute::Archive {
+                            board_code: board_code.clone(),
+                        }),
+                    );
                     let state = self.tab_states.entry(id).or_default();
                     state.focused_idx = 0;
                     state.scroll_y = 0.0;
@@ -1264,7 +1268,7 @@ impl IcedApp {
             ArchiveMessage::RescanArchive => {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let board_code = if let Some(tab) = self.tab_tree.get_active_tab()
-                        && let TabKind::Archive { board_code } = &tab.kind {
+                        && let TabKind::View(ChanRoute::Archive { board_code }) = &tab.kind {
                             board_code.clone()
                     } else {
                         None
@@ -1279,7 +1283,7 @@ impl IcedApp {
             ArchiveMessage::RebuildDatabase => {
                 if let Some(id) = self.tab_tree.active_tab_id {
                     let board_code = if let Some(tab) = self.tab_tree.get_active_tab()
-                        && let TabKind::Archive { board_code } = &tab.kind {
+                        && let TabKind::View(ChanRoute::Archive { board_code }) = &tab.kind {
                             board_code.clone()
                     } else {
                         None
@@ -1442,7 +1446,7 @@ impl IcedApp {
                 let expanded = state.is_media_path_expanded(&path);
                 let selected =
                     state.is_focused_media_path(tab_kind, &path, &self.compiled_filters);
-                let p_target = if matches!(tab_kind, TabKind::Board { .. }) {
+                let p_target = if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
                     if let Some(ref nested) = state.focused_nested_path
                         && nested.len() > 1
                         && (path == nested.as_slice()
