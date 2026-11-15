@@ -2,7 +2,7 @@ mod common;
 use common::create_test_app;
 
 use rschan::gui::app::Message;
-use rschan::model::tab::{TabKind, TabTree};
+use rschan::model::tab::{ChanTabKindExt, TabKind, TabTree};
 
 #[test]
 fn test_original_media_only_retrieved_when_expanding() {

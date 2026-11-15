@@ -11,7 +11,7 @@ use crate::gui::components::PostStreamMessage;
 use crate::gui::operation::find_bounds;
 use crate::model::api::post::QuoteTarget;
 use crate::model::api::Thread;
-use crate::model::tab::{TabId, TabKind};
+use crate::model::tab::{ChanRoute, ChanTabNodeExt, ChanTabTreeExt, TabId, TabKind};
 
 impl IcedApp {
     /// Removes `id` and all its recursive descendants from `self.tab_tree`, recording the closed
@@ -70,7 +70,7 @@ impl IcedApp {
                         .any(|w| w.tab_tree.active_tab_id == Some(tab_id));
                 let node_unread = self
                     .find_node_any_window(tab_id)
-                    .map(|n| n.unread_count)
+                    .map(|n| n.unread_count())
                     .unwrap_or(0);
 
                 let (target_post, is_initial_load) = {
@@ -129,11 +129,11 @@ impl IcedApp {
                         let store = crate::model::archive_store::ArchiveStore::new(
                             &self.settings.storage_directory,
                         );
-                        if let Some(TabKind::Thread {
+                        if let Some(TabKind::View(ChanRoute::Thread {
                             board_code,
                             thread_no,
                             ..
-                        }) = fallback_kind.as_ref()
+                        })) = fallback_kind.as_ref()
                             && let Some(cached_thread) = store.load_thread(board_code, *thread_no)
                         {
                             state.thread_data = Some(cached_thread);
@@ -152,7 +152,7 @@ impl IcedApp {
             .tab_tree
             .nodes
             .get(&tab_id)
-            .map(|n| n.unread_count)
+            .map(|n| n.unread_count())
             .unwrap_or(0);
         if let Some(state) = self.tab_states.get_mut(&tab_id) {
             if state.unread_count == 0 && node_unread > 0 {
@@ -173,7 +173,7 @@ impl IcedApp {
                 .tab_tree
                 .nodes
                 .get(&child_id)
-                .is_some_and(|n| n.unread_count > 0 || n.unread_you_count > 0);
+                .is_some_and(|n| n.unread_count() > 0 || n.unread_you_count() > 0);
             let state_unread = self
                 .tab_states
                 .get(&child_id)
@@ -199,7 +199,7 @@ impl IcedApp {
                 .tab_tree
                 .nodes
                 .get(&child_id)
-                .map(|n| n.unread_count)
+                .map(|n| n.unread_count())
                 .unwrap_or(0);
             let container_remaining = progress
                 .remaining_in_container
@@ -217,21 +217,22 @@ impl IcedApp {
                 );
                 let new_you = child_state.unread_you_count;
                 if let Some(node) = self.tab_tree.nodes.get_mut(&child_id) {
-                    node.unread_count = new_unread;
-                    node.unread_you_count = new_you;
+                    node.set_unread_count(new_unread);
+                    node.set_unread_you_count(new_you);
                 }
             } else if max_seen_post_no.is_some() {
                 if let Some(node) = self.tab_tree.nodes.get_mut(&child_id) {
-                    node.unread_count = node.unread_count.min(container_remaining);
-                    if node.unread_count == 0 {
-                        node.unread_you_count = 0;
+                    let capped = node.unread_count().min(container_remaining);
+                    node.set_unread_count(capped);
+                    if capped == 0 {
+                        node.set_unread_you_count(0);
                     }
                 }
             } else if progress.is_at_bottom
                 && let Some(node) = self.tab_tree.nodes.get_mut(&child_id)
             {
-                node.unread_count = 0;
-                node.unread_you_count = 0;
+                node.set_unread_count(0);
+                node.set_unread_you_count(0);
             }
         }
     }
@@ -245,7 +246,7 @@ impl IcedApp {
             PostStreamMessage::ViewModeChanged(mode) => {
                 if let Some(id) = active_id {
                     let board_code = match &active_kind {
-                        Some(TabKind::Thread { board_code, .. }) => board_code.as_str(),
+                        Some(TabKind::View(ChanRoute::Thread { board_code, .. })) => board_code.as_str(),
                         _ => "",
                     };
                     let state = self.tab_states.entry(id).or_default();
@@ -256,7 +257,7 @@ impl IcedApp {
             PostStreamMessage::FilterChanged(q) => {
                 if let Some(id) = active_id {
                     let board_code = match &active_kind {
-                        Some(TabKind::Thread { board_code, .. }) => board_code.as_str(),
+                        Some(TabKind::View(ChanRoute::Thread { board_code, .. })) => board_code.as_str(),
                         _ => "",
                     };
                     let state = self.tab_states.entry(id).or_default();
@@ -355,7 +356,7 @@ impl IcedApp {
             PostStreamMessage::Refresh => self.manual_refresh_active_tab(),
             PostStreamMessage::ToggleAutoUpdate => {
                 if let Some(id) = active_id
-                    && matches!(active_kind, Some(TabKind::Thread { .. }))
+                    && matches!(active_kind, Some(TabKind::View(ChanRoute::Thread { .. })))
                 {
                     let global_default = self.settings.auto_update_threads;
                     let state = self.tab_states.entry(id).or_default();
@@ -366,7 +367,7 @@ impl IcedApp {
                 Task::none()
             }
             PostStreamMessage::BackToBoard => {
-                if let Some(TabKind::Thread { board_code, .. }) = active_kind {
+                if let Some(TabKind::View(ChanRoute::Thread { board_code, .. })) = active_kind {
                     let (tab_id, was_existing) =
                         self.tab_tree.open_or_select_board(None, &board_code, "4chan");
                     if was_existing {

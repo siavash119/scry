@@ -68,14 +68,16 @@ All toolbar buttons use `[4, 8]` padding, `12px` font size, `1px` border width, 
 
 ---
 
-## 4. Tree Style Tab Sidebar (`Sidebar`)
+## 4. Tree Style Tab Sidebar (`bough_iced::Sidebar` / `src/gui/components/sidebar.rs`)
 
 ### Header Controls
-1. **URL / Shorthand Input (`SIDEBAR_URL_INPUT_ID`):** Focused via `Ctrl+l` (or `Ctrl+t` / `Ctrl+Alt+t` / `Ctrl+n` / `Ctrl+Alt+n`). Placeholder `"Open /board/ or URL..."`, paired with a `"→"` submit button (`accent` background). Submitting a URL or opening a Board/Catalog/Thread/Archive while on a childless `TabKind::Blank` ("New Tab") replaces that tab in-place.
-2. **Quick Action Row:** Three equal-width (`FillPortion(1)`) buttons directly below the URL input:
-   - `💾 Archive` (opens Local Archive Explorer tab)
-   - `🕓 History` (toggles the inline `"RECENTLY CLOSED"` or `"🕶️ RECENTLY CLOSED PRIVATE"` panel listing up to 100 closed windows and 100 closed tabs with one-click reopen, per-entry `✕` delete, and `Clear` / `Clear All` buttons)
-   - `⚙ Settings` (opens Settings Modal)
+1. **Navigation & URL Bar (`28px` `NAV_BOX_HEIGHT`, `SIDEBAR_URL_INPUT_ID`):** Compact horizontal bar `[◀][▶][URL input…][→]`:
+   - `◀` Back (`SidebarMessage::NavigateBack`, `Alt+[`) and `▶` Forward (`SidebarMessage::NavigateForward`, `Alt+]`) buttons step through the active tab's per-tab `RouteHistory` (disabled via `toolbar_disabled_button_style` when `can_go_back` / `can_go_forward` is false).
+   - URL / Shorthand input focused via `Ctrl+l` (or `Ctrl+t` / `Ctrl+Alt+t` / `Ctrl+n` / `Ctrl+Alt+n`), paired with a `"→"` submit button (`accent` background). Submitting a URL or replacing a tab's route in-place (`open_or_replace_blank`, Board pagination, `Board <-> Catalog`, Archive board filter) pushes the prior route onto that tab's `RouteHistory`.
+2. **Quick Action Row:** Equal-width (`FillPortion(1)`) buttons directly below the URL input configured via `SidebarHeaderButton<A>` plus the built-in `🕓 History` toggle:
+   - `💾 Archive` (`SidebarMessage::HeaderAction(RschanSidebarAction::OpenArchives)` — opens Local Archive Explorer tab)
+   - `🕓 History` (`SidebarMessage::ToggleHistory` — toggles the inline `"RECENTLY CLOSED"` or `"🕶️ RECENTLY CLOSED PRIVATE"` panel listing up to 100 closed windows and 100 closed tabs with one-click reopen, per-entry `✕` delete, and `Clear` / `Clear All` buttons)
+   - `⚙ Settings` (`SidebarMessage::HeaderAction(RschanSidebarAction::OpenSettings)` — opens Settings Modal)
 
 ### Hierarchical Tab Rows
 Rendered from `tab_tree.flatten_visible()` inside a vertical scrollable (headed by `"TABS"` in regular windows or `"🕶️ TABS [PRIVATE]"` in Private Windows):

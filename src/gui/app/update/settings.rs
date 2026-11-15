@@ -3,6 +3,7 @@ use iced::Task;
 use crate::gui::app::message::Message;
 use crate::gui::app::IcedApp;
 use crate::gui::components::settings_modal::{SettingsMessage, SettingsTab};
+use crate::gui::theme::CustomColorsExt;
 use crate::model::settings::CustomColors;
 
 impl IcedApp {

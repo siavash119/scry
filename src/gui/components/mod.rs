@@ -1,4 +1,3 @@
-pub mod navbar;
 pub mod sidebar;
 pub mod content;
 pub mod archive_view;

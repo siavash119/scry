@@ -6,7 +6,7 @@ use crate::gui::app::message::Message;
 use crate::gui::app::tasks::fetch_board;
 use crate::gui::app::IcedApp;
 use crate::gui::components::board_view::{BoardMessage, BOARD_SCROLLABLE_ID};
-use crate::model::tab::TabKind;
+use crate::model::tab::{ChanRoute, TabKind};
 
 impl IcedApp {
     pub(crate) fn handle_board_message(&mut self, msg: BoardMessage) -> Task<Message> {
@@ -133,19 +133,20 @@ impl IcedApp {
             }
             BoardMessage::NextPage => {
                 if let Some(tab) = self.tab_tree.get_active_tab()
-                    && let TabKind::Board { board_code, page, site } = &tab.kind {
+                    && let TabKind::View(ChanRoute::Board { board_code, page, site }) = &tab.kind {
                         let next_page = *page + 1;
                         let b = board_code.clone();
                         let s = site.clone();
                         if let Some(active_id) = self.tab_tree.active_tab_id {
-                            self.tab_tree.rename_tab(active_id, format!("/{}/ - Page {}", b, next_page));
-                            if let Some(node) = self.tab_tree.get_node_mut(active_id) {
-                                node.kind = TabKind::Board {
+                            self.tab_tree.navigate_tab_in_place(
+                                active_id,
+                                format!("/{}/ - Page {}", b, next_page),
+                                TabKind::View(ChanRoute::Board {
                                     board_code: b.clone(),
                                     page: next_page,
                                     site: s,
-                                };
-                            }
+                                }),
+                            );
                             let state = self.tab_states.entry(active_id).or_default();
                             state.scroll_y = 0.0;
                             self.ensure_focused_item_visible(active_id);
@@ -160,7 +161,7 @@ impl IcedApp {
             }
             BoardMessage::PrevPage => {
                 if let Some(tab) = self.tab_tree.get_active_tab()
-                    && let TabKind::Board { board_code, page, site } = &tab.kind
+                    && let TabKind::View(ChanRoute::Board { board_code, page, site }) = &tab.kind
                         && *page > 1 {
                             let prev_page = *page - 1;
                             let b = board_code.clone();
@@ -171,14 +172,15 @@ impl IcedApp {
                                 } else {
                                     format!("/{}/ - Page {}", b, prev_page)
                                 };
-                                self.tab_tree.rename_tab(active_id, title);
-                                if let Some(node) = self.tab_tree.get_node_mut(active_id) {
-                                    node.kind = TabKind::Board {
+                                self.tab_tree.navigate_tab_in_place(
+                                    active_id,
+                                    title,
+                                    TabKind::View(ChanRoute::Board {
                                         board_code: b.clone(),
                                         page: prev_page,
                                         site: s,
-                                    };
-                                }
+                                    }),
+                                );
                                 let state = self.tab_states.entry(active_id).or_default();
                                 state.scroll_y = 0.0;
                                 self.ensure_focused_item_visible(active_id);

@@ -3,7 +3,9 @@ use common::create_test_app;
 
 use rschan::gui::app::Message;
 use rschan::gui::components::board_view::BoardMessage;
-use rschan::model::tab::{TabKind, TabTree};
+use rschan::model::tab::{
+    ChanFlatTabItemExt, ChanRoute, ChanTabKindExt, ChanTabNodeExt, TabKind, TabTree,
+};
 
 #[test]
 fn test_iced_app_message_open_thread_and_select() {
@@ -20,7 +22,7 @@ fn test_iced_app_message_open_thread_and_select() {
     assert_eq!(app.tab_tree.nodes.len(), 2);
     let active_tab = app.tab_tree.get_active_tab().unwrap();
     assert_eq!(active_tab.title, "/g/ - Test Thread");
-    assert!(matches!(active_tab.kind, TabKind::Thread { ref board_code, thread_no, .. } if board_code == "g" && thread_no == 123456));
+    assert!(matches!(active_tab.kind, TabKind::View(ChanRoute::Thread { ref board_code, thread_no, .. }) if board_code == "g" && thread_no == 123456));
 }
 
 #[test]
@@ -48,7 +50,7 @@ fn test_dead_thread_404_marks_tab_dead_and_stops_auto_update() {
     });
 
     assert!(!app.tab_states[&t1].is_dead());
-    assert!(!app.tab_tree.get_node(t1).unwrap().is_dead);
+    assert!(!app.tab_tree.get_node(t1).unwrap().is_dead());
 
     // 2. Thread receives 404 Not Found on update (pruned/dead)
     let _ = app.update(Message::ThreadAutoUpdated {
@@ -60,7 +62,7 @@ fn test_dead_thread_404_marks_tab_dead_and_stops_auto_update() {
 
     // 3. Tab state and node MUST be marked as dead
     assert!(app.tab_states[&t1].is_dead());
-    assert!(app.tab_tree.get_node(t1).unwrap().is_dead);
+    assert!(app.tab_tree.get_node(t1).unwrap().is_dead());
     // Offline archive is preserved!
     assert!(app.tab_states[&t1].thread_data.is_some());
     assert_eq!(app.tab_states[&t1].thread_data.as_ref().unwrap().posts.len(), 3);
@@ -68,7 +70,7 @@ fn test_dead_thread_404_marks_tab_dead_and_stops_auto_update() {
     // 4. In sidebar flattened list, is_dead must be true
     let flat = app.tab_tree.flatten_visible();
     let flat_t1 = flat.iter().find(|item| item.id == t1).unwrap();
-    assert!(flat_t1.is_dead);
+    assert!(flat_t1.is_dead());
 
     // 5. Subsequent AutoUpdateTick must NOT create any tasks for t1
     // AutoUpdateTick skips dead threads
@@ -111,11 +113,11 @@ fn test_archived_thread_marked_dead_and_stops_auto_update() {
     });
 
     assert!(app.tab_states[&t1].is_dead());
-    assert!(app.tab_tree.get_node(t1).unwrap().is_dead);
+    assert!(app.tab_tree.get_node(t1).unwrap().is_dead());
 
     // Sidebar includes is_dead
     let flat = app.tab_tree.flatten_visible();
-    assert!(flat.iter().find(|i| i.id == t1).unwrap().is_dead);
+    assert!(flat.iter().find(|i| i.id == t1).unwrap().is_dead());
 
     // View renders cleanly
     let _ = app.view();
@@ -262,7 +264,7 @@ fn test_cross_thread_quote_opens_sibling_tab_and_selects_post() {
     let active_tab = app.tab_tree.get_active_tab().unwrap();
     assert_ne!(active_tab.id, current_thread_id);
     assert_eq!(active_tab.parent_id, Some(parent_container_id), "New thread tab must be opened as a sibling tab in tree");
-    assert!(matches!(active_tab.kind, TabKind::Thread { thread_no, ref board_code, .. } if thread_no == 999 && board_code == "v"));
+    assert!(matches!(active_tab.kind, TabKind::View(ChanRoute::Thread { thread_no, ref board_code, .. }) if thread_no == 999 && board_code == "v"));
 
     // Pending target post must be set to 9999
     assert_eq!(app.tab_states[&active_tab.id].pending_target_post, Some(9999));
@@ -1668,12 +1670,12 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     let t_id = app.tab_tree.add_tab(
         None,
         "/g/ - 500".to_string(),
-        TabKind::Thread {
+        TabKind::View(ChanRoute::Thread {
             board_code: "g".to_string(),
             thread_no: 500,
             title: "500".to_string(),
             site: "4chan".to_string(),
-        },
+        }),
     );
     app.tab_tree.select_tab(t_id);
 
@@ -1949,7 +1951,7 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
     let state = &app.tab_states[&t_id];
     assert!(state.quotes_you_post(&state.thread_data.as_ref().unwrap().posts[3]));
     assert_eq!(state.unread_you_count, 1);
-    assert_eq!(app.tab_tree.nodes[&t_id].unread_you_count, 1);
+    assert_eq!(app.tab_tree.nodes[&t_id].unread_you_count(), 1);
     let rendered_703 = state.comment_contents.get(&vec![703]).unwrap().text();
     assert!(
         rendered_703.contains(">>702 (You)"),
@@ -2136,11 +2138,11 @@ fn test_new_thread_submission_auto_opens_child_thread_tab() {
     assert_eq!(active_tab.title, "/g/ - Rust GUI Architecture");
     assert!(matches!(
         active_tab.kind,
-        TabKind::Thread {
+        TabKind::View(ChanRoute::Thread {
             ref board_code,
             thread_no: 999111,
             ..
-        } if board_code == "g"
+        }) if board_code == "g"
     ));
     assert_eq!(active_tab.parent_id, Some(b_id));
 }

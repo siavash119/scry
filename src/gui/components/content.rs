@@ -6,7 +6,7 @@ use crate::gui::components::board_view::BoardView;
 use crate::gui::components::container_merged_view::ContainerMergedView;
 use crate::gui::components::thread_view::ThreadView;
 use crate::gui::components::ViewContext;
-use crate::model::tab::{TabKind, TabTree};
+use crate::model::tab::{ChanRoute, ChanTabNodeExt, ChanTabTreeExt, TabKind, TabTree};
 
 pub struct ContentArea;
 
@@ -50,10 +50,10 @@ impl ContentArea {
 
             let board_code = match tab_tree.get_active_tab() {
                 Some(tab) => match &tab.kind {
-                    TabKind::Board { board_code, .. } | TabKind::Thread { board_code, .. } => {
+                    TabKind::View(ChanRoute::Board { board_code, .. }) | TabKind::View(ChanRoute::Thread { board_code, .. }) => {
                         board_code.as_str()
                     }
-                    TabKind::Archive { board_code } => board_code.as_deref().unwrap_or(""),
+                    TabKind::View(ChanRoute::Archive { board_code }) => board_code.as_deref().unwrap_or(""),
                     _ => "",
                 },
                 None => "",
@@ -89,18 +89,18 @@ impl ContentArea {
 
             let content: Element<'a, Message> = match tab_tree.get_active_tab() {
                 Some(tab) => match &tab.kind {
-                    TabKind::Board {
+                    TabKind::View(ChanRoute::Board {
                         board_code, page, ..
-                    } => BoardView::view(board_code, *page as usize, ctx)
+                    }) => BoardView::view(board_code, *page as usize, ctx)
                         .map(Message::Board)
                         .boxed(),
-                    TabKind::Thread {
+                    TabKind::View(ChanRoute::Thread {
                         board_code,
                         thread_no,
                         ..
-                    } => {
-                        let effective_unread = tab_state.unread_count.max(tab.unread_count);
-                        let is_dead = tab.is_dead || tab_state.is_dead();
+                    }) => {
+                        let effective_unread = tab_state.unread_count.max(tab.unread_count());
+                        let is_dead = tab.is_dead() || tab_state.is_dead();
                         let auto_update = tab_state.is_auto_update_enabled(auto_update_threads) && !is_dead;
                         let auto_update_secs = if auto_update {
                             tab_state.remaining_auto_update_secs(
@@ -128,7 +128,7 @@ impl ContentArea {
                             .map(Message::PostStream)
                             .boxed()
                     }
-                    TabKind::Catalog { board_code, .. } => {
+                    TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                         let visible_threads =
                             tab_state.visible_catalog_threads(board_code, filters);
                         crate::gui::components::catalog_view::CatalogView::view(
@@ -139,7 +139,7 @@ impl ContentArea {
                         .map(Message::Catalog)
                         .boxed()
                     }
-                    TabKind::Archive { board_code } => {
+                    TabKind::View(ChanRoute::Archive { board_code }) => {
                         crate::gui::components::archive_view::ArchiveView::view(
                             board_code.as_deref(),
                             ctx,
@@ -147,8 +147,27 @@ impl ContentArea {
                         .map(Message::Archive)
                         .boxed()
                     }
-                    TabKind::Blank => text("Blank Tab").color(p.text_muted).boxed(),
-                    TabKind::Custom { url, title } => {
+                    TabKind::Blank => bough_iced::view_blank_tab(
+                        is_private_tab,
+                        "Enter a /board/ or thread URL in the sidebar to begin.",
+                        &p,
+                    )
+                    .map(|msg| match msg {
+                        bough_iced::DefaultViewMessage::FocusUrlBar => {
+                            Message::CommandTriggered(crate::model::command::AppCommand::FocusUrlInput)
+                        }
+                        bough_iced::DefaultViewMessage::OpenNewChildTab => {
+                            Message::CommandTriggered(crate::model::command::AppCommand::NewTab)
+                        }
+                        bough_iced::DefaultViewMessage::FocusChild(id) => {
+                            Message::Sidebar(crate::gui::components::sidebar::SidebarMessage::TabSelected(id))
+                        }
+                        bough_iced::DefaultViewMessage::CloseChild(id) => {
+                            Message::Sidebar(crate::gui::components::sidebar::SidebarMessage::CloseTab(id))
+                        }
+                    })
+                    .boxed(),
+                    TabKind::View(ChanRoute::Custom { url, title }) => {
                         text(format!("Custom View: {} ({})", title, url))
                             .color(p.text_primary)
                             .boxed()

@@ -13,7 +13,7 @@ use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::ChanSite;
 use crate::model::archive_store::ArchiveStore;
 use crate::model::session::PostDraft;
-use crate::model::tab::{TabId, TabKind};
+use crate::model::tab::{ChanRoute, ChanTabTreeExt, TabId, TabKind};
 
 impl IcedApp {
     /// Returns the tab ID currently targeted by the Quick Reply composer
@@ -48,15 +48,15 @@ impl IcedApp {
         let store = ArchiveStore::new(&self.settings.storage_directory);
         let mut you_map = std::collections::HashMap::new();
         match &kind {
-            TabKind::Thread {
+            TabKind::View(ChanRoute::Thread {
                 board_code,
                 thread_no,
                 ..
-            } => {
+            }) => {
                 you_map.extend(store.get_user_posts_for_board(board_code));
                 you_map.extend(store.get_user_posts_for_thread(board_code, *thread_no));
             }
-            TabKind::Board { board_code, .. } | TabKind::Catalog { board_code, .. } => {
+            TabKind::View(ChanRoute::Board { board_code, .. }) | TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 you_map.extend(store.get_user_posts_for_board(board_code));
             }
             TabKind::Container => {
@@ -87,12 +87,12 @@ impl IcedApp {
     pub(crate) fn resolve_posting_target(&self, tab_id: TabId) -> Option<(String, Option<u64>)> {
         let node = self.tab_tree.nodes.get(&tab_id)?;
         match &node.kind {
-            TabKind::Thread {
+            TabKind::View(ChanRoute::Thread {
                 board_code,
                 thread_no,
                 ..
-            } => Some((board_code.clone(), Some(*thread_no))),
-            TabKind::Board { board_code, .. } | TabKind::Catalog { board_code, .. } => {
+            }) => Some((board_code.clone(), Some(*thread_no))),
+            TabKind::View(ChanRoute::Board { board_code, .. }) | TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 Some((board_code.clone(), None))
             }
             TabKind::Container => {

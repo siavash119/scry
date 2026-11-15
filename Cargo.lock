@@ -477,6 +477,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "bough-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "bough-iced"
+version = "0.1.0"
+dependencies = [
+ "bough-core",
+ "iced",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "built"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3456,6 +3475,8 @@ dependencies = [
 name = "rschan"
 version = "0.1.0"
 dependencies = [
+ "bough-core",
+ "bough-iced",
  "chrono",
  "dirs",
  "httpdate",

@@ -6,7 +6,7 @@ use crate::model::api::client::ChanClient;
 use crate::model::api::endpoint::ChanSite;
 use crate::model::api::post::Post;
 use crate::model::archive_store::ArchiveStore;
-use crate::model::tab::{TabId, TabTree};
+use crate::model::tab::{ChanTabTreeExt, TabId, TabTree};
 
 pub async fn download_thread_post_original(
     storage_dir: PathBuf,

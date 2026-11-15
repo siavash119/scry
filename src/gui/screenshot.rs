@@ -15,7 +15,7 @@ use crate::gui::components::thread_view::ThreadView;
 use crate::gui::components::{PostStreamMessage, ViewContext};
 use crate::gui::theme::AppPalette;
 use crate::model::archive_store::ArchiveStore;
-use crate::model::tab::{TabId, TabKind};
+use crate::model::tab::{ChanRoute, TabId, TabKind};
 
 /// Offscreen PNG screenshot result produced by [`render_element_to_png`] or [`capture_tab_screenshot`].
 #[derive(Debug, Clone)]
@@ -169,7 +169,7 @@ impl ScreenshotRenderJob {
             .map(|n| (n.kind.clone(), n.title.clone()))
             .ok_or_else(|| "Active tab not found".to_string())?;
 
-        if !matches!(tab_kind, TabKind::Thread { .. } | TabKind::Container) {
+        if !matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container) {
             return Err("Screenshots are only supported in Thread and Container views".to_string());
         }
 
@@ -318,11 +318,11 @@ impl ScreenshotRenderJob {
         };
 
         let element = match &self.tab_kind {
-            TabKind::Thread {
+            TabKind::View(ChanRoute::Thread {
                 board_code,
                 thread_no,
                 ..
-            } => ThreadView::render_screenshot_element(
+            }) => ThreadView::render_screenshot_element(
                 board_code,
                 *thread_no,
                 &self.plan.post_nos,

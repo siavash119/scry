@@ -1,23 +1,47 @@
-[package]
-name = "rschan"
+[workspace]
+members = [
+    ".",
+    "crates/bough-core",
+    "crates/bough-iced",
+]
+resolver = "2"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
-[dependencies]
-chrono = "0.4"
-httpdate = "1.0.3"
-iced = { git = "https://github.com/iced-rs/iced", branch="master", features = ["image", "tokio", "svg", "advanced", "advanced-shaping"]}
-image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg", "webp"] }
-reqwest = { version = "0.13", default-features = false, features = ["json", "blocking", "rustls"] }
+[workspace.dependencies]
+bough-core = { path = "crates/bough-core" }
+bough-iced = { path = "crates/bough-iced" }
+iced = { git = "https://github.com/iced-rs/iced", branch = "master", features = ["image", "tokio", "svg", "advanced", "advanced-shaping"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-regex = "1.13"
 tokio = { version = "1.54", features = ["rt", "time", "sync", "net", "io-util", "fs", "macros"] }
+dirs = "7.0.0"
+
+[package]
+name = "rschan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bough-core.workspace = true
+bough-iced.workspace = true
+chrono = "0.4"
+httpdate = "1.0.3"
+iced.workspace = true
+image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg", "webp"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "blocking", "rustls"] }
+serde.workspace = true
+serde_json.workspace = true
+regex = "1.13"
+tokio.workspace = true
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 rusqlite = { version = "0.42.0", features = ["bundled"] }
-dirs = "7.0.0"
+dirs.workspace = true
 
 [profile.release]
 strip = true

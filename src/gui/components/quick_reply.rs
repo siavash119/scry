@@ -12,190 +12,15 @@ use crate::gui::components::toolbar::{
 use crate::gui::theme::{checkbox_style, text_editor_style, text_input_style, AppPalette};
 use crate::model::api::{CaptchaChallenge, PostSubmissionOutcome};
 use crate::model::session::{DeleteConfirmationState, PostDraft};
-use crate::model::tab::{TabId, TabKind};
+use crate::model::tab::{ChanRoute, TabId, TabKind};
+
+pub use bough_iced::{FocusKeyboardCapturer, capture_focused_keyboard};
 
 pub const QUICK_REPLY_COMMENT_INPUT_ID: &str = "quick_reply_comment_input";
 pub const QUICK_REPLY_CAPTCHA_INPUT_ID: &str = "quick_reply_captcha_input";
 pub const QUICK_REPLY_CAPTCHA_SOLVER_FOCUS_ID: &str = "quick_reply_captcha_solver_focus";
 pub const DELETE_CONFIRM_PASSWORD_INPUT_ID: &str = "delete_confirm_password_input";
 pub const QUICK_REPLY_COMMENT_MIN_HEIGHT: f32 = 110.0;
-
-struct HasFocusedInput {
-    is_focused: bool,
-}
-
-impl iced::advanced::widget::Operation for HasFocusedInput {
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation)) {
-        if !self.is_focused {
-            operate(self);
-        }
-    }
-
-    fn focusable(
-        &mut self,
-        _id: Option<&iced::widget::Id>,
-        _bounds: iced::Rectangle,
-        state: &mut dyn iced::advanced::widget::operation::Focusable,
-    ) {
-        if state.is_focused() {
-            self.is_focused = true;
-        }
-    }
-}
-
-/// Widget wrapper that captures keyboard events (`shell.capture_event()`) whenever any
-/// descendant `Focusable` widget (`TextInput` or `TextEditor`) is focused, preventing
-/// keys like `Enter`, arrow keys, `Tab`, `Delete`, `PageUp`/`PageDown`, etc. from leaking
-/// out of text editors or inputs into global application keybindings.
-pub struct FocusKeyboardCapturer<'a, Message> {
-    content: Element<'a, Message>,
-}
-
-impl<'a, Message> FocusKeyboardCapturer<'a, Message> {
-    pub fn new(content: Element<'a, Message>) -> Self {
-        Self { content }
-    }
-}
-
-pub fn capture_focused_keyboard<'a, Message: 'a>(
-    content: Element<'a, Message>,
-) -> Element<'a, Message> {
-    FocusKeyboardCapturer::new(content).boxed()
-}
-
-impl<Message> iced::advanced::widget::Meta for FocusKeyboardCapturer<'_, Message> {}
-
-impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
-    for FocusKeyboardCapturer<'_, Message>
-{
-    fn size(&self) -> iced::Size<Length> {
-        self.content.size()
-    }
-
-    fn tag(&self) -> iced::advanced::widget::tree::Tag {
-        self.content.tag()
-    }
-
-    fn state(&self) -> iced::advanced::widget::tree::State {
-        self.content.state()
-    }
-
-    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
-        self.content.diff(tree);
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut iced::advanced::widget::Tree,
-        renderer: &iced::Renderer,
-        limits: &iced::advanced::layout::Limits,
-    ) {
-        self.content.layout(tree, renderer, limits);
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut iced::advanced::widget::Tree,
-        layout: iced::advanced::Layout,
-        viewport: &iced::Rectangle,
-        renderer: &iced::Renderer,
-        operation: &mut dyn iced::advanced::widget::Operation,
-    ) {
-        self.content
-            .operate(tree, layout, viewport, renderer, operation);
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut iced::advanced::widget::Tree,
-        event: &iced::Event,
-        layout: iced::advanced::Layout,
-        cursor: iced::advanced::mouse::Cursor,
-        renderer: &iced::Renderer,
-        shell: &mut iced::advanced::Shell<'_, Message>,
-        viewport: &iced::Rectangle,
-    ) {
-        let is_keyboard = matches!(event, iced::Event::Keyboard(_));
-        let mut was_focused = false;
-        if is_keyboard {
-            let mut op = HasFocusedInput { is_focused: false };
-            self.content
-                .operate(tree, layout, viewport, renderer, &mut op);
-            was_focused = op.is_focused;
-        }
-
-        self.content
-            .update(tree, event, layout, cursor, renderer, shell, viewport);
-
-        if is_keyboard && !shell.is_event_captured() {
-            let is_escape_or_ctrl_or_tab = matches!(
-                event,
-                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
-                    key,
-                    modifiers,
-                    ..
-                }) if matches!(
-                    key.as_ref(),
-                    iced::keyboard::Key::Named(
-                        iced::keyboard::key::Named::Escape | iced::keyboard::key::Named::Tab
-                    )
-                ) || modifiers.control()
-                    || modifiers.command()
-            );
-            if !is_escape_or_ctrl_or_tab {
-                let mut is_now_focused = was_focused;
-                if !is_now_focused {
-                    let mut op = HasFocusedInput { is_focused: false };
-                    self.content
-                        .operate(tree, layout, viewport, renderer, &mut op);
-                    is_now_focused = op.is_focused;
-                }
-                if is_now_focused {
-                    shell.capture_event();
-                }
-            }
-        }
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &iced::advanced::widget::Tree,
-        layout: iced::advanced::Layout,
-        cursor: iced::advanced::mouse::Cursor,
-        viewport: &iced::Rectangle,
-        renderer: &iced::Renderer,
-    ) -> iced::advanced::mouse::Interaction {
-        self.content
-            .mouse_interaction(tree, layout, cursor, viewport, renderer)
-    }
-
-    fn draw(
-        &self,
-        tree: &iced::advanced::widget::Tree,
-        renderer: &mut iced::Renderer,
-        theme: &iced::Theme,
-        style: &iced::advanced::renderer::Style,
-        layout: iced::advanced::Layout,
-        cursor: iced::advanced::mouse::Cursor,
-        viewport: &iced::Rectangle,
-    ) {
-        self.content
-            .draw(tree, renderer, theme, style, layout, cursor, viewport);
-    }
-
-    fn overlay<'b>(
-        &'b mut self,
-        tree: &'b mut iced::advanced::widget::Tree,
-        layout: iced::advanced::Layout,
-        renderer: &iced::Renderer,
-        viewport: &iced::Rectangle,
-        translation: iced::Vector,
-        window: iced::Size,
-    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
-        self.content
-            .overlay(tree, layout, renderer, viewport, translation, window)
-    }
-}
 
 /// Pure calculation for the comment editor / preview height inside `QuickReplyFormLayout`.
 /// Guarantees the returned `comment_h` is never smaller than `min_comment_height`, while
@@ -1164,12 +989,12 @@ pub struct QuickReplyPanel;
 impl QuickReplyPanel {
     pub fn header_title(tab_kind: &TabKind) -> String {
         match tab_kind {
-            TabKind::Thread {
+            TabKind::View(ChanRoute::Thread {
                 board_code,
                 thread_no,
                 ..
-            } => format!("✏ Reply — /{}/ #{}", board_code.trim_matches('/'), thread_no),
-            TabKind::Board { board_code, .. } | TabKind::Catalog { board_code, .. } => {
+            }) => format!("✏ Reply — /{}/ #{}", board_code.trim_matches('/'), thread_no),
+            TabKind::View(ChanRoute::Board { board_code, .. }) | TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 format!("✏ New Thread — /{}/", board_code.trim_matches('/'))
             }
             TabKind::Container => "✏ Reply — Container".to_string(),
@@ -1193,7 +1018,7 @@ impl QuickReplyPanel {
         palette: &AppPalette,
     ) -> Element<'a, QuickReplyMessage> {
         let p = *palette;
-        let is_new_thread = matches!(tab_kind, TabKind::Board { .. } | TabKind::Catalog { .. });
+        let is_new_thread = matches!(tab_kind, TabKind::View(ChanRoute::Board { .. }) | TabKind::View(ChanRoute::Catalog { .. }));
         let header_title = Self::header_title(tab_kind);
 
         let is_pinned = win_state.pinned_tab_id.is_some();

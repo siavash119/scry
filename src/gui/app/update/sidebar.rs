@@ -5,13 +5,17 @@ use iced::Task;
 use crate::gui::app::message::Message;
 use crate::gui::app::tasks::{fetch_archive_threads, fetch_board, fetch_catalog, fetch_thread};
 use crate::gui::app::IcedApp;
-use crate::gui::components::sidebar::{DropPosition, SidebarMessage, TAB_RENAME_INPUT_ID};
+use crate::gui::components::sidebar::{
+    DropPosition, RschanSidebarAction, SidebarMessage, TAB_RENAME_INPUT_ID,
+};
 use crate::model::api::endpoint::{parse_target_url, ParsedTarget};
-use crate::model::tab::TabKind;
+use crate::model::tab::{ChanRoute, ChanTabKindExt, ChanTabNodeExt, ChanTabTreeExt, TabKind};
 
 impl IcedApp {
     pub(crate) fn handle_sidebar_message(&mut self, msg: SidebarMessage) -> Task<Message> {
         match msg {
+            SidebarMessage::NavigateBack => self.navigate_tab_back(),
+            SidebarMessage::NavigateForward => self.navigate_tab_forward(),
             SidebarMessage::TabSelected(tab_id) => {
                 self.tab_tree.select_tab(tab_id);
                 self.switch_to_active_tab()
@@ -44,10 +48,10 @@ impl IcedApp {
                             let tab_id = self.tab_tree.open_or_replace_blank(
                                 parent_id,
                                 format!("/{}/ - Catalog", board_code),
-                                TabKind::Catalog {
+                                TabKind::View(ChanRoute::Catalog {
                                     board_code: board_code.clone(),
                                     site: "4chan".to_string(),
-                                },
+                                }),
                             );
                             self.tab_states_reset_for_replaced_tab(tab_id);
                             self.is_refreshing = true;
@@ -89,7 +93,7 @@ impl IcedApp {
                             let tab_id = self.tab_tree.open_or_replace_blank(
                                 parent_id,
                                 title,
-                                TabKind::Archive { board_code: clean.clone() },
+                                TabKind::View(ChanRoute::Archive { board_code: clean.clone() }),
                             );
                             self.tab_states_reset_for_replaced_tab(tab_id);
                             self.is_refreshing = true;
@@ -100,10 +104,12 @@ impl IcedApp {
                 }
                 unfocus_task
             }
-            SidebarMessage::OpenArchives => {
+            SidebarMessage::HeaderAction(RschanSidebarAction::OpenArchives) => {
                 self.update(Message::OpenArchive { board_code: None })
             }
-            SidebarMessage::OpenSettings => self.open_settings(),
+            SidebarMessage::HeaderAction(RschanSidebarAction::OpenSettings) => {
+                self.open_settings()
+            }
             SidebarMessage::ToggleHistory => {
                 self.is_history_open = !self.is_history_open;
                 Task::none()
@@ -568,13 +574,13 @@ impl IcedApp {
         for (&id, node) in &entry.window.nodes {
             if let Some(session) = self.closed_tab_sessions.remove(&id) {
                 self.tab_states.insert(id, session);
-            } else if node.unread_count > 0 || node.unread_you_count > 0 || node.is_dead {
+            } else if node.unread_count() > 0 || node.unread_you_count() > 0 || node.is_dead() {
                 self.tab_states.insert(
                     id,
                     crate::gui::app::TabSession {
-                        unread_count: node.unread_count,
-                        unread_you_count: node.unread_you_count,
-                        is_dead: node.is_dead,
+                        unread_count: node.unread_count(),
+                        unread_you_count: node.unread_you_count(),
+                        is_dead: node.is_dead(),
                         viewport_width: (w - 250.0).max(400.0),
                         viewport_height: (h - 80.0).max(300.0),
                         ..Default::default()

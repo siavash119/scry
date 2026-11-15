@@ -2,7 +2,7 @@ mod common;
 use common::create_test_app;
 
 use rschan::gui::app::Message;
-use rschan::model::tab::{TabKind, TabTree};
+use rschan::model::tab::{ChanRoute, ChanTabKindExt, TabKind, TabTree};
 
 #[test]
 fn test_o_keybind_from_board_view_opens_thread_not_expand_image() {
@@ -43,7 +43,7 @@ fn test_o_keybind_from_board_view_opens_thread_not_expand_image() {
     // 4. Verify thread was opened as active tab
     let active_tab = app.tab_tree.get_active_tab().unwrap();
     assert_ne!(active_tab.id, board_tab_id);
-    assert!(matches!(active_tab.kind, TabKind::Thread { thread_no, .. } if thread_no == 123456));
+    assert!(matches!(active_tab.kind, TabKind::View(ChanRoute::Thread { thread_no, .. }) if thread_no == 123456));
 
     // 5. Verify image is NOT expanded
     assert!(app.tab_states[&active_tab.id].expanded_media.is_empty(), "Opening thread from board must not expand image");
@@ -280,16 +280,16 @@ fn test_board_index_next_and_prev_page_navigation() {
     let t1 = app.tab_tree.add_tab(
         None,
         "/g/ - Index".to_string(),
-        TabKind::Board {
+        TabKind::View(ChanRoute::Board {
             board_code: "g".to_string(),
             page: 1,
             site: "4chan".to_string(),
-        },
+        }),
     );
     app.tab_tree.select_tab(t1);
 
     // Initial state: Page 1
-    if let TabKind::Board { page, .. } = &app.tab_tree.get_node(t1).unwrap().kind {
+    if let TabKind::View(ChanRoute::Board { page, .. }) = &app.tab_tree.get_node(t1).unwrap().kind {
         assert_eq!(*page, 1);
     } else {
         panic!("Tab must be Board");
@@ -300,7 +300,7 @@ fn test_board_index_next_and_prev_page_navigation() {
 
     // 1. Advance to Page 2 via BoardMessage::NextPage
     let _ = app.update(Message::Board(BoardMessage::NextPage));
-    if let TabKind::Board { page, .. } = &app.tab_tree.get_node(t1).unwrap().kind {
+    if let TabKind::View(ChanRoute::Board { page, .. }) = &app.tab_tree.get_node(t1).unwrap().kind {
         assert_eq!(*page, 2, "Must advance to Page 2");
     }
     assert_eq!(app.tab_tree.get_node(t1).unwrap().title, "/g/ - Page 2");
@@ -310,38 +310,38 @@ fn test_board_index_next_and_prev_page_navigation() {
 
     // 2. Advance to Page 3 via BoardMessage::NextPage
     let _ = app.update(Message::Board(BoardMessage::NextPage));
-    if let TabKind::Board { page, .. } = &app.tab_tree.get_node(t1).unwrap().kind {
+    if let TabKind::View(ChanRoute::Board { page, .. }) = &app.tab_tree.get_node(t1).unwrap().kind {
         assert_eq!(*page, 3, "Must advance to Page 3");
     }
     assert_eq!(app.tab_tree.get_node(t1).unwrap().title, "/g/ - Page 3");
 
     // 3. Go back to Page 2 via BoardMessage::PrevPage
     let _ = app.update(Message::Board(BoardMessage::PrevPage));
-    if let TabKind::Board { page, .. } = &app.tab_tree.get_node(t1).unwrap().kind {
+    if let TabKind::View(ChanRoute::Board { page, .. }) = &app.tab_tree.get_node(t1).unwrap().kind {
         assert_eq!(*page, 2, "Prev button must step back to Page 2");
     }
     assert_eq!(app.tab_tree.get_node(t1).unwrap().title, "/g/ - Page 2");
 
     // 4. Go back to Page 1 via BoardMessage::PrevPage
     let _ = app.update(Message::Board(BoardMessage::PrevPage));
-    if let TabKind::Board { page, .. } = &app.tab_tree.get_node(t1).unwrap().kind {
+    if let TabKind::View(ChanRoute::Board { page, .. }) = &app.tab_tree.get_node(t1).unwrap().kind {
         assert_eq!(*page, 1, "Prev button must step back to Page 1");
     }
     assert_eq!(app.tab_tree.get_node(t1).unwrap().title, "/g/ - Index");
 
     // 5. Calling PrevPage on Page 1 must not go below Page 1
     let _ = app.update(Message::Board(BoardMessage::PrevPage));
-    if let TabKind::Board { page, .. } = &app.tab_tree.get_node(t1).unwrap().kind {
+    if let TabKind::View(ChanRoute::Board { page, .. }) = &app.tab_tree.get_node(t1).unwrap().kind {
         assert_eq!(*page, 1, "Must remain on Page 1");
     }
 
     // 6. Test keyboard commands AppCommand::NextPage and AppCommand::PrevPage
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NextPage));
-    if let TabKind::Board { page, .. } = &app.tab_tree.get_node(t1).unwrap().kind {
+    if let TabKind::View(ChanRoute::Board { page, .. }) = &app.tab_tree.get_node(t1).unwrap().kind {
         assert_eq!(*page, 2);
     }
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::PrevPage));
-    if let TabKind::Board { page, .. } = &app.tab_tree.get_node(t1).unwrap().kind {
+    if let TabKind::View(ChanRoute::Board { page, .. }) = &app.tab_tree.get_node(t1).unwrap().kind {
         assert_eq!(*page, 1);
     }
 }
@@ -357,11 +357,11 @@ fn test_board_index_op_image_and_name_under_header() {
     let t1 = app.tab_tree.add_tab(
         None,
         "/g/ - Board Index".to_string(),
-        TabKind::Board {
+        TabKind::View(ChanRoute::Board {
             board_code: "g".to_string(),
             page: 1,
             site: "4chan".to_string(),
-        },
+        }),
     );
     app.tab_tree.select_tab(t1);
 
@@ -421,11 +421,11 @@ fn test_refreshing_board_view_tab_scrolls_back_to_top() {
     let t1 = app.tab_tree.add_tab(
         None,
         "/g/ - Board Index".to_string(),
-        TabKind::Board {
+        TabKind::View(ChanRoute::Board {
             board_code: "g".to_string(),
             page: 1,
             site: "4chan".to_string(),
-        },
+        }),
     );
     app.tab_tree.select_tab(t1);
 
@@ -541,10 +541,10 @@ fn test_catalog_view_rendering_and_sorting() {
     let tab_id = app.tab_tree.add_tab(
         None,
         "/g/ - Catalog".to_string(),
-        TabKind::Catalog {
+        TabKind::View(ChanRoute::Catalog {
             board_code: "g".to_string(),
             site: "4chan".to_string(),
-        },
+        }),
     );
     app.tab_tree.select_tab(tab_id);
 
@@ -587,10 +587,10 @@ fn test_catalog_keyboard_navigation_and_open_selected() {
     let tab_id = app.tab_tree.add_tab(
         None,
         "/g/ - Catalog".to_string(),
-        TabKind::Catalog {
+        TabKind::View(ChanRoute::Catalog {
             board_code: "g".to_string(),
             site: "4chan".to_string(),
-        },
+        }),
     );
     app.tab_tree.select_tab(tab_id);
 
@@ -607,7 +607,7 @@ fn test_catalog_keyboard_navigation_and_open_selected() {
     // A new thread tab should now be created and selected as a child of the catalog tab
     assert_eq!(app.tab_tree.nodes.len(), initial_count + 1);
     let active_tab = app.tab_tree.get_active_tab().unwrap();
-    assert!(matches!(&active_tab.kind, TabKind::Thread { board_code, thread_no, .. } if board_code == "g" && *thread_no == 100000000));
+    assert!(matches!(&active_tab.kind, TabKind::View(ChanRoute::Thread { board_code, thread_no, .. }) if board_code == "g" && *thread_no == 100000000));
     assert_eq!(active_tab.parent_id, Some(tab_id), "Thread opened from catalog must be a child tab of the catalog");
 }
 
@@ -620,7 +620,7 @@ fn test_url_bar_opens_catalog_shorthand() {
     let _ = app.update(Message::Sidebar(rschan::gui::components::sidebar::SidebarMessage::UrlSubmitted));
 
     let active = app.tab_tree.get_active_tab().unwrap();
-    assert!(matches!(&active.kind, TabKind::Catalog { board_code, .. } if board_code == "g"));
+    assert!(matches!(&active.kind, TabKind::View(ChanRoute::Catalog { board_code, .. }) if board_code == "g"));
     assert_eq!(active.title, "/g/ - Catalog");
 }
 
@@ -632,10 +632,10 @@ fn test_board_view_catalog_button_opens_catalog() {
     let other_v_catalog = app.tab_tree.add_tab(
         None,
         "/v/ - Catalog".to_string(),
-        TabKind::Catalog {
+        TabKind::View(ChanRoute::Catalog {
             board_code: "v".to_string(),
             site: "4chan".to_string(),
-        },
+        }),
     );
     let other_v_board = app.tab_tree.add_tab(
         None,
@@ -663,7 +663,7 @@ fn test_board_view_catalog_button_opens_catalog() {
     let active = app.tab_tree.get_active_tab().unwrap();
     assert_eq!(active.id, board_tab);
     assert_ne!(active.id, other_v_catalog);
-    assert!(matches!(&active.kind, TabKind::Catalog { board_code, .. } if board_code == "v"));
+    assert!(matches!(&active.kind, TabKind::View(ChanRoute::Catalog { board_code, .. }) if board_code == "v"));
     assert_eq!(active.title, "/v/ - Catalog");
     assert_eq!(active.children, vec![child_thread]);
 
@@ -674,7 +674,7 @@ fn test_board_view_catalog_button_opens_catalog() {
     let active2 = app.tab_tree.get_active_tab().unwrap();
     assert_eq!(active2.id, board_tab);
     assert_ne!(active2.id, other_v_board);
-    assert!(matches!(&active2.kind, TabKind::Board { board_code, page: 1, .. } if board_code == "v"));
+    assert!(matches!(&active2.kind, TabKind::View(ChanRoute::Board { board_code, page: 1, .. }) if board_code == "v"));
     assert_eq!(active2.title, "/v/ - Board");
     assert_eq!(active2.children, vec![child_thread]);
 }
@@ -688,10 +688,10 @@ fn test_catalog_view_only_selects_single_post() {
     let tab_id = app.tab_tree.add_tab(
         None,
         "/g/ - Catalog".to_string(),
-        TabKind::Catalog {
+        TabKind::View(ChanRoute::Catalog {
             board_code: "g".to_string(),
             site: "4chan".to_string(),
-        },
+        }),
     );
     app.tab_tree.select_tab(tab_id);
 
@@ -740,10 +740,10 @@ fn test_catalog_view_s_keybind_cycles_sort_options() {
     let tab_id = app.tab_tree.add_tab(
         None,
         "/g/ - Catalog".to_string(),
-        TabKind::Catalog {
+        TabKind::View(ChanRoute::Catalog {
             board_code: "g".to_string(),
             site: "4chan".to_string(),
-        },
+        }),
     );
     app.tab_tree.select_tab(tab_id);
 
@@ -816,7 +816,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenThreadBackground));
     assert_eq!(app.tab_tree.active_tab_id, Some(board_tab_id), "Active tab must not change");
     let thread_1001_id = app.tab_tree.nodes.iter().find_map(|(id, node)| match &node.kind {
-        TabKind::Thread { thread_no: 1001, .. } => Some(*id),
+        TabKind::View(ChanRoute::Thread { thread_no: 1001, .. }) => Some(*id),
         _ => None,
     }).expect("Thread 1001 must be opened as tab");
     assert_eq!(app.tab_tree.nodes.get(&thread_1001_id).unwrap().parent_id, Some(board_tab_id));
@@ -840,7 +840,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
     }));
     assert_eq!(app.tab_tree.active_tab_id, Some(board_tab_id));
     let thread_1002_id = app.tab_tree.nodes.iter().find_map(|(id, node)| match &node.kind {
-        TabKind::Thread { thread_no: 1002, .. } => Some(*id),
+        TabKind::View(ChanRoute::Thread { thread_no: 1002, .. }) => Some(*id),
         _ => None,
     }).expect("Thread 1002 must be opened");
 
@@ -862,7 +862,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
     }));
     assert_eq!(app.tab_tree.active_tab_id, Some(board_tab_id));
     let thread_1003_id = app.tab_tree.nodes.iter().find_map(|(id, node)| match &node.kind {
-        TabKind::Thread { thread_no: 1003, .. } => Some(*id),
+        TabKind::View(ChanRoute::Thread { thread_no: 1003, .. }) => Some(*id),
         _ => None,
     }).expect("Thread 1003 must be opened via Ctrl-click");
 
@@ -880,7 +880,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
     let catalog_tab_id = app.tab_tree.add_tab(
         None,
         "/g/ - Catalog".to_string(),
-        TabKind::Catalog { board_code: "g".to_string(), site: "4chan".to_string() },
+        TabKind::View(ChanRoute::Catalog { board_code: "g".to_string(), site: "4chan".to_string() }),
     );
     app.tab_tree.select_tab(catalog_tab_id);
 
@@ -907,7 +907,7 @@ fn test_background_thread_open_and_blink_in_catalog_and_board_view() {
     let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenThreadBackground));
     assert_eq!(app.tab_tree.active_tab_id, Some(catalog_tab_id));
     let thread_2001_id = app.tab_tree.nodes.iter().find_map(|(id, node)| match &node.kind {
-        TabKind::Thread { thread_no: 2001, .. } => Some(*id),
+        TabKind::View(ChanRoute::Thread { thread_no: 2001, .. }) => Some(*id),
         _ => None,
     }).expect("Thread 2001 must be opened from catalog");
 
@@ -941,7 +941,7 @@ fn test_catalog_in_page_search_and_filter() {
     let catalog_tab_id = app.tab_tree.add_tab(
         None,
         "/g/ - Catalog".to_string(),
-        TabKind::Catalog { board_code: "g".to_string(), site: "4chan".to_string() },
+        TabKind::View(ChanRoute::Catalog { board_code: "g".to_string(), site: "4chan".to_string() }),
     );
     app.tab_tree.select_tab(catalog_tab_id);
 

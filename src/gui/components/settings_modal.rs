@@ -4,9 +4,9 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Length};
 
-use crate::gui::theme::AppPalette;
+use crate::gui::theme::{AppPalette, CustomColorsExt};
 use crate::model::command::{default_keybinds, AppCommand};
-use crate::model::tab::TabTree;
+use crate::model::tab::{ChanTabTreeExt, TabTree};
 pub use crate::model::filter::{
     count_active_filter_rules, FilterCategoryOption, FilterCategorySpec, FilterField,
 };
