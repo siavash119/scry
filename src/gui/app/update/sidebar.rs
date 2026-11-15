@@ -30,42 +30,29 @@ impl IcedApp {
                     let parent_id = self.tab_tree.active_tab_id;
                     let nav_or_fetch_task = match target {
                         ParsedTarget::Board { board_code } => {
-                            let (tab_id, was_existing) =
-                                self.tab_tree.open_or_select_board(parent_id, &board_code, "4chan");
-                            if was_existing {
-                                if let Some(pid) = parent_id
-                                    && pid != tab_id
-                                    && !self.tab_tree.nodes.contains_key(&pid)
-                                {
-                                    self.tab_states_reset_for_replaced_tab(pid);
-                                }
-                                self.trigger_tab_blink(tab_id);
-                                self.switch_to_active_tab()
-                            } else {
-                                self.tab_states_reset_for_replaced_tab(tab_id);
-                                self.is_refreshing = true;
-                                let fetch_dir = self.fetch_storage_dir_for_tab(tab_id);
-                                fetch_board(tab_id, &board_code, 1, fetch_dir)
-                            }
+                            let tab_id = self.tab_tree.open_or_replace_blank(
+                                parent_id,
+                                format!("/{}/ - Board", board_code),
+                                TabKind::board(board_code.clone(), "4chan".to_string()),
+                            );
+                            self.tab_states_reset_for_replaced_tab(tab_id);
+                            self.is_refreshing = true;
+                            let fetch_dir = self.fetch_storage_dir_for_tab(tab_id);
+                            fetch_board(tab_id, &board_code, 1, fetch_dir)
                         }
                         ParsedTarget::Catalog { board_code } => {
-                            let (tab_id, was_existing) =
-                                self.tab_tree.open_or_select_catalog(parent_id, &board_code, "4chan");
-                            if was_existing {
-                                if let Some(pid) = parent_id
-                                    && pid != tab_id
-                                    && !self.tab_tree.nodes.contains_key(&pid)
-                                {
-                                    self.tab_states_reset_for_replaced_tab(pid);
-                                }
-                                self.trigger_tab_blink(tab_id);
-                                self.switch_to_active_tab()
-                            } else {
-                                self.tab_states_reset_for_replaced_tab(tab_id);
-                                self.is_refreshing = true;
-                                let fetch_dir = self.fetch_storage_dir_for_tab(tab_id);
-                                fetch_catalog(tab_id, &board_code, fetch_dir)
-                            }
+                            let tab_id = self.tab_tree.open_or_replace_blank(
+                                parent_id,
+                                format!("/{}/ - Catalog", board_code),
+                                TabKind::Catalog {
+                                    board_code: board_code.clone(),
+                                    site: "4chan".to_string(),
+                                },
+                            );
+                            self.tab_states_reset_for_replaced_tab(tab_id);
+                            self.is_refreshing = true;
+                            let fetch_dir = self.fetch_storage_dir_for_tab(tab_id);
+                            fetch_catalog(tab_id, &board_code, fetch_dir)
                         }
                         ParsedTarget::Thread { board_code, thread_no } => {
                             let (tab_id, was_existing) = self.tab_tree.open_or_select_thread(
@@ -94,22 +81,19 @@ impl IcedApp {
                         }
                         ParsedTarget::Archive { board_code } => {
                             let clean = board_code.as_deref().map(|b| b.trim_matches('/').to_lowercase());
-                            let (tab_id, was_existing) =
-                                self.tab_tree.open_or_select_archive(parent_id, clean.as_deref());
-                            if was_existing {
-                                if let Some(pid) = parent_id
-                                    && pid != tab_id
-                                    && !self.tab_tree.nodes.contains_key(&pid)
-                                {
-                                    self.tab_states_reset_for_replaced_tab(pid);
-                                }
-                                self.trigger_tab_blink(tab_id);
-                                self.switch_to_active_tab()
+                            let title = if let Some(ref b) = clean {
+                                format!("/{}/ - Archive", b)
                             } else {
-                                self.tab_states_reset_for_replaced_tab(tab_id);
-                                self.is_refreshing = true;
-                                fetch_archive_threads(tab_id, clean, self.settings.storage_directory.clone())
-                            }
+                                "Local Archive".to_string()
+                            };
+                            let tab_id = self.tab_tree.open_or_replace_blank(
+                                parent_id,
+                                title,
+                                TabKind::Archive { board_code: clean.clone() },
+                            );
+                            self.tab_states_reset_for_replaced_tab(tab_id);
+                            self.is_refreshing = true;
+                            fetch_archive_threads(tab_id, clean, self.settings.storage_directory.clone())
                         }
                     };
                     return Task::batch([nav_or_fetch_task, unfocus_task]);

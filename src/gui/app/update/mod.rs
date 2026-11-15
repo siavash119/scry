@@ -509,21 +509,72 @@ impl IcedApp {
                 Task::none()
             }
             Message::OpenCatalog { board_code } => {
-                let replace_target = self
-                    .tab_tree
-                    .active_tab_id
-                    .filter(|&id| self.tab_tree.is_replaceable_blank_tab(id));
-                self.tab_tree
-                    .open_or_select_catalog(replace_target, &board_code, "4chan");
+                let clean_board = board_code.trim_matches('/').to_lowercase();
+                if let Some(active_id) = self.tab_tree.active_tab_id {
+                    let (site, was_non_page_one_board) = match self
+                        .tab_tree
+                        .get_node(active_id)
+                        .map(|n| &n.kind)
+                    {
+                        Some(TabKind::Board { page, site, .. }) => (site.clone(), *page != 1),
+                        Some(TabKind::Catalog { site, .. }) => (site.clone(), false),
+                        _ => ("4chan".to_string(), false),
+                    };
+                    self.tab_tree.replace_tab_in_place(
+                        active_id,
+                        format!("/{}/ - Catalog", clean_board),
+                        TabKind::Catalog {
+                            board_code: clean_board,
+                            site,
+                        },
+                    );
+                    if let Some(state) = self.tab_states.get_mut(&active_id) {
+                        if was_non_page_one_board {
+                            state.board_data = None;
+                        }
+                        state.scroll_y = 0.0;
+                        state.focused_idx = 0;
+                        state.focused_nested_path = None;
+                    }
+                } else {
+                    self.tab_tree.add_tab(
+                        None,
+                        format!("/{}/ - Catalog", clean_board),
+                        TabKind::Catalog {
+                            board_code: clean_board,
+                            site: "4chan".to_string(),
+                        },
+                    );
+                }
                 self.switch_to_active_tab()
             }
             Message::OpenArchive { board_code } => {
+                let clean_board = board_code
+                    .as_deref()
+                    .map(|b| b.trim_matches('/').to_lowercase());
+                let title = if let Some(ref b) = clean_board {
+                    format!("/{}/ - Archive", b)
+                } else {
+                    "Local Archive".to_string()
+                };
                 let replace_target = self
                     .tab_tree
                     .active_tab_id
                     .filter(|&id| self.tab_tree.is_replaceable_blank_tab(id));
-                self.tab_tree
-                    .open_or_select_archive(replace_target, board_code.as_deref());
+                let want_private = self.tab_tree.is_private_context(replace_target);
+                let tab_id = self.tab_tree.open_or_replace_blank(
+                    replace_target,
+                    title,
+                    TabKind::Archive {
+                        board_code: clean_board,
+                    },
+                );
+                if want_private
+                    && let Some(node) = self.tab_tree.nodes.get_mut(&tab_id)
+                {
+                    node.is_private = true;
+                }
+                self.tab_states_reset_for_replaced_tab(tab_id);
                 self.switch_to_active_tab()
             }
             Message::ArchiveThreadsLoaded { tab_id, result } => {
@@ -1020,11 +1071,26 @@ impl IcedApp {
                 self.manual_refresh_active_tab()
             }
             CatalogMessage::BackToBoard => {
-                if let Some(tab) = self.tab_tree.get_active_tab()
-                    && let TabKind::Catalog { board_code, .. } = &tab.kind
+                if let Some((active_id, board_code, site)) =
+                    self.tab_tree.get_active_tab().and_then(|tab| {
+                        if let TabKind::Catalog { board_code, site } = &tab.kind {
+                            Some((tab.id, board_code.clone(), site.clone()))
+                        } else {
+                            None
+                        }
+                    })
                 {
-                    let b = board_code.clone();
-                    self.tab_tree.open_or_select_board(None, &b, "4chan");
+                    let clean_board = board_code.trim_matches('/').to_lowercase();
+                    self.tab_tree.replace_tab_in_place(
+                        active_id,
+                        format!("/{}/ - Board", clean_board),
+                        TabKind::board(clean_board, site),
+                    );
+                    if let Some(state) = self.tab_states.get_mut(&active_id) {
+                        state.scroll_y = 0.0;
+                        state.focused_idx = 0;
+                        state.focused_nested_path = None;
+                    }
                     return self.switch_to_active_tab();
                 }
                 Task::none()

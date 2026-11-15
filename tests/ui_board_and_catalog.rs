@@ -628,19 +628,55 @@ fn test_url_bar_opens_catalog_shorthand() {
 fn test_board_view_catalog_button_opens_catalog() {
     let mut app = create_test_app();
 
+    // Open a first /v/ catalog and a first /v/ board tab to verify duplicates are allowed and switching replaces in-place
+    let other_v_catalog = app.tab_tree.add_tab(
+        None,
+        "/v/ - Catalog".to_string(),
+        TabKind::Catalog {
+            board_code: "v".to_string(),
+            site: "4chan".to_string(),
+        },
+    );
+    let other_v_board = app.tab_tree.add_tab(
+        None,
+        "/v/ - Board".to_string(),
+        TabKind::board("v".to_string(), "4chan".to_string()),
+    );
+
     let board_tab = app.tab_tree.add_tab(
         None,
         "/v/ - Board".to_string(),
         TabKind::board("v".to_string(), "4chan".to_string()),
     );
+    let child_thread = app.tab_tree.add_tab(
+        Some(board_tab),
+        "/v/ - #123".to_string(),
+        TabKind::thread("v".to_string(), 123, "Thread".to_string(), "4chan".to_string()),
+    );
     app.tab_tree.select_tab(board_tab);
+    let count_before = app.tab_tree.nodes.len();
 
-    // Click 📋 Catalog button
+    // 1. Click 📋 Catalog button -> replaces board_tab in-place instead of opening a new tab or jumping to other_v_catalog
     let _ = app.update(Message::Board(rschan::gui::components::board_view::BoardMessage::OpenCatalog("v".to_string())));
 
+    assert_eq!(app.tab_tree.nodes.len(), count_before);
     let active = app.tab_tree.get_active_tab().unwrap();
+    assert_eq!(active.id, board_tab);
+    assert_ne!(active.id, other_v_catalog);
     assert!(matches!(&active.kind, TabKind::Catalog { board_code, .. } if board_code == "v"));
     assert_eq!(active.title, "/v/ - Catalog");
+    assert_eq!(active.children, vec![child_thread]);
+
+    // 2. Click 📌 Index button (CatalogMessage::BackToBoard) -> replaces board_tab in-place back to Board instead of opening a new tab or jumping to other_v_board
+    let _ = app.update(Message::Catalog(rschan::gui::components::catalog_view::CatalogMessage::BackToBoard));
+
+    assert_eq!(app.tab_tree.nodes.len(), count_before);
+    let active2 = app.tab_tree.get_active_tab().unwrap();
+    assert_eq!(active2.id, board_tab);
+    assert_ne!(active2.id, other_v_board);
+    assert!(matches!(&active2.kind, TabKind::Board { board_code, page: 1, .. } if board_code == "v"));
+    assert_eq!(active2.title, "/v/ - Board");
+    assert_eq!(active2.children, vec![child_thread]);
 }
 
 #[test]
