@@ -22,6 +22,7 @@ fn test_iced_app_initialization_and_default_tab() {
 fn test_sidebar_url_input_opens_boards_and_threads() {
     let mut app = create_test_app();
     assert_eq!(app.tab_tree.nodes.len(), 1);
+    let initial_g_tab_id = app.tab_tree.active_tab_id.unwrap();
 
     // 1. Shorthand board "v"
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("v".to_string())));
@@ -29,6 +30,7 @@ fn test_sidebar_url_input_opens_boards_and_threads() {
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
     assert_eq!(app.sidebar_url_input, "");
     assert_eq!(app.tab_tree.nodes.len(), 2);
+    let v_tab_id = app.tab_tree.active_tab_id.unwrap();
     let active_tab = app.tab_tree.get_active_tab().unwrap();
     assert_eq!(active_tab.title, "/v/ - Board");
     assert!(matches!(active_tab.kind, TabKind::Board { ref board_code, .. } if board_code == "v"));
@@ -37,6 +39,7 @@ fn test_sidebar_url_input_opens_boards_and_threads() {
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("a/445566".to_string())));
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
     assert_eq!(app.tab_tree.nodes.len(), 3);
+    let a_thread_tab_id = app.tab_tree.active_tab_id.unwrap();
     let active_tab2 = app.tab_tree.get_active_tab().unwrap();
     assert_eq!(active_tab2.title, "/a/ - #445566");
     assert!(matches!(active_tab2.kind, TabKind::Thread { ref board_code, thread_no, .. } if board_code == "a" && thread_no == 445566));
@@ -45,9 +48,35 @@ fn test_sidebar_url_input_opens_boards_and_threads() {
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("https://boards.4channel.org/biz/thread/998811/crypto".to_string())));
     let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
     assert_eq!(app.tab_tree.nodes.len(), 4);
+    let biz_thread_tab_id = app.tab_tree.active_tab_id.unwrap();
     let active_tab3 = app.tab_tree.get_active_tab().unwrap();
     assert_eq!(active_tab3.title, "/biz/ - #998811");
     assert!(matches!(active_tab3.kind, TabKind::Thread { ref board_code, thread_no, .. } if board_code == "biz" && thread_no == 998811));
+
+    // 4. Submitting an already-open board ("g") focuses the existing tab, clears the input, and does not open a duplicate
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("g".to_string())));
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
+    assert_eq!(app.sidebar_url_input, "");
+    assert_eq!(app.tab_tree.nodes.len(), 4);
+    assert_eq!(app.tab_tree.active_tab_id, Some(initial_g_tab_id));
+    assert_eq!(app.tab_blink.as_ref().map(|b| b.tab_id), Some(initial_g_tab_id));
+
+    // 5. Submitting an already-open thread ("a/445566#p445566") focuses the existing thread tab and clears the input
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("a/445566#p445566".to_string())));
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
+    assert_eq!(app.sidebar_url_input, "");
+    assert_eq!(app.tab_tree.nodes.len(), 4);
+    assert_eq!(app.tab_tree.active_tab_id, Some(a_thread_tab_id));
+
+    // 6. Opening a New Tab (blank tab) and submitting an already-open board ("/v/") removes the blank tab and focuses the existing "/v/" tab
+    let _ = app.update(Message::CommandTriggered(AppCommand::NewTab));
+    assert_eq!(app.tab_tree.nodes.len(), 5);
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlInputChanged("/v/".to_string())));
+    let _ = app.update(Message::Sidebar(SidebarMessage::UrlSubmitted));
+    assert_eq!(app.sidebar_url_input, "");
+    assert_eq!(app.tab_tree.nodes.len(), 4);
+    assert_eq!(app.tab_tree.active_tab_id, Some(v_tab_id));
+    let _ = biz_thread_tab_id;
 }
 
 #[test]
