@@ -159,15 +159,38 @@ impl CustomColorsExt for CustomColors {
     }
 }
 
-/// Resolves a theme name (`"dark"`, `"light"`, `"custom"`) and optional custom colors into an [`AppPalette`].
+/// Resolves a theme name (`"dark"`, `"light"`, `"catppuccin_mocha"`, `"lights_out"`,
+/// `"yotsuba_b"`, `"yotsuba"`, `"tomorrow"`, `"custom"`) and optional custom colors into an [`AppPalette`].
 pub fn resolve_palette(theme: &str, custom_colors: Option<&CustomColors>) -> AppPalette {
-    match theme.to_lowercase().as_str() {
+    match theme.trim().to_lowercase().as_str() {
+        "dark" => DARK_PALETTE,
         "light" => LIGHT_PALETTE,
         "custom" => custom_colors
             .map(CustomColorsExt::to_palette)
             .unwrap_or(DARK_PALETTE),
-        _ => DARK_PALETTE,
+        other => {
+            if let Some(preset) = bough_core::ThemePreset::from_id(other) {
+                preset.colors().to_palette()
+            } else {
+                DARK_PALETTE
+            }
+        }
     }
+}
+
+/// Converts an [`AppPalette`] into a native [`iced::Theme`] for `iced::daemon::theme`.
+pub fn palette_to_iced_theme(name: &str, palette: &AppPalette) -> iced::Theme {
+    iced::Theme::custom(
+        name.to_string(),
+        iced::theme::palette::Seed {
+            background: palette.bg_base,
+            text: palette.text_primary,
+            primary: palette.accent,
+            success: palette.accent_green,
+            warning: palette.accent_orange,
+            danger: palette.danger,
+        },
+    )
 }
 
 pub const BG_BASE: Color = DARK_PALETTE.bg_base;

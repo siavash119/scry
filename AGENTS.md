@@ -1,6 +1,6 @@
-# rschan & bough — Agent Context (`AGENTS.md`)
+# bough & rschan — Agent Context (`AGENTS.md`)
 
-Cargo workspace containing **`bough`** (`crates/bough-core` toolkit-free Tree Style Tab browser shell domain + `crates/bough-iced` `iced` `0.15-dev` browser shell, sidebar, multi-window host, and `ViewPlugin`/`ViewRouter`) and **`rschan`** (offline-first desktop imageboard client and local SQLite archiver built on `bough`, featuring recursive inline reply nesting, Vim navigation, offscreen PNG screenshots, and 4chan X filters).
+6-crate Cargo workspace built around **`bough`** (`crates/bough-core` toolkit-free Tree Style Tab shell domain, `crates/bough-iced` `iced` `0.15-dev` unified `BrowserShell` + `ShellProfile` + `ViewPlugin` + `ViewRouter` + `bough://settings` + Unix socket IPC, `crates/bough-plugin-notes` reference starter plugin, `crates/bough-plugin-chan` offline-first imageboard & SQLite archiver plugin, and `crates/bough` multi-plugin shell binary) plus **`rschan`** (root standalone binary & re-export crate locked to `ChanPlugin` via `ShellProfile::standalone("rschan", "rschan")`).
 
 ---
 
@@ -8,11 +8,11 @@ Cargo workspace containing **`bough`** (`crates/bough-core` toolkit-free Tree St
 
 Read the target document when your task matches its trigger:
 
-- **Reviewing or writing production/test code:** Read [`CODING_STANDARDS.md`](CODING_STANDARDS.md) for zero-panic rules, `crates/bough-core` & `src/model/` vs `crates/bough-iced` & `src/gui/` boundaries, `ChanSite`/`ArchiveStore` routing invariants, screenshot fidelity, and `TestSandbox` isolation.
+- **Writing or reviewing production/test code:** Read [`CODING_STANDARDS.md`](CODING_STANDARDS.md) for zero-panic rules, `bough-core` & `bough-plugin-chan::{model,cli}` vs `bough-iced` & `bough-plugin-chan::gui` boundaries, `ChanSite`/`ArchiveStore` routing invariants, screenshot fidelity, and `ShellProfile::sandboxed`/`TestSandbox` isolation.
 - **Naming domain concepts or recording architectural trade-offs:** Read [`GLOSSARY-MAP.md`](GLOSSARY-MAP.md), [`crates/bough-core/GLOSSARY.md`](crates/bough-core/GLOSSARY.md), [`GLOSSARY.md`](GLOSSARY.md), [`docs/adr/`](docs/adr/), and [`docs/agents/domain.md`](docs/agents/domain.md).
-- **Modifying `crates/bough-core/`, `src/model/`, `src/cli.rs`, SQLite `archive.db`, `ArchiveStore`, `TabTree<R>`, `RouteHistory<R>`, or API endpoints:** Read [`docs/ARCHITECTURE_AND_DATA_MODELS.md`](docs/ARCHITECTURE_AND_DATA_MODELS.md).
-- **Modifying `crates/bough-iced/`, `src/gui/` views, `AppPalette` themes, `BrowserShell`/`ViewRouter`, `Sidebar`, `SettingsModal`, `QuickReplyPanel`, offscreen screenshots, or `iced` `0.15-dev` widgets (`.boxed()`, `text_input`, `Headless`):** Read [`docs/UI_AND_VIEW_SPECIFICATIONS.md`](docs/UI_AND_VIEW_SPECIFICATIONS.md) (especially Section 7 for `iced` `0.15-dev` widget conventions).
-- **Modifying `AppCommand`, `ShellCommand`, keyboard navigation, `RouteHistory` Back/Forward (`Alt+[`/`Alt+]`), Jump List, reply nesting (`c`/`C`, `J`/`K`), or 4chan X filters:** Read [`docs/KEYBINDINGS_AND_FILTERS.md`](docs/KEYBINDINGS_AND_FILTERS.md).
+- **Modifying `crates/bough-core/`, `crates/bough-plugin-chan/src/{model,cli.rs}`, `crates/bough/`, `src/`, `ShellProfile`, `PluginContext`, `ArchiveStore`, `TabTree<R>`, `RouteHistory<R>`, IPC, or API endpoints:** Read [`docs/ARCHITECTURE_AND_DATA_MODELS.md`](docs/ARCHITECTURE_AND_DATA_MODELS.md).
+- **Modifying `crates/bough-iced/`, `crates/bough-plugin-notes/`, `crates/bough-plugin-chan/src/gui/`, `ThemePreset`/`PluginThemeOverride`, `BrowserShell`/`ViewRouter`, `Sidebar`, `bough://settings`, `ContainerViewMode`/`FeedItem`, `AuxiliaryWindow`/`QuickReplyPanel`, offscreen screenshots, or `iced` `0.15-dev` widgets:** Read [`docs/UI_AND_VIEW_SPECIFICATIONS.md`](docs/UI_AND_VIEW_SPECIFICATIONS.md) (especially Section 7 for `iced` `0.15-dev` widget conventions).
+- **Modifying `ShellCommand`, `AppCommand`, `KeybindSequence`/`PluginKeybindSpec`, `RouteHistory` Back/Forward (`Alt+[`/`Alt+]`), Jump List, reply nesting (`c`/`C`, `J`/`K`), or 4chan X filters:** Read [`docs/KEYBINDINGS_AND_FILTERS.md`](docs/KEYBINDINGS_AND_FILTERS.md).
 - **Tracking or triaging local issues under `.scratch/`:** Read [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md) and [`docs/agents/triage-labels.md`](docs/agents/triage-labels.md).
 
 ---
@@ -25,10 +25,17 @@ Run all commands from the repository root (the pre-commit hook runs both `clippy
 # Mandatory verification before completing any code task (0 warnings, 100% passing tests)
 cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 
-# Standalone non-imageboard Bough multi-view example
+# Feature-gated multi-plugin bough shell builds & standalone example
+cargo check -p bough --no-default-features --features notes
+cargo check -p bough --no-default-features --features chan
+cargo run -p bough
 cargo run -p bough-iced --example multi_view
 
-# Headless CLI commands
+# Multi-plugin bough CLI (`bough <plugin_id> <subcommand>`) & GUI/IPC URL open
+cargo run -p bough -- chan download https://boards.4chan.org/g/thread/110203754
+cargo run -p bough -- https://boards.4chan.org/g/ note:welcome
+
+# Standalone rschan CLI (`rschan <subcommand>`) & GUI/IPC URL open
 cargo run -- download https://boards.4chan.org/g/thread/110203754
 cargo run -- screenshot /g/110203754 --posts 110203754 --mode all --width 960
 cargo run -- rescan

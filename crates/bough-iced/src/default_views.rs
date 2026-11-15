@@ -1,21 +1,31 @@
-use iced::widget::{button, column, container, row, scrollable, text, Space};
+use bough_core::{ContainerViewMode, FeedItem, RouteMeta, TabId, TabTree};
+use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length, Widget};
 
-use bough_core::{RouteMeta, TabId, TabTree};
 use crate::page_layout::PageLayout;
 use crate::theme::AppPalette;
-use crate::toolbar::{toolbar_button, Toolbar};
+use crate::toolbar::{Toolbar, toolbar_button};
 
-/// Messages emitted by the built-in default `Blank` and `Container` overview surfaces.
+/// Messages emitted by built-in `Blank`, `Container` (Overview & Unified Feed), Dormant Plugin,
+/// and Unclaimed URL views.
 #[derive(Debug, Clone)]
 pub enum DefaultViewMessage {
     FocusChild(TabId),
     CloseChild(TabId),
     OpenNewChildTab,
     FocusUrlBar,
+    SetContainerMode(TabId, ContainerViewMode),
+    ToggleFeedSortOrder,
+    OpenFeedItem {
+        source_tab_id: TabId,
+        target_url: String,
+    },
+    EnablePlugin(String),
+    OpenSettingsSection(String),
+    OpenExplicitFallbackBrowser(String),
 }
 
-/// Built-in default surface for a `ShellTabKind::Blank` tab when the host does not override it.
+/// Built-in default surface for a `ShellTabKind::Blank` tab.
 pub fn view_blank_tab<'a>(
     is_private: bool,
     url_hint: &'a str,
@@ -68,11 +78,382 @@ pub fn view_blank_tab<'a>(
         .boxed()
 }
 
+/// Non-destructive dormant tab placeholder rendered when a tab's owning plugin is disabled.
+pub fn view_dormant_plugin_tab<'a>(
+    plugin_id: &str,
+    plugin_name: &str,
+    tab_title: &str,
+    palette: &AppPalette,
+) -> Element<'a, DefaultViewMessage> {
+    let p = *palette;
+    let pid = plugin_id.to_string();
+    let title_line = format!("Plugin \"{}\" ({}) is currently disabled", plugin_name, plugin_id);
+    let sub_line = format!(
+        "\"{}\" is preserved in your tab tree and will resume as soon as the plugin is re-enabled.",
+        tab_title
+    );
+
+    let actions = row![
+        toolbar_button(
+            "Enable Plugin",
+            &p,
+            DefaultViewMessage::EnablePlugin(pid),
+        ),
+        toolbar_button(
+            "Manage Plugins",
+            &p,
+            DefaultViewMessage::OpenSettingsSection("plugins".to_string()),
+        ),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let card = container(
+        column![
+            text("⏸ Dormant Tab").size(20).color(p.accent_orange),
+            text(title_line).size(15).color(p.text_primary),
+            text(sub_line).size(13).color(p.text_secondary),
+            Space::new().height(Length::Fixed(8.0)),
+            actions,
+        ]
+        .spacing(8)
+        .align_x(Alignment::Center),
+    )
+    .padding([28, 36])
+    .width(Length::Fixed(560.0))
+    .style(move |_theme| iced::widget::container::Style {
+        background: Some(p.bg_surface.into()),
+        border: iced::Border {
+            color: p.border_color,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    });
+
+    container(card)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(p.bg_base.into()),
+            ..Default::default()
+        })
+        .boxed()
+}
+
+/// Safe fallback tab rendered when CLI/IPC opens a URL unclaimed by any enabled plugin and no
+/// explicit fallback browser binary is configured (preventing OS default-browser spawn loops).
+pub fn view_unclaimed_url_tab<'a>(
+    url: &str,
+    has_explicit_fallback: bool,
+    is_standalone: bool,
+    palette: &AppPalette,
+) -> Element<'a, DefaultViewMessage> {
+    let p = *palette;
+    let url_owned = url.to_string();
+    let msg_line = format!("No enabled plugin claims: {}", url);
+
+    let mut action_row: iced::widget::Row<Element<'_, DefaultViewMessage>> =
+        row![].spacing(8).align_y(Alignment::Center);
+    if has_explicit_fallback {
+        action_row = action_row.push(toolbar_button(
+            "Open in Fallback Browser",
+            &p,
+            DefaultViewMessage::OpenExplicitFallbackBrowser(url_owned),
+        ));
+    }
+    action_row = action_row.push(toolbar_button(
+        "Configure Fallback Browser",
+        &p,
+        DefaultViewMessage::OpenSettingsSection("privacy".to_string()),
+    ));
+    if !is_standalone {
+        action_row = action_row.push(toolbar_button(
+            "Manage Plugins",
+            &p,
+            DefaultViewMessage::OpenSettingsSection("plugins".to_string()),
+        ));
+    }
+
+    let card = container(
+        column![
+            text("🌐 Unclaimed External Link")
+                .size(20)
+                .color(p.text_primary),
+            text(msg_line).size(14).color(p.text_secondary),
+            text("Configure an explicit fallback browser command in Settings to open unclaimed links safely without OS default-browser loops.")
+                .size(12)
+                .color(p.text_muted),
+            Space::new().height(Length::Fixed(8.0)),
+            action_row,
+        ]
+        .spacing(8)
+        .align_x(Alignment::Center),
+    )
+    .padding([28, 36])
+    .width(Length::Fixed(600.0))
+    .style(move |_theme| iced::widget::container::Style {
+        background: Some(p.bg_surface.into()),
+        border: iced::Border {
+            color: p.border_color,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    });
+
+    container(card)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(p.bg_base.into()),
+            ..Default::default()
+        })
+        .boxed()
+}
+
+/// Renders a mode-switcher header bar for `Container` tabs when multiple `ContainerViewMode`s apply.
+pub fn build_container_mode_bar<'a>(
+    container_id: TabId,
+    active_mode: ContainerViewMode,
+    can_plugin_merge: bool,
+    has_feed_items: bool,
+    unprojected_plugin_count: usize,
+    palette: &AppPalette,
+) -> Element<'a, DefaultViewMessage> {
+    let p = *palette;
+    let mut bar: iced::widget::Row<Element<'_, DefaultViewMessage>> =
+        row![text("View:").size(12).color(p.text_muted).boxed()]
+            .spacing(6)
+            .align_y(Alignment::Center);
+
+    if can_plugin_merge {
+        bar = bar.push(mode_chip(
+            "Merged Stream",
+            active_mode == ContainerViewMode::PluginMerged,
+            p,
+            DefaultViewMessage::SetContainerMode(container_id, ContainerViewMode::PluginMerged),
+        ));
+    }
+    if has_feed_items || !can_plugin_merge {
+        bar = bar.push(mode_chip(
+            "Unified Feed",
+            active_mode == ContainerViewMode::UnifiedFeed,
+            p,
+            DefaultViewMessage::SetContainerMode(container_id, ContainerViewMode::UnifiedFeed),
+        ));
+    }
+    bar = bar.push(mode_chip(
+        "Folder Overview",
+        active_mode == ContainerViewMode::FolderOverview,
+        p,
+        DefaultViewMessage::SetContainerMode(container_id, ContainerViewMode::FolderOverview),
+    ));
+
+    if active_mode == ContainerViewMode::UnifiedFeed && unprojected_plugin_count > 0 {
+        let note = format!(
+            "{} child tab(s) have no feed items yet",
+            unprojected_plugin_count
+        );
+        bar = bar.push(Space::new().width(Length::Fixed(8.0)).boxed());
+        bar = bar.push(text(note).size(11).color(p.text_muted).boxed());
+    }
+
+    container(bar)
+        .width(Length::Fill)
+        .padding([6, 12])
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(p.bg_surface.into()),
+            border: iced::Border {
+                color: p.border_subtle,
+                width: 1.0,
+                radius: 0.0.into(),
+            },
+            ..Default::default()
+        })
+        .boxed()
+}
+
+fn mode_chip<'a>(
+    label: &'static str,
+    is_active: bool,
+    p: AppPalette,
+    msg: DefaultViewMessage,
+) -> Element<'a, DefaultViewMessage> {
+    button(text(label).size(12).color(p.text_primary))
+        .padding([4, 10])
+        .style(move |_theme, status| iced::widget::button::Style {
+            background: Some(
+                if is_active {
+                    p.accent
+                } else if matches!(status, iced::widget::button::Status::Hovered) {
+                    p.bg_card_hover
+                } else {
+                    p.bg_card
+                }
+                .into(),
+            ),
+            border: iced::Border {
+                color: if is_active { p.accent } else { p.border_color },
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            text_color: p.text_primary,
+            ..Default::default()
+        })
+        .on_press(msg)
+        .boxed()
+}
+
+/// Built-in cross-plugin chronological `UnifiedFeed` surface for `Container` folders.
+pub fn view_container_unified_feed<'a>(
+    folder_title: &str,
+    items: &[FeedItem],
+    newest_first: bool,
+    mode_bar: Option<Element<'a, DefaultViewMessage>>,
+    palette: &AppPalette,
+) -> Element<'a, DefaultViewMessage> {
+    let p = *palette;
+    let sort_label = if newest_first {
+        "Sort: Newest"
+    } else {
+        "Sort: Oldest"
+    };
+
+    let toolbar = Toolbar::new(palette)
+        .title(format!("📁 {}", folder_title))
+        .push_pill(format!("{} feed items", items.len()))
+        .push_button(sort_label, DefaultViewMessage::ToggleFeedSortOrder)
+        .push_right_button("+ New Child Tab", DefaultViewMessage::OpenNewChildTab)
+        .view();
+
+    let body: Element<'a, DefaultViewMessage> = if items.is_empty() {
+        container(
+            column![
+                text("No Unified Feed Items Yet")
+                    .size(16)
+                    .color(p.text_primary),
+                text("Open or refresh tabs inside this container to populate the cross-plugin timeline.")
+                    .size(13)
+                    .color(p.text_muted),
+            ]
+            .spacing(6)
+            .align_x(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .boxed()
+    } else {
+        let mut feed_col: iced::widget::Column<Element<'_, DefaultViewMessage>> =
+            column![].spacing(8).padding(16);
+
+        for item in items {
+            let header_text = match (&item.author, &item.title) {
+                (Some(a), Some(t)) if !t.is_empty() => format!("{} — {}", a, t),
+                (None, Some(t)) if !t.is_empty() => t.clone(),
+                (Some(a), _) => a.clone(),
+                _ => item.source_label.clone(),
+            };
+            let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
+            let time_str = item.timestamp_display.clone();
+            let body_str = item.body_summary.clone();
+            let is_hl = item.is_highlighted;
+            let is_unread = item.is_unread;
+
+            let meta_row = row![
+                container(text(badge_str).size(11).color(p.text_primary))
+                    .padding([2, 6])
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.bg_card_alt.into()),
+                        border: iced::Border {
+                            color: p.border_subtle,
+                            width: 1.0,
+                            radius: 4.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+                text(header_text).size(13).color(p.accent),
+                Space::new().width(Length::Fill),
+                text(time_str).size(11).color(p.text_muted),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            let card_btn = button(
+                column![meta_row, text(body_str).size(13).color(p.text_primary)]
+                    .spacing(6)
+                    .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([10, 14])
+            .style(move |_theme, status| iced::widget::button::Style {
+                background: Some(
+                    if matches!(status, iced::widget::button::Status::Hovered) {
+                        p.bg_card_hover
+                    } else {
+                        p.bg_card
+                    }
+                    .into(),
+                ),
+                border: iced::Border {
+                    color: if is_hl {
+                        p.accent_orange
+                    } else if is_unread {
+                        p.accent
+                    } else {
+                        p.border_color
+                    },
+                    width: if is_hl || is_unread { 1.5 } else { 1.0 },
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            })
+            .on_press(DefaultViewMessage::OpenFeedItem {
+                source_tab_id: item.source_tab_id,
+                target_url: item.target_url.clone(),
+            });
+
+            feed_col = feed_col.push(card_btn.boxed());
+        }
+
+        scrollable(feed_col)
+            .auto_scroll(true)
+            .height(Length::Fill)
+            .boxed()
+    };
+
+    let full_body = if let Some(bar) = mode_bar {
+        column![bar, body]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed()
+    } else {
+        body
+    };
+
+    PageLayout::view(toolbar, full_body, palette)
+}
+
 /// Built-in default overview surface for a `ShellTabKind::Container` folder tab.
 pub fn view_container_overview<'a, R: RouteMeta + Clone>(
     container_id: TabId,
     tab_tree: &'a TabTree<R>,
-    palette: &'a AppPalette,
+    palette: &AppPalette,
+) -> Element<'a, DefaultViewMessage> {
+    view_container_overview_with_bar(container_id, tab_tree, None, palette)
+}
+
+pub fn view_container_overview_with_bar<'a, R: RouteMeta + Clone>(
+    container_id: TabId,
+    tab_tree: &'a TabTree<R>,
+    mode_bar: Option<Element<'a, DefaultViewMessage>>,
+    palette: &AppPalette,
 ) -> Element<'a, DefaultViewMessage> {
     let p = *palette;
     let folder_title = tab_tree
@@ -90,8 +471,8 @@ pub fn view_container_overview<'a, R: RouteMeta + Clone>(
         .push_right_button("+ New Child Tab", DefaultViewMessage::OpenNewChildTab)
         .view();
 
-    if descendants.is_empty() {
-        let empty = container(
+    let content_body: Element<'a, DefaultViewMessage> = if descendants.is_empty() {
+        container(
             column![
                 text("Empty Container").size(16).color(p.text_primary),
                 text("Drag tabs into this container or open a new child tab.")
@@ -105,109 +486,40 @@ pub fn view_container_overview<'a, R: RouteMeta + Clone>(
         .height(Length::Fill)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
-        .boxed();
+        .boxed()
+    } else {
+        let mut list_col: iced::widget::Column<Element<'_, DefaultViewMessage>> =
+            column![].spacing(6).padding(16);
 
-        return PageLayout::view(toolbar, empty, palette);
-    }
-
-    let mut list_col: iced::widget::Column<Element<'_, DefaultViewMessage>> =
-        column![].spacing(6).padding(16);
-
-    for (child_id, rel_depth) in descendants {
-        let Some(node) = tab_tree.nodes.get(&child_id) else {
-            continue;
-        };
-        let icon = node.kind.default_icon();
-        let uri_hint = node.kind.canonical_uri().unwrap_or_default();
-
-        let mut row_items: iced::widget::Row<Element<'_, DefaultViewMessage>> =
-            row![].spacing(8).align_y(Alignment::Center);
-
-        if rel_depth > 0 {
-            row_items = row_items.push(
-                Space::new()
-                    .width(Length::Fixed((rel_depth as f32) * 16.0))
-                    .boxed(),
-            );
-        }
-
-        let focus_btn = button(
-            row![
-                text(icon).size(14),
-                text(node.title.clone()).size(14).color(p.text_primary),
-                text(uri_hint).size(12).color(p.text_muted),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([8, 12])
-        .style(move |_theme, status| iced::widget::button::Style {
-            background: Some(
-                if matches!(status, iced::widget::button::Status::Hovered) {
-                    p.bg_card_hover
-                } else {
-                    p.bg_card
-                }
-                .into(),
-            ),
-            border: iced::Border {
-                color: if matches!(status, iced::widget::button::Status::Hovered) {
-                    p.accent
-                } else {
-                    p.border_color
-                },
-                width: 1.0,
-                radius: 6.0.into(),
-            },
-            ..Default::default()
-        })
-        .on_press(DefaultViewMessage::FocusChild(child_id));
-
-        row_items = row_items.push(focus_btn.boxed());
-
-        if let Some(alert) = &node.badge.alert_label {
-            let pill = container(text(alert.clone()).size(11).color(p.text_primary))
-                .padding([3, 7])
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.danger.into()),
-                    border: iced::Border {
-                        radius: 10.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-            row_items = row_items.push(pill.boxed());
-        } else if node.badge.primary_count > 0 {
-            let label = if node.badge.highlight_count > 0 {
-                let hl = node.badge.highlight_label.as_deref().unwrap_or("You");
-                format!(
-                    "+{} ({} {})",
-                    node.badge.primary_count, node.badge.highlight_count, hl
-                )
-            } else {
-                format!("+{}", node.badge.primary_count)
+        for (child_id, rel_depth) in descendants {
+            let Some(node) = tab_tree.nodes.get(&child_id) else {
+                continue;
             };
-            let bg = if node.badge.highlight_count > 0 {
-                p.accent_orange
-            } else {
-                p.accent
-            };
-            let pill = container(text(label).size(11).color(p.text_primary))
-                .padding([3, 7])
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(bg.into()),
-                    border: iced::Border {
-                        radius: 10.0.into(),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-            row_items = row_items.push(pill.boxed());
-        }
+            let icon = node.kind.default_icon().to_string();
+            let uri_hint = node.kind.canonical_uri().unwrap_or_default();
 
-        let close_btn = button(text("✕").size(12).color(p.danger))
-            .padding([6, 10])
+            let mut row_items: iced::widget::Row<Element<'_, DefaultViewMessage>> =
+                row![].spacing(8).align_y(Alignment::Center);
+
+            if rel_depth > 0 {
+                row_items = row_items.push(
+                    Space::new()
+                        .width(Length::Fixed((rel_depth as f32) * 16.0))
+                        .boxed(),
+                );
+            }
+
+            let focus_btn = button(
+                row![
+                    text(icon).size(14),
+                    text(node.title.clone()).size(14).color(p.text_primary),
+                    text(uri_hint).size(12).color(p.text_muted),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([8, 12])
             .style(move |_theme, status| iced::widget::button::Style {
                 background: Some(
                     if matches!(status, iced::widget::button::Status::Hovered) {
@@ -218,19 +530,100 @@ pub fn view_container_overview<'a, R: RouteMeta + Clone>(
                     .into(),
                 ),
                 border: iced::Border {
-                    color: p.border_color,
+                    color: if matches!(status, iced::widget::button::Status::Hovered) {
+                        p.accent
+                    } else {
+                        p.border_color
+                    },
                     width: 1.0,
                     radius: 6.0.into(),
                 },
                 ..Default::default()
             })
-            .on_press(DefaultViewMessage::CloseChild(child_id));
+            .on_press(DefaultViewMessage::FocusChild(child_id));
 
-        row_items = row_items.push(close_btn.boxed());
-        list_col = list_col.push(row_items.boxed());
-    }
+            row_items = row_items.push(focus_btn.boxed());
 
-    PageLayout::view(toolbar, scrollable(list_col).height(Length::Fill).boxed(), palette)
+            if let Some(alert) = &node.badge.alert_label {
+                let pill = container(text(alert.clone()).size(11).color(p.text_primary))
+                    .padding([3, 7])
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.danger.into()),
+                        border: iced::Border {
+                            radius: 10.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    });
+                row_items = row_items.push(pill.boxed());
+            } else if node.badge.primary_count > 0 {
+                let label = if node.badge.highlight_count > 0 {
+                    let hl = node.badge.highlight_label.as_deref().unwrap_or("You");
+                    format!(
+                        "+{} ({} {})",
+                        node.badge.primary_count, node.badge.highlight_count, hl
+                    )
+                } else {
+                    format!("+{}", node.badge.primary_count)
+                };
+                let bg = if node.badge.highlight_count > 0 {
+                    p.accent_orange
+                } else {
+                    p.accent
+                };
+                let pill = container(text(label).size(11).color(p.text_primary))
+                    .padding([3, 7])
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(bg.into()),
+                        border: iced::Border {
+                            radius: 10.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    });
+                row_items = row_items.push(pill.boxed());
+            }
+
+            let close_btn = button(text("✕").size(12).color(p.danger))
+                .padding([6, 10])
+                .style(move |_theme, status| iced::widget::button::Style {
+                    background: Some(
+                        if matches!(status, iced::widget::button::Status::Hovered) {
+                            p.bg_card_hover
+                        } else {
+                            p.bg_card
+                        }
+                        .into(),
+                    ),
+                    border: iced::Border {
+                        color: p.border_color,
+                        width: 1.0,
+                        radius: 6.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .on_press(DefaultViewMessage::CloseChild(child_id));
+
+            row_items = row_items.push(close_btn.boxed());
+            list_col = list_col.push(row_items.boxed());
+        }
+
+        scrollable(list_col)
+            .auto_scroll(true)
+            .height(Length::Fill)
+            .boxed()
+    };
+
+    let full_body = if let Some(bar) = mode_bar {
+        column![bar, content_body]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed()
+    } else {
+        content_body
+    };
+
+    PageLayout::view(toolbar, full_body, palette)
 }
 
 fn collect_descendants_with_depth<R: RouteMeta + Clone>(

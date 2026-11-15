@@ -1,33 +1,40 @@
 # Architecture & Data Models Specification
 
-This document specifies the framework-agnostic domain model, network engine, local filesystem archive structure, SQLite schema, and CLI interface of `rschan`. Everything in the `model` layer is pure Rust (or pure business logic) with **zero dependency on any GUI framework**.
+This document specifies the framework-agnostic domain model, unified `bough` plugin-shell architecture, network engine, local filesystem archive structure, SQLite schema, single-instance IPC, and CLI interface of `bough` and `rschan`. Everything in `crates/bough-core` and `crates/bough-plugin-chan/src/model` is pure Rust with **zero dependency on any GUI framework**.
 
 ---
 
-## 1. Architectural Separation of Concerns
+## 1. Architectural Separation of Concerns (6-Crate Workspace)
 
-To allow the Tree Style Tab browser shell to be reused in arbitrary non-imageboard applications and allow the GUI layer to be swapped or rebuilt in any framework, the workspace is divided into four strictly layered crates/modules (see [`docs/adr/0001-extract-bough-browser-shell.md`](adr/0001-extract-bough-browser-shell.md)):
+To run both the multi-plugin `bough` browser shell and standalone single-plugin distributions like `rschan` on a single unified runtime with zero duplicated shell code, the workspace is organized into six crates (see [`docs/adr/0001-extract-bough-browser-shell.md`](adr/0001-extract-bough-browser-shell.md) and [`docs/adr/0002-unified-plugin-shell-and-standalone-profiles.md`](adr/0002-unified-plugin-shell-and-standalone-profiles.md)):
 
 1. **Toolkit-Free Browser Shell Core (`crates/bough-core`):**
    - Zero GUI, HTTP, or SQLite dependencies (`serde` + `serde_json` only).
-   - Owns `TabId`, `RouteMeta`, `ShellTabKind<R>` (`Blank`, `Container`, `View(R)`), `TabBadge` (with ancestor rollups across collapsed/container subtrees), per-tab `RouteHistory<R>` (`back_stack` / `forward_stack`, max 50 each), `NavAction<R>`, `TabNode<R>`, `FlatTabItem<R>`, `TabTree<R>`, `TabSubtree<R>`, `ClosedTabEntry<R>`, `ClosedWindowEntry<R>`, `WindowTreeSnapshot<R>`, private tab/window sanitization, 19-token `CustomColors`, and toolkit-free keybind types (`DomainKey`, `KeyPressInput`, `KeybindChord`, `KeybindAction`, `ShellCommand`, `CompiledKeybinds<C>`).
+   - Owns `TabId`, `RouteMeta` (`&str` `display_type`/`icon_label` so arbitrary plugins never edit central icon tables), `ShellTabKind<R>` (`Blank`, `Container`, `View(R)`), `ContainerViewMode` (`Auto`, `PluginMerged`, `UnifiedFeed`, `FolderOverview`), `FeedItem` (cross-plugin chronological container feed item), `TabBadge` (with ancestor rollups across collapsed/container subtrees), per-tab `RouteHistory<R>` (`back_stack` / `forward_stack`, max 50 each), `NavAction<R>`, `TabNode<R>`, `FlatTabItem<R>`, `TabTree<R>`, `TabSubtree<R>`, `ClosedTabEntry<R>`, `ClosedWindowEntry<R>`, `WindowTreeSnapshot<R>`, private tab/window sanitization, 19-token `CustomColors`, `ThemePreset` (`Dark`, `Light`, `Yotsuba`, `YotsubaB`, `Tomorrow`, `Photon`, `CatppuccinMocha`, `LightsOut`, `Custom`), `PluginThemeOverride`, `ShellSettings`, `ExternalOpenRequest`, CLI arg parser (`parse_shell_cli_args`), and multi-key chord sequence types (`DomainKey`, `KeyPressInput`, `KeybindChord`, `KeybindSequence`, `KeybindAction`, `ShellCommand`, `CompiledKeybinds<C>`, `CompiledSequenceMap<C>`).
 
-2. **Reusable Iced Browser Shell (`crates/bough-iced`):**
-   - Re-exports `bough-core` and implements `AppPalette` (`DARK_PALETTE`, `LIGHT_PALETTE`, `CustomColorsExt`), `Toolbar`, `PageLayout`, `SearchBar`, `Sidebar` (with inline `[◀][▶][URL input…][→]` and pluggable header quick-action buttons), `capture_focused_keyboard`, default `Blank`/`Container` views, `BrowserHost`, multi-window `BrowserShell<H>`, and heterogeneous `ViewPlugin` + `ViewRouter` composition (demonstrated in `crates/bough-iced/examples/multi_view.rs`).
+2. **Unified Iced Browser Shell (`crates/bough-iced`):**
+   - Re-exports `bough-core` and provides the single unified multi-window `BrowserShell` daemon host, `ShellProfile` (`multi_plugin` vs `standalone` + `sandboxed`), `PluginContext` (isolated per-plugin `plugins/<id>.json` and `plugins/<id>/`), `ViewPlugin` (sole public plugin trait with typed `Route`, `Settings`, and `Message`), `ViewRouter` (ordered URL routing priority, runtime plugin enable/disable, non-destructive dormant plugin tabs, closed-tab plugin state stash/restore, `PluginMerged`/`UnifiedFeed`/`FolderOverview` container rendering, and `bough://unclaimed` fallback guard), built-in `bough://settings` `SettingsTab`, `AuxiliaryWindow` (for plugin-owned companion windows such as detached Quick Reply), `Sidebar`, `Toolbar`, `PageLayout`, `SearchBar`, `capture_focused_keyboard`, and per-`ShellProfile` single-instance Unix domain socket IPC (`ipc.rs`).
 
-3. **Imageboard Core Model Layer (`src/model/` & `src/cli.rs`):**
-   - **API & Multi-Site Engine (`model::api`):** URL routing, unified conditional-GET pipeline (`fetch_cached_json`) over a local-substitutable `TransportBackend` seam (`Reqwest` or `Fixture`), JSON deserialization, HTML sanitization, comment tokenization, and background media downloading.
-   - **Canonical Local Archive Coordinator (`model::archive_store`):** Single owner (`ArchiveStore`) of the `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/` directory layout, atomic `.part` file writes, magic-byte media validation (`is_real_media_file`), ghost-post merging, and SQLite indexing.
-   - **Local Archive Database (`model::db`):** SQLite index (`archive.db`) for instant local search, filtering, and directory rescanning.
-   - **Per-Tab Session Domain State (`model::session`):** Framework-independent `TabSession<C>` owning per-tab data, view mode (`ThreadViewMode`), catalog sort (`CatalogSort`), inline quote nesting (`nested_quotes`), media expansion (`expanded_media`), Jump List (`JumpList`), and domain transitions (`navigate_next`, `navigate_prev`, `navigate_top`, `navigate_bottom`, `navigate_nested`, `toggle_root_post_nesting`, `toggle_sub_post_nesting`, `step_search_match`, `apply_loaded_thread`, `build_merged_posts`, `compute_container_unread_progress`, `reconcile_child_unread`, `toggle_quote_at_path`, `toggle_media_at_path`, `toggle_all_inline_media`, `apply_view_mode`, `apply_search_filter`, `jump_to_local_post`, `focused_post_with_context`, `focused_text_for_copy`, `update_unread_count`).
-   - **Imageboard Route & Tab Tree Adapter (`model::tab`):** Defines `ChanRoute` (`Board`, `Thread`, `Catalog`, `Archive`, `Custom` implementing `bough_core::RouteMeta`), aliases `TabKind = ShellTabKind<ChanRoute>` and `TabTree = bough_core::TabTree<ChanRoute>`, and provides extension traits (`ChanTabKindExt`, `ChanTabNodeExt`, `ChanFlatTabItemExt`, `ChanTabTreeExt`) for unread / `(You)` / `404` `TabBadge` projection, route deduplication (`find_thread_tab`, `find_board_tab`, `find_catalog_tab`, `find_archive_tab`), `collect_child_threads`, and `RSCHAN_SESSION_PATH` persistence.
-   - **Cookie & Auth Store (`model::cookie_store`):** Dedicated `dirs::data_local_dir()/rschan/cookies.json` (`0600` Unix permissions, auto-isolated in `std::env::temp_dir()` under `cargo test`) storing `pass_id`, `pass_enabled`, `4chan_pass`, `cf_clearance`, `captcha_ticket`, and `Set-Cookie` headers.
-   - **Command & Keybinding Engine (`model::command`):** Semantic application commands (`AppCommand` implementing `bough_core::KeybindAction`, including `NavigateBack` / `NavigateForward`), chord parser (`bough_core::KeybindChord`), and user-configurable multi-chord mapping (`bough_core::CompiledKeybinds<AppCommand>`).
-   - **4chan X Filter Engine (`model::filter`):** Regex and exact-string rule compiler and post matcher across 14 filter categories.
-   - **Settings & Theme Data (`model::settings`):** JSON-serialized user preferences, path overrides, 19 hex color tokens (`bough_core::CustomColors`), and keybind chord conflict resolution (`AppSettings::update_action_keybinds`).
+3. **Reference Starter Plugin (`crates/bough-plugin-notes`):**
+   - Minimal self-contained `NotesPlugin` (`id() == "notes"`) demonstrating `NotesRoute`, `NotesSettings`, `note:<slug>` and `https://notes.local/<slug>` URL routing, `bough://settings/notes:general` settings contribution, scoped multi-key sequences (`g g`), cross-plugin URL clicks, and `FeedItem` projection.
 
-4. **Imageboard Presentation / GUI Layer (`src/gui/`):**
-   - Composes `bough-iced` shell widgets (`Sidebar`, `Toolbar`, `PageLayout`, `SearchBar`, `AppPalette`, `capture_focused_keyboard`), instantiates `TabSession<iced::widget::text_editor::Content>`, dispatches asynchronous tasks, handles unified post-stream messages (`PostStreamMessage`) and settings messages (`SettingsMessage`), and renders imageboard views and offscreen PNG screenshots.
+4. **Imageboard Plugin (`crates/bough-plugin-chan`):**
+   - Implements `ChanPlugin` (`id() == "chan"`, `impl ViewPlugin`) plus headless `execute_plugin_cli` (`download`, `screenshot`, `rescan`, `rebuild-db`):
+   - **Core Model Layer (`crates/bough-plugin-chan/src/model/` & `cli.rs`):**
+     - **API & Multi-Site Engine (`model::api`):** URL routing, unified conditional-GET pipeline (`fetch_cached_json`) over `TransportBackend` (`Reqwest` or `Fixture`), JSON deserialization, HTML sanitization, comment tokenization, and background media downloading.
+     - **Canonical Local Archive Coordinator (`model::archive_store`):** Single owner (`ArchiveStore`) of `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/`, atomic `.part` writes, magic-byte media validation (`is_real_media_file`), ghost-post merging, and SQLite indexing.
+     - **Local Archive Database (`model::db`):** SQLite index (`archive.db`) for instant local search, filtering, and directory rescanning.
+     - **Per-Tab Session Domain State (`model::session`):** Framework-independent `TabSession<C>` owning per-tab data, `ThreadViewMode`, `CatalogSort`, inline quote nesting (`nested_quotes`), media expansion (`expanded_media`), `JumpList`, and domain transitions.
+     - **Imageboard Route & Tab Adapter (`model::tab`):** Defines `ChanRoute` (`Board`, `Thread`, `Catalog`, `Archive`, `Custom` implementing `RouteMeta`) and unread / `(You)` / `404` `TabBadge` projection.
+     - **Cookie & Auth Store (`model::cookie_store`):** Stores `pass_id`, `pass_enabled`, `4chan_pass`, `cf_clearance`, `captcha_ticket`, and `Set-Cookie` headers (`0600` Unix permissions).
+     - **Command & 4chan X Filter Engines (`model::command`, `model::filter`, `model::settings`):** `AppCommand`, 14-category 4chan X regex/exact post filters, and `AppSettings` (`plugins/chan.json`).
+   - **GUI Layer (`crates/bough-plugin-chan/src/gui/`):** Renders `BoardView`, `CatalogView`, `ThreadView`, `ContainerMergedView`, `ArchiveView`, `QuickReplyPanel` (docked overlay or detached `AuxiliaryWindow`), `bough://settings/chan:*` sections, `FeedItem` projection for mixed containers, and headless `tiny-skia` PNG screenshots.
+
+5. **Multi-Plugin Shell Binary (`crates/bough`):**
+   - Thin binary (`default = ["chan", "notes"]` Cargo features) launching `BrowserShell` with `ShellProfile::multi_plugin("bough", "Bough")`, dispatching `bough <plugin_id> <subcommand>` headless CLI commands and forwarding `bough [flags] [url...]` to a running `bough` instance over IPC (or cold-starting `BrowserShell`).
+
+6. **Standalone `rschan` Binary & Re-Export Crate (Root `Cargo.toml`, `src/main.rs`, `src/lib.rs`):**
+   - Thin standalone launcher registering only `ChanPlugin` with `ShellProfile::standalone("rschan", "rschan")`, dispatching top-level `rschan <subcommand>` (`download`, `screenshot`, `rescan`, `rebuild-db`) directly to `ChanPlugin` and running the exact same `BrowserShell` + IPC runtime. Re-exports `bough_plugin_chan::{cli, gui, model}` for downstream and integration test ergonomics.
 
 ---
 
@@ -95,13 +102,13 @@ Raw 4chan `com` HTML must be converted into clean, display-ready lines and inter
 
 ## 4. Local Filesystem Archive & Caching (`model::archive_store` & `model::api::client`)
 
-### `ArchiveStore` Coordinator (`src/model/archive_store.rs`)
+### `ArchiveStore` Coordinator (`crates/bough-plugin-chan/src/model/archive_store.rs`)
 All path construction, media validation, atomic writes, and SQLite synchronization are owned by `ArchiveStore::new(storage_dir)`. No GUI or CLI module constructs `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/` paths manually.
 - **Path & Lookup Methods:** `year_month_from_unix(ts)`, `thread_dir(board, op_time, thread_no)`, `index_dir(board, op_time)`, `catalog_path(board)`, `flag_path(country_code)`, `find_existing_thread_dir(board, thread_no)`, `get_existing_thread_media(board, thread_no, post)`, `resolve_post_media(board, thread_no, post, is_expanded)`.
 - **Board-Index Thumbnail Promotion:** When `resolve_post_media` locates a valid fallback thumbnail in `{board}/{YYYY-MM}/index/thumbnails/{tim}s.jpg` (before the thread's own thumbnail has finished downloading), it automatically promotes/copies that thumbnail into `{board}/{YYYY-MM}/{thread_no}/thumbnails/{tim}s.jpg` if the thread directory exists on disk.
 - **Persistence & Indexing:** `load_cached_thread`, `save_and_merge_thread` (atomic `.part` write + ghost post preservation + SQLite upsert), `mark_thread_dead_on_404` (`archived = Some(1)`), `sync_thread_archive_status`, `rescan_all_to_db`.
 
-### `ChanClient` Conditional-GET Pipeline & Transport Seam (`src/model/api/client.rs`)
+### `ChanClient` Conditional-GET Pipeline & Transport Seam (`crates/bough-plugin-chan/src/model/api/client.rs`)
 - `ChanClient` executes all JSON fetches (`get_boards`, `get_catalog`, `get_threads`, `get_index_page`, `get_thread`, `get_archive_list`) through a single generic conditional-GET pipeline (`fetch_cached_json`) over an internal `TransportBackend` enum (`TransportBackend::Reqwest` in production, `TransportBackend::Fixture(Arc<dyn Fn(&str, Option<SystemTime>) -> Result<TransportResponse, ApiError>>)` in deterministic offline tests).
 
 ### Directory Layout
@@ -239,25 +246,30 @@ A thread is marked `is_fully_archived = true` if and only if `thread.json` exist
 
 ---
 
-## 7. Persistence & Test Environment Isolation
+## 7. Profile Persistence, Single-Instance IPC & Test Isolation
 
-- **Settings Path:** `dirs::preference_dir()/rschan/settings.json` (or `RSCHAN_CONFIG_PATH` environment variable).
-- **Session Path:** `dirs::data_local_dir()/rschan/tab_tree_session.json` (or `RSCHAN_SESSION_PATH` environment variable).
-- **Cookies Path:** `dirs::data_local_dir()/rschan/cookies.json` (or `RSCHAN_COOKIES_FILE` environment variable).
+- **`ShellProfile` Directory Layout (`bough` vs standalone `rschan`):**
+  - Shell settings: `<config_dir>/<profile>/shell.json` (`ShellSettings`: global `ThemePreset`, `PluginThemeOverride`s, `keep_sidebar_global_theme`, `shell_keybinds`, `plugin_priority`, `disabled_plugins`, `sidebar_width`, `fallback_browser_command`).
+  - Per-plugin settings: `<config_dir>/<profile>/plugins/<plugin_id>.json` (e.g., `plugins/chan.json`, `plugins/notes.json`).
+  - Tab session snapshot: `<data_dir>/<profile>/tab_tree_session.json` (`WindowTreeSnapshot<RouterRoute>` across primary + secondary windows).
+  - Per-plugin data root: `<data_dir>/<profile>/plugins/<plugin_id>/` (e.g., `plugins/chan/storage/archive.db` and `plugins/chan/cookies.json` with `0600` Unix permissions).
+- **Single-Instance Unix Socket IPC & Unclaimed URL Loop Guard (`bough_iced::ipc`):**
+  - Each `ShellProfile` binds `<runtime_dir>/<profile>/ipc.sock`. Subsequent GUI CLI invocations serialize an `ExternalOpenRequest` (`urls`, `new_window`, `private`) over the socket to the running instance, targeting the last-focused non-private window by default (or spawning/targeting a private window when `--private` is set).
+  - When a URL submitted via CLI/IPC is not claimed by any enabled plugin: if an explicit `fallback_browser_command` is configured, `BrowserShell` forwards the URL there; otherwise it opens an in-tab `bough://unclaimed` notice instead of calling `xdg-open`/`open` (preventing infinite OS default-browser recursion when `bough` is registered as the default handler).
 - **Strict Test Isolation Rule:**
-  - Whenever running under `cargo test` (`cfg!(test)` or executable inside `target/debug/deps/`), `AppSettings::save()`, `TabTree::save_session()`, and `CookieStore::save()` **must never** write to the user's real home/config/local-data directories unless an explicit temporary path or env var override is provided by the test.
+  - Tests construct `ShellProfile::sandboxed(name, temp_dir)` or `TestSandbox` (`tests/common/mod.rs`), isolating `shell.json`, `plugins/*.json`, `tab_tree_session.json`, `cookies.json`, `archive.db`, and `ipc.sock` inside temporary directories and never touching real user directories or spawning external OS browser processes.
 
 ---
 
-## 8. Command-Line Interface (`src/cli.rs`)
+## 8. Command-Line Interface (`crates/bough` & `src/main.rs`)
 
-- `rschan` (no args): Launches the GUI application.
-- `rschan -p` / `rschan --private` / `rschan --private-window`: Launches the GUI directly into a **Private Window** (`TabTree::is_private_window = true`) without loading or overwriting `tab_tree_session.json`.
-- `rschan download <TARGET> [-c <FILE>] [-d <DIR>]`:
-  - Parses `<TARGET>` (full URL or `board/thread_no` shorthand; rejects board/catalog targets with a descriptive error).
-  - Fetches thread JSON, saves `thread.json`, downloads all thumbnails and all original media files concurrently (up to 4 parallel workers), updates `archive.db` with `is_fully_archived = true`, and prints a summary.
-- `rschan rescan [--rebuild] [-c <FILE>] [-d <DIR>]` / `rschan rebuild-db`:
-  - Scans `{storage_dir}` for all archived `thread.json` files, verifies thumbnails and full media on disk, and batch-upserts records into `archive.db` within a single SQLite transaction.
+- **GUI & Single-Instance Tab Open:**
+  - `bough [flags] [url...]` / `rschan [flags] [url...]`: Opens `[url...]` in the running profile instance over IPC if active, or cold-starts `BrowserShell` (`-p` / `--private` / `--private-window` targets/boots a Private Window; `-n` / `--new-window` opens a new window; `--profile-dir <DIR>` overrides the profile root).
+- **Headless Plugin Subcommands:**
+  - Multi-plugin `bough` namespaces plugin subcommands by plugin ID (`bough chan <subcommand> ...`), while standalone `rschan` accepts them directly at the top level (`rschan <subcommand> ...`):
+  - `download <TARGET> [-c <FILE>] [-d <DIR>]`: Fetches thread JSON, saves `thread.json`, downloads all thumbnails and original media concurrently (up to 4 workers), updates `archive.db` (`is_fully_archived = true`), and prints a summary.
+  - `screenshot <TARGET> [--posts <IDS>] [--mode <all|images|gallery>] [--width <PX>] [--expand-images] [-o <PATH>] [-c <FILE>] [-d <DIR>]`: Renders offscreen PNG screenshots using the headless `tiny-skia` `iced` renderer.
+  - `rescan [--rebuild] [-c <FILE>] [-d <DIR>]` / `rebuild-db`: Scans `{storage_dir}` for all archived `thread.json` files, verifies thumbnails and full media on disk, and batch-upserts records into `archive.db` within a single SQLite transaction.
 
 ---
 

@@ -1,6 +1,6 @@
-# rschan
+# ChanPlugin & rschan
 
-Offline-first desktop imageboard client and local media archiver built on the Bough browser shell, featuring recursive inline reply nesting, offscreen post screenshots, and Vim keyboard navigation.
+Offline-first desktop imageboard `ViewPlugin` (`ChanPlugin`) and local media archiver built on the Bough browser shell, packaged either inside the multi-plugin `bough` browser or as the standalone `rschan` application (`ShellProfile`), featuring recursive inline reply nesting, offscreen post screenshots, and Vim keyboard navigation.
 
 ## Language
 
@@ -52,8 +52,8 @@ _Avoid_: WindowCapture, ScreenGrab, Snapshot
 The user-configurable set of filename templates for `PostScreenshot` files across Thread and Container streams and single-post, selected-posts, and full-stream targets.
 _Avoid_: ScreenshotNamingRule, ImageFilenamePattern
 
-**SettingsModal**:
-The multi-category configuration window and responsive overlay for general preferences, authentication and posting defaults, storage paths, themes, keybindings, and content filters.
+**ChanSettingsSection**:
+The imageboard configuration sections contributed by `ChanPlugin` into Bough's unified Settings view, covering posting defaults, authentication cookies, archive storage paths, screenshot templates, imageboard keybindings, and content filters.
 _Avoid_: PreferencesDialog, OptionsPopup
 
 ### Archiving, Persistence & Auth

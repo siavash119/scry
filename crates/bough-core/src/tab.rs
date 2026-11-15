@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::feed::ContainerViewMode;
+
 pub type TabId = u64;
 
 pub const MAX_CLOSED_TABS: usize = 100;
@@ -37,11 +39,11 @@ pub trait RouteMeta {
         "Page".to_string()
     }
 
-    fn default_icon(&self) -> &'static str {
+    fn default_icon(&self) -> &str {
         "🌐"
     }
 
-    fn display_type(&self) -> &'static str {
+    fn display_type(&self) -> &str {
         "Page"
     }
 }
@@ -97,7 +99,7 @@ impl<R: RouteMeta> ShellTabKind<R> {
         }
     }
 
-    pub fn default_icon(&self) -> &'static str {
+    pub fn default_icon(&self) -> &str {
         match self {
             Self::Container => "📁",
             Self::Blank => "📄",
@@ -105,7 +107,7 @@ impl<R: RouteMeta> ShellTabKind<R> {
         }
     }
 
-    pub fn display_type(&self) -> &'static str {
+    pub fn display_type(&self) -> &str {
         match self {
             Self::Container => "Container",
             Self::Blank => "New Tab",
@@ -218,6 +220,10 @@ pub struct NavOutcome {
     pub replaced_in_place: bool,
 }
 
+fn is_auto_container_mode(mode: &ContainerViewMode) -> bool {
+    *mode == ContainerViewMode::Auto
+}
+
 /// Node in a hierarchical [`TabTree`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(bound(serialize = "R: Serialize", deserialize = "R: DeserializeOwned"))]
@@ -237,6 +243,8 @@ pub struct TabNode<R> {
         skip_serializing_if = "RouteHistory::is_empty"
     )]
     pub route_history: RouteHistory<R>,
+    #[serde(default, skip_serializing_if = "is_auto_container_mode")]
+    pub container_view_mode: ContainerViewMode,
 }
 
 impl<R> TabNode<R> {
@@ -251,6 +259,7 @@ impl<R> TabNode<R> {
             badge: TabBadge::default(),
             is_private: false,
             route_history: RouteHistory::default(),
+            container_view_mode: ContainerViewMode::Auto,
         }
     }
 
@@ -1866,6 +1875,23 @@ impl<R: Clone + PartialEq> TabTree<R> {
                 }
             }
         }
+    }
+
+    pub fn container_view_mode(&self, tab_id: TabId) -> ContainerViewMode {
+        self.nodes
+            .get(&tab_id)
+            .map(|n| n.container_view_mode)
+            .unwrap_or(ContainerViewMode::Auto)
+    }
+
+    pub fn set_container_view_mode(&mut self, tab_id: TabId, mode: ContainerViewMode) -> bool {
+        if let Some(node) = self.nodes.get_mut(&tab_id)
+            && node.container_view_mode != mode
+        {
+            node.container_view_mode = mode;
+            return true;
+        }
+        false
     }
 }
 

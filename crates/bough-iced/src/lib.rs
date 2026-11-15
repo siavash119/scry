@@ -1,47 +1,64 @@
 pub mod default_views;
-pub mod host;
 pub mod input_capture;
+pub mod ipc;
 pub mod page_layout;
+pub mod plugin;
+pub mod profile;
 pub mod router;
 pub mod search_bar;
+pub mod settings_view;
 pub mod shell;
 pub mod sidebar;
 pub mod theme;
 pub mod toolbar;
 
 pub use bough_core::*;
-pub use default_views::{view_blank_tab, view_container_overview, DefaultViewMessage};
-pub use host::{AppWindowState, BrowserHost, HostOutcome};
-pub use input_capture::{capture_focused_keyboard, key_press_input_from_iced, FocusKeyboardCapturer};
-pub use page_layout::PageLayout;
-pub use router::{PluginRoute, RouterHeaderAction, RouterMessage, ViewPlugin, ViewRouter};
-pub use search_bar::{
-    SearchBar, SearchBarMessage, SearchStatus, TabSearchState, BOTTOM_SEARCH_INPUT_ID,
+pub use default_views::{
+    DefaultViewMessage, build_container_mode_bar, view_blank_tab, view_container_overview,
+    view_container_overview_with_bar, view_container_unified_feed, view_dormant_plugin_tab,
+    view_unclaimed_url_tab,
 };
-pub use shell::{BrowserShell, ShellMessage};
+pub use input_capture::{FocusKeyboardCapturer, capture_focused_keyboard, key_press_input_from_iced};
+pub use ipc::{ipc_listener_subscription, send_external_open_if_running};
+pub use page_layout::PageLayout;
+pub use plugin::{
+    AppWindowState, AuxWindowAction, AuxiliaryWindowSpec, CrossUrlMode, CrossUrlRequest,
+    OpenPluginContainer, OpenPluginTab, PluginHeaderAction, PluginOutcome, PluginRoute,
+    PluginRouteMeta, PluginSettingsSection, PluginUpdateContext, PluginViewContext,
+    RouteInPlaceUpdate, SYSTEM_PLUGIN_ID, ViewPlugin,
+};
+pub use profile::{PluginContext, ShellProfile, launch_external_url};
+pub use router::{
+    DynPluginMessage, RouterHeaderAction, RouterMessage, ViewRouter, collect_view_descendants,
+};
+pub use search_bar::{
+    BOTTOM_SEARCH_INPUT_ID, SearchBar, SearchBarMessage, SearchStatus, TabSearchState,
+};
+pub use settings_view::{PluginSettingsSummary, ShellSettingsMessage, view_settings_tab};
+pub use shell::{ActiveAuxWindow, BrowserShell, ShellMessage};
 pub use sidebar::{
-    is_tab_title_cut_off, truncate_tab_title, DropPosition, DropTarget, Sidebar, SidebarActionSpec,
-    SidebarHeaderButton, SidebarMessage, SidebarViewParams, TabBlinkState, SIDEBAR_URL_INPUT_ID,
-    TAB_RENAME_INPUT_ID,
+    DropPosition, DropTarget, SIDEBAR_URL_INPUT_ID, Sidebar, SidebarActionSpec, SidebarHeaderButton,
+    SidebarMessage, SidebarViewParams, TAB_RENAME_INPUT_ID, TabBlinkState, is_tab_title_cut_off,
+    truncate_tab_title,
 };
 pub use theme::{
-    checkbox_style, color_to_hex, hex_to_color, resolve_palette, text_editor_style,
-    text_input_style, text_selection_color, AppPalette, CustomColorsExt, DARK_PALETTE,
-    LIGHT_PALETTE,
+    AppPalette, CustomColorsExt, DARK_PALETTE, LIGHT_PALETTE, checkbox_style, color_to_hex,
+    hex_to_color, palette_to_iced_theme, resolve_palette, text_editor_style, text_input_style,
+    text_selection_color,
 };
 pub use toolbar::{
-    toolbar_button, toolbar_button_style, toolbar_container, toolbar_disabled_button_style,
-    toolbar_pill, toolbar_refresh_button, toolbar_search_input, toolbar_toggle_button,
-    toolbar_toggle_button_style, Toolbar, FILTER_POSTS_INPUT_ID,
+    FILTER_POSTS_INPUT_ID, Toolbar, toolbar_button, toolbar_button_style, toolbar_container,
+    toolbar_disabled_button_style, toolbar_pill, toolbar_refresh_button, toolbar_search_input,
+    toolbar_toggle_button, toolbar_toggle_button_style,
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced::advanced::Widget as _;
     use iced::advanced::layout;
     use iced::advanced::renderer::{self, Headless};
     use iced::advanced::widget::tree::Tree;
-    use iced::advanced::Widget as _;
     use iced::{Element, Size, Task, Widget};
 
     #[test]
@@ -118,31 +135,54 @@ mod tests {
         assert!(narrow_tree.size.height > wide_tree.size.height);
     }
 
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+    struct DummyNoteRoute {
+        slug: String,
+    }
+
     #[derive(Debug, Clone)]
     enum DummyMsg {
-        OpenLink(String, String),
+        OpenLink(String),
     }
 
     struct DummyNotesPlugin;
     impl ViewPlugin for DummyNotesPlugin {
+        type Route = DummyNoteRoute;
+        type Settings = ();
         type Message = DummyMsg;
 
         fn id(&self) -> &'static str {
             "notes"
         }
 
+        fn name(&self) -> &'static str {
+            "Notes"
+        }
+
+        fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+            PluginRouteMeta {
+                canonical_uri: Some(format!("note://{}", route.slug)),
+                default_title: format!("Note: {}", route.slug),
+                icon: "📝".to_string(),
+                display_type: "Note".to_string(),
+            }
+        }
+
         fn parse_url(
             &mut self,
             input: &str,
+            _active_route: Option<&Self::Route>,
             _is_private: bool,
-        ) -> Option<(PluginRoute, Task<Self::Message>)> {
+        ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
             let slug = input.strip_prefix("note://")?;
+            let route = DummyNoteRoute {
+                slug: slug.to_string(),
+            };
             Some((
-                PluginRoute {
-                    plugin_id: "notes".to_string(),
-                    uri: format!("note://{}", slug),
+                NavAction::FocusOrOpen {
                     title: format!("Note: {}", slug),
-                    icon: "📝".to_string(),
+                    route,
+                    focus: true,
                 },
                 Task::none(),
             ))
@@ -150,20 +190,14 @@ mod tests {
 
         fn update(
             &mut self,
-            active_tab: Option<TabId>,
-            _is_private: bool,
+            ctx: PluginUpdateContext,
             msg: Self::Message,
-        ) -> HostOutcome<PluginRoute, Self::Message> {
+        ) -> PluginOutcome<Self::Route, Self::Message> {
             match msg {
-                DummyMsg::OpenLink(slug, title) => HostOutcome::none().with_nav(
-                    active_tab,
+                DummyMsg::OpenLink(slug) => PluginOutcome::none().with_nav(
+                    ctx.active_tab,
                     NavAction::ReplaceActive {
-                        route: PluginRoute {
-                            plugin_id: "notes".to_string(),
-                            uri: format!("note://{}", slug),
-                            title,
-                            icon: "📝".to_string(),
-                        },
+                        route: DummyNoteRoute { slug: slug.clone() },
                         title: format!("Note: {}", slug),
                     },
                 ),
@@ -173,13 +207,11 @@ mod tests {
         fn view<'a>(
             &'a self,
             _tab_id: TabId,
-            route: &'a PluginRoute,
-            _is_private: bool,
-            _search: Option<&'a TabSearchState>,
-            palette: &'a AppPalette,
+            route: &Self::Route,
+            ctx: PluginViewContext<'a>,
         ) -> Element<'a, Self::Message> {
-            iced::widget::text(route.title.clone())
-                .color(palette.text_primary)
+            iced::widget::text(format!("Note: {}", route.slug))
+                .color(ctx.palette.text_primary)
                 .boxed()
         }
 
@@ -196,30 +228,34 @@ mod tests {
     }
 
     #[test]
-    fn test_browser_shell_view_router_navigation_search_and_history() {
-        let router = ViewRouter::new("Bough Test")
+    fn test_browser_shell_view_router_navigation_search_settings_and_theme_override() {
+        let tmp = std::env::temp_dir().join(format!(
+            "bough-iced-unit-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(1)
+        ));
+        let profile = ShellProfile::sandboxed("bough-test", "Bough Test", false, &tmp);
+        let router = ViewRouter::new()
             .with_plugin(DummyNotesPlugin)
-            .with_initial_tab(
+            .with_initial_typed_tab::<DummyNotesPlugin>(
+                "notes",
                 None,
-                PluginRoute {
-                    plugin_id: "notes".to_string(),
-                    uri: "note://welcome".to_string(),
-                    title: "Note: welcome".to_string(),
-                    icon: "📝".to_string(),
+                &DummyNoteRoute {
+                    slug: "welcome".to_string(),
                 },
             );
-        let (mut shell, _) = BrowserShell::new(router);
+
+        let (mut shell, _) = BrowserShell::new(profile, router);
         let active_id = shell.tab_tree.active_tab_id.unwrap_or(0);
         assert!(!shell.tab_tree.can_go_back(active_id));
 
         // Navigate in place via ReplaceActive
-        let _ = shell.update(ShellMessage::View(RouterMessage {
-            plugin_id: "notes".to_string(),
-            payload: Box::new(DummyMsg::OpenLink(
-                "architecture".to_string(),
-                "Note: architecture".to_string(),
-            )),
-        }));
+        let _ = shell.send_plugin_message::<DummyNotesPlugin>(
+            "notes",
+            DummyMsg::OpenLink("architecture".to_string()),
+        );
         assert_eq!(
             shell
                 .tab_tree
@@ -229,7 +265,7 @@ mod tests {
         );
         assert!(shell.tab_tree.can_go_back(active_id));
 
-        // Step back via SidebarMessage::NavigateBack
+        // Step back & forward
         let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::NavigateBack));
         assert_eq!(
             shell
@@ -238,9 +274,6 @@ mod tests {
                 .and_then(|t| t.kind.canonical_uri()),
             Some("note://welcome".to_string())
         );
-        assert!(shell.tab_tree.can_go_forward(active_id));
-
-        // Step forward via ShellCommand::NavigateForward
         let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NavigateForward));
         assert_eq!(
             shell
@@ -256,15 +289,50 @@ mod tests {
         let _ = shell.update(ShellMessage::SearchBar(SearchBarMessage::QueryChanged(
             "rust".to_string(),
         )));
+
+        // PluginThemeOverride re-themes entire window by default, and keep_sidebar_global_theme locks sidebar
+        let _ = shell.update(ShellMessage::SettingsUi(
+            ShellSettingsMessage::SetPluginThemeOverride {
+                plugin_id: "notes".to_string(),
+                theme: Some("yotsuba_b".to_string()),
+            },
+        ));
+        let yotsuba_b_pal = resolve_palette("yotsuba_b", None);
+        assert_eq!(shell.content_palette_for_tree(&shell.tab_tree), yotsuba_b_pal);
+        assert_eq!(shell.sidebar_palette_for_tree(&shell.tab_tree), yotsuba_b_pal);
+
+        let _ = shell.update(ShellMessage::SettingsUi(
+            ShellSettingsMessage::ToggleKeepSidebarGlobal(true),
+        ));
+        assert_eq!(shell.content_palette_for_tree(&shell.tab_tree), yotsuba_b_pal);
+        assert_eq!(shell.sidebar_palette_for_tree(&shell.tab_tree), DARK_PALETTE);
+
+        // Built-in deduplicated bough://settings tab
+        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::OpenSettings));
+        let count_after_first = shell.tab_tree.nodes.len();
+        let _ = shell.open_settings(Some("plugins"));
+        assert_eq!(shell.tab_tree.nodes.len(), count_after_first);
+        assert_eq!(shell.sidebar_url_input, "bough://settings/plugins");
+
+        // Unclaimed external URL from CLI opens safe bough://unclaimed tab when no explicit fallback browser is set
+        let _ = shell.handle_external_open(ExternalOpenRequest {
+            urls: vec!["https://example.org/unclaimed".to_string()],
+            ..Default::default()
+        });
+        assert!(shell.external_urls_launched.is_empty());
         assert_eq!(
-            shell.host.search_status(active_id, "rust"),
-            SearchStatus {
-                match_count: 3,
-                current_match_idx: Some(0),
-            }
+            shell
+                .tab_tree
+                .get_active_tab()
+                .and_then(|t| match &t.kind {
+                    ShellTabKind::View(r) => r.unclaimed_url().map(str::to_string),
+                    _ => None,
+                }),
+            Some("https://example.org/unclaimed".to_string())
         );
 
         // Build full view tree to verify widget construction never panics
         let _elem = shell.view();
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

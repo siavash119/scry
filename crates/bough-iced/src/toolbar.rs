@@ -437,15 +437,15 @@ impl<Message> AdvancedWidget<Message, iced::Theme, iced::Renderer>
 
 /// Builder for constructing uniform view toolbars across `bough-iced` views.
 pub struct Toolbar<'a, Message> {
-    palette: &'a AppPalette,
+    palette: AppPalette,
     left_items: Vec<Element<'a, Message>>,
     right_items: Vec<Element<'a, Message>>,
 }
 
 impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
-    pub fn new(palette: &'a AppPalette) -> Self {
+    pub fn new(palette: &AppPalette) -> Self {
         Self {
-            palette,
+            palette: *palette,
             left_items: Vec::new(),
             right_items: Vec::new(),
         }
@@ -466,7 +466,7 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
     }
 
     pub fn push_pill(mut self, label: impl Into<String>) -> Self {
-        self.left_items.push(toolbar_pill(label, self.palette));
+        self.left_items.push(toolbar_pill(label, &self.palette));
         self
     }
 
@@ -482,19 +482,19 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
         on_change: impl Fn(String) -> Message + 'a,
     ) -> Self {
         self.right_items
-            .push(toolbar_search_input(placeholder, value, self.palette, on_change));
+            .push(toolbar_search_input(placeholder, value, &self.palette, on_change));
         self
     }
 
     pub fn push_button(mut self, label: impl Into<String>, on_press: Message) -> Self {
         self.left_items
-            .push(toolbar_button(label, self.palette, on_press));
+            .push(toolbar_button(label, &self.palette, on_press));
         self
     }
 
     pub fn push_right_button(mut self, label: impl Into<String>, on_press: Message) -> Self {
         self.right_items
-            .push(toolbar_button(label, self.palette, on_press));
+            .push(toolbar_button(label, &self.palette, on_press));
         self
     }
 
@@ -505,18 +505,18 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
         on_press: Message,
     ) -> Self {
         self.right_items
-            .push(toolbar_toggle_button(label, is_active, self.palette, on_press));
+            .push(toolbar_toggle_button(label, is_active, &self.palette, on_press));
         self
     }
 
     pub fn refresh(mut self, is_refreshing: bool, on_press: Message) -> Self {
         self.right_items
-            .push(toolbar_refresh_button(is_refreshing, self.palette, on_press));
+            .push(toolbar_refresh_button(is_refreshing, &self.palette, on_press));
         self
     }
 
     pub fn view(self) -> Element<'a, Message> {
         let row = ResponsiveToolbarRow::new(self.left_items, self.right_items);
-        toolbar_container(row.boxed(), self.palette)
+        toolbar_container(row.boxed(), &self.palette)
     }
 }

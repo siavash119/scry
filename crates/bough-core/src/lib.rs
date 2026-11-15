@@ -1,17 +1,23 @@
 //! Toolkit-independent Tree Style Tab browser model (`TabTree<R>`), per-tab `RouteHistory<R>`,
-//! `TabBadge` rollups, private-browsing history isolation, session persistence, and generic
-//! keybinding compilation.
+//! `TabBadge` rollups, private-browsing history isolation, session persistence, `FeedItem`
+//! unified feed projections, `ShellSettings`, CLI/IPC open requests, and keybinding sequence compilation.
 
+pub mod feed;
 pub mod keybind;
 pub mod palette;
+pub mod profile;
 pub mod tab;
 
+pub use feed::{ContainerViewMode, FeedItem, sort_feed_items_chronologically};
 pub use keybind::{
-    CompiledKeybinds, DomainKey, DomainKeyCode, DomainNamedKey, KeyPressInput, KeybindAction,
-    KeybindChord, ShellCommand, compile_action_map, default_shell_keybinds,
-    extract_candidate_chords, is_editing_chord_blocked_in_input, parse_action_with_compiled,
+    CompiledKeybinds, CompiledPluginKeybinds, DomainKey, DomainKeyCode, DomainNamedKey,
+    KeyPressInput, KeySequenceState, KeybindAction, KeybindChord, KeybindCollision,
+    KeybindSequence, PluginKeybindSpec, SequenceMatchOutcome, ShellCommand, compile_action_map,
+    default_shell_keybinds, extract_candidate_chords, is_editing_chord_blocked_in_input,
+    parse_action_with_compiled,
 };
-pub use palette::CustomColors;
+pub use palette::{CustomColors, PluginThemeOverride, ThemePreset, resolve_theme_colors};
+pub use profile::{ExternalOpenRequest, ParsedShellCli, ShellSettings, parse_shell_cli_args};
 pub use tab::{
     ClosedTabEntry, ClosedWindowEntry, FlatTabItem, MAX_CLOSED_TABS, MAX_CLOSED_WINDOWS,
     MAX_ROUTE_HISTORY, NavAction, NavOutcome, RouteHistory, RouteHistoryEntry, RouteMeta,
@@ -23,6 +29,7 @@ pub use tab::{
 mod tests {
     use super::*;
     use serde::{Deserialize, Serialize};
+    use std::collections::HashMap;
     use std::path::Path;
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,14 +39,14 @@ mod tests {
     }
 
     impl RouteMeta for TestRoute {
-        fn default_icon(&self) -> &'static str {
+        fn default_icon(&self) -> &str {
             match self {
                 Self::Note(_) => "📝",
                 Self::Bookmark(_) => "🔖",
             }
         }
 
-        fn display_type(&self) -> &'static str {
+        fn display_type(&self) -> &str {
             match self {
                 Self::Note(_) => "Note",
                 Self::Bookmark(_) => "Bookmark",
@@ -77,7 +84,6 @@ mod tests {
         assert!(!tree.can_go_back(tab_id));
         assert!(!tree.can_go_forward(tab_id));
 
-        // Navigating in-place from Blank -> Note("intro") records Blank in back_stack
         let out1 = tree.apply_nav_action(
             Some(tab_id),
             NavAction::OpenNew {
@@ -91,7 +97,6 @@ mod tests {
         assert!(tree.can_go_back(tab_id));
         assert!(!tree.can_go_forward(tab_id));
 
-        // Navigating in-place to Note("design") pushes Note("intro") onto back_stack
         let out2 = tree.apply_nav_action(
             Some(tab_id),
             NavAction::ReplaceActive {
@@ -103,7 +108,6 @@ mod tests {
         assert_eq!(out2.tab_id, tab_id);
         assert_eq!(tree.get_node(tab_id).unwrap().title, "Design Doc");
 
-        // Step Back -> Intro Note
         let back1 = tree.go_back(tab_id).expect("go back to Intro Note");
         assert_eq!(back1.title, "Intro Note");
         assert_eq!(
@@ -113,20 +117,17 @@ mod tests {
         assert!(tree.can_go_back(tab_id));
         assert!(tree.can_go_forward(tab_id));
 
-        // Step Back again -> New Tab (Blank)
         let back2 = tree.go_back(tab_id).expect("go back to Blank");
         assert_eq!(back2.kind, ShellTabKind::Blank);
         assert!(!tree.can_go_back(tab_id));
         assert!(tree.can_go_forward(tab_id));
 
-        // Step Forward -> Intro Note
         let fwd1 = tree.go_forward(tab_id).expect("go forward to Intro Note");
         assert_eq!(
             fwd1.kind,
             ShellTabKind::View(TestRoute::Note("intro".to_string()))
         );
 
-        // Navigating to Bookmark(42) from middle of history clears forward_stack
         tree.navigate_tab_in_place(
             tab_id,
             "Bookmark 42".to_string(),
@@ -202,7 +203,6 @@ mod tests {
         );
         assert!(tree.get_node(priv_tab).unwrap().is_private);
 
-        // Close private tab -> goes to private_closed_tabs, never persisted
         let sub = tree.extract_subtree(priv_tab).unwrap();
         tree.push_closed_tab(sub);
         assert_eq!(tree.private_closed_tabs.len(), 1);
@@ -227,16 +227,20 @@ mod tests {
     #[test]
     fn test_shell_keybind_compilation_and_input_blocking() {
         let compiled = CompiledKeybinds::<ShellCommand>::default();
-        let back_input =
+        let indent_input =
             KeyPressInput::named(DomainNamedKey::ArrowLeft, DomainKeyCode::ArrowLeft).with_alt();
+        assert_eq!(
+            parse_action_with_compiled(&indent_input, false, &compiled),
+            Some(ShellCommand::DecreaseIndent)
+        );
+        assert_eq!(
+            parse_action_with_compiled(&indent_input, true, &compiled),
+            None
+        );
+        let back_input = KeyPressInput::char("[", DomainKeyCode::BracketLeft).with_alt();
         assert_eq!(
             parse_action_with_compiled(&back_input, false, &compiled),
             Some(ShellCommand::NavigateBack)
-        );
-        // Arrow keys must be blocked when a text input holds focus
-        assert_eq!(
-            parse_action_with_compiled(&back_input, true, &compiled),
-            None
         );
 
         let url_input = KeyPressInput::char("l", DomainKeyCode::KeyL).with_ctrl();
@@ -244,6 +248,220 @@ mod tests {
             parse_action_with_compiled(&url_input, true, &compiled),
             Some(ShellCommand::FocusUrlInput)
         );
+
+        let settings_input = KeyPressInput::char(",", DomainKeyCode::Comma).with_ctrl();
+        assert_eq!(
+            parse_action_with_compiled(&settings_input, false, &compiled),
+            Some(ShellCommand::OpenSettings)
+        );
+    }
+
+    #[test]
+    fn test_multi_key_chord_sequence_and_collision_detection() {
+        let specs = vec![
+            PluginKeybindSpec {
+                action_id: "jump_top".to_string(),
+                label: "Jump to Top".to_string(),
+                default_sequences: vec!["g g".to_string()],
+                allow_while_input_focused: false,
+            },
+            PluginKeybindSpec {
+                action_id: "next_item".to_string(),
+                label: "Next Item".to_string(),
+                default_sequences: vec!["j".to_string()],
+                allow_while_input_focused: false,
+            },
+            PluginKeybindSpec {
+                action_id: "collide_tab".to_string(),
+                label: "Colliding Action".to_string(),
+                default_sequences: vec!["Ctrl+t".to_string()],
+                allow_while_input_focused: true,
+            },
+        ];
+
+        let compiled = CompiledPluginKeybinds::compile(&specs, &HashMap::new());
+        let shell_compiled = CompiledKeybinds::<ShellCommand>::default();
+        let collisions = compiled.detect_shell_collisions("demo", &shell_compiled);
+        assert_eq!(collisions.len(), 1);
+        assert_eq!(collisions[0].plugin_action_id, "collide_tab");
+        assert_eq!(collisions[0].shell_command, ShellCommand::NewTab);
+
+        let mut seq_state = KeySequenceState::default();
+        let g_key = KeyPressInput::char("g", DomainKeyCode::KeyG);
+        let j_key = KeyPressInput::char("j", DomainKeyCode::KeyJ);
+
+        // First 'g' enters PendingPrefix; 'j' aborts prefix and immediately matches 'next_item'
+        assert_eq!(
+            compiled.match_input("demo", &g_key, false, &mut seq_state),
+            SequenceMatchOutcome::PendingPrefix
+        );
+        assert_eq!(
+            compiled.match_input("demo", &j_key, false, &mut seq_state),
+            SequenceMatchOutcome::Matched("next_item".to_string())
+        );
+
+        // Two consecutive 'g' presses complete 'g g' -> 'jump_top'
+        assert_eq!(
+            compiled.match_input("demo", &g_key, false, &mut seq_state),
+            SequenceMatchOutcome::PendingPrefix
+        );
+        assert_eq!(
+            compiled.match_input("demo", &g_key, false, &mut seq_state),
+            SequenceMatchOutcome::Matched("jump_top".to_string())
+        );
+        assert!(seq_state.pending.is_empty());
+    }
+
+    #[test]
+    fn test_plugin_theme_override_and_sidebar_lock_resolution() {
+        let mut settings = ShellSettings {
+            theme: "dark".to_string(),
+            ..Default::default()
+        };
+        settings
+            .plugin_themes
+            .insert("x".to_string(), PluginThemeOverride::preset(ThemePreset::LightsOut));
+        settings.plugin_themes.insert(
+            "chan".to_string(),
+            PluginThemeOverride::preset(ThemePreset::YotsubaB),
+        );
+
+        // Adaptive whole-window mode (default): both chrome and content adopt active plugin's theme
+        assert_eq!(
+            settings.resolve_content_colors(Some("x")),
+            ThemePreset::LightsOut.colors()
+        );
+        assert_eq!(
+            settings.resolve_chrome_colors(Some("x")),
+            ThemePreset::LightsOut.colors()
+        );
+        assert_eq!(
+            settings.resolve_chrome_colors(Some("chan")),
+            ThemePreset::YotsubaB.colors()
+        );
+
+        // Keep sidebar on global theme toggle: chrome stays Dark while content uses plugin override
+        settings.keep_sidebar_global_theme = true;
+        assert_eq!(
+            settings.resolve_chrome_colors(Some("chan")),
+            ThemePreset::Dark.colors()
+        );
+        assert_eq!(
+            settings.resolve_content_colors(Some("chan")),
+            ThemePreset::YotsubaB.colors()
+        );
+    }
+
+    #[test]
+    fn test_cli_parsing_standalone_vs_multi_plugin_and_feed_sorting() {
+        let chan_subs = &["download", "screenshot", "rescan", "rebuild-db"][..];
+
+        // Standalone mode (`rschan`)
+        let parsed_dl = parse_shell_cli_args(
+            ["download", "https://boards.4chan.org/g/thread/123"],
+            Some(("chan", chan_subs)),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            parsed_dl,
+            ParsedShellCli::PluginSubcommand {
+                plugin_id: "chan".to_string(),
+                subcommand: "download".to_string(),
+                args: vec!["https://boards.4chan.org/g/thread/123".to_string()],
+            }
+        );
+
+        let parsed_gui = parse_shell_cli_args(
+            ["--private-tab", "https://boards.4chan.org/g/"],
+            Some(("chan", chan_subs)),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            parsed_gui,
+            ParsedShellCli::GuiLaunch(ExternalOpenRequest {
+                urls: vec!["https://boards.4chan.org/g/".to_string()],
+                new_window: false,
+                private_tab: true,
+                private_window: false,
+                background: false,
+            })
+        );
+
+        // Multi-plugin mode (`bough`)
+        let multi_subs = &[("chan", chan_subs)][..];
+        let parsed_bough_sub = parse_shell_cli_args(
+            ["chan", "rescan"],
+            None,
+            multi_subs,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed_bough_sub,
+            ParsedShellCli::PluginSubcommand {
+                plugin_id: "chan".to_string(),
+                subcommand: "rescan".to_string(),
+                args: Vec::new(),
+            }
+        );
+
+        let parsed_bough_url = parse_shell_cli_args(
+            ["--background", "https://x.com/rustlang"],
+            None,
+            multi_subs,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed_bough_url,
+            ParsedShellCli::GuiLaunch(ExternalOpenRequest {
+                urls: vec!["https://x.com/rustlang".to_string()],
+                new_window: false,
+                private_tab: false,
+                private_window: false,
+                background: true,
+            })
+        );
+
+        // FeedItem sorting
+        let mut items = vec![
+            FeedItem {
+                id: "1".to_string(),
+                plugin_id: "chan".to_string(),
+                plugin_badge: "🍀".to_string(),
+                source_tab_id: 1,
+                source_label: "/g/".to_string(),
+                author: None,
+                title: None,
+                body_summary: "older".to_string(),
+                timestamp_unix: 100,
+                timestamp_display: "100".to_string(),
+                thumbnail_path: None,
+                is_unread: false,
+                is_highlighted: false,
+                target_url: "https://boards.4chan.org/g/".to_string(),
+            },
+            FeedItem {
+                id: "2".to_string(),
+                plugin_id: "notes".to_string(),
+                plugin_badge: "📝".to_string(),
+                source_tab_id: 2,
+                source_label: "Notes".to_string(),
+                author: None,
+                title: Some("Newer".to_string()),
+                body_summary: "newer".to_string(),
+                timestamp_unix: 200,
+                timestamp_display: "200".to_string(),
+                thumbnail_path: None,
+                is_unread: true,
+                is_highlighted: false,
+                target_url: "note:2".to_string(),
+            },
+        ];
+        sort_feed_items_chronologically(&mut items, true);
+        assert_eq!(items[0].id, "2");
+        sort_feed_items_chronologically(&mut items, false);
+        assert_eq!(items[0].id, "1");
     }
 
     #[test]
@@ -265,19 +483,16 @@ mod tests {
             ShellTabKind::View(TestRoute::Bookmark(3)),
         );
 
-        // Dropping parent t1 into its own child t2 promotes t2 to root and nests t1 inside t2
         assert!(tree.drop_into(t1, t2));
         assert_eq!(tree.get_node(t2).unwrap().parent_id, None);
         assert_eq!(tree.get_node(t2).unwrap().children, vec![t1]);
         assert_eq!(tree.get_node(t1).unwrap().parent_id, Some(t2));
 
-        // Indent t3 under preceding root sibling t2, then outdent back to root
         assert!(tree.increase_indent(t3));
         assert_eq!(tree.get_node(t3).unwrap().parent_id, Some(t2));
         assert!(tree.decrease_indent(t3));
         assert_eq!(tree.get_node(t3).unwrap().parent_id, None);
 
-        // Extract and record t2 subtree in closed_tabs, then reopen
         let sub = tree.extract_subtree(t2).expect("extract subtree");
         assert_eq!(sub.descendant_count(), 1);
         tree.push_closed_tab(sub);
@@ -298,7 +513,6 @@ mod tests {
         let blank_tab = tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
         assert_eq!(tree.nodes.len(), 2);
 
-        // FocusOrOpen from a regular Blank tab removes the Blank tab and focuses pub_note
         let out = tree.apply_nav_action(
             Some(blank_tab),
             NavAction::FocusOrOpen {
@@ -312,7 +526,6 @@ mod tests {
         assert_eq!(out.tab_id, pub_note);
         assert_eq!(tree.nodes.len(), 1);
 
-        // FocusOrOpen from a Private Blank tab does NOT reuse the regular tab
         let priv_blank = tree.add_private_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
         let priv_out = tree.apply_nav_action(
             Some(priv_blank),

@@ -2,10 +2,10 @@
 
 ## Contexts
 
-- [Bough](./crates/bough-core/GLOSSARY.md): general-purpose multi-window Tree Style Tab browser shell, navigation history, privacy isolation, and pluggable view routing
-- [rschan](./GLOSSARY.md): offline-first desktop imageboard client, post stream renderer, and local media archiver built on Bough
+- [Bough](./crates/bough-core/GLOSSARY.md): general-purpose multi-window Tree Style Tab browser shell, navigation history, privacy isolation, unified settings, and multi-plugin routing
+- [ChanPlugin / rschan](./GLOSSARY.md): offline-first desktop imageboard plugin, post stream renderer, and local media archiver packaged either inside the multi-plugin Bough shell or as the standalone `rschan` application
 
 ## Relationships
 
-- **Bough → rschan**: Bough owns the multi-window browser shell (`BrowserShell`, `TabTree`, `PrivateTab`, `PrivateWindow`, `RouteHistory`, `NavAction`, `TabBadge`) and delegates domain URL routing, tab state, and view rendering to `rschan` through `BrowserHost`.
-- **rschan → Bough**: `rschan` supplies imageboard routes (Board, Catalog, Thread, Archive), overrides Container tab rendering with merged chronological thread streams, and maps unread, `(You)`, and dead-thread states onto `TabBadge`.
+- **Bough → Plugins (`ChanPlugin`, etc.)**: Bough owns the multi-window browser shell (`BrowserShell`, `ShellProfile`, `TabTree`, `PrivateTab`, `PrivateWindow`, `RouteHistory`, `NavAction`, `TabBadge`, `FeedItem`) and dispatches URL routing, per-tab state, scoped keybindings, plugin settings sections, and view rendering across registered `ViewPlugin`s through `ViewRouter`.
+- **`ChanPlugin` → Bough**: `ChanPlugin` claims imageboard URLs (Board, Catalog, Thread, Archive), projects `FeedItem`s and homogeneous `Container` merged streams, contributes imageboard settings and filters, and maps unread, `(You)`, and dead-thread states onto `TabBadge`; `rschan` packages `BrowserShell` with a single-plugin `ShellProfile` locked to `ChanPlugin`.
