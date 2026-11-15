@@ -27,14 +27,20 @@ pub use plugin::{
     PluginRouteMeta, PluginSettingsSection, PluginUpdateContext, PluginViewContext,
     RouteInPlaceUpdate, SYSTEM_PLUGIN_ID, ViewPlugin,
 };
-pub use profile::{PluginContext, ShellProfile, launch_external_url};
+pub use profile::{
+    PluginContext, ShellProfile, launch_external_url, pick_open_settings_file,
+    pick_save_settings_file,
+};
 pub use router::{
     DynPluginMessage, RouterHeaderAction, RouterMessage, ViewRouter, collect_view_descendants,
 };
 pub use search_bar::{
     BOTTOM_SEARCH_INPUT_ID, SearchBar, SearchBarMessage, SearchStatus, TabSearchState,
 };
-pub use settings_view::{PluginSettingsSummary, ShellSettingsMessage, view_settings_tab};
+pub use settings_view::{
+    PluginSettingsSummary, SettingsBackupUiState, ShellSettingsMessage, ordered_settings_sections,
+    view_settings_tab,
+};
 pub use shell::{ActiveAuxWindow, BrowserShell, ShellMessage};
 pub use sidebar::{
     DropPosition, DropTarget, SIDEBAR_URL_INPUT_ID, Sidebar, SidebarActionSpec, SidebarHeaderButton,
@@ -307,12 +313,36 @@ mod tests {
         assert_eq!(shell.content_palette_for_tree(&shell.tab_tree), yotsuba_b_pal);
         assert_eq!(shell.sidebar_palette_for_tree(&shell.tab_tree), DARK_PALETTE);
 
-        // Built-in deduplicated bough://settings tab
+        // OpenSettings opens the standalone singleton SettingsWindow without creating or replacing tabs
+        let count_before_settings = shell.tab_tree.nodes.len();
         let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::OpenSettings));
-        let count_after_first = shell.tab_tree.nodes.len();
+        assert!(shell.is_settings_window_open);
+        let settings_wid = shell.settings_window_id.expect("settings window id");
+        assert_eq!(shell.tab_tree.nodes.len(), count_before_settings);
+        assert_eq!(shell.sidebar_url_input, "note://architecture");
+        assert_eq!(
+            shell.window_title(settings_wid),
+            format!("{} — Settings", shell.profile.app_name)
+        );
+        // SettingsWindow always uses Global Shell Theme even when active plugin has PluginThemeOverride
+        assert_eq!(
+            shell.theme(settings_wid).seed().background,
+            DARK_PALETTE.bg_base
+        );
+
         let _ = shell.open_settings(Some("plugins"));
-        assert_eq!(shell.tab_tree.nodes.len(), count_after_first);
-        assert_eq!(shell.sidebar_url_input, "bough://settings/plugins");
+        assert_eq!(shell.settings_window_id, Some(settings_wid));
+        assert_eq!(shell.settings_window_section, "plugins");
+        assert_eq!(shell.tab_tree.nodes.len(), count_before_settings);
+        drop(shell.view_window(settings_wid));
+
+        // Entering bough://settings/<section> in URL bar still opens an inline SettingsTab with independent section
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+            "bough://settings/privacy".to_string(),
+        )));
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+        assert_eq!(shell.sidebar_url_input, "bough://settings/privacy");
+        assert_eq!(shell.settings_window_section, "plugins");
 
         // Unclaimed external URL from CLI opens safe bough://unclaimed tab when no explicit fallback browser is set
         let _ = shell.handle_external_open(ExternalOpenRequest {

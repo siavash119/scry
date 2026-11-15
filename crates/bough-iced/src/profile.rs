@@ -96,6 +96,11 @@ impl ShellProfile {
         self.config_dir.join("shell.json")
     }
 
+    pub fn default_settings_backup_path(&self) -> PathBuf {
+        self.config_dir
+            .join(format!("{}-settings-backup.json", self.app_id))
+    }
+
     pub fn session_file_path(&self) -> PathBuf {
         self.data_dir.join("tab_tree_session.json")
     }
@@ -202,4 +207,121 @@ pub fn launch_external_url(url: &str, explicit_browser_cmd: Option<&str>) -> boo
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     cmd.spawn().is_ok()
+}
+
+/// Opens a native desktop file-save dialog for exporting a JSON [`bough_core::SettingsBundle`].
+pub async fn pick_save_settings_file(default_path: PathBuf) -> Option<PathBuf> {
+    tokio::task::spawn_blocking(move || pick_json_file_blocking(&default_path, true))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Opens a native desktop file-open dialog for importing a JSON [`bough_core::SettingsBundle`].
+pub async fn pick_open_settings_file(default_path: PathBuf) -> Option<PathBuf> {
+    tokio::task::spawn_blocking(move || pick_json_file_blocking(&default_path, false))
+        .await
+        .ok()
+        .flatten()
+}
+
+fn pick_json_file_blocking(default_path: &Path, save: bool) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        let default_str = default_path.to_string_lossy().to_string();
+        let mut zenity = std::process::Command::new("zenity");
+        zenity.arg("--file-selection");
+        if save {
+            zenity
+                .arg("--save")
+                .arg("--confirm-overwrite")
+                .arg("--title=Export Settings Bundle");
+        } else {
+            zenity.arg("--title=Import Settings Bundle");
+        }
+        zenity
+            .arg(format!("--filename={default_str}"))
+            .arg("--file-filter=JSON files (*.json) | *.json");
+        if let Ok(out) = zenity.output()
+            && out.status.success()
+        {
+            let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !chosen.is_empty() {
+                return Some(PathBuf::from(chosen));
+            }
+        }
+
+        let start_dir = default_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_string_lossy()
+            .to_string();
+        let kdialog_mode = if save {
+            "--getsavefilename"
+        } else {
+            "--getopenfilename"
+        };
+        if let Ok(out) = std::process::Command::new("kdialog")
+            .args([kdialog_mode, &start_dir, "*.json"])
+            .output()
+            && out.status.success()
+        {
+            let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !chosen.is_empty() {
+                return Some(PathBuf::from(chosen));
+            }
+        }
+        None
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let script = if save {
+            "POSIX path of (choose file name with prompt \"Export Settings Bundle\" default name \"settings-backup.json\")"
+        } else {
+            "POSIX path of (choose file with prompt \"Import Settings Bundle\" of type {\"json\"})"
+        };
+        let _ = default_path;
+        if let Ok(out) = std::process::Command::new("osascript")
+            .args(["-e", script])
+            .output()
+            && out.status.success()
+        {
+            let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !chosen.is_empty() {
+                return Some(PathBuf::from(chosen));
+            }
+        }
+        None
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let dialog_class = if save {
+            "System.Windows.Forms.SaveFileDialog"
+        } else {
+            "System.Windows.Forms.OpenFileDialog"
+        };
+        let _ = default_path;
+        let ps = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object {dialog_class}; $f.Filter = 'JSON Files (*.json)|*.json|All Files (*.*)|*.*'; if ($f.ShowDialog() -eq 'OK') {{ Write-Output $f.FileName }}"
+        );
+        if let Ok(out) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &ps])
+            .output()
+            && out.status.success()
+        {
+            let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !chosen.is_empty() {
+                return Some(PathBuf::from(chosen));
+            }
+        }
+        None
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (default_path, save);
+        None
+    }
 }

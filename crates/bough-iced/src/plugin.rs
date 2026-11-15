@@ -470,6 +470,11 @@ pub trait ViewPlugin: Any + Send + 'static {
         Self::Settings::default()
     }
 
+    /// Returns a portable copy of the plugin's settings suitable for [`bough_core::SettingsBundle`] export.
+    fn export_settings(&self) -> Self::Settings {
+        self.settings()
+    }
+
     fn apply_settings(&mut self, _settings: Self::Settings) {}
 
     /// Display metadata (canonical URI, default title, icon, display type) for a typed route.

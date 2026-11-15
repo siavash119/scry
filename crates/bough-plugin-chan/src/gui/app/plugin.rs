@@ -142,7 +142,34 @@ impl ViewPlugin for ChanPlugin {
         self.settings.clone()
     }
 
-    fn apply_settings(&mut self, settings: Self::Settings) {
+    fn export_settings(&self) -> Self::Settings {
+        let mut exported = self.settings.clone();
+        exported.config_path = None;
+        exported.session_path = None;
+        if let Some(ctx) = &self.plugin_ctx {
+            let os_defaults = AppSettings::default();
+            if exported.storage_directory == ctx.plugin_data_dir.join("archives") {
+                exported.storage_directory = os_defaults.storage_directory;
+            }
+            if exported.screenshots_directory == ctx.plugin_data_dir.join("screenshots") {
+                exported.screenshots_directory = os_defaults.screenshots_directory;
+            }
+        }
+        exported
+    }
+
+    fn apply_settings(&mut self, mut settings: Self::Settings) {
+        if let Some(ctx) = &self.plugin_ctx {
+            settings.config_path = Some(ctx.config_file.clone());
+            settings.session_path = None;
+            let os_defaults = AppSettings::default();
+            if settings.storage_directory == os_defaults.storage_directory {
+                settings.storage_directory = ctx.plugin_data_dir.join("archives");
+            }
+            if settings.screenshots_directory == os_defaults.screenshots_directory {
+                settings.screenshots_directory = ctx.plugin_data_dir.join("screenshots");
+            }
+        }
         self.settings = settings;
         self.active_palette = self.settings.resolve_palette();
         self.compiled_filters = self.settings.compile_filters();
@@ -152,6 +179,10 @@ impl ViewPlugin for ChanPlugin {
         let mut modal = SettingsModalState::new(&self.settings);
         modal.sync_cookies(&self.cookie_store);
         self.settings_modal = modal;
+        let tab_ids: Vec<TabId> = self.tab_tree.nodes.keys().copied().collect();
+        for tab_id in tab_ids {
+            self.ensure_focused_item_visible(tab_id);
+        }
     }
 
     fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {

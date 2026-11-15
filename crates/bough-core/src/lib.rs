@@ -17,7 +17,11 @@ pub use keybind::{
     parse_action_with_compiled,
 };
 pub use palette::{CustomColors, PluginThemeOverride, ThemePreset, resolve_theme_colors};
-pub use profile::{ExternalOpenRequest, ParsedShellCli, ShellSettings, parse_shell_cli_args};
+pub use profile::{
+    DEFAULT_SETTINGS_WINDOW_HEIGHT, DEFAULT_SETTINGS_WINDOW_WIDTH, ExternalOpenRequest,
+    MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH, ParsedShellCli,
+    SETTINGS_BUNDLE_VERSION, SettingsBundle, ShellSettings, parse_shell_cli_args,
+};
 pub use tab::{
     ClosedTabEntry, ClosedWindowEntry, FlatTabItem, MAX_CLOSED_TABS, MAX_CLOSED_WINDOWS,
     MAX_ROUTE_HISTORY, NavAction, NavOutcome, RouteHistory, RouteHistoryEntry, RouteMeta,
@@ -539,5 +543,44 @@ mod tests {
         assert!(!priv_out.was_existing);
         assert_eq!(priv_out.tab_id, priv_blank);
         assert!(tree.get_node(priv_blank).unwrap().is_private);
+    }
+
+    #[test]
+    fn test_settings_bundle_roundtrip_and_window_size_normalization() {
+        let mut shell = ShellSettings {
+            theme: "catppuccin_mocha".to_string(),
+            keep_sidebar_global_theme: true,
+            settings_window_width: 200.0,
+            settings_window_height: 150.0,
+            ..ShellSettings::default()
+        };
+        shell
+            .plugin_themes
+            .insert("chan".to_string(), PluginThemeOverride {
+                theme: "yotsuba_b".to_string(),
+                custom_colors: None,
+            });
+
+        let mut plugins = HashMap::new();
+        plugins.insert(
+            "chan".to_string(),
+            serde_json::json!({ "post_font_scale": 1.25 }),
+        );
+        plugins.insert(
+            "uncompiled_future_plugin".to_string(),
+            serde_json::json!({ "custom_flag": true }),
+        );
+
+        let bundle = SettingsBundle::new(shell, plugins);
+        assert_eq!(bundle.version, SETTINGS_BUNDLE_VERSION);
+        assert_eq!(bundle.shell.settings_window_width, MIN_SETTINGS_WINDOW_WIDTH);
+        assert_eq!(bundle.shell.settings_window_height, MIN_SETTINGS_WINDOW_HEIGHT);
+
+        let json = bundle.to_json_pretty().expect("serialize bundle");
+        let parsed = SettingsBundle::from_json_str(&json).expect("deserialize bundle");
+        assert_eq!(parsed, bundle);
+        assert!(parsed.plugins.contains_key("uncompiled_future_plugin"));
+        assert!(SettingsBundle::from_json_str("not json").is_err());
+        assert!(SettingsBundle::from_json_str("[1, 2, 3]").is_err());
     }
 }

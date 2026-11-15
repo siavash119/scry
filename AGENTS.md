@@ -1,6 +1,6 @@
 # bough & rschan — Agent Context (`AGENTS.md`)
 
-6-crate Cargo workspace built around **`bough`** (`crates/bough-core` toolkit-free Tree Style Tab shell domain, `crates/bough-iced` `iced` `0.15-dev` unified `BrowserShell` + `ShellProfile` + `ViewPlugin` + `ViewRouter` + `bough://settings` + Unix socket IPC, `crates/bough-plugin-notes` reference starter plugin, `crates/bough-plugin-chan` offline-first imageboard & SQLite archiver plugin, and `crates/bough` multi-plugin shell binary) plus **`rschan`** (root standalone binary & re-export crate locked to `ChanPlugin` via `ShellProfile::standalone("rschan", "rschan")`).
+6-crate Cargo workspace built around **`bough`** (`crates/bough-core` toolkit-free Tree Style Tab shell domain + `SettingsBundle`, `crates/bough-iced` `iced` `0.15-dev` unified `BrowserShell` + `ShellProfile` + `ViewPlugin` + `ViewRouter` + standalone `SettingsWindow` / `bough://settings` `SettingsTab` + Unix socket IPC, `crates/bough-plugin-notes` reference starter plugin, `crates/bough-plugin-chan` offline-first imageboard & SQLite archiver plugin, and `crates/bough` multi-plugin shell binary) plus **`rschan`** (root standalone binary & re-export crate locked to `ChanPlugin` via `ShellProfile::standalone("rschan", "rschan")`).
 
 ---
 

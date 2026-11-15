@@ -1213,7 +1213,7 @@ impl ShellCommand {
             Self::OpenSearch => "Open In-Page Search Bar",
             Self::FindNext => "Next Search Match",
             Self::FindPrev => "Previous Search Match",
-            Self::OpenSettings => "Open Settings Tab",
+            Self::OpenSettings => "Open Settings",
             Self::CloseOverlay => "Close Overlay / Cancel",
         }
     }

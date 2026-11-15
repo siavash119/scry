@@ -92,6 +92,14 @@ trait ErasedViewPlugin: Send + 'static {
 
     fn init_from_disk(&mut self, ctx: &PluginContext) -> Task<RouterMessage>;
     fn save_settings_to_disk(&self, ctx: &PluginContext);
+    fn export_settings_value(&self) -> Option<serde_json::Value>;
+    fn validate_settings_value(&self, value: &serde_json::Value) -> Result<(), String>;
+    fn import_settings_value(
+        &mut self,
+        value: &serde_json::Value,
+        ctx: &PluginContext,
+    ) -> Result<(), String>;
+    fn reset_settings_to_default(&mut self, ctx: &PluginContext);
 
     fn encode_typed_any_route(&self, route_any: &dyn Any) -> Option<PluginRoute>;
 
@@ -390,6 +398,33 @@ impl<P: ViewPlugin> ErasedViewPlugin for PluginWrapper<P> {
             }
             let _ = std::fs::write(&ctx.config_file, json);
         }
+    }
+
+    fn export_settings_value(&self) -> Option<serde_json::Value> {
+        serde_json::to_value(self.0.export_settings()).ok()
+    }
+
+    fn validate_settings_value(&self, value: &serde_json::Value) -> Result<(), String> {
+        serde_json::from_value::<P::Settings>(value.clone())
+            .map(|_| ())
+            .map_err(|e| format!("Invalid settings for plugin '{}': {e}", self.0.id()))
+    }
+
+    fn import_settings_value(
+        &mut self,
+        value: &serde_json::Value,
+        ctx: &PluginContext,
+    ) -> Result<(), String> {
+        let parsed: P::Settings = serde_json::from_value(value.clone())
+            .map_err(|e| format!("Invalid settings for plugin '{}': {e}", self.0.id()))?;
+        self.0.apply_settings(parsed);
+        self.save_settings_to_disk(ctx);
+        Ok(())
+    }
+
+    fn reset_settings_to_default(&mut self, ctx: &PluginContext) {
+        self.0.apply_settings(P::Settings::default());
+        self.save_settings_to_disk(ctx);
     }
 
     fn encode_typed_any_route(&self, route_any: &dyn Any) -> Option<PluginRoute> {
@@ -972,6 +1007,49 @@ impl ViewRouter {
         if let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == plugin_id) {
             let ctx = profile.plugin_context(plugin_id);
             entry.plugin.save_settings_to_disk(&ctx);
+        }
+    }
+
+    /// Exports portable JSON settings for every registered plugin.
+    pub fn export_all_plugin_settings(&self) -> HashMap<String, serde_json::Value> {
+        let mut map = HashMap::new();
+        for entry in &self.entries {
+            if let Some(val) = entry.plugin.export_settings_value() {
+                map.insert(entry.plugin.id().to_string(), val);
+            }
+        }
+        map
+    }
+
+    /// Validates and applies imported settings for all registered plugins present in `plugins`,
+    /// ignoring unknown/uncompiled plugin keys gracefully and persisting updated `<id>.json` files.
+    pub fn import_all_plugin_settings(
+        &mut self,
+        plugins: &HashMap<String, serde_json::Value>,
+        profile: &ShellProfile,
+    ) -> Result<usize, String> {
+        for entry in &self.entries {
+            if let Some(val) = plugins.get(entry.plugin.id()) {
+                entry.plugin.validate_settings_value(val)?;
+            }
+        }
+        let mut applied = 0usize;
+        for entry in &mut self.entries {
+            let pid = entry.plugin.id();
+            if let Some(val) = plugins.get(pid) {
+                let ctx = profile.plugin_context(pid);
+                entry.plugin.import_settings_value(val, &ctx)?;
+                applied += 1;
+            }
+        }
+        Ok(applied)
+    }
+
+    /// Restores factory-default settings across all registered plugins and writes `<id>.json` to disk.
+    pub fn reset_all_plugin_settings(&mut self, profile: &ShellProfile) {
+        for entry in &mut self.entries {
+            let ctx = profile.plugin_context(entry.plugin.id());
+            entry.plugin.reset_settings_to_default(&ctx);
         }
     }
 

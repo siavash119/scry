@@ -5,13 +5,14 @@ use iced::advanced::layout;
 use iced::advanced::renderer::{self, Headless};
 use iced::advanced::widget::tree::Tree;
 use rschan::bough_core::{
-    ContainerViewMode, DomainKeyCode, ExternalOpenRequest, KeyPressInput, ParsedShellCli,
-    ShellCommand, ShellTabKind, TabTree, parse_shell_cli_args, sort_feed_items_chronologically,
+    ContainerViewMode, DomainKeyCode, DomainNamedKey, ExternalOpenRequest, KeyPressInput,
+    ParsedShellCli, SettingsBundle, ShellCommand, ShellTabKind, TabTree, parse_shell_cli_args,
+    sort_feed_items_chronologically,
 };
 use rschan::bough_iced::{
-    BrowserShell, DefaultViewMessage, PluginRoute, SearchBarMessage, ShellMessage, ShellProfile,
-    ShellSettingsMessage, SidebarMessage, ViewPlugin, ViewRouter,
-    send_external_open_if_running,
+    BrowserShell, DARK_PALETTE, DefaultViewMessage, PluginRoute, RouterHeaderAction,
+    SearchBarMessage, ShellMessage, ShellProfile, ShellSettingsMessage, SidebarMessage, ViewPlugin,
+    ViewRouter, send_external_open_if_running,
 };
 use rschan::model::api::{Post, Thread};
 use rschan::model::settings::TestSandbox;
@@ -47,6 +48,22 @@ async fn assert_shell_renders_headlessly(shell: &BrowserShell) {
     let mut tree = Tree::empty();
     tree.diff(&mut elem);
     let limits = layout::Limits::new(Size::ZERO, Size::new(1280.0, 840.0));
+    elem.layout(&mut tree, &renderer, &limits);
+    assert!(tree.size.width > 0.0 && tree.size.height > 0.0);
+}
+
+async fn assert_settings_window_renders_headlessly(shell: &BrowserShell) {
+    let renderer = <iced::Renderer as Headless>::new(
+        renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("headless renderer");
+
+    let mut elem = shell.view_settings_window();
+    let mut tree = Tree::empty();
+    tree.diff(&mut elem);
+    let limits = layout::Limits::new(Size::ZERO, Size::new(880.0, 640.0));
     elem.layout(&mut tree, &renderer, &limits);
     assert!(tree.size.width > 0.0 && tree.size.height > 0.0);
 }
@@ -169,27 +186,42 @@ async fn test_standalone_rschan_browser_shell_tabs_keybinds_stash_and_settings()
         "Detached Quick Reply must register an AuxiliaryWindow in BrowserShell"
     );
 
-    // 7. Ctrl+, opens deduplicated bough://settings tab and renders ChanPlugin custom sections
+    // 7. Ctrl+, opens singleton standalone SettingsWindow without modifying browser tabs,
+    // and renders all Shell + ChanPlugin custom sections headlessly.
+    let tab_count_before = shell.tab_tree.nodes.len();
     let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::OpenSettings));
-    let settings_tab_id = shell.tab_tree.active_tab_id.expect("settings tab");
+    assert!(shell.is_settings_window_open);
+    let settings_wid = shell.settings_window_id.expect("settings window id");
+    assert_eq!(shell.tab_tree.nodes.len(), tab_count_before);
+    assert_eq!(shell.tab_tree.active_tab_id, Some(reopened_id));
     assert_eq!(
         shell
             .tab_tree
             .get_active_tab()
             .and_then(|t| t.kind.canonical_uri()),
-        Some("bough://settings".to_string())
+        Some("/g/thread/110203754".to_string())
     );
-    for section in ["chan:general", "chan:auth", "chan:storage", "chan:filters"] {
-        let _ = shell.update(ShellMessage::SettingsUi(
+    for section in [
+        "appearance",
+        "keybindings",
+        "privacy",
+        "backup",
+        "chan:general",
+        "chan:auth",
+        "chan:storage",
+        "chan:filters",
+    ] {
+        let _ = shell.update(ShellMessage::SettingsWindowUi(
             ShellSettingsMessage::SelectSection(section.to_string()),
         ));
-        assert_shell_renders_headlessly(&shell).await;
+        assert_eq!(shell.settings_window_section, section);
+        assert_settings_window_renders_headlessly(&shell).await;
     }
-    // Pressing OpenSettings again deduplicates and focuses the existing settings tab
-    let tab_count_before = shell.tab_tree.nodes.len();
+    // Pressing OpenSettings again keeps the singleton SettingsWindow without spawning a second window or tab
     let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::OpenSettings));
+    assert_eq!(shell.settings_window_id, Some(settings_wid));
     assert_eq!(shell.tab_tree.nodes.len(), tab_count_before);
-    assert_eq!(shell.tab_tree.active_tab_id, Some(settings_tab_id));
+    assert_eq!(shell.tab_tree.active_tab_id, Some(reopened_id));
 }
 
 #[tokio::test]
@@ -752,4 +784,339 @@ fn test_cli_subcommand_routing_standalone_vs_multi_plugin_and_isolated_rescan() 
 
     let tree: TabTree<PluginRoute> = TabTree::new();
     assert!(tree.nodes.is_empty());
+}
+
+#[tokio::test]
+async fn test_settings_window_lifecycle_shortcuts_independent_tab_and_settings_bundle_backup_reset()
+{
+    let sandbox = TestSandbox::new("settings_window_and_bundle");
+    let mut shell = create_multi_plugin_shell(&sandbox);
+    let _ = shell.ensure_main_window_opened();
+    let main_wid = shell.main_window_id.expect("main window id");
+
+    // 1. Open notes://welcome in the main browser window
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+        "notes://welcome".to_string(),
+    )));
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+    let notes_tab_id = shell.tab_tree.active_tab_id.expect("notes tab id");
+    assert_eq!(shell.sidebar_url_input, "notes://welcome");
+
+    // 2. Sidebar ⚙ Settings button opens standalone SettingsWindow without modifying tab_tree
+    let tabs_before = shell.tab_tree.nodes.len();
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::HeaderAction(
+        RouterHeaderAction::OpenSettings,
+    )));
+    assert!(shell.is_settings_window_open);
+    let settings_wid = shell.settings_window_id.expect("settings window id");
+    assert_eq!(shell.settings_window_section, "appearance");
+    assert_eq!(shell.tab_tree.nodes.len(), tabs_before);
+    assert_eq!(shell.tab_tree.active_tab_id, Some(notes_tab_id));
+    assert_eq!(shell.window_title(settings_wid), "Bough — Settings");
+    assert_settings_window_renders_headlessly(&shell).await;
+
+    // 3. Global Shell Theme isolation on SettingsWindow even when active plugin has PluginThemeOverride
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::SetPluginThemeOverride {
+            plugin_id: NOTES_PLUGIN_ID.to_string(),
+            theme: Some("yotsuba_b".to_string()),
+        },
+    ));
+    assert_ne!(
+        shell.theme(main_wid).seed().background,
+        DARK_PALETTE.bg_base
+    );
+    assert_eq!(
+        shell.theme(settings_wid).seed().background,
+        DARK_PALETTE.bg_base,
+        "SettingsWindow must always use Global Shell Theme regardless of PluginThemeOverride"
+    );
+
+    // 4. Entering bough://settings/privacy in URL bar opens an inline SettingsTab whose active
+    //    section is completely independent from SettingsWindow!
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+        "bough://settings/privacy".to_string(),
+    )));
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+    let settings_tab_id = shell.tab_tree.active_tab_id.expect("settings tab id");
+    assert_ne!(settings_tab_id, notes_tab_id);
+    assert_eq!(shell.sidebar_url_input, "bough://settings/privacy");
+    assert_eq!(shell.settings_window_section, "appearance");
+
+    // Changing section in SettingsWindow does NOT touch inline SettingsTab
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::SelectSection("plugins".to_string()),
+    ));
+    assert_eq!(shell.settings_window_section, "plugins");
+    assert_eq!(
+        shell
+            .tab_tree
+            .get_node(settings_tab_id)
+            .and_then(|n| n.kind.canonical_uri()),
+        Some("bough://settings/privacy".to_string())
+    );
+
+    // Changing section in inline SettingsTab does NOT touch SettingsWindow
+    let _ = shell.update(ShellMessage::SettingsUi(
+        ShellSettingsMessage::SelectSection("keybindings".to_string()),
+    ));
+    assert_eq!(
+        shell
+            .tab_tree
+            .get_node(settings_tab_id)
+            .and_then(|n| n.kind.canonical_uri()),
+        Some("bough://settings/keybindings".to_string())
+    );
+    assert_eq!(shell.settings_window_section, "plugins");
+    assert_shell_renders_headlessly(&shell).await;
+    assert_settings_window_renders_headlessly(&shell).await;
+
+    // 5. Resizing SettingsWindow persists dimensions (>= 560x420) to shell.json
+    let _ = shell.update(ShellMessage::WindowResized {
+        window_id: settings_wid,
+        width: 960.0,
+        height: 700.0,
+    });
+    assert_eq!(shell.shell_settings.settings_window_width, 960.0);
+    assert_eq!(shell.shell_settings.settings_window_height, 700.0);
+    let _ = shell.update(ShellMessage::WindowResized {
+        window_id: settings_wid,
+        width: 300.0,
+        height: 200.0,
+    });
+    assert_eq!(shell.shell_settings.settings_window_width, 560.0);
+    assert_eq!(shell.shell_settings.settings_window_height, 420.0);
+
+    // 6. SettingsWindow-scoped keyboard shortcuts (only when window_id == Some(settings_wid))
+    //    Ctrl+Tab -> "backup", Ctrl+Shift+Tab -> "plugins"
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(settings_wid),
+        input: KeyPressInput::named(DomainNamedKey::Tab, DomainKeyCode::Tab).with_ctrl(),
+        is_input_focused: false,
+    });
+    assert_eq!(shell.settings_window_section, "backup");
+    assert_eq!(shell.tab_tree.active_tab_id, Some(settings_tab_id));
+
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(settings_wid),
+        input: KeyPressInput::named(DomainNamedKey::Tab, DomainKeyCode::Tab)
+            .with_ctrl()
+            .with_shift(),
+        is_input_focused: false,
+    });
+    assert_eq!(shell.settings_window_section, "plugins");
+
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(settings_wid),
+        input: KeyPressInput::named(DomainNamedKey::PageDown, DomainKeyCode::PageDown).with_ctrl(),
+        is_input_focused: false,
+    });
+    assert_eq!(shell.settings_window_section, "backup");
+
+    // Escape while input is focused unfocuses input WITHOUT closing SettingsWindow
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(settings_wid),
+        input: KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
+        is_input_focused: true,
+    });
+    assert!(shell.is_settings_window_open);
+
+    // Second Escape with no focused input closes SettingsWindow, never enters closed_windows,
+    // and remembers settings_window_section ("backup") when re-opened!
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(settings_wid),
+        input: KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
+        is_input_focused: false,
+    });
+    assert!(!shell.is_settings_window_open);
+    assert!(shell.settings_window_id.is_none());
+    assert!(shell.tab_tree.closed_windows.is_empty());
+
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::OpenSettings));
+    assert!(shell.is_settings_window_open);
+    assert_eq!(shell.settings_window_section, "backup");
+    let settings_wid_2 = shell.settings_window_id.expect("reopened settings window");
+
+    // Ctrl+w while SettingsWindow is focused closes SettingsWindow immediately without closing browser tabs
+    let tab_count_now = shell.tab_tree.nodes.len();
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(settings_wid_2),
+        input: KeyPressInput::char("w", DomainKeyCode::KeyW).with_ctrl(),
+        is_input_focused: false,
+    });
+    assert!(!shell.is_settings_window_open);
+    assert_eq!(shell.tab_tree.nodes.len(), tab_count_now);
+
+    // In-app OpenSettingsSection link opens SettingsWindow at requested section
+    let _ = shell.update(ShellMessage::DefaultView(
+        DefaultViewMessage::OpenSettingsSection("backup".to_string()),
+    ));
+    assert!(shell.is_settings_window_open);
+    assert_eq!(shell.settings_window_section, "backup");
+
+    // 7. SettingsBundle Export All Settings, Cross-Build Import All Settings, and Two-Step Reset All
+    let chan_ctx = shell.profile.plugin_context(CHAN_PLUGIN_ID);
+    std::fs::create_dir_all(&chan_ctx.plugin_data_dir).expect("chan data dir");
+    let cookie_sentinel_path = chan_ctx.plugin_data_dir.join("cookies.json");
+    std::fs::write(&cookie_sentinel_path, r#"{"4chan_pass":"secret_token"}"#)
+        .expect("write cookie sentinel");
+    let archive_dir = chan_ctx.plugin_data_dir.join("archives");
+    std::fs::create_dir_all(&archive_dir).expect("create archives dir");
+    let archive_sentinel_path = archive_dir.join("archive.db");
+    std::fs::write(&archive_sentinel_path, b"SQLITE_SENTINEL").expect("write archive sentinel");
+
+    // Customize Shell, NotesPlugin, and ChanPlugin settings
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::SetGlobalTheme("tomorrow".to_string()),
+    ));
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::ToggleKeepSidebarGlobal(true),
+    ));
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::SetFallbackBrowser("firefox".to_string()),
+    ));
+    let _ = shell.send_plugin_message::<NotesPlugin>(
+        NOTES_PLUGIN_ID,
+        NotesMessage::SetDefaultAuthor("Ada Lovelace".to_string()),
+    );
+    let _ = shell.send_plugin_message::<NotesPlugin>(
+        NOTES_PLUGIN_ID,
+        NotesMessage::ToggleShowTimestamps(false),
+    );
+    if let Some(chan) = shell.plugin_mut::<ChanPlugin>(CHAN_PLUGIN_ID) {
+        chan.settings.auto_update_interval_secs = 120;
+        chan.settings.post_font_scale = 1.4;
+        chan.settings.default_post_name = "Tripfag".to_string();
+    }
+
+    let backup_file = sandbox.path().join("exported-all-settings.json");
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::BackupPathChanged(backup_file.to_string_lossy().to_string()),
+    ));
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::ExportAllSettings,
+    ));
+    assert!(backup_file.exists(), "ExportAllSettings must write backup JSON");
+    assert!(
+        shell
+            .settings_backup_status
+            .as_ref()
+            .is_some_and(|(ok, _)| *ok)
+    );
+
+    let raw_bundle_json = std::fs::read_to_string(&backup_file).expect("read exported bundle");
+    assert!(
+        !raw_bundle_json.contains("secret_token"),
+        "Exported SettingsBundle must never include auth cookies"
+    );
+    let parsed_bundle = SettingsBundle::from_json_str(&raw_bundle_json).expect("valid bundle");
+    assert_eq!(parsed_bundle.version, 1);
+    assert!(parsed_bundle.plugins.contains_key(NOTES_PLUGIN_ID));
+    assert!(parsed_bundle.plugins.contains_key(CHAN_PLUGIN_ID));
+
+    // Cross-build import: import multi-plugin `bough` bundle into standalone `rschan` (only `chan` registered)
+    let standalone_sandbox = TestSandbox::new("standalone_cross_import");
+    let mut standalone_shell = create_standalone_chan_shell(&standalone_sandbox);
+    let _ = standalone_shell.import_all_settings_from_path(&backup_file);
+    assert_eq!(standalone_shell.shell_settings.theme, "tomorrow");
+    assert_eq!(
+        standalone_shell
+            .shell_settings
+            .fallback_browser_command
+            .as_deref(),
+        Some("firefox")
+    );
+    let imported_chan = standalone_shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("standalone chan");
+    assert_eq!(imported_chan.settings.auto_update_interval_secs, 120);
+    assert!((imported_chan.settings.post_font_scale - 1.4).abs() < f32::EPSILON);
+    assert_eq!(imported_chan.settings.default_post_name, "Tripfag");
+    assert_eq!(
+        imported_chan.settings.storage_directory,
+        standalone_shell
+            .profile
+            .plugin_context(CHAN_PLUGIN_ID)
+            .plugin_data_dir
+            .join("archives"),
+        "Cross-profile import must bind default ChanPlugin storage_directory to target profile's data_dir"
+    );
+
+    // Two-step Reset All Settings to Default inside multi-plugin `shell`
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::RequestResetAllSettings,
+    ));
+    assert!(shell.confirming_reset_all_settings);
+    assert_eq!(
+        shell.shell_settings.theme, "tomorrow",
+        "RequestResetAllSettings must wait for explicit confirmation before resetting"
+    );
+    assert_settings_window_renders_headlessly(&shell).await;
+
+    // Escape cancels Reset All confirmation first without closing SettingsWindow!
+    let settings_wid_3 = shell.settings_window_id.expect("settings window open");
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(settings_wid_3),
+        input: KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
+        is_input_focused: false,
+    });
+    assert!(!shell.confirming_reset_all_settings);
+    assert!(shell.is_settings_window_open);
+
+    // Now request and confirm Reset All Settings to Default
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::RequestResetAllSettings,
+    ));
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::ConfirmResetAllSettings,
+    ));
+    assert!(!shell.confirming_reset_all_settings);
+    assert_eq!(shell.shell_settings.theme, "dark");
+    assert!(!shell.shell_settings.keep_sidebar_global_theme);
+    assert!(shell.shell_settings.fallback_browser_command.is_none());
+    let reset_notes = shell
+        .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+        .expect("notes plugin");
+    assert_eq!(reset_notes.settings.default_author, "Anonymous Author");
+    assert!(reset_notes.settings.show_timestamps);
+    let reset_chan = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan plugin");
+    assert_eq!(reset_chan.settings.auto_update_interval_secs, 30);
+    assert!((reset_chan.settings.post_font_scale - 1.0).abs() < f32::EPSILON);
+
+    // Verify cookies.json, archive.db, and open tabs in tab_tree remain completely untouched!
+    assert_eq!(
+        std::fs::read_to_string(&cookie_sentinel_path).expect("cookie sentinel intact"),
+        r#"{"4chan_pass":"secret_token"}"#
+    );
+    assert_eq!(
+        std::fs::read(&archive_sentinel_path).expect("archive sentinel intact"),
+        b"SQLITE_SENTINEL"
+    );
+    assert!(shell.tab_tree.nodes.contains_key(&notes_tab_id));
+    assert!(shell.tab_tree.nodes.contains_key(&settings_tab_id));
+
+    // Re-importing from backup_file restores customized settings back onto the reset shell!
+    let _ = shell.update(ShellMessage::SettingsWindowUi(
+        ShellSettingsMessage::ImportAllSettings,
+    ));
+    assert_eq!(shell.shell_settings.theme, "tomorrow");
+    assert_eq!(
+        shell
+            .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+            .map(|n| n.settings.default_author.as_str()),
+        Some("Ada Lovelace")
+    );
+    assert_eq!(
+        shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .map(|c| c.settings.auto_update_interval_secs),
+        Some(120)
+    );
+
+    // 8. Closing the last main browser window automatically closes SettingsWindow too
+    let _ = shell.update(ShellMessage::WindowCloseRequested(main_wid));
+    assert!(!shell.is_settings_window_open);
+    assert!(shell.settings_window_id.is_none());
 }

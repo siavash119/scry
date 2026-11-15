@@ -20,9 +20,18 @@ pub struct PluginSettingsSummary {
     pub keybind_specs: Vec<PluginKeybindSpec>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SettingsBackupUiState<'a> {
+    pub backup_path: &'a str,
+    pub status: Option<&'a (bool, String)>,
+    pub confirming_reset_all: bool,
+    pub is_standalone_window: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum ShellSettingsMessage {
     SelectSection(String),
+    CloseSettingsWindow,
     SetGlobalTheme(String),
     SetCustomColorField {
         field: String,
@@ -58,6 +67,39 @@ pub enum ShellSettingsMessage {
         plugin_id: String,
         up: bool,
     },
+    BackupPathChanged(String),
+    BrowseExportSettingsFile,
+    BrowseImportSettingsFile,
+    ExportAllSettings,
+    ImportAllSettings,
+    RequestResetAllSettings,
+    CancelResetAllSettings,
+    ConfirmResetAllSettings,
+}
+
+/// Returns the ordered list of left-rail section identifiers for keyboard section cycling.
+pub fn ordered_settings_sections(
+    is_standalone: bool,
+    plugins: &[PluginSettingsSummary],
+) -> Vec<String> {
+    let mut out = vec![
+        "appearance".to_string(),
+        "keybindings".to_string(),
+        "privacy".to_string(),
+    ];
+    if !is_standalone {
+        out.push("plugins".to_string());
+    }
+    out.push("backup".to_string());
+    for plug in plugins {
+        if !plug.enabled || plug.sections.is_empty() {
+            continue;
+        }
+        for (sec_id, _) in &plug.sections {
+            out.push(format!("{}:{}", plug.plugin_id, sec_id));
+        }
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -66,6 +108,7 @@ pub fn view_settings_tab<'a, M: Clone + 'static>(
     is_standalone: bool,
     shell_settings: &'a ShellSettings,
     keybind_filter: &str,
+    backup_ui: SettingsBackupUiState<'a>,
     plugins: &[PluginSettingsSummary],
     collisions: &[KeybindCollision],
     custom_plugin_body: Option<Element<'a, M>>,
@@ -74,10 +117,17 @@ pub fn view_settings_tab<'a, M: Clone + 'static>(
 ) -> Element<'a, M> {
     let p = *palette;
 
-    let toolbar = Toolbar::new(palette)
+    let mut tb = Toolbar::new(palette)
         .title("⚙ Settings")
-        .push_pill(active_section_title(active_section, plugins))
-        .view();
+        .push_pill(active_section_title(active_section, plugins));
+    if backup_ui.is_standalone_window {
+        tb = tb.push_right(toolbar_button(
+            "✕ Close",
+            &p,
+            map_shell_msg(ShellSettingsMessage::CloseSettingsWindow),
+        ));
+    }
+    let toolbar = tb.view();
 
     let mut nav_col: iced::widget::Column<Element<'a, M>> = column![].spacing(4).padding(12);
     nav_col = nav_col.push(text("Browser Shell").size(11).color(p.text_muted).boxed());
@@ -109,6 +159,12 @@ pub fn view_settings_tab<'a, M: Clone + 'static>(
             map_shell_msg(ShellSettingsMessage::SelectSection("plugins".to_string())),
         ));
     }
+    nav_col = nav_col.push(section_nav_btn(
+        "Backup & Reset",
+        active_section == "backup",
+        p,
+        map_shell_msg(ShellSettingsMessage::SelectSection("backup".to_string())),
+    ));
 
     for plug in plugins {
         if !plug.enabled || plug.sections.is_empty() {
@@ -169,6 +225,7 @@ pub fn view_settings_tab<'a, M: Clone + 'static>(
             ),
             "privacy" => view_privacy_section(shell_settings, palette),
             "plugins" if !is_standalone => view_plugins_section(plugins, palette),
+            "backup" => view_backup_section(backup_ui, palette),
             _ => view_appearance_section(is_standalone, shell_settings, plugins, palette),
         };
         capture_focused_keyboard(inner_shell.map(map_shell_msg).boxed())
@@ -188,6 +245,7 @@ fn active_section_title(active_section: &str, plugins: &[PluginSettingsSummary])
         "keybindings" => "Keybindings".to_string(),
         "privacy" => "Session & Privacy".to_string(),
         "plugins" => "Plugins".to_string(),
+        "backup" => "Backup & Reset".to_string(),
         other => {
             for plug in plugins {
                 for (sid, slabel) in &plug.sections {
@@ -733,6 +791,154 @@ fn view_plugins_section<'a>(
         .auto_scroll(true)
         .width(Length::Fill)
         .height(Length::Fill)
+        .boxed()
+}
+
+fn view_backup_section<'a>(
+    backup_ui: SettingsBackupUiState<'a>,
+    palette: &AppPalette,
+) -> Element<'a, ShellSettingsMessage> {
+    let p = *palette;
+    let path_str = backup_ui.backup_path.to_string();
+
+    let bundle_card = column![
+        text("Export & Import Settings Bundle")
+            .size(15)
+            .color(p.text_primary),
+        text("Saves or restores Browser Shell preferences and every registered plugin's configuration in a single portable JSON file. Authentication cookies, open tab sessions, and downloaded archives are never exported or overwritten.")
+            .size(12)
+            .color(p.text_secondary),
+        text_input("Path to settings-backup.json...", path_str)
+            .size(13)
+            .padding([6, 10])
+            .width(Length::Fill)
+            .style(move |_theme, status| text_input_style(&p, status))
+            .on_input(ShellSettingsMessage::BackupPathChanged),
+        row![
+            toolbar_button(
+                "Export All Settings",
+                &p,
+                ShellSettingsMessage::ExportAllSettings,
+            ),
+            toolbar_button(
+                "Export to File…",
+                &p,
+                ShellSettingsMessage::BrowseExportSettingsFile,
+            ),
+            toolbar_button(
+                "Import All Settings",
+                &p,
+                ShellSettingsMessage::ImportAllSettings,
+            ),
+            toolbar_button(
+                "Import from File…",
+                &p,
+                ShellSettingsMessage::BrowseImportSettingsFile,
+            ),
+        ]
+        .spacing(8)
+        .wrap(),
+    ]
+    .spacing(10);
+
+    let reset_controls: Element<'a, ShellSettingsMessage> = if backup_ui.confirming_reset_all {
+        column![
+            text("Confirm resetting all Browser Shell and plugin settings to factory defaults?")
+                .size(13)
+                .color(p.danger),
+            row![
+                danger_button(
+                    "Confirm Reset All",
+                    p,
+                    ShellSettingsMessage::ConfirmResetAllSettings,
+                ),
+                toolbar_button(
+                    "Cancel",
+                    &p,
+                    ShellSettingsMessage::CancelResetAllSettings,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8)
+        .boxed()
+    } else {
+        danger_button(
+            "Reset All Settings to Default",
+            p,
+            ShellSettingsMessage::RequestResetAllSettings,
+        )
+    };
+
+    let reset_card = column![
+        text("Reset All Settings to Default")
+            .size(15)
+            .color(p.text_primary),
+        text("Restores factory defaults across Browser Shell themes, keybindings, plugin routing, and all registered plugin settings immediately. Cookies, open tabs, and local archives are preserved.")
+            .size(12)
+            .color(p.text_secondary),
+        reset_controls,
+    ]
+    .spacing(10);
+
+    let mut body_col: iced::widget::Column<Element<'a, ShellSettingsMessage>> = column![
+        card_box(bundle_card.boxed(), p),
+        card_box(reset_card.boxed(), p),
+    ]
+    .spacing(14)
+    .padding(20);
+
+    if let Some((is_err, msg)) = backup_ui.status {
+        let status_color = if *is_err { p.danger } else { p.accent_green };
+        let banner = container(text(msg.clone()).size(12).color(status_color))
+            .width(Length::Fill)
+            .padding([10, 14])
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_surface.into()),
+                border: iced::Border {
+                    color: status_color,
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            })
+            .boxed();
+        body_col = body_col.push(banner);
+    }
+
+    scrollable(body_col)
+        .auto_scroll(true)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .boxed()
+}
+
+fn danger_button<'a>(
+    label: &'static str,
+    p: AppPalette,
+    msg: ShellSettingsMessage,
+) -> Element<'a, ShellSettingsMessage> {
+    button(text(label).size(12).color(p.text_primary))
+        .padding([6, 12])
+        .style(move |_theme, status| iced::widget::button::Style {
+            background: Some(
+                if matches!(status, iced::widget::button::Status::Hovered) {
+                    p.danger_hover
+                } else {
+                    p.danger
+                }
+                .into(),
+            ),
+            border: iced::Border {
+                color: p.danger,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            text_color: p.text_primary,
+            ..Default::default()
+        })
+        .on_press(msg)
         .boxed()
 }
 

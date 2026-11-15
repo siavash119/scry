@@ -6,10 +6,11 @@ This document specifies the two-layer shell + plugin keyboard command registry, 
 
 ## 1. Two-Layer Keybinding Engine (`bough-core` & `bough-plugin-chan::model::command`)
 
-### Two-Layer Dispatch (`ShellCommand` vs Scoped Plugin `KeybindSequence`)
-1. **Global Shell Layer (`ShellCommand` in `ShellSettings::shell_keybinds`):** Evaluated across all windows and tabs by `BrowserShell` (`Ctrl+t` `NewTab`, `Ctrl+w` `CloseActiveTab`, `Ctrl+,` `OpenSettings`, `Alt+[`/`Alt+]` `NavigateBack`/`NavigateForward`, `Alt+Left`/`Alt+Right` `DecreaseIndent`/`IncreaseIndent`, etc.).
-2. **Plugin-Scoped Layer (`PluginKeybindSpec` / `AppCommand`):** Evaluated only when the active tab belongs to that plugin (`ChanPlugin`, `NotesPlugin`, etc.) or inside `bough://settings`. Supports **multi-key chord sequences** (`KeybindSequence`, e.g. `"g g"` in `NotesPlugin` via `CompiledSequenceMap`'s prefix state machine; pressing `Escape` cancels an in-progress prefix).
-3. **Collision Visibility:** `bough://settings/keybindings` detects and highlights any plugin sequence whose leading chord collides with a global `ShellCommand` (`find_shell_keybind_collisions`).
+### Two-Layer Dispatch (`ShellCommand` vs Scoped Plugin `KeybindSequence` + `SettingsWindow` Shortcuts)
+1. **Standalone `SettingsWindow` Layer (when `SettingsWindow` has OS focus):** While the standalone `SettingsWindow` is focused (`window_id == settings_window_id`), keyboard events are isolated from background browser windows: `Ctrl+Tab` / `Ctrl+PageDown` and `Ctrl+Shift+Tab` / `Ctrl+PageUp` cycle next/previous left-rail sections; `Escape` cancels an active `Reset All Settings` confirmation first, else unfocuses an active text input, else closes `SettingsWindow`; `Ctrl+w` (or `Cmd+w`) closes `SettingsWindow` immediately. Inline `SettingsTab`s inside browser windows continue using standard browser tab shortcuts.
+2. **Global Shell Layer (`ShellCommand` in `ShellSettings::shell_keybinds`):** Evaluated across all browser windows and tabs by `BrowserShell` (`Ctrl+t` `NewTab`, `Ctrl+w` `CloseActiveTab`, `Ctrl+,` `OpenSettings` opening/focusing the standalone `SettingsWindow`, `Alt+[`/`Alt+]` `NavigateBack`/`NavigateForward`, `Alt+Left`/`Alt+Right` `DecreaseIndent`/`IncreaseIndent`, etc.).
+3. **Plugin-Scoped Layer (`PluginKeybindSpec` / `AppCommand`):** Evaluated only when the active tab belongs to that plugin (`ChanPlugin`, `NotesPlugin`, etc.). Supports **multi-key chord sequences** (`KeybindSequence`, e.g. `"g g"` in `NotesPlugin` via `CompiledSequenceMap`'s prefix state machine; pressing `Escape` cancels an in-progress prefix).
+4. **Collision Visibility:** The `Keybindings` settings section detects and highlights any plugin sequence whose leading chord collides with a global `ShellCommand` (`find_shell_keybind_collisions`).
 
 ### Chord & Sequence Format (`KeybindChord` & `KeybindSequence`)
 - Stored in `shell.json` (`shell_keybinds`) and per-plugin `<config_dir>/plugins/<id>.json` (`keybinds: HashMap<String, Vec<String>>`).
