@@ -1,32 +1,23 @@
+use super::post::Post;
 use super::{
     parse_archive, parse_boards, parse_catalog, parse_index_page, parse_thread, ApiError, Archive,
     BoardsResponse, CatalogPage, CatalogResponse, ChanSite, IndexPage, Thread,
 };
-use crate::model::archive_store::ArchiveStore;
-use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use crate::model::archive_store::{ArchiveStore, VALID_1X1_JPEG, VALID_1X1_PNG};
+use bough_core::MediaKey;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
-static ACTIVE_DOWNLOAD_COUNT: AtomicUsize = AtomicUsize::new(0);
-static MEDIA_UPDATED: AtomicBool = AtomicBool::new(false);
-static DOWNLOADING_FILES: LazyLock<Mutex<HashSet<PathBuf>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
+/// Shared in-memory byte map for ephemeral private-tab media (`MediaKey::Ephemeral` keys),
+/// matching `bough_iced::SharedPrivateBytes` without introducing any GUI dependency.
+pub type EphemeralMediaBytes = Arc<RwLock<HashMap<String, Arc<Vec<u8>>>>>;
 
-/// Checks if there are active background downloads or newly completed media ready for UI refresh.
-pub fn has_active_media_downloads() -> bool {
-    ACTIVE_DOWNLOAD_COUNT.load(Ordering::Acquire) > 0 || MEDIA_UPDATED.load(Ordering::Acquire)
-}
-
-/// Signals that a background download has written a media file to disk.
-pub fn mark_media_updated() {
-    ArchiveStore::invalidate_negative_media_caches();
-    MEDIA_UPDATED.store(true, Ordering::Release);
-}
-
-/// Resets the media updated notification flag and returns the previous state.
-pub fn take_media_updated() -> bool {
-    MEDIA_UPDATED.swap(false, Ordering::AcqRel)
+#[derive(Debug, Default)]
+struct DownloadTracker {
+    active_count: AtomicUsize,
+    media_updated: AtomicBool,
+    in_flight: Mutex<HashSet<MediaKey>>,
 }
 
 pub const FIXTURE_INDEX_PAGE: &str = include_str!("../../../../../tests/fixtures/index_page.json");
@@ -51,10 +42,14 @@ enum TransportBackend {
     Fixture,
 }
 
+/// Instance-owned imageboard client parameterized over [`ChanSite`], [`TransportBackend`]
+/// (`Reqwest` vs offline `Fixture`), in-flight download tracking, and ephemeral private-tab media bytes.
 #[derive(Debug, Clone)]
 pub struct ChanClient {
     transport: TransportBackend,
     pub site: ChanSite,
+    tracker: Arc<DownloadTracker>,
+    private_bytes: EphemeralMediaBytes,
 }
 
 /// Helper to log outgoing HTTP requests with tracing.
@@ -150,14 +145,352 @@ impl ChanClient {
         Self {
             transport: TransportBackend::Reqwest(client),
             site,
+            tracker: Arc::new(DownloadTracker::default()),
+            private_bytes: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
-    /// Creates an offline fixture-backed client that resolves resources exclusively from local `ArchiveStore` or bundled fixtures without network I/O.
+    /// Creates an offline fixture-backed client that resolves resources exclusively from local
+    /// `ArchiveStore` or bundled fixtures without network I/O.
     pub fn with_fixtures(site: ChanSite) -> Self {
         Self {
             transport: TransportBackend::Fixture,
             site,
+            tracker: Arc::new(DownloadTracker::default()),
+            private_bytes: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    /// Returns `true` when this client uses the offline [`TransportBackend::Fixture`] adapter.
+    pub fn is_fixture(&self) -> bool {
+        matches!(self.transport, TransportBackend::Fixture)
+    }
+
+    /// Binds this client's ephemeral private-media byte map to an external shared map (such as
+    /// `bough_iced::MediaCache::private_bytes().clone()`) so private downloads and `clear_private`
+    /// share the exact same in-memory buffer without touching disk.
+    pub fn bind_private_bytes(&mut self, bytes: EphemeralMediaBytes) {
+        if !Arc::ptr_eq(&self.private_bytes, &bytes) {
+            self.private_bytes = bytes;
+        }
+    }
+
+    pub fn private_bytes(&self) -> &EphemeralMediaBytes {
+        &self.private_bytes
+    }
+
+    pub fn store_private_media(
+        &self,
+        key: impl Into<MediaKey>,
+        bytes: impl Into<Arc<Vec<u8>>>,
+    ) {
+        if let MediaKey::Ephemeral(k) = key.into()
+            && let Ok(mut guard) = self.private_bytes.write()
+        {
+            guard.insert(k, bytes.into());
+        }
+        self.mark_media_updated(None);
+    }
+
+    pub fn get_private_media(&self, key: &MediaKey) -> Option<Arc<Vec<u8>>> {
+        let k = key.as_ephemeral_key()?;
+        self.private_bytes.read().ok()?.get(k).cloned()
+    }
+
+    pub fn has_valid_private_media(&self, key: &MediaKey) -> bool {
+        let Some(k) = key.as_ephemeral_key() else {
+            return false;
+        };
+        self.private_bytes
+            .read()
+            .ok()
+            .and_then(|map| map.get(k).map(|b| ArchiveStore::check_magic_bytes_slice(b)))
+            .unwrap_or(false)
+    }
+
+    /// Checks whether `key` is a valid media resource in `store` (`MediaKey::Disk`) or in-memory
+    /// `private_bytes` (`MediaKey::Ephemeral`).
+    pub fn is_valid_media(&self, store: Option<&ArchiveStore>, key: &MediaKey) -> bool {
+        match key {
+            MediaKey::Ephemeral(_) => self.has_valid_private_media(key),
+            MediaKey::Disk(path) => store.is_some_and(|s| s.is_valid_media(path)),
+        }
+    }
+
+    /// Checks if there are active background downloads or newly completed media ready for UI refresh.
+    pub fn has_active_media_downloads(&self) -> bool {
+        self.tracker.active_count.load(Ordering::Acquire) > 0
+            || self.tracker.media_updated.load(Ordering::Acquire)
+    }
+
+    /// Signals that a background download has written media and invalidates any store negative caches.
+    pub fn mark_media_updated(&self, store: Option<&ArchiveStore>) {
+        if let Some(s) = store {
+            s.invalidate_negative_caches();
+        }
+        self.tracker.media_updated.store(true, Ordering::Release);
+    }
+
+    /// Resets the media-updated notification flag and returns its previous state.
+    pub fn take_media_updated(&self) -> bool {
+        self.tracker.media_updated.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn private_thread_thumbnail_key(board: &str, thread_no: u64, post: &Post) -> MediaKey {
+        let tim = post.tim.unwrap_or(post.no);
+        Self::private_thread_thumbnail_filename_key(board, thread_no, &format!("{}s.jpg", tim))
+    }
+
+    pub fn private_thread_thumbnail_filename_key(
+        board: &str,
+        thread_no: u64,
+        filename: &str,
+    ) -> MediaKey {
+        MediaKey::ephemeral(format!(
+            "{}/threads/{}/thumbnails/{}",
+            ArchiveStore::clean_board(board),
+            thread_no,
+            filename
+        ))
+    }
+
+    pub fn private_thread_original_key(board: &str, thread_no: u64, post: &Post) -> MediaKey {
+        Self::private_thread_original_filename_key(
+            board,
+            thread_no,
+            &ArchiveStore::post_original_filename(post),
+        )
+    }
+
+    pub fn private_thread_original_filename_key(
+        board: &str,
+        thread_no: u64,
+        filename: &str,
+    ) -> MediaKey {
+        MediaKey::ephemeral(format!(
+            "{}/threads/{}/{}",
+            ArchiveStore::clean_board(board),
+            thread_no,
+            filename
+        ))
+    }
+
+    pub fn private_board_thumbnail_key(board: &str, op_or_post: &Post) -> MediaKey {
+        let tim = op_or_post.tim.unwrap_or(op_or_post.no);
+        let ym = ArchiveStore::year_month_from_timestamp(op_or_post.time);
+        Self::private_board_thumbnail_filename_key(board, &ym, &format!("{}s.jpg", tim))
+    }
+
+    pub fn private_board_thumbnail_filename_key(
+        board: &str,
+        year_month: &str,
+        filename: &str,
+    ) -> MediaKey {
+        MediaKey::ephemeral(format!(
+            "{}/{}/index/thumbnails/{}",
+            ArchiveStore::clean_board(board),
+            year_month,
+            filename
+        ))
+    }
+
+    pub fn private_board_original_filename_key(
+        board: &str,
+        year_month: &str,
+        filename: &str,
+    ) -> MediaKey {
+        MediaKey::ephemeral(format!(
+            "{}/{}/index/{}",
+            ArchiveStore::clean_board(board),
+            year_month,
+            filename
+        ))
+    }
+
+    pub fn private_flag_key(code: &str) -> MediaKey {
+        MediaKey::ephemeral(format!("flags/{}.gif", code.to_lowercase()))
+    }
+
+    /// Pure lookup for a thread post's thumbnail (`Some(store)` for public tabs, `None` for private tabs).
+    /// Never spawns network requests.
+    pub fn resolve_thread_thumbnail(
+        &self,
+        store: Option<&ArchiveStore>,
+        board: &str,
+        thread_no: u64,
+        post: &Post,
+    ) -> Option<MediaKey> {
+        if !post.has_file() {
+            return None;
+        }
+        if let Some(s) = store {
+            return s
+                .resolve_thread_thumbnail(board, thread_no, post)
+                .map(MediaKey::Disk);
+        }
+        let primary = Self::private_thread_thumbnail_key(board, thread_no, post);
+        if self.has_valid_private_media(&primary) {
+            return Some(primary);
+        }
+        let board_thumb = Self::private_board_thumbnail_key(board, post);
+        if self.has_valid_private_media(&board_thumb) {
+            return Some(board_thumb);
+        }
+        if let Some(ref ext) = post.ext
+            && (ext.eq_ignore_ascii_case(".jpg")
+                || ext.eq_ignore_ascii_case(".png")
+                || ext.eq_ignore_ascii_case(".gif"))
+        {
+            let orig = Self::private_thread_original_key(board, thread_no, post);
+            if self.has_valid_private_media(&orig) {
+                return Some(orig);
+            }
+        }
+        None
+    }
+
+    /// Zero-syscall in-memory lookup for a thread post's cached thumbnail key.
+    pub fn peek_thread_thumbnail(
+        &self,
+        store: Option<&ArchiveStore>,
+        board: &str,
+        thread_no: u64,
+        post: &Post,
+    ) -> Option<MediaKey> {
+        if !post.has_file() {
+            return None;
+        }
+        match store {
+            Some(s) => s
+                .peek_cached_thread_thumbnail(board, thread_no, post)
+                .map(MediaKey::Disk),
+            None => self.resolve_thread_thumbnail(None, board, thread_no, post),
+        }
+    }
+
+    /// Pure lookup for an already-downloaded original media resource for a thread post.
+    pub fn resolve_thread_media(
+        &self,
+        store: Option<&ArchiveStore>,
+        board: &str,
+        thread_no: u64,
+        post: &Post,
+    ) -> Option<MediaKey> {
+        if !post.has_file() {
+            return None;
+        }
+        match store {
+            Some(s) => s
+                .get_existing_thread_media(board, thread_no, post)
+                .map(MediaKey::Disk),
+            None => {
+                let candidate = Self::private_thread_original_key(board, thread_no, post);
+                self.has_valid_private_media(&candidate).then_some(candidate)
+            }
+        }
+    }
+
+    /// Pure lookup for a board-index OP or reply thumbnail.
+    pub fn resolve_board_thumbnail(
+        &self,
+        store: Option<&ArchiveStore>,
+        board: &str,
+        op_or_post: &Post,
+    ) -> Option<MediaKey> {
+        if !op_or_post.has_file() {
+            return None;
+        }
+        match store {
+            Some(s) => s
+                .resolve_board_thumbnail(board, op_or_post)
+                .map(MediaKey::Disk),
+            None => {
+                let candidate = Self::private_board_thumbnail_key(board, op_or_post);
+                self.has_valid_private_media(&candidate).then_some(candidate)
+            }
+        }
+    }
+
+    /// Zero-syscall in-memory lookup for a board-index OP or reply thumbnail.
+    pub fn peek_board_thumbnail(
+        &self,
+        store: Option<&ArchiveStore>,
+        board: &str,
+        op_or_post: &Post,
+    ) -> Option<MediaKey> {
+        if !op_or_post.has_file() {
+            return None;
+        }
+        match store {
+            Some(s) => s
+                .peek_cached_board_thumbnail(board, op_or_post)
+                .map(MediaKey::Disk),
+            None => self.resolve_board_thumbnail(None, board, op_or_post),
+        }
+    }
+
+    /// Pure lookup for an already-downloaded original media resource on a board index page.
+    pub fn resolve_board_media(
+        &self,
+        store: Option<&ArchiveStore>,
+        board: &str,
+        op_time: u64,
+        post: &Post,
+    ) -> Option<MediaKey> {
+        if !post.has_file() {
+            return None;
+        }
+        let ym = ArchiveStore::year_month_from_timestamp(op_time);
+        let fname = ArchiveStore::post_original_filename(post);
+        match store {
+            Some(s) => {
+                let candidate = s.board_index_media_dir(board, &ym).join(fname);
+                s.is_valid_media(&candidate)
+                    .then_some(MediaKey::Disk(candidate))
+            }
+            None => {
+                let candidate = Self::private_board_original_filename_key(board, &ym, &fname);
+                self.has_valid_private_media(&candidate).then_some(candidate)
+            }
+        }
+    }
+
+    /// Pure lookup for a country flag icon.
+    pub fn resolve_flag(&self, store: Option<&ArchiveStore>, code: &str) -> Option<MediaKey> {
+        let trimmed = code.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        match store {
+            Some(s) => {
+                let candidate = s.country_flag_path(trimmed);
+                s.is_valid_media(&candidate)
+                    .then_some(MediaKey::Disk(candidate))
+            }
+            None => {
+                let candidate = Self::private_flag_key(trimmed);
+                self.has_valid_private_media(&candidate).then_some(candidate)
+            }
+        }
+    }
+
+    fn populate_private_mock_thread_media(&self, board: &str, thread_no: u64, thread: &Thread) {
+        for post in &thread.posts {
+            if post.has_file() {
+                let thumb = Self::private_thread_thumbnail_key(board, thread_no, post);
+                let orig = Self::private_thread_original_key(board, thread_no, post);
+                let is_png = post
+                    .ext
+                    .as_deref()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(".png"));
+                let orig_bytes = if is_png {
+                    VALID_1X1_PNG.to_vec()
+                } else {
+                    VALID_1X1_JPEG.to_vec()
+                };
+                self.store_private_media(thumb, VALID_1X1_JPEG.to_vec());
+                self.store_private_media(orig, orig_bytes);
+            }
         }
     }
 
@@ -263,33 +596,31 @@ impl ChanClient {
         let thread = parse_thread(fixture_str).ok()?;
         if let Some(s) = store {
             s.save_thread_json(clean_board, thread_no, fixture_str);
-            self.download_thread_thumbnails(s.root(), clean_board, &thread);
+            self.download_thread_thumbnails(Some(s), clean_board, &thread);
             s.save_mock_thread_media(clean_board, thread_no);
         } else {
-            let priv_store = ArchiveStore::new(crate::model::archive_store::PRIVATE_MEDIA_ROOT);
-            self.download_thread_thumbnails(priv_store.root(), clean_board, &thread);
-            priv_store.save_mock_thread_media(clean_board, thread_no);
+            self.download_thread_thumbnails(None, clean_board, &thread);
+            self.populate_private_mock_thread_media(clean_board, thread_no, &thread);
         }
         Some(thread)
     }
 
-    /// Fetches a board's index page from the remote API endpoint, stores it locally,
-    /// downloads thumbnails in the background, and returns the parsed `IndexPage`.
+    /// Fetches a board's index page from the remote API endpoint, stores it locally when `store`
+    /// is `Some`, downloads thumbnails in the background, and returns the parsed `IndexPage`.
     pub async fn fetch_index_page(
         &self,
         board: &str,
         page: u32,
-        storage_dir: Option<&Path>,
+        store: Option<&ArchiveStore>,
     ) -> Result<IndexPage, ApiError> {
         let clean_board = ArchiveStore::clean_board(board);
         let url = self.site.index_page_url(&clean_board, page);
-        let store = storage_dir.map(ArchiveStore::new);
         let filename = format!("index_page_{}.json", page);
 
         let index = self
             .fetch_cached_json(
                 &url,
-                store.as_ref(),
+                store,
                 &clean_board,
                 &filename,
                 FIXTURE_INDEX_PAGE,
@@ -297,48 +628,38 @@ impl ChanClient {
             )
             .await?;
 
-        if let Some(ref s) = store {
-            self.download_index_thumbnails(s.root(), &clean_board, &index);
-        } else {
-            self.download_index_thumbnails(
-                Path::new(crate::model::archive_store::PRIVATE_MEDIA_ROOT),
-                &clean_board,
-                &index,
-            );
-        }
+        self.download_index_thumbnails(store, &clean_board, &index);
         Ok(index)
     }
 
     /// Fetches a thread's posts from the remote API endpoint, merges remote updates into
-    /// the local archive (`GhostPost` preservation), handles 404 local recovery by marking
-    /// cached threads dead (`archived = Some(1)`), and returns the `Thread`.
+    /// the local archive (`GhostPost` preservation) when `store` is `Some`, handles 404 local
+    /// recovery by marking cached threads dead (`archived = Some(1)`), and returns the `Thread`.
     pub async fn fetch_thread(
         &self,
         board: &str,
         thread_no: u64,
-        storage_dir: Option<&Path>,
+        store: Option<&ArchiveStore>,
     ) -> Result<Thread, ApiError> {
         let clean_board = ArchiveStore::clean_board(board);
         let url = self.site.thread_url(&clean_board, thread_no);
-        let store = storage_dir.map(ArchiveStore::new);
         let ims = store
-            .as_ref()
             .and_then(|s| s.find_thread_dir(&clean_board, thread_no))
             .and_then(|d| ArchiveStore::if_modified_since(&d.join("thread.json")));
 
         match self.send_conditional_get(&url, ims).await {
             TransportOutcome::NotModified => {
-                if let Some(ref s) = store
+                if let Some(s) = store
                     && let Some(thread) = s.load_thread(&clean_board, thread_no)
                 {
                     s.promote_board_thumbnails_for_thread(&clean_board, &thread);
-                    self.download_thread_thumbnails(s.root(), &clean_board, &thread);
+                    self.download_thread_thumbnails(Some(s), &clean_board, &thread);
                     return Ok(thread);
                 }
             }
             TransportOutcome::Ok(text) => {
                 if let Ok(remote_thread) = parse_thread(&text) {
-                    let final_thread = if let Some(ref s) = store {
+                    let final_thread = if let Some(s) = store {
                         if let Some(existing_thread) = s.load_thread(&clean_board, thread_no) {
                             let merged =
                                 super::merge_thread_posts(&existing_thread, &remote_thread);
@@ -354,38 +675,29 @@ impl ChanClient {
                         remote_thread
                     };
 
-                    if let Some(ref s) = store {
-                        self.download_thread_thumbnails(s.root(), &clean_board, &final_thread);
-                        if let Some(loaded) = s.load_thread(&clean_board, thread_no) {
-                            return Ok(loaded);
-                        }
-                    } else {
-                        self.download_thread_thumbnails(
-                            Path::new(crate::model::archive_store::PRIVATE_MEDIA_ROOT),
-                            &clean_board,
-                            &final_thread,
-                        );
+                    self.download_thread_thumbnails(store, &clean_board, &final_thread);
+                    if let Some(s) = store
+                        && let Some(loaded) = s.load_thread(&clean_board, thread_no)
+                    {
+                        return Ok(loaded);
                     }
                     return Ok(final_thread);
                 }
             }
             TransportOutcome::NotFound => {
-                // 1. Unified 404 Local Recovery: if thread is archived locally, mark OP as dead/archived,
-                // persist to disk, and return Ok(thread).
-                if let Some(ref s) = store
+                if let Some(s) = store
                     && let Some(mut thread) = s.load_thread(&clean_board, thread_no)
                 {
                     if let Some(op) = thread.posts.first_mut() {
                         op.archived = Some(1);
                     }
                     let _ = s.save_thread(&clean_board, thread_no, &thread);
-                    self.download_thread_thumbnails(s.root(), &clean_board, &thread);
+                    self.download_thread_thumbnails(Some(s), &clean_board, &thread);
                     return Ok(thread);
                 }
 
-                // 2. Fall back to bundled reference fixtures matching requested thread_no
                 if let Some(thread) =
-                    self.load_bundled_thread_fixture(store.as_ref(), &clean_board, thread_no)
+                    self.load_bundled_thread_fixture(store, &clean_board, thread_no)
                 {
                     return Ok(thread);
                 }
@@ -397,23 +709,18 @@ impl ChanClient {
             TransportOutcome::Unavailable => {}
         }
 
-        // Fall back to local storage if network request failed or offline
-        if let Some(ref s) = store
+        if let Some(s) = store
             && let Some(thread) = s.load_thread(&clean_board, thread_no)
         {
             s.promote_board_thumbnails_for_thread(&clean_board, &thread);
-            self.download_thread_thumbnails(s.root(), &clean_board, &thread);
+            self.download_thread_thumbnails(Some(s), &clean_board, &thread);
             return Ok(thread);
         }
 
-        // Fall back to bundled reference fixtures matching requested thread_no
-        if let Some(thread) =
-            self.load_bundled_thread_fixture(store.as_ref(), &clean_board, thread_no)
-        {
+        if let Some(thread) = self.load_bundled_thread_fixture(store, &clean_board, thread_no) {
             return Ok(thread);
         }
 
-        // For other threads offline/unreachable, synthesize distinct thread payload for thread_no
         let mut fallback_thread = parse_thread(FIXTURE_THREAD)?;
         if let Some(op) = fallback_thread.posts.first_mut() {
             op.no = thread_no;
@@ -424,32 +731,31 @@ impl ChanClient {
             post.resto = thread_no;
             post.no = thread_no + (post.no % 100);
         }
-        if let Some(ref s) = store {
+        if let Some(s) = store {
             let _ = s.save_thread(&clean_board, thread_no, &fallback_thread);
-            self.download_thread_thumbnails(s.root(), &clean_board, &fallback_thread);
+            self.download_thread_thumbnails(Some(s), &clean_board, &fallback_thread);
             s.save_mock_thread_media(&clean_board, thread_no);
         } else {
-            let priv_store = ArchiveStore::new(crate::model::archive_store::PRIVATE_MEDIA_ROOT);
-            self.download_thread_thumbnails(priv_store.root(), &clean_board, &fallback_thread);
-            priv_store.save_mock_thread_media(&clean_board, thread_no);
+            self.download_thread_thumbnails(None, &clean_board, &fallback_thread);
+            self.populate_private_mock_thread_media(&clean_board, thread_no, &fallback_thread);
         }
         Ok(fallback_thread)
     }
 
-    /// Fetches catalog from remote API endpoint, stores it locally, and returns the catalog.
+    /// Fetches catalog from remote API endpoint, stores it locally when `store` is `Some`,
+    /// and returns the catalog.
     pub async fn fetch_catalog(
         &self,
         board: &str,
-        storage_dir: Option<&Path>,
+        store: Option<&ArchiveStore>,
     ) -> Result<CatalogResponse, ApiError> {
         let clean_board = ArchiveStore::clean_board(board);
         let url = self.site.catalog_url(&clean_board);
-        let store = storage_dir.map(ArchiveStore::new);
 
         let catalog = self
             .fetch_cached_json(
                 &url,
-                store.as_ref(),
+                store,
                 &clean_board,
                 "catalog.json",
                 FIXTURE_CATALOG,
@@ -457,25 +763,20 @@ impl ChanClient {
             )
             .await?;
 
-        if let Some(ref s) = store {
-            self.download_catalog_thumbnails(s.root(), &clean_board, &catalog);
-        } else {
-            self.download_catalog_thumbnails(
-                Path::new(crate::model::archive_store::PRIVATE_MEDIA_ROOT),
-                &clean_board,
-                &catalog,
-            );
-        }
+        self.download_catalog_thumbnails(store, &clean_board, &catalog);
         Ok(catalog)
     }
 
-    /// Fetches boards list from remote API endpoint, stores it locally, and returns the boards.
-    pub async fn fetch_boards(&self, storage_dir: Option<&Path>) -> Result<BoardsResponse, ApiError> {
+    /// Fetches boards list from remote API endpoint, stores it locally when `store` is `Some`,
+    /// and returns the boards.
+    pub async fn fetch_boards(
+        &self,
+        store: Option<&ArchiveStore>,
+    ) -> Result<BoardsResponse, ApiError> {
         let url = self.site.boards_url();
-        let store = storage_dir.map(ArchiveStore::new);
         self.fetch_cached_json(
             &url,
-            store.as_ref(),
+            store,
             "global",
             "boards.json",
             FIXTURE_BOARDS,
@@ -484,18 +785,18 @@ impl ChanClient {
         .await
     }
 
-    /// Fetches archive of closed threads from remote API endpoint, stores it locally, and returns the archive.
+    /// Fetches archive of closed threads from remote API endpoint, stores it locally when `store`
+    /// is `Some`, and returns the archive.
     pub async fn fetch_archive(
         &self,
         board: &str,
-        storage_dir: Option<&Path>,
+        store: Option<&ArchiveStore>,
     ) -> Result<Archive, ApiError> {
         let clean_board = ArchiveStore::clean_board(board);
         let url = self.site.archive_url(&clean_board);
-        let store = storage_dir.map(ArchiveStore::new);
         self.fetch_cached_json(
             &url,
-            store.as_ref(),
+            store,
             &clean_board,
             "archive.json",
             FIXTURE_ARCHIVE,
@@ -504,33 +805,38 @@ impl ChanClient {
         .await
     }
 
-    /// Asynchronously downloads thumbnails and country flags for a thread into local storage.
-    pub fn download_thread_media(&self, storage_dir: &Path, board: &str, thread: &Thread) {
+    /// Asynchronously downloads thumbnails and country flags for a thread into `store` (when `Some`)
+    /// or ephemeral `private_bytes` (when `None`).
+    pub fn download_thread_media(
+        &self,
+        store: Option<&ArchiveStore>,
+        board: &str,
+        thread: &Thread,
+    ) {
         let clean_board = ArchiveStore::clean_board(board);
         let thread_no = thread.op().map(|op| op.no).unwrap_or(0);
         if thread_no == 0 {
             return;
         }
+        if let Some(s) = store {
+            s.promote_board_thumbnails_for_thread(&clean_board, thread);
+        }
         if matches!(self.transport, TransportBackend::Fixture) {
             return;
         }
 
-        let store = ArchiveStore::new(storage_dir);
-        store.promote_board_thumbnails_for_thread(&clean_board, thread);
-
-        let dir = storage_dir.to_path_buf();
+        let store_cloned = store.cloned();
         let site = self.site.clone();
         let client = self.clone();
         let posts = thread.posts.clone();
         let b = clean_board;
         let op_time = thread.op().map(|op| op.time).unwrap_or(0);
 
-        ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
+        self.tracker.active_count.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(async move {
-            let store = ArchiveStore::new(&dir);
-            let thumb_dir = store.thread_thumbnails_dir(&b, op_time, thread_no);
-            let thread_dir = store.thread_dir(&b, op_time, thread_no);
-            if !store.is_private() {
+            if let Some(ref s) = store_cloned {
+                let thumb_dir = s.thread_thumbnails_dir(&b, op_time, thread_no);
+                let thread_dir = s.thread_dir(&b, op_time, thread_no);
                 let _ = std::fs::create_dir_all(&thumb_dir);
                 let _ = std::fs::create_dir_all(&thread_dir);
             }
@@ -539,53 +845,71 @@ impl ChanClient {
                 if p.has_file() {
                     let tim = p.tim.unwrap_or(p.no);
                     let thumb_fname = format!("{}s.jpg", tim);
-                    if store.resolve_thread_thumbnail(&b, thread_no, &p).is_none()
+                    if client
+                        .resolve_thread_thumbnail(store_cloned.as_ref(), &b, thread_no, &p)
+                        .is_none()
                         && let Some(t_url) = p.thumbnail_url(&site, &b)
                     {
                         let _ = client
-                            .download_and_save_thumbnail(&b, thread_no, &t_url, &thumb_fname, &dir)
+                            .download_and_save_thumbnail(
+                                &b,
+                                thread_no,
+                                op_time,
+                                &t_url,
+                                &thumb_fname,
+                                store_cloned.as_ref(),
+                            )
                             .await;
                     }
                 }
 
-                if let Some(code) = &p.country {
-                    let flag_path = store.country_flag_path(code);
-                    if !ArchiveStore::is_real_media_file(&flag_path) {
-                        let _ = client.download_and_save_flag(code, &dir).await;
-                    }
+                if let Some(code) = &p.country
+                    && client.resolve_flag(store_cloned.as_ref(), code).is_none()
+                {
+                    let _ = client
+                        .download_and_save_flag(code, store_cloned.as_ref())
+                        .await;
                 }
             }
-            ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
+            client.tracker.active_count.fetch_sub(1, Ordering::SeqCst);
         });
     }
 
-    /// Asynchronously downloads thumbnails from the remote API endpoint into local storage.
-    pub fn download_thread_thumbnails(&self, storage_dir: &Path, board: &str, thread: &Thread) {
-        self.download_thread_media(storage_dir, board, thread);
+    /// Asynchronously downloads thumbnails and country flags for a thread.
+    pub fn download_thread_thumbnails(
+        &self,
+        store: Option<&ArchiveStore>,
+        board: &str,
+        thread: &Thread,
+    ) {
+        self.download_thread_media(store, board, thread);
     }
 
-    /// Asynchronously downloads OP and reply thumbnails from the remote API endpoint into:
-    /// `{storage_dir}/{board}/{year-month-of-OP}/index/thumbnails/`
-    pub fn download_index_thumbnails(&self, storage_dir: &Path, board: &str, index: &IndexPage) {
+    /// Asynchronously downloads OP and reply thumbnails for a board index page.
+    pub fn download_index_thumbnails(
+        &self,
+        store: Option<&ArchiveStore>,
+        board: &str,
+        index: &IndexPage,
+    ) {
         if matches!(self.transport, TransportBackend::Fixture) {
             return;
         }
         let clean_board = ArchiveStore::clean_board(board);
-        let dir = storage_dir.to_path_buf();
+        let store_cloned = store.cloned();
         let site = self.site.clone();
         let client = self.clone();
         let index_threads = index.threads.clone();
         let b = clean_board;
 
-        ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
+        self.tracker.active_count.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(async move {
-            let store = ArchiveStore::new(&dir);
             for thread in index_threads {
                 let Some(op) = thread.op() else { continue };
                 let ym = ArchiveStore::year_month_from_timestamp(op.time);
-                let thumb_dir = store.board_index_thumbnails_dir(&b, &ym);
-                let media_dir = store.board_index_media_dir(&b, &ym);
-                if !store.is_private() {
+                if let Some(ref s) = store_cloned {
+                    let thumb_dir = s.board_index_thumbnails_dir(&b, &ym);
+                    let media_dir = s.board_index_media_dir(&b, &ym);
                     let _ = std::fs::create_dir_all(&thumb_dir);
                     let _ = std::fs::create_dir_all(&media_dir);
                 }
@@ -594,34 +918,40 @@ impl ChanClient {
                     if p.has_file() {
                         let tim = p.tim.unwrap_or(p.no);
                         let fname = format!("{}s.jpg", tim);
-                        let thumb_path = thumb_dir.join(&fname);
-
-                        if !ArchiveStore::is_real_media_file(&thumb_path)
+                        if client
+                            .resolve_board_thumbnail(store_cloned.as_ref(), &b, &p)
+                            .is_none()
                             && let Some(t_url) = p.thumbnail_url(&site, &b)
                         {
                             let _ = client
-                                .download_and_save_board_thumbnail(&b, &ym, &t_url, &fname, &dir)
+                                .download_and_save_board_thumbnail(
+                                    &b,
+                                    &ym,
+                                    &t_url,
+                                    &fname,
+                                    store_cloned.as_ref(),
+                                )
                                 .await;
                         }
                     }
 
-                    if let Some(code) = &p.country {
-                        let flag_path = store.country_flag_path(code);
-                        if !ArchiveStore::is_real_media_file(&flag_path) {
-                            let _ = client.download_and_save_flag(code, &dir).await;
-                        }
+                    if let Some(code) = &p.country
+                        && client.resolve_flag(store_cloned.as_ref(), code).is_none()
+                    {
+                        let _ = client
+                            .download_and_save_flag(code, store_cloned.as_ref())
+                            .await;
                     }
                 }
             }
-            ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
+            client.tracker.active_count.fetch_sub(1, Ordering::SeqCst);
         });
     }
 
-    /// Asynchronously downloads thumbnails for all threads in the catalog into:
-    /// `{storage_dir}/{board}/{year-month-of-OP}/index/thumbnails/`
+    /// Asynchronously downloads thumbnails for all threads in the catalog.
     pub fn download_catalog_thumbnails(
         &self,
-        storage_dir: &Path,
+        store: Option<&ArchiveStore>,
         board: &str,
         catalog: &[CatalogPage],
     ) {
@@ -629,43 +959,63 @@ impl ChanClient {
             return;
         }
         let clean_board = ArchiveStore::clean_board(board);
-        let dir = storage_dir.to_path_buf();
+        let store_cloned = store.cloned();
         let site = self.site.clone();
         let client = self.clone();
         let pages = catalog.to_vec();
         let b = clean_board;
 
-        ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
+        self.tracker.active_count.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(async move {
-            let store = ArchiveStore::new(&dir);
             for page in pages {
                 for thread in page.threads {
                     if let Some(tim) = thread.tim {
                         let ym = ArchiveStore::year_month_from_timestamp(thread.time);
-                        let thumb_dir = store.board_index_thumbnails_dir(&b, &ym);
-                        if !store.is_private() {
-                            let _ = std::fs::create_dir_all(&thumb_dir);
+                        if let Some(ref s) = store_cloned {
+                            let _ = std::fs::create_dir_all(s.board_index_thumbnails_dir(&b, &ym));
                         }
-
                         let fname = format!("{}s.jpg", tim);
-                        let thumb_path = thumb_dir.join(&fname);
-
-                        if !ArchiveStore::is_real_media_file(&thumb_path) {
+                        let already_present = match store_cloned.as_ref() {
+                            Some(s) => {
+                                let p = s.board_index_thumbnails_dir(&b, &ym).join(&fname);
+                                s.is_valid_media(&p)
+                            }
+                            None => {
+                                let k =
+                                    Self::private_board_thumbnail_filename_key(&b, &ym, &fname);
+                                client.has_valid_private_media(&k)
+                            }
+                        };
+                        if !already_present {
                             let t_url = site.thumbnail_url(&b, tim);
                             let _ = client
-                                .download_and_save_board_thumbnail(&b, &ym, &t_url, &fname, &dir)
+                                .download_and_save_board_thumbnail(
+                                    &b,
+                                    &ym,
+                                    &t_url,
+                                    &fname,
+                                    store_cloned.as_ref(),
+                                )
                                 .await;
                         }
                     }
                 }
             }
-            ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
+            client.tracker.active_count.fetch_sub(1, Ordering::SeqCst);
         });
     }
 
-    async fn download_bytes_to_dest(&self, url: &str, dest: &Path, retries: usize) -> Result<PathBuf, ApiError> {
+    async fn download_bytes(
+        &self,
+        url: &str,
+        dest: &MediaKey,
+        store: Option<&ArchiveStore>,
+        retries: usize,
+    ) -> Result<MediaKey, ApiError> {
         let TransportBackend::Reqwest(ref client) = self.transport else {
-            return Err(ApiError::InvalidFormat("Offline fixture transport".to_string()));
+            return Err(ApiError::InvalidFormat(
+                "Offline fixture transport".to_string(),
+            ));
         };
 
         let mut attempts = 0;
@@ -693,11 +1043,24 @@ impl ChanClient {
                         let bytes = res.bytes().await.map_err(|e| {
                             ApiError::InvalidFormat(format!("Failed reading response stream: {}", e))
                         })?;
-                        ArchiveStore::write_atomic(dest, &bytes)
-                            .map_err(ApiError::InvalidFormat)?;
-                        mark_media_updated();
-                        return Ok(dest.to_path_buf());
-                    } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS && attempts < retries {
+                        match (dest, store) {
+                            (MediaKey::Disk(path), Some(s)) => {
+                                s.write_media_file(path, &bytes)
+                                    .map_err(ApiError::InvalidFormat)?;
+                                self.mark_media_updated(Some(s));
+                            }
+                            (MediaKey::Ephemeral(_), _) => {
+                                self.store_private_media(dest.clone(), bytes.to_vec());
+                            }
+                            (MediaKey::Disk(_), None) => {
+                                return Err(ApiError::InvalidFormat(
+                                    "Cannot write disk MediaKey without ArchiveStore".to_string(),
+                                ));
+                            }
+                        }
+                        return Ok(dest.clone());
+                    } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS && attempts < retries
+                    {
                         last_err = format!("HTTP 429 Too Many Requests (attempt {})", attempts);
                         tokio::time::sleep(tokio::time::Duration::from_millis(1500)).await;
                     } else {
@@ -717,139 +1080,167 @@ impl ChanClient {
         Err(ApiError::InvalidFormat(last_err))
     }
 
-    /// Downloads a thumbnail for board view into `{storage_dir}/{board}/{year-month-of-OP}/index/thumbnails/`.
+    /// Downloads a thumbnail for board view into `store` (when `Some`) or `private_bytes` (when `None`).
     pub async fn download_and_save_board_thumbnail(
         &self,
         board: &str,
         year_month: &str,
         media_url: &str,
         filename: &str,
-        storage_dir: &Path,
-    ) -> Result<PathBuf, ApiError> {
-        let store = ArchiveStore::new(storage_dir);
-        let thumb_dir = store.board_index_thumbnails_dir(board, year_month);
-        let dest = thumb_dir.join(filename);
-
-        if ArchiveStore::is_real_media_file(&dest) {
+        store: Option<&ArchiveStore>,
+    ) -> Result<MediaKey, ApiError> {
+        let dest = match store {
+            Some(s) => MediaKey::Disk(s.board_index_thumbnails_dir(board, year_month).join(filename)),
+            None => Self::private_board_thumbnail_filename_key(board, year_month, filename),
+        };
+        if self.is_valid_media(store, &dest) {
             return Ok(dest);
         }
-
-        self.download_bytes_to_dest(media_url, &dest, 1).await
+        self.download_bytes(media_url, &dest, store, 1).await
     }
 
-    /// Downloads original media for board view into `{storage_dir}/{board}/{year-month-of-OP}/index/`.
+    /// Downloads original media for board view into `store` (when `Some`) or `private_bytes` (when `None`).
     pub async fn download_and_save_board_original(
         &self,
         board: &str,
         year_month: &str,
         media_url: &str,
         filename: &str,
-        storage_dir: &Path,
-    ) -> Result<PathBuf, ApiError> {
-        let store = ArchiveStore::new(storage_dir);
-        let media_dir = store.board_index_media_dir(board, year_month);
-        let dest = media_dir.join(filename);
-
-        if ArchiveStore::is_real_media_file(&dest) {
+        store: Option<&ArchiveStore>,
+    ) -> Result<MediaKey, ApiError> {
+        let dest = match store {
+            Some(s) => MediaKey::Disk(s.board_index_media_dir(board, year_month).join(filename)),
+            None => Self::private_board_original_filename_key(board, year_month, filename),
+        };
+        if self.is_valid_media(store, &dest) {
             return Ok(dest);
         }
-
-        self.download_bytes_to_dest(media_url, &dest, 3).await
+        self.download_bytes(media_url, &dest, store, 3).await
     }
 
-    /// Downloads a thumbnail and saves it into the thread's dedicated `thumbnails/` subfolder.
+    /// Downloads a thumbnail into the thread's dedicated `thumbnails/` folder (or `private_bytes`).
     pub async fn download_and_save_thumbnail(
         &self,
         board: &str,
         thread_no: u64,
+        op_time: u64,
         media_url: &str,
         filename: &str,
-        storage_dir: &Path,
-    ) -> Result<PathBuf, ApiError> {
-        let store = ArchiveStore::new(storage_dir);
-        let thread_dir = store.resolve_thread_dir(board, 1729324800, thread_no);
-        let thumb_dir = thread_dir.join("thumbnails");
-        let dest = thumb_dir.join(filename);
+        store: Option<&ArchiveStore>,
+    ) -> Result<MediaKey, ApiError> {
+        let Some(s) = store else {
+            let dest = Self::private_thread_thumbnail_filename_key(board, thread_no, filename);
+            if self.has_valid_private_media(&dest) {
+                return Ok(dest);
+            }
+            let ym = ArchiveStore::year_month_from_timestamp(op_time);
+            let board_thumb = Self::private_board_thumbnail_filename_key(board, &ym, filename);
+            if let Some(bytes) = self.get_private_media(&board_thumb)
+                && ArchiveStore::check_magic_bytes_slice(&bytes)
+            {
+                self.store_private_media(dest.clone(), bytes);
+                return Ok(dest);
+            }
+            return self.download_bytes(media_url, &dest, None, 1).await;
+        };
 
-        if ArchiveStore::is_real_media_file(&dest) {
+        let thread_dir = s.resolve_thread_dir(board, op_time, thread_no);
+        let thumb_dir = thread_dir.join("thumbnails");
+        let dest_path = thumb_dir.join(filename);
+        let dest = MediaKey::Disk(dest_path.clone());
+
+        if s.is_valid_media(&dest_path) {
             return Ok(dest);
         }
 
-        // Check if board-index thumbnail exists in the same YYYY-MM and promote it
-        if let Some(ym_os) = thread_dir.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) {
-            let board_thumb = store.board_index_thumbnails_dir(board, ym_os).join(filename);
-            if ArchiveStore::is_real_media_file(&board_thumb) {
-                if store.is_private() {
-                    if let Some(bytes) = ArchiveStore::get_private_media_bytes(&board_thumb)
-                        && ArchiveStore::write_atomic(&dest, &bytes).is_ok()
-                    {
-                        mark_media_updated();
-                        return Ok(dest);
-                    }
-                } else {
-                    let _ = std::fs::create_dir_all(&thumb_dir);
-                    if std::fs::copy(&board_thumb, &dest).is_ok()
-                        && ArchiveStore::is_real_media_file(&dest)
-                    {
-                        store.sync_thread_in_db(board, thread_no);
-                        mark_media_updated();
+        if let Some(ym_os) = thread_dir
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+        {
+            let board_thumb = s.board_index_thumbnails_dir(board, ym_os).join(filename);
+            if s.is_valid_media(&board_thumb) {
+                let _ = std::fs::create_dir_all(&thumb_dir);
+                if std::fs::copy(&board_thumb, &dest_path).is_ok() {
+                    s.invalidate_negative_caches();
+                    if s.is_valid_media(&dest_path) {
+                        s.sync_thread_in_db(board, thread_no);
+                        self.mark_media_updated(Some(s));
                         return Ok(dest);
                     }
                 }
             }
         }
 
-        let res = self.download_bytes_to_dest(media_url, &dest, 1).await;
+        let res = self.download_bytes(media_url, &dest, Some(s), 1).await;
         if res.is_ok() {
-            store.sync_thread_in_db(board, thread_no);
+            s.sync_thread_in_db(board, thread_no);
         }
         res
     }
 
-    /// Downloads an original full-resolution image or video and saves it into the thread's archive folder.
+    /// Downloads an original full-resolution image or video into the thread's archive folder
+    /// (or `private_bytes` when `store` is `None`).
     pub async fn download_and_save_original(
         &self,
         board: &str,
         thread_no: u64,
+        op_time: u64,
         media_url: &str,
         filename: &str,
-        storage_dir: &Path,
-    ) -> Result<PathBuf, ApiError> {
-        let store = ArchiveStore::new(storage_dir);
-        let thread_dir = store.resolve_thread_dir(board, 1729324800, thread_no);
-        let dest = thread_dir.join(filename);
+        store: Option<&ArchiveStore>,
+    ) -> Result<MediaKey, ApiError> {
+        let dest = match store {
+            Some(s) => MediaKey::Disk(
+                s.resolve_thread_dir(board, op_time, thread_no)
+                    .join(filename),
+            ),
+            None => Self::private_thread_original_filename_key(board, thread_no, filename),
+        };
 
-        if ArchiveStore::is_real_media_file(&dest) {
+        if self.is_valid_media(store, &dest) {
             return Ok(dest);
         }
 
-        // Deduplicate in-flight downloads so multiple triggers never double-request
         {
-            let mut downloading = match DOWNLOADING_FILES.lock() {
+            let mut in_flight = match self.tracker.in_flight.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            if !downloading.insert(dest.clone()) {
+            if !in_flight.insert(dest.clone()) {
                 return Ok(dest);
             }
-            ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
+            self.tracker.active_count.fetch_add(1, Ordering::SeqCst);
         }
 
-        struct DownloadGuard(PathBuf);
-        impl Drop for DownloadGuard {
+        struct DownloadGuard<'a> {
+            tracker: &'a DownloadTracker,
+            store: Option<&'a ArchiveStore>,
+            dest: MediaKey,
+        }
+        impl Drop for DownloadGuard<'_> {
             fn drop(&mut self) {
-                if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
-                    dl.remove(&self.0);
+                if let Ok(mut dl) = self.tracker.in_flight.lock() {
+                    dl.remove(&self.dest);
                 }
-                ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
-                mark_media_updated();
+                self.tracker.active_count.fetch_sub(1, Ordering::SeqCst);
+                if let Some(s) = self.store {
+                    s.invalidate_negative_caches();
+                }
+                self.tracker.media_updated.store(true, Ordering::Release);
             }
         }
-        let _guard = DownloadGuard(dest.clone());
+        let _guard = DownloadGuard {
+            tracker: &self.tracker,
+            store,
+            dest: dest.clone(),
+        };
 
-        let res = self.download_bytes_to_dest(media_url, &dest, 3).await;
-        if res.is_ok() {
-            store.sync_thread_in_db(board, thread_no);
+        let res = self.download_bytes(media_url, &dest, store, 3).await;
+        if res.is_ok()
+            && let Some(s) = store
+        {
+            s.sync_thread_in_db(board, thread_no);
         }
         res
     }
@@ -859,32 +1250,46 @@ impl ChanClient {
         &self,
         board: &str,
         thread_no: u64,
+        op_time: u64,
         media_url: &str,
         filename: &str,
-        storage_dir: &Path,
-    ) -> Result<PathBuf, ApiError> {
+        store: Option<&ArchiveStore>,
+    ) -> Result<MediaKey, ApiError> {
         if filename.ends_with("s.jpg") || filename.ends_with("s.png") {
-            self.download_and_save_thumbnail(board, thread_no, media_url, filename, storage_dir)
-                .await
+            self.download_and_save_thumbnail(
+                board, thread_no, op_time, media_url, filename, store,
+            )
+            .await
         } else {
-            self.download_and_save_original(board, thread_no, media_url, filename, storage_dir)
-                .await
+            self.download_and_save_original(
+                board, thread_no, op_time, media_url, filename, store,
+            )
+            .await
         }
     }
 
-    /// Downloads and saves a country flag icon into `{storage_dir}/flags/{code}.gif`.
+    /// Downloads and saves a country flag icon into `{storage_dir}/flags/{code}.gif`
+    /// (or `private_bytes` when `store` is `None`).
     pub async fn download_and_save_flag(
         &self,
         code: &str,
-        storage_dir: &Path,
-    ) -> Result<PathBuf, ApiError> {
-        let store = ArchiveStore::new(storage_dir);
-        let flag_path = store.country_flag_path(code);
-        if ArchiveStore::is_real_media_file(&flag_path) {
-            return Ok(flag_path);
+        store: Option<&ArchiveStore>,
+    ) -> Result<MediaKey, ApiError> {
+        let flag_key = match store {
+            Some(s) => MediaKey::Disk(s.country_flag_path(code)),
+            None => Self::private_flag_key(code),
+        };
+        if self.is_valid_media(store, &flag_key) {
+            return Ok(flag_key);
         }
-        let url = self.site.country_flag_url(code);
-        self.download_bytes_to_dest(&url, &flag_path, 1).await
+        let url1 = self.site.country_flag_url(code);
+        match self.download_bytes(&url1, &flag_key, store, 1).await {
+            Ok(p) => Ok(p),
+            Err(_) => {
+                let url2 = self.site.troll_flag_url(code);
+                self.download_bytes(&url2, &flag_key, store, 1).await
+            }
+        }
     }
 
     /// Fetches a 4chan T-Captcha challenge for `(board, thread_no)` through the active `TransportBackend`.
@@ -899,7 +1304,7 @@ impl ChanClient {
             .await
     }
 
-    /// Fetches a 4chan T-Captcha challenge with an optional persisted `ticket` token (`LoadChan4CaptchaUseCase`).
+    /// Fetches a 4chan T-Captcha challenge with an optional persisted `ticket` token.
     pub async fn fetch_captcha_with_ticket(
         &self,
         board: &str,
@@ -950,7 +1355,9 @@ impl ChanClient {
                     .text()
                     .await
                     .map_err(|e| format!("Failed to read captcha response: {}", e))?;
-                if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+                if status == reqwest::StatusCode::FORBIDDEN
+                    || status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                {
                     return Err(format!(
                         "HTTP {} (Cloudflare challenge) — copy your browser's requestHeaders / cf_clearance and matching User-Agent into Settings → Auth & Posting.",
                         status
@@ -963,7 +1370,7 @@ impl ChanClient {
         }
     }
 
-    /// Submits a new thread (`resto == 0`) or reply (`resto > 0`) to `sys.4chan.org/{board}/post`.
+    /// Submits a new thread (`resto == 0`) or reply (`resto > 0`) to `{sys_base}/{board}/post`.
     pub async fn submit_post(
         &self,
         post_req: &super::posting::PostSubmissionRequest,
@@ -1065,7 +1472,7 @@ impl ChanClient {
         }
     }
 
-    /// Authenticates a 4chan Pass Token and PIN against `https://sys.4chan.org/auth`.
+    /// Authenticates a 4chan Pass Token and PIN against `{sys_base}/auth`.
     pub async fn authenticate_pass(
         &self,
         token: &str,
@@ -1100,8 +1507,8 @@ impl ChanClient {
                     .post(&url)
                     .header("User-Agent", user_agent)
                     .header("Content-Type", "application/x-www-form-urlencoded")
-                    .header("Origin", "https://sys.4chan.org")
-                    .header("Referer", "https://sys.4chan.org/auth")
+                    .header("Origin", &self.site.sys_base)
+                    .header("Referer", &url)
                     .body(form_body);
                 if let Some(cookies) = cookie_header
                     && !cookies.trim().is_empty()
@@ -1128,7 +1535,7 @@ impl ChanClient {
         }
     }
 
-    /// Deletes a post or its file attachment via `https://sys.4chan.org/{board}/imgboard.php` (`mode=usrdel`).
+    /// Deletes a post or its file attachment via `{sys_base}/{board}/imgboard.php` (`mode=usrdel`).
     pub async fn delete_post(
         &self,
         del_req: &super::posting::DeletePostRequest,
@@ -1155,7 +1562,10 @@ impl ChanClient {
                     .header("Origin", "https://boards.4chan.org")
                     .header(
                         "Referer",
-                        format!("https://boards.4chan.org/{}/", del_req.board.trim_matches('/')),
+                        format!(
+                            "https://boards.4chan.org/{}/",
+                            del_req.board.trim_matches('/')
+                        ),
                     )
                     .body(form_body);
                 if let Some(cookies) = cookie_header
@@ -1176,106 +1586,4 @@ impl ChanClient {
             }
         }
     }
-
-    /// Non-blocking fire-and-forget media download routed through this client's `ChanSite` and `TransportBackend`.
-    pub fn spawn_media_download(&self, board: &str, filename: &str, file_path: &Path) {
-        if matches!(self.transport, TransportBackend::Fixture) {
-            return;
-        }
-        let path = file_path.to_path_buf();
-        {
-            let mut downloading = match DOWNLOADING_FILES.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if !downloading.insert(path.clone()) {
-                return;
-            }
-            ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
-        }
-
-        let url = self.site.media_filename_url(board, filename);
-        let client = self.clone();
-
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                let _ = client.download_bytes_to_dest(&url, &path, 1).await;
-                if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
-                    dl.remove(&path);
-                }
-                ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
-            });
-        } else {
-            std::thread::spawn(move || {
-                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    let _ = rt.block_on(client.download_bytes_to_dest(&url, &path, 1));
-                }
-                if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
-                    dl.remove(&path);
-                }
-                ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
-            });
-        }
-    }
-
-    /// Non-blocking fire-and-forget country flag download routed through this client's `ChanSite` and `TransportBackend`.
-    pub fn spawn_flag_download(&self, code: &str, file_path: &Path) {
-        if matches!(self.transport, TransportBackend::Fixture) {
-            return;
-        }
-        let path = file_path.to_path_buf();
-        {
-            let mut downloading = match DOWNLOADING_FILES.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if !downloading.insert(path.clone()) {
-                return;
-            }
-            ACTIVE_DOWNLOAD_COUNT.fetch_add(1, Ordering::SeqCst);
-        }
-
-        let url1 = self.site.country_flag_url(code);
-        let url2 = self.site.troll_flag_url(code);
-        let client = self.clone();
-
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                if client.download_bytes_to_dest(&url1, &path, 1).await.is_err() {
-                    let _ = client.download_bytes_to_dest(&url2, &path, 1).await;
-                }
-                if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
-                    dl.remove(&path);
-                }
-                ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
-            });
-        } else {
-            std::thread::spawn(move || {
-                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    && rt.block_on(client.download_bytes_to_dest(&url1, &path, 1)).is_err()
-                {
-                    let _ = rt.block_on(client.download_bytes_to_dest(&url2, &path, 1));
-                }
-                if let Ok(mut dl) = DOWNLOADING_FILES.lock() {
-                    dl.remove(&path);
-                }
-                ACTIVE_DOWNLOAD_COUNT.fetch_sub(1, Ordering::SeqCst);
-            });
-        }
-    }
-}
-
-/// Spawns a background download for an unarchived media file using the default `ChanClient`.
-pub fn spawn_background_media_download(board: &str, filename: &str, file_path: &Path) {
-    ChanClient::new(ChanSite::four_chan()).spawn_media_download(board, filename, file_path);
-}
-
-/// Spawns a background download for an unarchived country flag using the default `ChanClient`.
-pub fn spawn_background_flag_download(code: &str, file_path: &Path) {
-    ChanClient::new(ChanSite::four_chan()).spawn_flag_download(code, file_path);
 }

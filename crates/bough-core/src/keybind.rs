@@ -296,80 +296,6 @@ pub fn is_editing_chord_blocked_in_input(candidate: &KeybindChord) -> bool {
         && matches!(k, "a" | "c" | "x" | "v" | "z" | "y")
 }
 
-/// Pre-compiled lookup table mapping normalized [`KeybindChord`]s to actions `C`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompiledKeybinds<C: KeybindAction> {
-    map: HashMap<KeybindChord, C>,
-}
-
-impl<C: KeybindAction> Default for CompiledKeybinds<C> {
-    fn default() -> Self {
-        Self::compile(&C::default_keybinds())
-    }
-}
-
-impl<C: KeybindAction> CompiledKeybinds<C> {
-    /// Compiles user-configured keybindings merged with `C::default_keybinds()`,
-    /// stripping any user-overridden chords from conflicting default actions.
-    pub fn compile(user_overrides: &HashMap<String, Vec<String>>) -> Self {
-        let mut effective_config = C::default_keybinds();
-
-        let user_chords: Vec<KeybindChord> = user_overrides
-            .values()
-            .flat_map(|chords| chords.iter().filter_map(|c| KeybindChord::parse(c)))
-            .collect();
-
-        for (action, chords) in effective_config.iter_mut() {
-            if !user_overrides.contains_key(action) {
-                chords.retain(|c| {
-                    if let Some(chord) = KeybindChord::parse(c) {
-                        !user_chords.contains(&chord)
-                    } else {
-                        true
-                    }
-                });
-            }
-        }
-
-        for (action, chords) in user_overrides {
-            effective_config.insert(action.clone(), chords.clone());
-        }
-
-        Self {
-            map: compile_action_map(&effective_config),
-        }
-    }
-
-    pub fn get(&self, chord: &KeybindChord) -> Option<C> {
-        self.map.get(chord).copied()
-    }
-
-    pub fn as_map(&self) -> &HashMap<KeybindChord, C> {
-        &self.map
-    }
-}
-
-/// Compiles a raw string-to-chord-list map into a [`HashMap<KeybindChord, C>`] in deterministic key order.
-pub fn compile_action_map<C: KeybindAction>(
-    config: &HashMap<String, Vec<String>>,
-) -> HashMap<KeybindChord, C> {
-    let mut keys: Vec<&String> = config.keys().collect();
-    keys.sort();
-    let mut map = HashMap::new();
-    for action_name in keys {
-        if let Some(chords) = config.get(action_name)
-            && let Some(cmd) = C::from_action_name(action_name)
-        {
-            for chord_str in chords {
-                if let Some(chord) = KeybindChord::parse(chord_str) {
-                    map.insert(chord, cmd);
-                }
-            }
-        }
-    }
-    map
-}
-
 /// Ordered sequence of one or more [`KeybindChord`]s (e.g. single-stroke `"Ctrl+t"` or multi-stroke `"g g"`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct KeybindSequence {
@@ -399,6 +325,12 @@ impl KeybindSequence {
             .map(KeybindChord::format_display)
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// Returns `true` if `self` and `other` are identical or one is a chord-prefix of the other.
+    pub fn conflicts_with(&self, other: &Self) -> bool {
+        let min_len = self.steps.len().min(other.steps.len());
+        min_len > 0 && self.steps[..min_len] == other.steps[..min_len]
     }
 }
 
@@ -437,7 +369,7 @@ pub struct PluginKeybindSpec {
     pub category: Option<String>,
 }
 
-/// Collision report when a plugin's first-stroke chord overlaps a global [`ShellCommand`] chord.
+/// Collision report when a plugin's leading chord overlaps a global [`ShellCommand`] leading chord.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeybindCollision {
     pub plugin_id: String,
@@ -446,26 +378,12 @@ pub struct KeybindCollision {
     pub chord: KeybindChord,
 }
 
-#[derive(Debug, Clone)]
-struct CompiledPluginEntry {
-    action_id: String,
-    sequence: KeybindSequence,
-    allow_while_input_focused: bool,
-}
-
-/// Compiled multi-key sequence table for a single plugin, supporting single-chord (`"j"`, `"Ctrl+r"`)
-/// and multi-stroke (`"g g"`, `"Ctrl+k Ctrl+c"`) bindings.
-#[derive(Debug, Clone, Default)]
-pub struct CompiledPluginKeybinds {
-    entries: Vec<CompiledPluginEntry>,
-}
-
-/// Result of feeding a [`KeyPressInput`] into [`CompiledPluginKeybinds::match_input`].
+/// Result of feeding a [`KeyPressInput`] into [`CompiledSequenceMap`], [`CompiledKeybinds`], or [`CompiledPluginKeybinds`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SequenceMatchOutcome {
+pub enum SequenceMatchOutcome<A = String> {
     None,
     PendingPrefix,
-    Matched(String),
+    Matched(A),
 }
 
 /// Per-window or per-shell pending multi-key chord prefix buffer.
@@ -482,44 +400,65 @@ impl KeySequenceState {
     }
 }
 
-impl CompiledPluginKeybinds {
-    pub fn compile(
-        specs: &[PluginKeybindSpec],
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CompiledSequenceEntry<A> {
+    action_id: String,
+    action: A,
+    sequence: KeybindSequence,
+    allow_while_input_focused: bool,
+}
+
+/// Unified multi-stroke [`KeybindSequence`] lookup and prefix-matching table shared by both
+/// [`CompiledKeybinds`] (`ShellCommand`, `AppCommand`) and [`CompiledPluginKeybinds`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledSequenceMap<A> {
+    entries: Vec<CompiledSequenceEntry<A>>,
+}
+
+impl<A> Default for CompiledSequenceMap<A> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl<A: Clone> CompiledSequenceMap<A> {
+    /// Compiles `(action_id, action, default_sequences, allow_while_input_focused)` specs with
+    /// `user_overrides`, automatically stripping any user-claimed sequences (or conflicting
+    /// prefixes) from non-overridden factory default actions.
+    pub fn compile_specs(
+        specs: &[(String, A, Vec<String>, bool)],
         user_overrides: &HashMap<String, Vec<String>>,
     ) -> Self {
-        let mut effective: HashMap<String, (Vec<String>, bool)> = HashMap::new();
-        for spec in specs {
+        let mut effective: HashMap<String, (A, Vec<String>, bool)> = HashMap::new();
+        for (action_id, action, default_seqs, allow_in_input) in specs {
             effective.insert(
-                spec.action_id.clone(),
-                (
-                    spec.default_sequences.clone(),
-                    spec.allow_while_input_focused,
-                ),
+                action_id.clone(),
+                (action.clone(), default_seqs.clone(), *allow_in_input),
             );
         }
 
         let overridden_seqs: Vec<KeybindSequence> = user_overrides
-            .values()
-            .flat_map(|list| list.iter().filter_map(|s| KeybindSequence::parse(s)))
+            .iter()
+            .filter(|(action_id, _)| effective.contains_key(*action_id))
+            .flat_map(|(_, list)| list.iter().filter_map(|s| KeybindSequence::parse(s)))
             .collect();
 
-        for (action_id, (seqs, _)) in effective.iter_mut() {
+        for (action_id, (_, seqs, _)) in &mut effective {
             if !user_overrides.contains_key(action_id) {
                 seqs.retain(|raw| {
                     KeybindSequence::parse(raw)
-                        .map(|parsed| !overridden_seqs.contains(&parsed))
+                        .map(|parsed| !overridden_seqs.iter().any(|c| c.conflicts_with(&parsed)))
                         .unwrap_or(true)
                 });
             }
         }
 
         for (action_id, custom_seqs) in user_overrides {
-            let allow_in_input = specs
-                .iter()
-                .find(|s| s.action_id == *action_id)
-                .map(|s| s.allow_while_input_focused)
-                .unwrap_or(false);
-            effective.insert(action_id.clone(), (custom_seqs.clone(), allow_in_input));
+            if let Some(( _, seqs, _)) = effective.get_mut(action_id) {
+                *seqs = custom_seqs.clone();
+            }
         }
 
         let mut sorted_keys: Vec<String> = effective.keys().cloned().collect();
@@ -527,35 +466,59 @@ impl CompiledPluginKeybinds {
 
         let mut entries = Vec::new();
         for action_id in sorted_keys {
-            if let Some((raw_seqs, allow_while_input_focused)) = effective.get(&action_id) {
+            if let Some((action, raw_seqs, allow_while_input_focused)) = effective.remove(&action_id)
+            {
                 for raw in raw_seqs {
-                    if let Some(sequence) = KeybindSequence::parse(raw) {
-                        entries.push(CompiledPluginEntry {
+                    if let Some(sequence) = KeybindSequence::parse(&raw) {
+                        entries.push(CompiledSequenceEntry {
                             action_id: action_id.clone(),
+                            action: action.clone(),
                             sequence,
-                            allow_while_input_focused: *allow_while_input_focused,
+                            allow_while_input_focused,
                         });
                     }
                 }
             }
         }
+
         Self { entries }
     }
 
-    fn step_candidates(
+    pub fn get_single(&self, chord: &KeybindChord) -> Option<&A> {
+        self.entries
+            .iter()
+            .find(|e| e.sequence.steps.len() == 1 && &e.sequence.steps[0] == chord)
+            .map(|e| &e.action)
+    }
+
+    pub fn leading_action(&self, chord: &KeybindChord) -> Option<&A> {
+        self.entries
+            .iter()
+            .find(|e| e.sequence.steps.first() == Some(chord))
+            .map(|e| &e.action)
+    }
+
+    fn step_candidates<F>(
         &self,
         prefix: &[KeybindChord],
         candidates: &[KeybindChord],
         is_input_focused: bool,
-    ) -> Result<Option<String>, KeybindChord> {
+        is_blocked_when_focused: &F,
+    ) -> Result<Option<A>, KeybindChord>
+    where
+        F: Fn(&A, &KeybindChord, bool) -> bool,
+    {
         for cand in candidates {
-            let mut exact_match: Option<String> = None;
+            let mut exact_match: Option<A> = None;
             let mut has_longer_prefix = false;
 
             for entry in &self.entries {
                 if is_input_focused
-                    && (!entry.allow_while_input_focused
-                        || is_editing_chord_blocked_in_input(cand))
+                    && is_blocked_when_focused(
+                        &entry.action,
+                        cand,
+                        entry.allow_while_input_focused,
+                    )
                 {
                     continue;
                 }
@@ -566,7 +529,7 @@ impl CompiledPluginKeybinds {
                 {
                     if steps.len() == prefix.len() + 1 {
                         if exact_match.is_none() {
-                            exact_match = Some(entry.action_id.clone());
+                            exact_match = Some(entry.action.clone());
                         }
                     } else {
                         has_longer_prefix = true;
@@ -583,13 +546,17 @@ impl CompiledPluginKeybinds {
         Ok(None)
     }
 
-    pub fn match_input(
+    pub fn match_input_with<F>(
         &self,
-        plugin_id: &str,
+        scope_id: &str,
         input: &KeyPressInput,
         is_input_focused: bool,
         state: &mut KeySequenceState,
-    ) -> SequenceMatchOutcome {
+        is_blocked_when_focused: F,
+    ) -> SequenceMatchOutcome<A>
+    where
+        F: Fn(&A, &KeybindChord, bool) -> bool,
+    {
         if matches!(input.key, DomainKey::Named(DomainNamedKey::Escape))
             || input.code == DomainKeyCode::Escape
         {
@@ -597,7 +564,7 @@ impl CompiledPluginKeybinds {
             return SequenceMatchOutcome::None;
         }
 
-        if state.plugin_id.as_deref() != Some(plugin_id) {
+        if state.plugin_id.as_deref() != Some(scope_id) {
             state.clear();
         }
 
@@ -607,13 +574,18 @@ impl CompiledPluginKeybinds {
         }
 
         if !state.pending.is_empty() {
-            match self.step_candidates(&state.pending, &candidates, is_input_focused) {
+            match self.step_candidates(
+                &state.pending,
+                &candidates,
+                is_input_focused,
+                &is_blocked_when_focused,
+            ) {
                 Ok(Some(act)) => {
                     state.clear();
                     return SequenceMatchOutcome::Matched(act);
                 }
                 Err(next_chord) => {
-                    state.plugin_id = Some(plugin_id.to_string());
+                    state.plugin_id = Some(scope_id.to_string());
                     state.pending.push(next_chord);
                     return SequenceMatchOutcome::PendingPrefix;
                 }
@@ -623,18 +595,178 @@ impl CompiledPluginKeybinds {
             }
         }
 
-        match self.step_candidates(&[], &candidates, is_input_focused) {
+        match self.step_candidates(&[], &candidates, is_input_focused, &is_blocked_when_focused) {
             Ok(Some(act)) => {
                 state.clear();
                 SequenceMatchOutcome::Matched(act)
             }
             Err(first_chord) => {
-                state.plugin_id = Some(plugin_id.to_string());
+                state.plugin_id = Some(scope_id.to_string());
                 state.pending.push(first_chord);
                 SequenceMatchOutcome::PendingPrefix
             }
             Ok(None) => SequenceMatchOutcome::None,
         }
+    }
+}
+
+/// Pre-compiled sequence lookup table mapping single-stroke and multi-stroke [`KeybindSequence`]s
+/// to actions `C`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledKeybinds<C: KeybindAction> {
+    sequences: CompiledSequenceMap<C>,
+}
+
+impl<C: KeybindAction> Default for CompiledKeybinds<C> {
+    fn default() -> Self {
+        Self::from_overrides(&HashMap::new())
+    }
+}
+
+impl<C: KeybindAction> CompiledKeybinds<C> {
+    /// Compiles `user_overrides` layered over `defaults`, automatically stripping any
+    /// user-claimed sequences from non-overridden default actions.
+    pub fn compile_with_defaults(
+        defaults: &HashMap<String, Vec<String>>,
+        user_overrides: &HashMap<String, Vec<String>>,
+    ) -> Self {
+        let mut specs: Vec<(String, C, Vec<String>, bool)> = Vec::new();
+        for (action_name, default_seqs) in defaults {
+            if let Some(cmd) = C::from_action_name(action_name) {
+                specs.push((action_name.clone(), cmd, default_seqs.clone(), true));
+            }
+        }
+        for action_name in user_overrides.keys() {
+            if !defaults.contains_key(action_name)
+                && let Some(cmd) = C::from_action_name(action_name)
+            {
+                specs.push((action_name.clone(), cmd, Vec::new(), true));
+            }
+        }
+        Self {
+            sequences: CompiledSequenceMap::compile_specs(&specs, user_overrides),
+        }
+    }
+
+    /// Compiles `user_overrides` layered over `C::default_keybinds()` without requiring callers
+    /// to pre-merge defaults (preserving conflict stripping).
+    pub fn from_overrides(user_overrides: &HashMap<String, Vec<String>>) -> Self {
+        Self::compile_with_defaults(&C::default_keybinds(), user_overrides)
+    }
+
+    /// Alias for [`Self::from_overrides`].
+    pub fn compile(user_overrides: &HashMap<String, Vec<String>>) -> Self {
+        Self::from_overrides(user_overrides)
+    }
+
+    pub fn get(&self, chord: &KeybindChord) -> Option<C> {
+        self.sequences.get_single(chord).copied()
+    }
+
+    pub fn leading_chord_command(&self, chord: &KeybindChord) -> Option<C> {
+        self.sequences.leading_action(chord).copied()
+    }
+
+    pub fn sequences(&self) -> &CompiledSequenceMap<C> {
+        &self.sequences
+    }
+
+    /// Feeds `input` into the multi-chord sequence matcher for action type `C`.
+    pub fn match_input(
+        &self,
+        input: &KeyPressInput,
+        is_input_focused: bool,
+        state: &mut KeySequenceState,
+    ) -> SequenceMatchOutcome<C> {
+        if (matches!(input.key, DomainKey::Named(DomainNamedKey::Escape))
+            || input.code == DomainKeyCode::Escape)
+            && let Some(close_cmd) = C::close_overlay_action()
+        {
+            state.clear();
+            return SequenceMatchOutcome::Matched(close_cmd);
+        }
+        self.sequences.match_input_with(
+            "__shell__",
+            input,
+            is_input_focused,
+            state,
+            |cmd, cand, _| cmd.is_blocked_while_input_focused(cand),
+        )
+    }
+
+    /// Evaluates a single key press statelessly (ignoring multi-chord prefixes).
+    pub fn match_single(&self, input: &KeyPressInput, is_input_focused: bool) -> Option<C> {
+        let mut state = KeySequenceState::default();
+        match self.match_input(input, is_input_focused, &mut state) {
+            SequenceMatchOutcome::Matched(cmd) => Some(cmd),
+            SequenceMatchOutcome::PendingPrefix | SequenceMatchOutcome::None => None,
+        }
+    }
+}
+
+/// Compiles a raw string-to-chord-list map into a [`HashMap<KeybindChord, C>`] in deterministic key order.
+pub fn compile_action_map<C: KeybindAction>(
+    config: &HashMap<String, Vec<String>>,
+) -> HashMap<KeybindChord, C> {
+    let compiled = CompiledKeybinds::<C>::compile_with_defaults(&HashMap::new(), config);
+    let mut map = HashMap::new();
+    for entry in &compiled.sequences.entries {
+        if entry.sequence.steps.len() == 1 {
+            map.insert(entry.sequence.steps[0].clone(), entry.action);
+        }
+    }
+    map
+}
+
+/// Compiled multi-key sequence table for a single plugin, backed by [`CompiledSequenceMap`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompiledPluginKeybinds {
+    sequences: CompiledSequenceMap<String>,
+}
+
+impl CompiledPluginKeybinds {
+    pub fn compile(
+        specs: &[PluginKeybindSpec],
+        user_overrides: &HashMap<String, Vec<String>>,
+    ) -> Self {
+        let entries: Vec<(String, String, Vec<String>, bool)> = specs
+            .iter()
+            .map(|s| {
+                (
+                    s.action_id.clone(),
+                    s.action_id.clone(),
+                    s.default_sequences.clone(),
+                    s.allow_while_input_focused,
+                )
+            })
+            .collect();
+        let mut full_entries = entries;
+        for action_id in user_overrides.keys() {
+            if !specs.iter().any(|s| &s.action_id == action_id) {
+                full_entries.push((action_id.clone(), action_id.clone(), Vec::new(), false));
+            }
+        }
+        Self {
+            sequences: CompiledSequenceMap::compile_specs(&full_entries, user_overrides),
+        }
+    }
+
+    pub fn match_input(
+        &self,
+        plugin_id: &str,
+        input: &KeyPressInput,
+        is_input_focused: bool,
+        state: &mut KeySequenceState,
+    ) -> SequenceMatchOutcome {
+        self.sequences.match_input_with(
+            plugin_id,
+            input,
+            is_input_focused,
+            state,
+            |_, cand, allow_while_input_focused| {
+                !allow_while_input_focused || is_editing_chord_blocked_in_input(cand)
+            },
+        )
     }
 
     pub fn detect_shell_collisions(
@@ -643,9 +775,9 @@ impl CompiledPluginKeybinds {
         shell: &CompiledKeybinds<ShellCommand>,
     ) -> Vec<KeybindCollision> {
         let mut collisions = Vec::new();
-        for entry in &self.entries {
+        for entry in &self.sequences.entries {
             if let Some(first) = entry.sequence.steps.first()
-                && let Some(shell_cmd) = shell.get(first)
+                && let Some(shell_cmd) = shell.leading_chord_command(first)
             {
                 collisions.push(KeybindCollision {
                     plugin_id: plugin_id.to_string(),
@@ -1058,30 +1190,13 @@ pub fn extract_candidate_chords(input: &KeyPressInput) -> Vec<KeybindChord> {
     candidates
 }
 
-/// Translates a [`KeyPressInput`] into an action `C` using a pre-compiled [`CompiledKeybinds<C>`].
+/// Translates a [`KeyPressInput`] into a single-stroke action `C` using a pre-compiled [`CompiledKeybinds<C>`].
 pub fn parse_action_with_compiled<C: KeybindAction>(
     input: &KeyPressInput,
     is_input_focused: bool,
     compiled: &CompiledKeybinds<C>,
 ) -> Option<C> {
-    if (matches!(input.key, DomainKey::Named(DomainNamedKey::Escape))
-        || input.code == DomainKeyCode::Escape)
-        && let Some(close_cmd) = C::close_overlay_action()
-    {
-        return Some(close_cmd);
-    }
-
-    let candidates = extract_candidate_chords(input);
-    for candidate in &candidates {
-        if let Some(cmd) = compiled.get(candidate) {
-            if is_input_focused && cmd.is_blocked_while_input_focused(candidate) {
-                continue;
-            }
-            return Some(cmd);
-        }
-    }
-
-    None
+    compiled.match_single(input, is_input_focused)
 }
 
 /// Browser-shell-level keyboard commands built into [`BrowserShell`](crate) for Tree Style Tab
@@ -1370,31 +1485,31 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     m
 }
 
-/// Assigns `new_chords` to `action_name` in `shell_keybinds`, stripping any newly claimed
-/// [`KeybindChord`]s from all other shell actions (both previously customized entries and defaults).
-pub fn assign_shell_keybind_exclusive(
-    shell_keybinds: &mut HashMap<String, Vec<String>>,
-    action_name: &str,
-    new_chords: Vec<String>,
+/// Assigns `new_sequences` to `action_id` in `overrides`, stripping any newly claimed
+/// [`KeybindSequence`]s (and conflicting prefixes) from all other actions in the same scope.
+pub fn assign_keybind_exclusive(
+    overrides: &mut HashMap<String, Vec<String>>,
+    defaults: &HashMap<String, Vec<String>>,
+    action_id: &str,
+    new_sequences: Vec<String>,
 ) {
-    let claimed: Vec<KeybindChord> = new_chords
+    let claimed: Vec<KeybindSequence> = new_sequences
         .iter()
-        .filter_map(|c| KeybindChord::parse(c))
+        .filter_map(|s| KeybindSequence::parse(s))
         .collect();
 
     if !claimed.is_empty() {
-        let defaults = default_shell_keybinds();
         let mut all_actions: Vec<String> = defaults.keys().cloned().collect();
-        for k in shell_keybinds.keys() {
+        for k in overrides.keys() {
             if !all_actions.contains(k) {
                 all_actions.push(k.clone());
             }
         }
         for other_action in all_actions {
-            if other_action == action_name {
+            if other_action == action_id {
                 continue;
             }
-            let current = shell_keybinds
+            let current = overrides
                 .get(&other_action)
                 .cloned()
                 .unwrap_or_else(|| defaults.get(&other_action).cloned().unwrap_or_default());
@@ -1402,18 +1517,29 @@ pub fn assign_shell_keybind_exclusive(
             let filtered: Vec<String> = current
                 .into_iter()
                 .filter(|raw| {
-                    KeybindChord::parse(raw)
-                        .map(|parsed| !claimed.contains(&parsed))
+                    KeybindSequence::parse(raw)
+                        .map(|parsed| !claimed.iter().any(|c| c.conflicts_with(&parsed)))
                         .unwrap_or(true)
                 })
                 .collect();
-            if filtered.len() != prev_len || shell_keybinds.contains_key(&other_action) {
-                shell_keybinds.insert(other_action, filtered);
+            if filtered.len() != prev_len || overrides.contains_key(&other_action) {
+                overrides.insert(other_action, filtered);
             }
         }
     }
 
-    shell_keybinds.insert(action_name.to_string(), new_chords);
+    overrides.insert(action_id.to_string(), new_sequences);
+}
+
+/// Assigns `new_sequences` to `action_name` in `shell_keybinds`, stripping any newly claimed
+/// [`KeybindSequence`]s from all other shell actions (both customized entries and defaults).
+pub fn assign_shell_keybind_exclusive(
+    shell_keybinds: &mut HashMap<String, Vec<String>>,
+    action_name: &str,
+    new_sequences: Vec<String>,
+) {
+    let defaults = default_shell_keybinds();
+    assign_keybind_exclusive(shell_keybinds, &defaults, action_name, new_sequences);
 }
 
 /// Assigns `new_sequences` to `action_id` in `plugin_overrides`, stripping any newly claimed
@@ -1424,48 +1550,11 @@ pub fn assign_plugin_keybind_exclusive(
     action_id: &str,
     new_sequences: Vec<String>,
 ) {
-    let claimed: Vec<KeybindSequence> = new_sequences
+    let defaults: HashMap<String, Vec<String>> = specs
         .iter()
-        .filter_map(|s| KeybindSequence::parse(s))
+        .map(|s| (s.action_id.clone(), s.default_sequences.clone()))
         .collect();
-
-    if !claimed.is_empty() {
-        let mut all_actions: Vec<String> = specs.iter().map(|s| s.action_id.clone()).collect();
-        for k in plugin_overrides.keys() {
-            if !all_actions.contains(k) {
-                all_actions.push(k.clone());
-            }
-        }
-        for other_action in all_actions {
-            if other_action == action_id {
-                continue;
-            }
-            let current = plugin_overrides
-                .get(&other_action)
-                .cloned()
-                .unwrap_or_else(|| {
-                    specs
-                        .iter()
-                        .find(|s| s.action_id == other_action)
-                        .map(|s| s.default_sequences.clone())
-                        .unwrap_or_default()
-                });
-            let prev_len = current.len();
-            let filtered: Vec<String> = current
-                .into_iter()
-                .filter(|raw| {
-                    KeybindSequence::parse(raw)
-                        .map(|parsed| !claimed.contains(&parsed))
-                        .unwrap_or(true)
-                })
-                .collect();
-            if filtered.len() != prev_len || plugin_overrides.contains_key(&other_action) {
-                plugin_overrides.insert(other_action, filtered);
-            }
-        }
-    }
-
-    plugin_overrides.insert(action_id.to_string(), new_sequences);
+    assign_keybind_exclusive(plugin_overrides, &defaults, action_id, new_sequences);
 }
 
 impl KeybindAction for ShellCommand {
@@ -1531,31 +1620,11 @@ impl KeybindAction for ShellCommand {
     }
 }
 
-/// Parses a comma-separated list of single-stroke [`KeybindChord`]s from a settings input field.
-/// An empty/whitespace-only string returns `Ok(Vec::new())` (cleanly unbinding the action);
-/// any empty comma segment (e.g. `"Ctrl+t, "`) or unparseable chord returns `Err`.
-pub fn parse_shell_chord_csv(raw_csv: &str) -> Result<Vec<String>, String> {
-    if raw_csv.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut out = Vec::new();
-    for seg in raw_csv.split(',') {
-        let trimmed = seg.trim();
-        if trimmed.is_empty() {
-            return Err("Incomplete comma-separated chord".to_string());
-        }
-        if KeybindChord::parse(trimmed).is_none() {
-            return Err(format!("Invalid key chord: '{trimmed}'"));
-        }
-        out.push(trimmed.to_string());
-    }
-    Ok(out)
-}
-
-/// Parses a comma-separated list of [`KeybindSequence`]s (single-stroke or multi-stroke like `"g g"`).
+/// Parses a comma-separated list of [`KeybindSequence`]s (single-stroke like `"Ctrl+t"` or
+/// multi-stroke like `"g t"` / `"Ctrl+k Ctrl+c"`).
 /// An empty/whitespace-only string returns `Ok(Vec::new())` (cleanly unbinding the action);
 /// any empty comma segment or unparseable sequence returns `Err`.
-pub fn parse_plugin_sequence_csv(raw_csv: &str) -> Result<Vec<String>, String> {
+pub fn parse_keybind_sequence_csv(raw_csv: &str) -> Result<Vec<String>, String> {
     if raw_csv.trim().is_empty() {
         return Ok(Vec::new());
     }
@@ -1571,4 +1640,117 @@ pub fn parse_plugin_sequence_csv(raw_csv: &str) -> Result<Vec<String>, String> {
         out.push(trimmed.to_string());
     }
     Ok(out)
+}
+
+/// Alias for [`parse_keybind_sequence_csv`] used by Browser Shell keybind inputs.
+pub fn parse_shell_chord_csv(raw_csv: &str) -> Result<Vec<String>, String> {
+    parse_keybind_sequence_csv(raw_csv)
+}
+
+/// Alias for [`parse_keybind_sequence_csv`] used by plugin keybind inputs.
+pub fn parse_plugin_sequence_csv(raw_csv: &str) -> Result<Vec<String>, String> {
+    parse_keybind_sequence_csv(raw_csv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_shell_command_override_conflict_stripping_preserves_secondary_chords() {
+        // Default `close_active_tab` has two chords: `["Ctrl+w", "x"]`.
+        // Rebinding `open_settings` solely via `user_overrides` (without pre-merging defaults!)
+        // to `"Ctrl+w"` must strip `"Ctrl+w"` from `CloseActiveTab` while keeping `"x"` intact.
+        let mut overrides = HashMap::new();
+        overrides.insert("open_settings".to_string(), vec!["Ctrl+w".to_string()]);
+        overrides.insert("reopen_closed_tab".to_string(), vec!["Ctrl+t".to_string()]);
+
+        let compiled = CompiledKeybinds::<ShellCommand>::from_overrides(&overrides);
+
+        let ctrl_w = KeyPressInput::char("w", DomainKeyCode::KeyW).with_ctrl();
+        let x_key = KeyPressInput::char("x", DomainKeyCode::KeyX);
+        let ctrl_t = KeyPressInput::char("t", DomainKeyCode::KeyT).with_ctrl();
+        let ctrl_comma = KeyPressInput::char(",", DomainKeyCode::Comma).with_ctrl();
+
+        assert_eq!(
+            compiled.match_single(&ctrl_w, false),
+            Some(ShellCommand::OpenSettings),
+            "User override Ctrl+w must trigger OpenSettings"
+        );
+        assert_eq!(
+            compiled.match_single(&x_key, false),
+            Some(ShellCommand::CloseActiveTab),
+            "Non-conflicting secondary default chord 'x' on CloseActiveTab must be preserved"
+        );
+        assert_eq!(
+            compiled.match_single(&ctrl_t, false),
+            Some(ShellCommand::ReopenClosedTab),
+            "User override Ctrl+t must strip default NewTab binding without pre-merge defeating stripping"
+        );
+        assert_eq!(
+            compiled.match_single(&ctrl_comma, false),
+            None,
+            "Overridden open_settings must drop its replaced default Ctrl+,"
+        );
+    }
+
+    #[test]
+    fn test_shell_command_multi_chord_sequence_matching_and_collision_detection() {
+        let mut overrides = HashMap::new();
+        overrides.insert("new_tab".to_string(), vec!["g t".to_string()]);
+
+        let compiled = CompiledKeybinds::<ShellCommand>::from_overrides(&overrides);
+        let mut seq_state = KeySequenceState::default();
+
+        let g_key = KeyPressInput::char("g", DomainKeyCode::KeyG);
+        let t_key = KeyPressInput::char("t", DomainKeyCode::KeyT);
+        let x_key = KeyPressInput::char("x", DomainKeyCode::KeyX);
+        let esc_key = KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape);
+
+        // 1. Two-chord sequence `g t` fires `ShellCommand::NewTab`
+        assert_eq!(
+            compiled.match_input(&g_key, false, &mut seq_state),
+            SequenceMatchOutcome::PendingPrefix
+        );
+        assert_eq!(
+            compiled.match_input(&t_key, false, &mut seq_state),
+            SequenceMatchOutcome::Matched(ShellCommand::NewTab)
+        );
+        assert!(seq_state.pending.is_empty());
+
+        // 2. Aborting `g` prefix with `x` immediately falls back to root `CloseActiveTab`
+        assert_eq!(
+            compiled.match_input(&g_key, false, &mut seq_state),
+            SequenceMatchOutcome::PendingPrefix
+        );
+        assert_eq!(
+            compiled.match_input(&x_key, false, &mut seq_state),
+            SequenceMatchOutcome::Matched(ShellCommand::CloseActiveTab)
+        );
+
+        // 3. Escape clears pending prefix and resolves to CloseOverlay
+        assert_eq!(
+            compiled.match_input(&g_key, false, &mut seq_state),
+            SequenceMatchOutcome::PendingPrefix
+        );
+        assert_eq!(
+            compiled.match_input(&esc_key, false, &mut seq_state),
+            SequenceMatchOutcome::Matched(ShellCommand::CloseOverlay)
+        );
+        assert!(seq_state.pending.is_empty());
+
+        // 4. Plugin collision detector catches leading-chord overlap against multi-chord ShellCommand
+        let plugin_specs = vec![PluginKeybindSpec {
+            action_id: "jump_top".to_string(),
+            label: "Jump Top".to_string(),
+            default_sequences: vec!["g g".to_string()],
+            allow_while_input_focused: false,
+            category: None,
+        }];
+        let plugin_compiled = CompiledPluginKeybinds::compile(&plugin_specs, &HashMap::new());
+        let collisions = plugin_compiled.detect_shell_collisions("notes", &compiled);
+        assert_eq!(collisions.len(), 1);
+        assert_eq!(collisions[0].shell_command, ShellCommand::NewTab);
+        assert_eq!(collisions[0].plugin_action_id, "jump_top");
+    }
 }

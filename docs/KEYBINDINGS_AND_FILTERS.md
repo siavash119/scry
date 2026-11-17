@@ -8,8 +8,8 @@ This document specifies the two-layer shell + plugin keyboard command registry, 
 
 ### Two-Layer Dispatch (`ShellCommand` vs Scoped Plugin `KeybindSequence` + `SettingsWindow` Shortcuts)
 1. **Standalone `SettingsWindow` Layer (when `SettingsWindow` has OS focus):** While the standalone `SettingsWindow` is focused (`window_id == settings_window_id`), keyboard events are isolated from background browser windows: `Ctrl+Tab` / `Ctrl+PageDown` and `Ctrl+Shift+Tab` / `Ctrl+PageUp` cycle next/previous sections; `Escape` cancels any active reset confirmation (`PendingSettingsReset`: `AllSettings`, `PluginSettings`, or `AllKeybindings`) first, else unfocuses an active text input, else closes `SettingsWindow`; `Ctrl+w` (or `Cmd+w`) closes `SettingsWindow` immediately. Inline `SettingsTab`s inside browser windows also cancel an active `PendingSettingsReset` on `Escape` before standard browser tab shortcuts.
-2. **Global Shell Layer (`ShellCommand` in `ShellSettings::shell_keybinds`):** Evaluated across all browser windows and tabs by `BrowserShell` (`Ctrl+t` `NewTab`, `Ctrl+w` `CloseActiveTab`, `Ctrl+,` `OpenSettings` opening/focusing the standalone `SettingsWindow`, `Escape` `CloseOverlay` dismissing active shell or plugin overlays via `ViewPlugin::on_close_overlay(is_input_focused, ctx)`, `Alt+[`/`Alt+]` `NavigateBack`/`NavigateForward`, `Alt+Left`/`Alt+Right` `DecreaseIndent`/`IncreaseIndent`, etc.).
-3. **Plugin-Scoped Layer (`PluginKeybindSpec` / `AppCommand`):** Evaluated only when the active tab belongs to that plugin (`ChanPlugin`, `NotesPlugin`, etc.). Supports **multi-key chord sequences** (`KeybindSequence`, e.g. `"g g"` and `"a"` `new_note` in `NotesPlugin` via `CompiledSequenceMap`'s prefix state machine; pressing `Escape` cancels an in-progress prefix) and groups actions under optional `PluginKeybindSpec::category` headers in Settings while always exposing true factory defaults in `default_sequences` with **zero** out-of-the-box collisions against `ShellCommand`.
+2. **Global Shell Layer (`ShellCommand` in `ShellSettings::shell_keybinds`, compiled onto `CompiledSequenceMap<ShellCommand>`):** Evaluated across all browser windows and tabs by `SettingsController` (`Ctrl+t` `NewTab`, `Ctrl+w` `CloseActiveTab`, `Ctrl+,` `OpenSettings` opening/focusing the standalone `SettingsWindow`, `Escape` `CloseOverlay` dismissing active shell overlays, open `DockablePanel`s, or plugin overlays via `PluginInputEvent::CloseOverlay { is_input_focused }`, `Alt+[`/`Alt+]` `NavigateBack`/`NavigateForward`, `Alt+Left`/`Alt+Right` `DecreaseIndent`/`IncreaseIndent`, etc.). Both `ShellCommand` and plugin keybindings share the single `CompiledSequenceMap<A>` engine (`CompiledKeybinds::from_overrides(defaults, user_overrides)` + `KeybindSequence::conflicts_with`).
+3. **Plugin-Scoped Layer (`PluginKeybindSpec` / `AppCommand`):** `ViewRouter` owns the single canonical `CompiledPluginKeybinds` per plugin (`ChanPlugin` holds zero shadow keybind tables). Evaluated only when the active tab belongs to that plugin (`ChanPlugin`, `NotesPlugin`, etc.), while `PluginInputEvent::RawKeyPress` is dispatched strictly to the active tab's plugin plus any plugin owning a currently open `DockablePanel` (`Alt+*` chords pass through `FocusKeyboardCapturer` even when a text input is focused). Supports **multi-key chord sequences** (`KeybindSequence`, e.g. `"g g"` and `"a"` `new_note` in `NotesPlugin`; pressing `Escape` cancels an in-progress prefix) and groups actions under optional `PluginKeybindSpec::category` headers in Settings while always exposing true factory defaults in `default_sequences` with **zero** out-of-the-box collisions against `ShellCommand`.
 4. **Collision Visibility, Search & Bulk Resets:** The `Keybindings` settings section filters by action title, description, category, or bound chord; highlights modified rows (`p.accent`) with conditional per-row `Reset` buttons; provides per-card `Reset Section` (`ResetAllShellKeybinds` / `ResetAllPluginKeybinds`) and top-level `Reset All Keybindings` (with inline confirmation); and displays warning badges whenever a plugin sequence's leading chord collides with a global `ShellCommand` (`find_shell_keybind_collisions`).
 
 ### Chord & Sequence Format (`KeybindChord` & `KeybindSequence`)
@@ -100,8 +100,10 @@ This document specifies the two-layer shell + plugin keyboard command registry, 
 | `next_page` | `NextPage` | `["L", "Shift+l"]` | Advances to next board index page |
 | `prev_page` | `PrevPage` | `["H", "Shift+h"]` | Returns to previous board index page |
 
-### Tab Tree, Multi-Window & Hierarchy Management
-| Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
+### Tab Tree, Multi-Window & Hierarchy Management (`bough_core::ShellCommand`)
+> Note: Tab tree, multi-window, `RouteHistory` Back/Forward, in-page search, sidebar, and Settings shortcuts live exclusively on `bough_core::ShellCommand` (`ShellSettings::shell_keybinds`) and are never duplicated in `AppCommand`.
+
+| Action Key (`shell.json`) | `ShellCommand` Variant | Default Chords | Behavior |
 | :--- | :--- | :--- | :--- |
 | `navigate_back` | `NavigateBack` | `["Alt+["]` | Steps backward one entry in the active tab's per-tab `RouteHistory` (`back_stack`) |
 | `navigate_forward` | `NavigateForward` | `["Alt+]"]` | Steps forward one entry in the active tab's per-tab `RouteHistory` (`forward_stack`) |
@@ -130,15 +132,15 @@ This document specifies the two-layer shell + plugin keyboard command registry, 
 | `switch_prev_sibling_tab` | `SwitchPrevSiblingTab` | `["Alt+k", "Ctrl+2"]` | Selects previous sibling tab under the same parent (loops around) |
 | `switch_next_sibling_tab` | `SwitchNextSiblingTab` | `["Alt+j", "Ctrl+3"]` | Selects next sibling tab under the same parent (loops around) |
 
-### Search, Overlays, Archive & Typography
-| Action Key (`settings.json`) | Enum Variant | Default Chords | Behavior |
+### Search, Overlays, Archive & Typography (`ShellCommand` & `AppCommand`)
+| Action Key | Enum Variant | Default Chords | Behavior |
 | :--- | :--- | :--- | :--- |
-| `open_search` | `OpenSearch` | `["/"]` | Opens bottom in-page regex search bar and focuses its input |
-| `find_next` | `FindNext` | `["n"]` | Jumps to next search match in active view |
-| `find_prev` | `FindPrev` | `["N", "Shift+n"]` | Jumps to previous search match in active view |
-| `focus_filter_input` | `FocusFilterInput` | `["f", "Ctrl+f"]` | Focuses top toolbar `Filter` text input |
-| `focus_url_input` | `FocusUrlInput` | `["Ctrl+l"]` | Unhides sidebar (if hidden) and focuses top URL input |
-| `open_settings` | `OpenSettings` (`ShellCommand::OpenSettings`) | `["Ctrl+,"]` | Opens or focuses the standalone singleton `SettingsWindow` without modifying open browser tabs |
+| `open_search` | `ShellCommand::OpenSearch` | `["/"]` | Opens bottom in-page regex search bar and focuses its input |
+| `find_next` | `ShellCommand::FindNext` | `["n"]` | Jumps to next search match in active view |
+| `find_prev` | `ShellCommand::FindPrev` | `["N", "Shift+n"]` | Jumps to previous search match in active view |
+| `focus_filter_input` | `AppCommand::FocusFilterInput` | `["f", "Ctrl+f"]` | Focuses top toolbar `Filter` text input |
+| `focus_url_input` | `ShellCommand::FocusUrlInput` | `["Ctrl+l"]` | Unhides sidebar (if hidden) and focuses top URL input |
+| `open_settings` | `ShellCommand::OpenSettings` | `["Ctrl+,"]` | Opens or focuses the standalone singleton `SettingsWindow` without modifying open browser tabs |
 | `open_archive` | `OpenArchive` | `["Ctrl+Shift+a"]` | Opens Local Archive Explorer tab |
 | `archive_cycle_board` | `ArchiveCycleBoard` | `["B", "Shift+b"]` | In Board Index, Thread, and Container views: aligns the bottom edge of just the focused post body (excluding preview replies or child nested replies) with the bottom of the viewport; in Archive View: toggles/cycles the board filter dropdown |
 | `archive_rescan` | `ArchiveRescan` | `["Alt+r"]` | Triggers incremental archive directory rescan in Archive View |

@@ -11,7 +11,9 @@ use crate::gui::components::container_merged_view::{
     CONTAINER_SCROLLABLE_ID,
 };
 use crate::gui::components::post_card::{
-    build_thread_post_media_configured, resolve_post_card_width, HeaderItemSpec, PostCard,
+    build_thread_post_media_configured, compute_fitted_expanded_image_dims,
+    estimate_post_card_height as estimate_card_height, resolve_post_card_width,
+    should_push_down_expanded_media, HeaderItemSpec, MeasuredPostLayoutCache, PostCard,
     PostCardWidthSpec, PostMediaLayoutConfig,
 };
 use crate::gui::components::rich_comment::{
@@ -20,13 +22,12 @@ use crate::gui::components::rich_comment::{
 use crate::gui::components::thread_view::{
     gallery_post_card_id, post_body_card_id, post_card_id, ThreadViewMode, THREAD_SCROLLABLE_ID,
 };
-use crate::gui::components::toolbar::{
-    toolbar_button, toolbar_disabled_button_style, toolbar_toggle_button, Toolbar,
+use bough_iced::{
+    PageLayout, Toolbar, toolbar_button, toolbar_disabled_button_style, toolbar_toggle_button,
 };
 use crate::gui::components::{PostStreamMessage, ViewContext};
 use crate::model::session::{
-    compute_virtual_stream_plan, MeasuredPostLayoutCache, PostStream, StreamIndexData,
-    StreamPostRef,
+    compute_virtual_stream_plan, PostStream, StreamIndexData, StreamPostRef,
 };
 use crate::model::settings::PostCardWidthMode;
 use crate::model::tab::{ChanRoute, TabKind};
@@ -645,7 +646,7 @@ impl PostStreamView {
                 .boxed()
         };
 
-        crate::gui::components::page_layout::PageLayout::view(
+        PageLayout::view(
             toolbar_container,
             body_content,
             palette,
@@ -732,11 +733,17 @@ impl PostStreamView {
         stream_index: &StreamIndexData,
         ctx: ViewContext<'_, '_>,
     ) -> f32 {
-        ctx.tab_state.estimate_stream_post_height(
+        estimate_card_height(
+            &ctx.tab_state.inner,
+            &ctx.tab_state.measured_layout_cache,
             item,
             variant.is_container(),
             stream_index,
             ctx.font_scale,
+            ctx.viewport_width,
+            ctx.viewport_height,
+            ctx.post_card_width_mode,
+            ctx.post_card_max_width,
         )
     }
 
@@ -929,7 +936,7 @@ impl PostStreamView {
                 _ => (max_thumb_box, max_thumb_box * 0.75),
             };
             if is_exp_image {
-                crate::model::session::compute_fitted_expanded_image_dims(
+                compute_fitted_expanded_image_dims(
                     tw.round().max(1.0) as u32,
                     th.round().max(1.0) as u32,
                     max_card_inner_w,
@@ -948,7 +955,7 @@ impl PostStreamView {
         };
 
         let should_push_down = is_exp_image
-            && crate::model::session::should_push_down_expanded_media(
+            && should_push_down_expanded_media(
                 max_card_inner_w,
                 media_w,
                 8.0,
@@ -1204,7 +1211,8 @@ impl PostStreamView {
                 })
         };
 
-        let mut post_card = PostCard::new(post, ctx.storage_dir, idx, palette)
+        let mut post_card = PostCard::new(post, idx, palette)
+            .flag_from_ctx(ctx)
             .id(variant.card_id(post.no))
             .body_id(variant.body_id(post.no))
             .card_width(card_width_len)
@@ -1327,8 +1335,7 @@ impl PostStreamView {
             post,
             board_code,
             thread_no,
-            ctx.storage_dir,
-            ctx.palette,
+            ctx,
             variant.gallery_card_id(p_no),
         )
         .font_scale(ctx.font_scale)

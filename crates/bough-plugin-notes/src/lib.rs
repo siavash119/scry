@@ -3,31 +3,42 @@
 //! Demonstrates how third-party plugin authors (e.g., for `x.com` or `youtube.com`) build an
 //! isolated crate on `bough-iced` with:
 //! - Typed `NotesRoute` & persisted `NotesSettings` (`<config_dir>/plugins/notes.json`)
+//! - Shell-managed per-tab state (`NoteTabState` via `PluginTabStore`) with closed-tab undo restore
 //! - Isolated `<data_dir>/plugins/notes/` storage with strict private-browsing RAM isolation
-//! - Scoped single-key (`n`, `G`) and multi-key (`g g`) shortcuts
+//! - Scoped single-key (`a`, `q`, `G`) and multi-key (`g g`) shortcuts
+//! - Dockable & detachable `"quick_note"` scratchpad panel (`DockablePanelContent`)
 //! - Cross-plugin clickable URLs (`with_cross_url`)
-//! - In-page search (`SearchStatus`) and chronological `FeedItem` timeline projection
+//! - In-page search (`SearchStatus` + `scroll_into_view`) and chronological `FeedItem` projection
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use bough_iced::{
-    AppPalette, CrossUrlMode, FeedItem, NavAction, PageLayout, PluginContext, PluginKeybindSpec,
-    PluginOutcome, PluginRouteMeta, PluginSettingsSection, PluginUpdateContext, PluginViewContext,
-    SearchStatus, TabBadge, TabId, Toolbar, ViewPlugin, checkbox_style, text_input_style,
-    toolbar_button,
+    AppPalette, CrossUrlMode, DockablePanelContent, FeedItem, NavAction, PageLayout, PluginContext,
+    PluginEvent, PluginHeaderAction, PluginHeaderContext, PluginKeybindSpec, PluginOutcome,
+    PluginPanelAction, PluginRouteMeta, PluginSettingsSection, PluginSnapshot, PluginStateRef,
+    PluginTabStore, PluginUpdateContext, PluginViewContext, SETTINGS_ROW_STACK_BREAKPOINT,
+    ScrollAlignmentMode, SearchStatus, TabId, Toolbar, ViewPlugin, scroll_into_view, settings_card,
+    settings_row, settings_toggle_row, text_input_style, toolbar_button, toolbar_pill,
 };
 use iced::widget::operation::scrollable::{RelativeOffset, snap_to};
-use iced::widget::{Id, Space, button, checkbox, column, container, row, scrollable, text, text_input};
+use iced::widget::{Id, Space, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task, Widget};
 use serde::{Deserialize, Serialize};
 
 pub const NOTES_PLUGIN_ID: &str = "notes";
+pub const QUICK_NOTE_PANEL_KEY: &str = "quick_note";
 const NOTES_SCROLLABLE_ID: &str = "notes_plugin_scroll";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotesRoute {
     pub slug: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NoteTabState {
+    pub draft: String,
+    pub search_cursor: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +78,10 @@ pub enum NotesMessage {
     SetDefaultAuthor(String),
     ToggleShowTimestamps(bool),
     SetDefaultSlug(String),
+    ToggleScratchpad,
+    ScratchpadChanged(String),
+    CommitScratchpadToActiveNote(Option<TabId>),
+    ClearScratchpad,
 }
 
 pub struct NotesPlugin {
@@ -75,9 +90,8 @@ pub struct NotesPlugin {
     is_sandboxed: bool,
     pub notes: HashMap<String, NoteDocument>,
     pub private_notes: HashMap<String, NoteDocument>,
-    active_tabs: HashMap<TabId, (String, bool)>,
-    drafts: HashMap<TabId, String>,
-    search_cursors: HashMap<TabId, usize>,
+    pub scratchpad_draft: String,
+    scratchpad_is_private: bool,
     pub last_action_log: Option<String>,
     next_note_seq: usize,
 }
@@ -96,9 +110,8 @@ impl NotesPlugin {
             is_sandboxed: false,
             notes: HashMap::new(),
             private_notes: HashMap::new(),
-            active_tabs: HashMap::new(),
-            drafts: HashMap::new(),
-            search_cursors: HashMap::new(),
+            scratchpad_draft: String::new(),
+            scratchpad_is_private: false,
             last_action_log: None,
             next_note_seq: 1,
         };
@@ -117,7 +130,7 @@ impl NotesPlugin {
                 paragraphs: vec![
                     "Starter reference ViewPlugin demonstrating isolated plugin routes, settings, and storage."
                         .to_string(),
-                    "Use g g or G to jump to the top or bottom of a note, or n to create a fresh child note."
+                    "Open the Quick Note Scratchpad from the toolbar or sidebar header to capture timestamped thoughts across tabs."
                         .to_string(),
                     "Click a cross-plugin link below to route across enabled plugins or fallback browser."
                         .to_string(),
@@ -260,15 +273,12 @@ impl NotesPlugin {
         }
     }
 
-    fn matching_indices(&self, tab_id: TabId, query: &str) -> Vec<usize> {
+    fn matching_indices_for_slug(&self, slug: &str, is_private: bool, query: &str) -> Vec<usize> {
         let q = query.trim().to_lowercase();
-        if q.is_empty() {
+        if q.is_empty() || slug.is_empty() {
             return Vec::new();
         }
-        let Some((slug, is_priv)) = self.active_tabs.get(&tab_id) else {
-            return Vec::new();
-        };
-        let Some(doc) = self.get_note(slug, *is_priv) else {
+        let Some(doc) = self.get_note(slug, is_private) else {
             return Vec::new();
         };
         doc.paragraphs
@@ -283,6 +293,7 @@ impl ViewPlugin for NotesPlugin {
     type Route = NotesRoute;
     type Settings = NotesSettings;
     type Message = NotesMessage;
+    type TabState = NoteTabState;
 
     fn id(&self) -> &'static str {
         NOTES_PLUGIN_ID
@@ -296,7 +307,12 @@ impl ViewPlugin for NotesPlugin {
         "Starter reference plugin for local notes (notes://<slug>, note:<slug>, https://notes.local/<slug>)."
     }
 
-    fn init(&mut self, ctx: &PluginContext, settings: Self::Settings) -> Task<Self::Message> {
+    fn init(
+        &mut self,
+        ctx: &PluginContext,
+        settings: Self::Settings,
+        _tabs: &mut PluginTabStore<Self::TabState>,
+    ) -> Task<Self::Message> {
         self.settings = settings;
         self.data_dir = Some(ctx.plugin_data_dir.clone());
         self.is_sandboxed = ctx.is_sandboxed;
@@ -304,17 +320,15 @@ impl ViewPlugin for NotesPlugin {
         Task::none()
     }
 
-    fn on_profile_paths_changed(&mut self, ctx: &PluginContext) {
-        self.data_dir = Some(ctx.plugin_data_dir.clone());
-        self.is_sandboxed = ctx.is_sandboxed;
-        self.load_notes_from_disk(&ctx.plugin_data_dir);
-    }
-
     fn settings(&self) -> Self::Settings {
         self.settings.clone()
     }
 
-    fn apply_settings(&mut self, settings: Self::Settings) {
+    fn apply_settings(
+        &mut self,
+        settings: Self::Settings,
+        _tabs: &mut PluginTabStore<Self::TabState>,
+    ) {
         self.settings = settings;
     }
 
@@ -359,36 +373,13 @@ impl ViewPlugin for NotesPlugin {
         )]
     }
 
-    fn on_session_tree_loaded(&mut self, tabs: &[(TabId, Self::Route, TabBadge, bool)]) {
-        for (tid, route, _badge, is_priv) in tabs {
-            self.ensure_note(&route.slug, *is_priv);
-            self.active_tabs.insert(*tid, (route.slug.clone(), *is_priv));
-        }
-    }
-
-    fn on_tab_activated(
-        &mut self,
-        tab_id: TabId,
-        route: &Self::Route,
-        is_private: bool,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        self.ensure_note(&route.slug, is_private);
-        self.active_tabs
-            .insert(tab_id, (route.slug.clone(), is_private));
-        PluginOutcome::none()
-    }
-
-    fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
-        if is_private {
-            self.drafts.remove(&tab_id);
-            self.active_tabs.remove(&tab_id);
-            self.search_cursors.remove(&tab_id);
-        }
-    }
-
-    fn on_all_private_closed(&mut self) {
-        self.private_notes.clear();
-        self.active_tabs.retain(|_, (_, is_priv)| !*is_priv);
+    fn sidebar_header_actions(&self, ctx: PluginHeaderContext<'_>) -> Vec<PluginHeaderAction> {
+        vec![PluginHeaderAction {
+            action_id: QUICK_NOTE_PANEL_KEY.to_string(),
+            icon: "📝".to_string(),
+            label: "Quick Note".to_string(),
+            is_active: ctx.is_panel_open(QUICK_NOTE_PANEL_KEY),
+        }]
     }
 
     fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
@@ -414,57 +405,38 @@ impl ViewPlugin for NotesPlugin {
                 allow_while_input_focused: false,
                 category: Some("Note Actions".to_string()),
             },
+            PluginKeybindSpec {
+                action_id: "toggle_scratchpad".to_string(),
+                label: "Toggle Quick Note Scratchpad".to_string(),
+                default_sequences: vec!["q".to_string()],
+                allow_while_input_focused: false,
+                category: Some("Note Actions".to_string()),
+            },
         ]
-    }
-
-    fn on_keybind_action(
-        &mut self,
-        action_id: &str,
-        ctx: PluginUpdateContext,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        self.last_action_log = Some(action_id.to_string());
-        match action_id {
-            "scroll_top" => PluginOutcome::none().with_task(snap_to(
-                Id::new(NOTES_SCROLLABLE_ID),
-                RelativeOffset::START,
-                iced::widget::operation::Animation::Instant,
-            )),
-            "scroll_bottom" => PluginOutcome::none().with_task(snap_to(
-                Id::new(NOTES_SCROLLABLE_ID),
-                RelativeOffset::END,
-                iced::widget::operation::Animation::Instant,
-            )),
-            "new_note" => {
-                let slug = format!("quick-note-{}", self.next_note_seq);
-                self.next_note_seq = self.next_note_seq.saturating_add(1);
-                let doc = self.ensure_note(&slug, ctx.is_private);
-                PluginOutcome::none().with_nav(
-                    ctx.active_tab,
-                    NavAction::OpenNew {
-                        route: NotesRoute { slug },
-                        title: doc.title,
-                    },
-                )
-            }
-            _ => PluginOutcome::none(),
-        }
     }
 
     fn update(
         &mut self,
         ctx: PluginUpdateContext,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
         msg: Self::Message,
     ) -> PluginOutcome<Self::Route, Self::Message> {
         match msg {
             NotesMessage::DraftChanged(tid, text_val) => {
-                self.drafts.insert(tid, text_val);
+                let is_priv = state.is_tab_private(tid);
+                state.tab_or_default(tid, is_priv).draft = text_val;
                 PluginOutcome::none()
             }
             NotesMessage::AppendParagraph(tid) => {
-                let draft = self.drafts.remove(&tid).unwrap_or_default();
+                let is_priv = state.is_tab_private(tid);
+                let slug_opt = state.route(tid).map(|r| r.slug.clone());
+                let draft = state
+                    .tab_mut(tid)
+                    .map(|tab| std::mem::take(&mut tab.draft))
+                    .unwrap_or_default();
                 let trimmed = draft.trim();
                 if !trimmed.is_empty()
-                    && let Some((slug, is_priv)) = self.active_tabs.get(&tid).cloned()
+                    && let Some(slug) = slug_opt
                 {
                     let mut doc = self.ensure_note(&slug, is_priv);
                     doc.paragraphs.push(trimmed.to_string());
@@ -510,6 +482,175 @@ impl ViewPlugin for NotesPlugin {
                 self.settings.default_note_slug = Self::sanitize_slug(&slug);
                 PluginOutcome::none().with_save_settings()
             }
+            NotesMessage::ToggleScratchpad => {
+                PluginOutcome::none().with_panel_action(PluginPanelAction::Toggle {
+                    panel_key: QUICK_NOTE_PANEL_KEY.to_string(),
+                })
+            }
+            NotesMessage::ScratchpadChanged(val) => {
+                if val.is_empty() {
+                    self.scratchpad_is_private = false;
+                } else if ctx.is_private {
+                    self.scratchpad_is_private = true;
+                }
+                self.scratchpad_draft = val;
+                PluginOutcome::none()
+            }
+            NotesMessage::CommitScratchpadToActiveNote(explicit_tab) => {
+                let target_tid = explicit_tab.or(ctx.active_tab);
+                let trimmed = self.scratchpad_draft.trim().to_string();
+                if !trimmed.is_empty()
+                    && let Some(tid) = target_tid
+                {
+                    let is_priv = state.is_tab_private(tid);
+                    if let Some(slug) = state.route(tid).map(|r| r.slug.clone()) {
+                        let now_unix = current_unix_seconds();
+                        let stamp = format_unix_timestamp_utc(now_unix);
+                        let mut doc = self.ensure_note(&slug, is_priv);
+                        doc.paragraphs.push(format!("[{stamp}] {trimmed}"));
+                        doc.updated_unix = now_unix.max(doc.updated_unix.saturating_add(1));
+                        self.upsert_note(doc, is_priv);
+                        self.scratchpad_draft.clear();
+                        self.scratchpad_is_private = false;
+                    }
+                }
+                PluginOutcome::none()
+            }
+            NotesMessage::ClearScratchpad => {
+                self.scratchpad_draft.clear();
+                self.scratchpad_is_private = false;
+                PluginOutcome::none()
+            }
+        }
+    }
+
+    fn on_event(
+        &mut self,
+        ctx: PluginUpdateContext,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        event: PluginEvent<Self::Route>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        match event {
+            PluginEvent::ProfilePathsChanged(pctx) => {
+                self.data_dir = Some(pctx.plugin_data_dir.clone());
+                self.is_sandboxed = pctx.is_sandboxed;
+                self.load_notes_from_disk(&pctx.plugin_data_dir);
+                PluginOutcome::none()
+            }
+            PluginEvent::SessionTreeLoaded(tabs) => {
+                for (tid, route, _badge, is_priv) in tabs {
+                    self.ensure_note(&route.slug, is_priv);
+                    let _ = state.tab_or_default(tid, is_priv);
+                }
+                PluginOutcome::none()
+            }
+            PluginEvent::TabActivated {
+                tab_id,
+                route,
+                is_private,
+            }
+            | PluginEvent::TabOpenedBackground {
+                tab_id,
+                route,
+                is_private,
+            }
+            | PluginEvent::TabRestored {
+                tab_id,
+                route,
+                is_private,
+            } => {
+                self.ensure_note(&route.slug, is_private);
+                let _ = state.tab_or_default(tab_id, is_private);
+                PluginOutcome::none()
+            }
+            PluginEvent::AllPrivateClosed => {
+                self.private_notes.clear();
+                if self.scratchpad_is_private {
+                    self.scratchpad_draft.clear();
+                    self.scratchpad_is_private = false;
+                }
+                PluginOutcome::none()
+            }
+            PluginEvent::HeaderAction(action_id) => {
+                if action_id == QUICK_NOTE_PANEL_KEY {
+                    return PluginOutcome::none().with_panel_action(PluginPanelAction::Toggle {
+                        panel_key: QUICK_NOTE_PANEL_KEY.to_string(),
+                    });
+                }
+                PluginOutcome::none()
+            }
+            PluginEvent::KeybindAction(action_id) => {
+                self.last_action_log = Some(action_id.clone());
+                match action_id.as_str() {
+                    "scroll_top" => PluginOutcome::none().with_task(snap_to(
+                        Id::new(NOTES_SCROLLABLE_ID),
+                        RelativeOffset::START,
+                        iced::widget::operation::Animation::Instant,
+                    )),
+                    "scroll_bottom" => PluginOutcome::none().with_task(snap_to(
+                        Id::new(NOTES_SCROLLABLE_ID),
+                        RelativeOffset::END,
+                        iced::widget::operation::Animation::Instant,
+                    )),
+                    "new_note" => {
+                        let slug = format!("quick-note-{}", self.next_note_seq);
+                        self.next_note_seq = self.next_note_seq.saturating_add(1);
+                        let doc = self.ensure_note(&slug, ctx.is_private);
+                        PluginOutcome::none().with_nav(
+                            ctx.active_tab,
+                            NavAction::OpenNew {
+                                route: NotesRoute { slug },
+                                title: doc.title,
+                            },
+                        )
+                    }
+                    "toggle_scratchpad" => {
+                        PluginOutcome::none().with_panel_action(PluginPanelAction::Toggle {
+                            panel_key: QUICK_NOTE_PANEL_KEY.to_string(),
+                        })
+                    }
+                    _ => PluginOutcome::none(),
+                }
+            }
+            PluginEvent::SearchQueryChanged { tab_id, .. }
+            | PluginEvent::SearchClosed { tab_id } => {
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    tab.search_cursor = 0;
+                }
+                PluginOutcome::none()
+            }
+            PluginEvent::SearchStep {
+                tab_id,
+                forward,
+                query,
+            } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let slug = state
+                    .route(tab_id)
+                    .map(|r| r.slug.clone())
+                    .unwrap_or_default();
+                let matches = self.matching_indices_for_slug(&slug, is_priv, &query);
+                if !matches.is_empty() {
+                    let count = matches.len();
+                    let cur = state.tab(tab_id).map(|t| t.search_cursor).unwrap_or(0);
+                    let next = if forward {
+                        (cur + 1) % count
+                    } else if cur == 0 {
+                        count - 1
+                    } else {
+                        cur - 1
+                    };
+                    state.tab_or_default(tab_id, is_priv).search_cursor = next;
+                    let target_para_idx = matches[next];
+                    return PluginOutcome::none().with_task(scroll_into_view(
+                        NOTES_SCROLLABLE_ID,
+                        format!("note_para_{target_para_idx}"),
+                        ScrollAlignmentMode::FocusStep { is_down: forward },
+                    ));
+                }
+                PluginOutcome::none()
+            }
+            _ => PluginOutcome::none(),
         }
     }
 
@@ -517,6 +658,7 @@ impl ViewPlugin for NotesPlugin {
         &'a self,
         tab_id: TabId,
         route: &Self::Route,
+        snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
         ctx: PluginViewContext<'a>,
     ) -> Element<'a, Self::Message> {
         let p = ctx.palette;
@@ -529,14 +671,18 @@ impl ViewPlugin for NotesPlugin {
         for pill in self.note_toolbar_pills(doc) {
             toolbar = toolbar.push_pill(pill);
         }
+        toolbar = toolbar.push_toggle_button(
+            "📝 Scratchpad",
+            snap.is_panel_open(QUICK_NOTE_PANEL_KEY),
+            NotesMessage::ToggleScratchpad,
+        );
 
         let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
         let highlight_on = ctx.search.map(|s| s.highlight_enabled).unwrap_or(true);
-        let matches = self.matching_indices(tab_id, query);
-        let current_match = self
-            .search_cursors
-            .get(&tab_id)
-            .copied()
+        let matches = self.matching_indices_for_slug(&route.slug, ctx.is_private, query);
+        let current_match = snap
+            .tab(tab_id)
+            .map(|t| t.search_cursor)
             .and_then(|idx| matches.get(idx).copied());
 
         let mut col: iced::widget::Column<Element<'a, Self::Message>> =
@@ -552,6 +698,7 @@ impl ViewPlugin for NotesPlugin {
                     } else {
                         p.text_primary
                     }))
+                    .id(Id::from(format!("note_para_{idx}")))
                     .width(Length::Fill)
                     .padding([10, 14])
                     .style(move |_theme| iced::widget::container::Style {
@@ -592,7 +739,7 @@ impl ViewPlugin for NotesPlugin {
             }
         }
 
-        let draft_val = self.drafts.get(&tab_id).map(String::as_str).unwrap_or("");
+        let draft_val = snap.tab(tab_id).map(|t| t.draft.as_str()).unwrap_or("");
         let composer = row![
             text_input("Add paragraph to note...", draft_val)
                 .size(13)
@@ -622,12 +769,13 @@ impl ViewPlugin for NotesPlugin {
         )
     }
 
-    fn feed_items(&self, tab_id: TabId, route: &Self::Route) -> Vec<FeedItem> {
-        let is_priv = self
-            .active_tabs
-            .get(&tab_id)
-            .map(|(_, priv_flag)| *priv_flag)
-            .unwrap_or(false);
+    fn feed_items(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<FeedItem> {
+        let is_priv = snap.is_tab_private(tab_id);
         let Some(doc) = self.get_note(&route.slug, is_priv) else {
             return Vec::new();
         };
@@ -650,57 +798,96 @@ impl ViewPlugin for NotesPlugin {
         }]
     }
 
-    fn search_status(&self, tab_id: TabId, query: &str) -> SearchStatus {
-        let matches = self.matching_indices(tab_id, query);
+    fn is_panel_active(
+        &self,
+        panel_key: &str,
+        _target_tab: Option<TabId>,
+        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> bool {
+        panel_key == QUICK_NOTE_PANEL_KEY
+    }
+
+    fn view_panel<'a>(
+        &'a self,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+        _window_size: iced::Size,
+        _is_detached: bool,
+        palette: AppPalette,
+    ) -> Option<DockablePanelContent<'a, Self::Message>> {
+        if panel_key != QUICK_NOTE_PANEL_KEY {
+            return None;
+        }
+        let p = palette;
+        let target_slug = target_tab.and_then(|tid| snap.route(tid).map(|r| r.slug.as_str()));
+        let target_label = match target_slug {
+            Some(slug) => format!("Target: notes://{slug}"),
+            None => "No active note tab".to_string(),
+        };
+        let badge = toolbar_pill(target_label, &p);
+
+        let input = text_input("Jot down a quick thought...", &self.scratchpad_draft)
+            .size(13)
+            .padding([8, 12])
+            .width(Length::Fill)
+            .style(move |_theme, status| text_input_style(&p, status))
+            .on_input(NotesMessage::ScratchpadChanged)
+            .on_submit(NotesMessage::CommitScratchpadToActiveNote(target_tab));
+
+        let actions = row![
+            toolbar_button(
+                "Append to Note",
+                &p,
+                NotesMessage::CommitScratchpadToActiveNote(target_tab),
+            ),
+            toolbar_button("Clear", &p, NotesMessage::ClearScratchpad),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .wrap();
+
+        let body = column![
+            text("Scratchpad persists across tab switches until committed or cleared.")
+                .size(12)
+                .color(p.text_muted),
+            input,
+            actions,
+        ]
+        .spacing(10)
+        .padding(12)
+        .width(Length::Fill)
+        .boxed();
+
+        Some(
+            DockablePanelContent::new("📝 Quick Note Scratchpad", body)
+                .with_badge(badge)
+                .with_min_size(300.0, 170.0),
+        )
+    }
+
+    fn search_status(
+        &self,
+        tab_id: TabId,
+        query: &str,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> SearchStatus {
+        let is_priv = snap.is_tab_private(tab_id);
+        let slug = snap.route(tab_id).map(|r| r.slug.as_str()).unwrap_or("");
+        let matches = self.matching_indices_for_slug(slug, is_priv, query);
         SearchStatus {
             match_count: matches.len(),
             current_match_idx: if matches.is_empty() {
                 None
             } else {
                 Some(
-                    self.search_cursors
-                        .get(&tab_id)
-                        .copied()
+                    snap.tab(tab_id)
+                        .map(|t| t.search_cursor)
                         .unwrap_or(0)
                         .min(matches.len() - 1),
                 )
             },
         }
-    }
-
-    fn on_search_query_changed(
-        &mut self,
-        tab_id: TabId,
-        _query: &str,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        self.search_cursors.insert(tab_id, 0);
-        PluginOutcome::none()
-    }
-
-    fn on_search_step(
-        &mut self,
-        tab_id: TabId,
-        forward: bool,
-        query: &str,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        let count = self.matching_indices(tab_id, query).len();
-        if count > 0 {
-            let cur = self.search_cursors.get(&tab_id).copied().unwrap_or(0);
-            let next = if forward {
-                (cur + 1) % count
-            } else if cur == 0 {
-                count - 1
-            } else {
-                cur - 1
-            };
-            self.search_cursors.insert(tab_id, next);
-        }
-        PluginOutcome::none()
-    }
-
-    fn on_search_closed(&mut self, tab_id: TabId) -> PluginOutcome<Self::Route, Self::Message> {
-        self.search_cursors.remove(&tab_id);
-        PluginOutcome::none()
     }
 
     fn settings_sections(&self) -> Vec<PluginSettingsSection> {
@@ -717,82 +904,72 @@ impl ViewPlugin for NotesPlugin {
         palette: AppPalette,
     ) -> Element<'a, Self::Message> {
         let p = palette;
-        let narrow = viewport_size.width < 460.0;
-        let author_row: Element<'a, Self::Message> = if narrow {
-            column![
-                text("Default Author:").size(13).color(p.text_secondary),
-                text_input("Author name", &self.settings.default_author)
-                    .size(13)
-                    .padding([6, 10])
-                    .width(Length::Fill)
-                    .style(move |_theme, status| text_input_style(&p, status))
-                    .on_input(NotesMessage::SetDefaultAuthor),
-            ]
-            .spacing(4)
-            .boxed()
+        let detail_width = viewport_size.width;
+        let input_width = if detail_width < SETTINGS_ROW_STACK_BREAKPOINT {
+            Length::Fill
         } else {
-            row![
-                text("Default Author:")
-                    .size(13)
-                    .color(p.text_secondary)
-                    .width(Length::Fixed(150.0)),
-                text_input("Author name", &self.settings.default_author)
-                    .size(13)
-                    .padding([6, 10])
-                    .width(Length::Fixed(260.0))
-                    .style(move |_theme, status| text_input_style(&p, status))
-                    .on_input(NotesMessage::SetDefaultAuthor),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .boxed()
+            Length::Fixed(240.0)
         };
-        let slug_row: Element<'a, Self::Message> = if narrow {
-            column![
-                text("Default Note Slug:").size(13).color(p.text_secondary),
-                text_input("welcome", &self.settings.default_note_slug)
-                    .size(13)
-                    .padding([6, 10])
-                    .width(Length::Fill)
-                    .style(move |_theme, status| text_input_style(&p, status))
-                    .on_input(NotesMessage::SetDefaultSlug),
-            ]
-            .spacing(4)
-            .boxed()
-        } else {
-            row![
-                text("Default Note Slug:")
-                    .size(13)
-                    .color(p.text_secondary)
-                    .width(Length::Fixed(150.0)),
-                text_input("welcome", &self.settings.default_note_slug)
-                    .size(13)
-                    .padding([6, 10])
-                    .width(Length::Fixed(260.0))
-                    .style(move |_theme, status| text_input_style(&p, status))
-                    .on_input(NotesMessage::SetDefaultSlug),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .boxed()
-        };
-        column![
-            text("Workspace Notes Settings")
-                .size(16)
-                .color(p.text_primary),
-            author_row,
-            slug_row,
-            checkbox(self.settings.show_timestamps)
-                .label("Show timestamps in note toolbar")
-                .size(15)
-                .text_size(13)
-                .style(move |_theme, status| checkbox_style(&p, status))
-                .on_toggle(NotesMessage::ToggleShowTimestamps),
+
+        let author_control = text_input("Author name", &self.settings.default_author)
+            .size(13)
+            .padding([6, 10])
+            .width(input_width)
+            .style(move |_theme, status| text_input_style(&p, status))
+            .on_input(NotesMessage::SetDefaultAuthor)
+            .boxed();
+
+        let slug_control = text_input("welcome", &self.settings.default_note_slug)
+            .size(13)
+            .padding([6, 10])
+            .width(input_width)
+            .style(move |_theme, status| text_input_style(&p, status))
+            .on_input(NotesMessage::SetDefaultSlug)
+            .boxed();
+
+        let card_body = column![
+            settings_row(
+                "Default Author",
+                Some("Author attribution saved on newly created workspace notes."),
+                author_control,
+                detail_width,
+                &p,
+            ),
+            settings_row(
+                "Default Note Slug",
+                Some("Initial note opened when launching Workspace Notes standalone."),
+                slug_control,
+                detail_width,
+                &p,
+            ),
+            settings_toggle_row(
+                "Show Timestamps in Note Toolbar",
+                Some("Display last-updated UTC timestamps in the note header bar."),
+                self.settings.show_timestamps,
+                NotesMessage::ToggleShowTimestamps,
+                detail_width,
+                &p,
+            ),
         ]
         .spacing(12)
-        .padding(4)
-        .boxed()
+        .width(Length::Fill)
+        .boxed();
+
+        settings_card(
+            "Workspace Notes Defaults",
+            Some("Configure default metadata and toolbar display for local notes."),
+            None,
+            card_body,
+            &p,
+        )
     }
+}
+
+fn current_unix_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(1_774_900_000)
 }
 
 fn format_unix_timestamp_utc(unix_secs: i64) -> String {
@@ -821,33 +998,27 @@ fn format_unix_timestamp_utc(unix_secs: i64) -> String {
 mod tests {
     use super::*;
     use bough_iced::{
-        BrowserShell, DomainKey, DomainKeyCode, KeyPressInput, ShellMessage, ShellProfile,
-        SidebarMessage, ViewRouter,
+        BrowserShell, DomainKey, DomainKeyCode, DomainNamedKey, KeyPressInput, ShellCommand,
+        ShellMessage, ShellProfile, SidebarMessage, ViewRouter,
     };
 
     #[test]
     fn test_notes_plugin_url_schemes_persistence_and_gg_sequence() {
-        let tmp = std::env::temp_dir().join(format!(
-            "bough-plugin-notes-test-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(1)
-        ));
+        let tmp = bough_iced::TestSandbox::new("bough-plugin-notes-test");
         let profile = ShellProfile::sandboxed("notes-test", "Notes Test", true, &tmp);
         let router = ViewRouter::new().with_plugin(NotesPlugin::new());
         let (mut shell, _) = BrowserShell::new(profile, router);
 
         // Standalone default tab opened `notes://welcome`
-        assert_eq!(shell.tab_tree.nodes.len(), 1);
-        assert_eq!(shell.sidebar_url_input, "notes://welcome");
+        assert_eq!(shell.focused_tree().expect("focused tree").nodes.len(), 1);
+        assert_eq!(shell.active_url_input(), "notes://welcome");
 
         // Navigate via `https://notes.local/design`
         let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
             "https://notes.local/design".to_string(),
         )));
         let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
-        assert_eq!(shell.sidebar_url_input, "notes://design");
+        assert_eq!(shell.active_url_input(), "notes://design");
 
         // Multi-key `g g` sequence triggers `scroll_top` on NotesPlugin!
         let g_press = KeyPressInput {
@@ -864,7 +1035,9 @@ mod tests {
             is_input_focused: false,
         });
         assert_eq!(
-            shell.router.plugin::<NotesPlugin>("notes").and_then(|p| p.last_action_log.as_deref()),
+            shell
+                .plugin::<NotesPlugin>("notes")
+                .and_then(|p| p.last_action_log.as_deref()),
             None,
             "single g should buffer prefix without firing yet"
         );
@@ -874,14 +1047,16 @@ mod tests {
             is_input_focused: false,
         });
         assert_eq!(
-            shell.router.plugin::<NotesPlugin>("notes").and_then(|p| p.last_action_log.as_deref()),
+            shell
+                .plugin::<NotesPlugin>("notes")
+                .and_then(|p| p.last_action_log.as_deref()),
             Some("scroll_top"),
             "second g completes g g sequence!"
         );
 
         // Verify `show_timestamps` toggles the UTC timestamp pill while always preserving `"by {author}"`
         {
-            let plugin = shell.router.plugin::<NotesPlugin>("notes").expect("notes plugin");
+            let plugin = shell.plugin::<NotesPlugin>("notes").expect("notes plugin");
             let welcome_doc = plugin.get_note("welcome", false);
             let pills_on = plugin.note_toolbar_pills(welcome_doc);
             assert!(pills_on.iter().any(|p| p.starts_with("by ")));
@@ -892,7 +1067,7 @@ mod tests {
             NotesMessage::ToggleShowTimestamps(false),
         );
         {
-            let plugin = shell.router.plugin::<NotesPlugin>("notes").expect("notes plugin");
+            let plugin = shell.plugin::<NotesPlugin>("notes").expect("notes plugin");
             let welcome_doc = plugin.get_note("welcome", false);
             let pills_off = plugin.note_toolbar_pills(welcome_doc);
             assert!(
@@ -906,6 +1081,123 @@ mod tests {
         }
 
         let _ = shell.view();
-        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_notes_plugin_tab_store_undo_restore_and_quick_note_dockable_panel() {
+        let tmp = bough_iced::TestSandbox::new("bough-plugin-notes-panel-test");
+        let profile = ShellProfile::sandboxed("notes-panel-test", "Notes Panel Test", true, &tmp);
+        let router = ViewRouter::new().with_plugin(NotesPlugin::new());
+        let (mut shell, _) = BrowserShell::new(profile, router);
+
+        // Open a second note tab (`notes://design`) and write an uncommitted draft in it
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+            "notes://design".to_string(),
+        )));
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+        let design_tid = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("design tab id");
+        let _ = shell.send_plugin_message::<NotesPlugin>(
+            "notes",
+            NotesMessage::DraftChanged(design_tid, "Uncommitted draft paragraph".to_string()),
+        );
+        assert_eq!(
+            shell
+                .plugin_tabs::<NotesPlugin>("notes")
+                .and_then(|s| s.get(design_tid))
+                .map(|t| t.draft.as_str()),
+            Some("Uncommitted draft paragraph")
+        );
+
+        // Close `notes://design`: PluginTabStore stashes its NoteTabState; ReopenClosedTab restores it!
+        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::CloseActiveTab));
+        assert!(
+            shell
+                .plugin_tabs::<NotesPlugin>("notes")
+                .and_then(|s| s.get(design_tid))
+                .is_none(),
+            "closed tab should move out of active PluginTabStore map"
+        );
+        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::ReopenClosedTab));
+        assert_eq!(shell.active_url_input(), "notes://design");
+        assert_eq!(
+            shell
+                .plugin_tabs::<NotesPlugin>("notes")
+                .and_then(|s| s.get(design_tid))
+                .map(|t| t.draft.as_str()),
+            Some("Uncommitted draft paragraph"),
+            "ReopenClosedTab must restore NoteTabState draft from PluginTabStore!"
+        );
+
+        // Toggle `"quick_note"` DockablePanel via `"q"` keybind
+        let q_press = KeyPressInput::char("q", DomainKeyCode::KeyQ);
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: None,
+            input: q_press,
+            is_input_focused: false,
+        });
+        assert!(
+            shell.is_panel_open("notes", QUICK_NOTE_PANEL_KEY),
+            "pressing q should open the quick_note DockablePanel"
+        );
+        assert!(
+            shell
+                .plugin_header_context("notes")
+                .is_panel_open(QUICK_NOTE_PANEL_KEY)
+        );
+
+        // Render view while docked panel is open to exercise `view_panel` + `FloatingPanelOverlay`
+        let _ = shell.view();
+
+        // Type into scratchpad and commit to active note (`notes://design`)
+        let _ = shell.send_plugin_message::<NotesPlugin>(
+            "notes",
+            NotesMessage::ScratchpadChanged("Quick scratchpad thought".to_string()),
+        );
+        let _ = shell.send_plugin_message::<NotesPlugin>(
+            "notes",
+            NotesMessage::CommitScratchpadToActiveNote(None),
+        );
+        {
+            let plugin = shell.plugin::<NotesPlugin>("notes").expect("notes plugin");
+            let hdr_ctx = shell.plugin_header_context("notes");
+            let actions = plugin.sidebar_header_actions(hdr_ctx);
+            assert_eq!(actions.len(), 1);
+            assert_eq!(actions[0].icon, "📝");
+            assert_eq!(actions[0].label, "Quick Note");
+            assert!(actions[0].is_active);
+            assert!(plugin.scratchpad_draft.is_empty());
+            let design_doc = plugin.get_note("design", false).expect("design doc");
+            let last_para = design_doc
+                .paragraphs
+                .last()
+                .map(String::as_str)
+                .expect("appended paragraph");
+            assert!(
+                last_para.starts_with('[') && last_para.ends_with(" UTC] Quick scratchpad thought"),
+                "committed scratchpad note must be UTC-timestamped, got: {last_para}"
+            );
+        }
+
+        // Pressing Escape closes the docked `"quick_note"` panel and updates read-only header context
+        let esc_press = KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape);
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: None,
+            input: esc_press,
+            is_input_focused: false,
+        });
+        assert!(
+            !shell.is_panel_open("notes", QUICK_NOTE_PANEL_KEY),
+            "Escape must close open docked quick_note panel"
+        );
+        let plugin = shell.plugin::<NotesPlugin>("notes").expect("notes plugin");
+        assert!(
+            !plugin
+                .sidebar_header_actions(shell.plugin_header_context("notes"))[0]
+                .is_active,
+            "Closing panel must immediately reflect is_active = false via shell header context"
+        );
     }
 }

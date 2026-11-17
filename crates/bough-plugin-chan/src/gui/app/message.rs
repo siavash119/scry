@@ -1,13 +1,14 @@
-use std::path::PathBuf;
+use bough_core::MediaKey;
 use iced::widget::Id;
 
+use crate::gui::components::archive_view::ArchiveMessage;
 use crate::gui::components::board_view::BoardMessage;
+use crate::gui::components::catalog_view::CatalogMessage;
 use crate::gui::components::container_merged_view::MergedPostItem;
-use crate::gui::components::search_bar::SearchBarMessage;
-use crate::gui::components::settings_modal::SettingsMessage;
-use crate::gui::components::sidebar::SidebarMessage;
+use crate::gui::components::quick_reply::QuickReplyMessage;
+use crate::gui::components::chan_settings::SettingsMessage;
 use crate::gui::components::PostStreamMessage;
-use crate::gui::operation::{ExpandedMediaPlacement, WidgetPlacement};
+use bough_iced::{ExpandedMediaPlacement, GifAnimation, WidgetPlacement};
 use crate::model::api::index::IndexPage;
 use crate::model::api::Thread;
 use crate::model::command::AppCommand;
@@ -15,21 +16,15 @@ use crate::model::tab::TabId;
 
 #[derive(Debug, Clone)]
 pub enum Message {
-    TabSelected(TabId),
-    NavigateBack,
-    NavigateForward,
     RefreshCurrentTab,
     AutoUpdateTick,
     AnimationTick,
     MediaDownloadTick,
+    Noop,
     Settings(SettingsMessage),
-    SidebarResizeStarted,
-    SidebarResized(f32),
-    SidebarResizeEnded,
-    SidebarResizeReset,
     GifLoaded {
-        path: PathBuf,
-        animation: Result<crate::gui::gif::GifAnimation, String>,
+        key: MediaKey,
+        animation: Result<GifAnimation, String>,
     },
     PostBoundsResolved {
         placement: Option<WidgetPlacement>,
@@ -68,14 +63,6 @@ pub enum Message {
         thread_no: u64,
         result: Result<Thread, String>,
     },
-    KeyPressed {
-        key: iced::keyboard::Key,
-        code: iced::keyboard::key::Code,
-        modifiers: iced::keyboard::Modifiers,
-        is_input_focused: bool,
-    },
-    ModifiersChanged(iced::keyboard::Modifiers),
-    TabBlinkTick,
     ScreenshotCompleted {
         tab_id: TabId,
         filename: String,
@@ -84,12 +71,12 @@ pub enum Message {
     },
     ExpireScreenshotStatus(TabId),
     CommandTriggered(AppCommand),
-    Sidebar(SidebarMessage),
     Board(BoardMessage),
-    Catalog(crate::gui::components::catalog_view::CatalogMessage),
-    Archive(crate::gui::components::archive_view::ArchiveMessage),
+    Catalog(CatalogMessage),
+    Archive(ArchiveMessage),
     PostStream(PostStreamMessage),
-    SearchBar(SearchBarMessage),
+    QuickReply(QuickReplyMessage),
+    QuickReplyForTab(TabId, QuickReplyMessage),
     BoardLoaded {
         tab_id: TabId,
         result: Result<IndexPage, String>,
@@ -112,7 +99,14 @@ pub enum Message {
     },
     ArchiveRescanComplete {
         tab_id: TabId,
-        result: Result<(crate::model::db::ScanReport, Vec<crate::model::db::ArchivedThreadRecord>, Vec<String>), String>,
+        result: Result<
+            (
+                crate::model::db::ScanReport,
+                Vec<crate::model::db::ArchivedThreadRecord>,
+                Vec<String>,
+            ),
+            String,
+        >,
     },
     OpenArchive {
         board_code: Option<String>,
@@ -124,35 +118,12 @@ pub enum Message {
     OriginalMediaDownloaded {
         tab_id: TabId,
         post_no: u64,
-        result: Result<PathBuf, String>,
+        result: Result<MediaKey, String>,
     },
     CopyMediaReady {
         tab_id: TabId,
         post_no: u64,
-        result: Result<PathBuf, String>,
+        result: Result<MediaKey, String>,
         clipboard_content: Option<iced::clipboard::Content>,
     },
-    WindowResized {
-        window_id: Option<iced::window::Id>,
-        width: f32,
-        height: f32,
-    },
-    WindowPositionUpdated {
-        window_id: iced::window::Id,
-        position: Option<iced::Point>,
-    },
-    QuickReply(crate::gui::components::quick_reply::QuickReplyMessage),
-    MainWindowOpened(iced::window::Id),
-    AppWindowOpened(iced::window::Id),
-    QuickReplyWindowOpened(iced::window::Id),
-    SettingsWindowOpened(iced::window::Id),
-    WindowFocused(iced::window::Id),
-    WindowScoped(iced::window::Id, Box<Message>),
-    DragCursorMoved {
-        window_id: iced::window::Id,
-        position: iced::Point,
-    },
-    DragCursorLeftWindow(iced::window::Id),
-    WindowClosed(iced::window::Id),
-    FileDropped(PathBuf),
 }

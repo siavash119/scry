@@ -1,4 +1,3 @@
-pub mod sidebar;
 pub mod content;
 pub mod archive_view;
 pub mod board_view;
@@ -6,26 +5,19 @@ pub mod catalog_view;
 pub mod post_stream_view;
 pub mod thread_view;
 pub mod container_merged_view;
-pub mod search_bar;
 pub mod post_card;
 pub mod rich_comment;
-pub mod toolbar;
 pub mod gallery_card;
 pub mod nested_replies;
-pub mod page_layout;
 pub mod quick_reply;
-pub mod settings_modal;
+pub mod chan_settings;
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+use bough_iced::AppPalette;
 use iced::Widget;
 use iced::widget::{container, image, text, tooltip};
 use iced::{Element, Length};
 use crate::gui::app::TabSession;
-use crate::gui::gif::GifAnimation;
-use crate::gui::theme::AppPalette;
-use crate::model::api::client::spawn_background_flag_download;
+use crate::model::api::ChanClient;
 use crate::model::api::post::QuoteTarget;
 use crate::model::archive_store::ArchiveStore;
 use crate::model::filter::FilterRule;
@@ -37,9 +29,9 @@ use crate::model::settings::PostCardWidthMode;
 #[derive(Clone, Copy)]
 pub struct ViewContext<'a, 'h> {
     pub tab_state: &'a TabSession,
-    pub storage_dir: &'a Path,
-    pub gif_cache: &'a HashMap<PathBuf, GifAnimation>,
-    pub elapsed: Duration,
+    pub client: &'a ChanClient,
+    pub archive: Option<&'a ArchiveStore>,
+    pub media: &'a bough_iced::MediaCache,
     pub viewport_width: f32,
     pub viewport_height: f32,
     pub max_thumbnail_size: f32,
@@ -68,6 +60,13 @@ impl<'a, 'h> ViewContext<'a, 'h> {
             max_thumbnail_size,
             ..self
         }
+    }
+
+    /// Resolves a pre-fetched country flag image handle without side-effecting downloads.
+    pub fn resolve_flag_handle(&self, country_code: &str) -> Option<iced::widget::image::Handle> {
+        self.client
+            .resolve_flag(self.archive, country_code)
+            .map(|p| self.media.resolve_handle(&p))
     }
 
     /// Returns the maximum outer width in pixels for a post card inside an available stream width.
@@ -104,7 +103,7 @@ pub enum PostStreamMessage {
     Scrolled(iced::widget::scrollable::Viewport),
     JumpToNewPosts,
     JumpToNextYouReply,
-    RequestLoadGif(PathBuf),
+    RequestLoadGif(bough_core::MediaKey),
     QuoteLeftClicked {
         path: Vec<u64>,
         target: QuoteTarget,
@@ -161,23 +160,15 @@ pub fn country_code_to_emoji(code: &str) -> String {
 
 /// Renders a country flag badge showing only the flag icon, displaying the country name on mouse hover via tooltip.
 pub fn render_flag_badge<'a, Message: 'a>(
-    storage_dir: &Path,
+    flag_handle: Option<iced::widget::image::Handle>,
     country_code: &str,
     country_name: Option<&str>,
     palette: &AppPalette,
 ) -> Element<'a, Message> {
-    let store = ArchiveStore::new(storage_dir);
-    let flag_path = store.country_flag_path(country_code);
-    let has_image = ArchiveStore::is_real_media_file(&flag_path);
-
-    if !has_image {
-        spawn_background_flag_download(country_code, &flag_path);
-    }
-
     let label = country_name.unwrap_or(country_code).to_string();
 
-    let flag_content: Element<'a, Message> = if has_image {
-        image(crate::gui::media::cached_image_handle(&flag_path))
+    let flag_content: Element<'a, Message> = if let Some(handle) = flag_handle {
+        image(handle)
             .width(Length::Fixed(16.0))
             .height(Length::Fixed(11.0))
             .boxed()

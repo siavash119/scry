@@ -1,24 +1,28 @@
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 
 use bough_core::{
-    CompiledKeybinds, CompiledPluginKeybinds, FeedItem, KeyPressInput, KeybindCollision, NavAction,
-    PluginKeybindSpec, ShellCommand, ShellSettings, ShellTabKind, TabBadge, TabId, TabTree,
+    CompiledKeybinds, CompiledPluginKeybinds, FeedItem, KeybindCollision, NavAction,
+    PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, ShellCommand, ShellSettings,
+    ShellTabKind, TabBadge, TabId, TabTree, WorkspaceEffects, format_shell_help,
 };
 use iced::widget::{container, text};
 use iced::{Element, Length, Subscription, Task, Widget};
 
+use crate::dockable_panel::{DockablePanelContent, DockablePanelId, DockablePanelState};
+use crate::media::MediaCache;
 use crate::plugin::{
-    OpenPluginContainer, OpenPluginTab, PluginHeaderAction, PluginOutcome, PluginRoute,
-    PluginSettingsSection, PluginUpdateContext, PluginViewContext, RouteInPlaceUpdate,
-    SYSTEM_PLUGIN_ID, ViewPlugin,
+    OpenPanelInfo, PluginEvent, PluginHeaderAction, PluginHeaderContext, PluginInputEvent,
+    PluginOutcome, PluginRoute, PluginSettingsSection, PluginSnapshot, PluginStateRef,
+    PluginTopology, PluginUpdateContext, PluginViewContext, RouteInPlaceUpdate, SYSTEM_PLUGIN_ID,
+    ViewPlugin,
 };
 use crate::profile::{PluginContext, ShellProfile};
 use crate::search_bar::SearchStatus;
 use crate::settings_view::PluginSettingsSummary;
 use crate::sidebar::{SidebarActionSpec, SidebarHeaderButton};
 use crate::theme::AppPalette;
+use crate::workspace::ShellWorkspace;
 
 /// Type-erased cloneable message payload carried by [`RouterMessage`].
 pub trait DynPluginMessage: std::fmt::Debug + Send + 'static {
@@ -87,20 +91,15 @@ trait ErasedViewPlugin: Send + 'static {
     fn id(&self) -> &'static str;
     fn name(&self) -> &'static str;
     fn description(&self) -> &'static str;
-    fn inner_any(&self) -> &dyn Any;
-    fn inner_any_mut(&mut self) -> &mut dyn Any;
+    fn wrapper_any(&self) -> &dyn Any;
+    fn wrapper_any_mut(&mut self) -> &mut dyn Any;
 
     fn init_from_disk(&mut self, ctx: &PluginContext) -> Task<RouterMessage>;
-    fn on_profile_paths_changed(&mut self, ctx: &PluginContext);
-    fn save_settings_to_disk(&self, ctx: &PluginContext);
+    fn serialize_exported_settings(&self) -> Option<String>;
     fn export_settings_value(&self) -> Option<serde_json::Value>;
     fn validate_settings_value(&self, value: &serde_json::Value) -> Result<(), String>;
-    fn import_settings_value(
-        &mut self,
-        value: &serde_json::Value,
-        ctx: &PluginContext,
-    ) -> Result<(), String>;
-    fn reset_settings_to_default(&mut self, ctx: &PluginContext);
+    fn apply_imported_settings_in_memory(&mut self, value: &serde_json::Value) -> Result<(), String>;
+    fn apply_default_settings_in_memory(&mut self);
 
     fn encode_typed_any_route(&self, route_any: &dyn Any) -> Option<PluginRoute>;
 
@@ -113,169 +112,103 @@ trait ErasedViewPlugin: Send + 'static {
 
     fn routes_match_erased(&self, a: &PluginRoute, b: &PluginRoute) -> bool;
     fn standalone_default_tabs_erased(&self) -> Vec<(String, PluginRoute)>;
-    fn sidebar_header_actions(&self) -> Vec<PluginHeaderAction>;
-    fn on_header_action_erased(
+    fn sidebar_header_actions(&self, active_route: Option<&PluginRoute>) -> Vec<PluginHeaderAction>;
+    fn sync_open_panels_erased(&mut self, panels: Vec<OpenPanelInfo>);
+    fn open_panels(&self) -> &[OpenPanelInfo];
+    fn keybind_specs(&self) -> Vec<PluginKeybindSpec>;
+    fn settings_sections(&self) -> Vec<PluginSettingsSection>;
+
+    fn sync_live_private_tabs(&mut self, live_private_ids: &HashSet<TabId>);
+    fn stash_tab(&mut self, tab_id: TabId, is_private: bool);
+    fn remove_tab(&mut self, tab_id: TabId);
+    fn prune_closed(&mut self, retained_closed_ids: &HashSet<TabId>);
+    fn purge_all_private(
         &mut self,
-        action_id: &str,
+        workspace: &ShellWorkspace,
         ctx: PluginUpdateContext,
-    ) -> PluginOutcome<PluginRoute, RouterMessage>;
-
-    fn on_session_tree_loaded_erased(&mut self, tabs: &[(TabId, &PluginRoute, TabBadge, bool)]);
-    #[allow(clippy::type_complexity)]
-    fn sync_open_tree_erased(
-        &mut self,
-        tabs: &[(TabId, &PluginRoute, &str, TabBadge, bool, bool)],
-        containers: &[(TabId, &str, Vec<(TabId, &PluginRoute, &str, bool)>, bool, bool)],
-    );
-    fn on_tab_activated_erased(
-        &mut self,
-        tab_id: TabId,
-        route: &PluginRoute,
-        is_private: bool,
-    ) -> PluginOutcome<PluginRoute, RouterMessage>;
-    fn on_tab_opened_background_erased(
-        &mut self,
-        tab_id: TabId,
-        route: &PluginRoute,
-        is_private: bool,
-    ) -> PluginOutcome<PluginRoute, RouterMessage>;
-    fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool);
-    fn on_tab_restored_erased(
-        &mut self,
-        tab_id: TabId,
-        route: &PluginRoute,
-        is_private: bool,
-    ) -> PluginOutcome<PluginRoute, RouterMessage>;
-    fn on_closed_tabs_pruned(&mut self, retained_closed_ids: &HashSet<TabId>);
-    fn on_all_private_closed(&mut self);
-
-    fn on_container_activated_erased(
-        &mut self,
-        container_id: TabId,
-        descendants: &[(TabId, &PluginRoute)],
-        is_private: bool,
-    ) -> PluginOutcome<PluginRoute, RouterMessage>;
-    fn on_container_children_changed_erased(
-        &mut self,
-        container_id: TabId,
-        descendants: &[(TabId, &PluginRoute)],
-        is_private: bool,
+        media: &mut MediaCache,
     ) -> PluginOutcome<PluginRoute, RouterMessage>;
 
     fn update_erased(
         &mut self,
+        workspace: &ShellWorkspace,
         ctx: PluginUpdateContext,
+        media: &mut MediaCache,
         payload: Box<dyn DynPluginMessage>,
     ) -> PluginOutcome<PluginRoute, RouterMessage>;
 
+    fn dispatch_event_erased(
+        &mut self,
+        workspace: &ShellWorkspace,
+        ctx: PluginUpdateContext,
+        media: &mut MediaCache,
+        event: PluginEvent<PluginRoute>,
+    ) -> PluginOutcome<PluginRoute, RouterMessage>;
+
+    fn dispatch_input_erased(
+        &mut self,
+        workspace: &ShellWorkspace,
+        ctx: PluginUpdateContext,
+        media: &mut MediaCache,
+        input: PluginInputEvent,
+    ) -> Option<PluginOutcome<PluginRoute, RouterMessage>>;
+
     fn view_erased<'a>(
         &'a self,
+        workspace: &'a ShellWorkspace,
         tab_id: TabId,
-        route: &PluginRoute,
+        route: &'a PluginRoute,
+        media: &'a MediaCache,
         ctx: PluginViewContext<'a>,
     ) -> Element<'a, RouterMessage>;
 
     fn supports_custom_container(&self) -> bool;
+
     fn view_container_erased<'a>(
         &'a self,
+        workspace: &'a ShellWorkspace,
         container_id: TabId,
-        descendants: &[(TabId, &PluginRoute)],
+        descendants: &[(TabId, &'a PluginRoute)],
+        media: &'a MediaCache,
         ctx: PluginViewContext<'a>,
     ) -> Option<Element<'a, RouterMessage>>;
 
-    fn feed_items_erased(&self, tab_id: TabId, route: &PluginRoute) -> Vec<FeedItem>;
+    fn feed_items_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: &PluginRoute,
+        media: &MediaCache,
+    ) -> Vec<FeedItem>;
 
-    fn view_overlay_erased<'a>(
+    fn is_panel_active_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        media: &MediaCache,
+    ) -> bool;
+
+    #[allow(clippy::too_many_arguments)]
+    fn view_panel_erased<'a>(
         &'a self,
-        window_id: Option<iced::window::Id>,
-        active_tab: Option<TabId>,
+        workspace: &'a ShellWorkspace,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        media: &'a MediaCache,
         window_size: iced::Size,
+        is_detached: bool,
         palette: AppPalette,
-    ) -> Option<Element<'a, RouterMessage>>;
+    ) -> Option<DockablePanelContent<'a, RouterMessage>>;
 
-    fn view_auxiliary_window_erased<'a>(
-        &'a self,
-        aux_key: &str,
-        window_id: iced::window::Id,
-        window_size: iced::Size,
-        palette: AppPalette,
-    ) -> Element<'a, RouterMessage>;
-    fn auxiliary_window_title(&self, aux_key: &str) -> String;
-    fn on_auxiliary_window_resized_erased(
-        &mut self,
-        aux_key: &str,
-        width: f32,
-        height: f32,
-    ) -> PluginOutcome<PluginRoute, RouterMessage>;
-    fn on_auxiliary_window_moved_erased(
-        &mut self,
-        aux_key: &str,
-        pos: iced::Point,
-    ) -> PluginOutcome<PluginRoute, RouterMessage>;
-    fn on_auxiliary_window_close_requested_erased(
-        &mut self,
-        aux_key: &str,
-    ) -> PluginOutcome<PluginRoute, RouterMessage>;
-
-    fn on_window_resized(
-        &mut self,
-        active_tab: Option<TabId>,
-        content_width: f32,
-        content_height: f32,
-    );
-    fn on_file_dropped_erased(
-        &mut self,
-        window_id: iced::window::Id,
-        active_tab: Option<TabId>,
-        path: PathBuf,
-    ) -> PluginOutcome<PluginRoute, RouterMessage>;
-
-    fn keybind_specs(&self) -> Vec<PluginKeybindSpec>;
-    fn on_keybind_action_erased(
-        &mut self,
-        action_id: &str,
-        ctx: PluginUpdateContext,
-    ) -> PluginOutcome<PluginRoute, RouterMessage>;
-    fn on_raw_key_press_erased(
-        &mut self,
-        input: &KeyPressInput,
-        is_input_focused: bool,
-        ctx: PluginUpdateContext,
-    ) -> Option<PluginOutcome<PluginRoute, RouterMessage>>;
-    fn on_close_overlay_erased(
-        &mut self,
-        is_input_focused: bool,
-        ctx: PluginUpdateContext,
-    ) -> Option<PluginOutcome<PluginRoute, RouterMessage>>;
-    fn on_mouse_nav_erased(
-        &mut self,
-        forward: bool,
-        ctx: PluginUpdateContext,
-    ) -> Option<PluginOutcome<PluginRoute, RouterMessage>>;
-
-    fn search_status(&self, tab_id: TabId, query: &str) -> SearchStatus;
-    fn on_search_query_changed_erased(
-        &mut self,
+    fn search_status(
+        &self,
+        workspace: &ShellWorkspace,
         tab_id: TabId,
         query: &str,
-    ) -> PluginOutcome<PluginRoute, RouterMessage>;
-    fn on_search_step_erased(
-        &mut self,
-        tab_id: TabId,
-        forward: bool,
-        query: &str,
-    ) -> PluginOutcome<PluginRoute, RouterMessage>;
-    fn on_search_toggle_highlight_erased(
-        &mut self,
-        tab_id: TabId,
-        enabled: bool,
-    ) -> PluginOutcome<PluginRoute, RouterMessage>;
-    fn on_search_closed_erased(
-        &mut self,
-        tab_id: TabId,
-    ) -> PluginOutcome<PluginRoute, RouterMessage>;
+        media: &MediaCache,
+    ) -> SearchStatus;
 
-    fn settings_sections(&self) -> Vec<PluginSettingsSection>;
     fn view_settings_section_erased<'a>(
         &'a self,
         section_id: &str,
@@ -285,15 +218,65 @@ trait ErasedViewPlugin: Send + 'static {
 
     fn subscription_erased(
         &self,
-        open_tabs: &[(TabId, &PluginRoute, TabBadge, bool)],
+        workspace: &ShellWorkspace,
+        active_tab: Option<TabId>,
+        media: &MediaCache,
     ) -> Subscription<RouterMessage>;
+
+    fn cli_subcommands(&self) -> &'static [PluginCliSubcommand];
+    fn execute_cli(
+        &self,
+        ctx: &PluginContext,
+        subcommand: &str,
+        args: &[String],
+    ) -> Result<(), i32>;
 }
 
-struct PluginWrapper<P: ViewPlugin>(P);
+struct PluginWrapper<P: ViewPlugin> {
+    plugin: P,
+    tabs: PluginTabStore<P::TabState>,
+    last_routes: HashMap<TabId, P::Route>,
+    open_panels_cache: Vec<OpenPanelInfo>,
+}
 
 impl<P: ViewPlugin> PluginWrapper<P> {
+    fn new(plugin: P) -> Self {
+        Self {
+            plugin,
+            tabs: PluginTabStore::new(),
+            last_routes: HashMap::new(),
+            open_panels_cache: Vec::new(),
+        }
+    }
+
+    fn topology<'a>(
+        &'a self,
+        workspace: &'a ShellWorkspace,
+        active_tab: Option<TabId>,
+    ) -> PluginTopology<'a, P::Route> {
+        PluginTopology::new(
+            workspace,
+            self.plugin.id(),
+            active_tab,
+            &self.open_panels_cache,
+        )
+    }
+
+    fn snapshot<'a>(
+        &'a self,
+        workspace: &'a ShellWorkspace,
+        active_tab: Option<TabId>,
+        media: &'a MediaCache,
+    ) -> PluginSnapshot<'a, P::Route, P::TabState> {
+        PluginSnapshot {
+            tabs: &self.tabs,
+            topology: self.topology(workspace, active_tab),
+            media,
+        }
+    }
+
     fn encode_route(&self, r: &P::Route) -> Option<PluginRoute> {
-        PluginRoute::from_typed(self.0.id(), self.0.route_meta(r), r)
+        PluginRoute::from_typed(self.plugin.id(), self.plugin.route_meta(r), r)
     }
 
     fn map_nav(&self, nav: NavAction<P::Route>) -> Option<NavAction<PluginRoute>> {
@@ -323,27 +306,26 @@ impl<P: ViewPlugin> PluginWrapper<P> {
     }
 
     fn map_outcome(
-        &self,
+        &mut self,
         outcome: PluginOutcome<P::Route, P::Message>,
     ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let pid = self.0.id().to_string();
+        let pid = self.plugin.id().to_string();
         let nav_actions = outcome
             .nav_actions
             .into_iter()
             .filter_map(|(src, nav)| Some((src, self.map_nav(nav)?)))
             .collect();
-        let route_updates = outcome
-            .route_updates
-            .into_iter()
-            .filter_map(|upd| {
-                Some(RouteInPlaceUpdate {
+        let mut route_updates = Vec::with_capacity(outcome.route_updates.len());
+        for upd in outcome.route_updates {
+            if let Some(encoded) = self.encode_route(&upd.route) {
+                route_updates.push(RouteInPlaceUpdate {
                     tab_id: upd.tab_id,
-                    route: self.encode_route(&upd.route)?,
+                    route: encoded,
                     new_title: upd.new_title,
                     record_history: upd.record_history,
-                })
-            })
-            .collect();
+                });
+            }
+        }
 
         PluginOutcome {
             task: outcome.task.map(move |m| RouterMessage {
@@ -358,82 +340,195 @@ impl<P: ViewPlugin> PluginWrapper<P> {
             shell_commands: outcome.shell_commands,
             open_settings_section: outcome.open_settings_section,
             settings_status: outcome.settings_status,
-            aux_window_actions: outcome.aux_window_actions,
+            panel_actions: outcome.panel_actions,
             save_settings: outcome.save_settings,
             clipboard_write: outcome.clipboard_write,
+        }
+    }
+
+    fn decode_event(&self, event: PluginEvent<PluginRoute>) -> Option<PluginEvent<P::Route>> {
+        match event {
+            PluginEvent::ProfilePathsChanged(ctx) => Some(PluginEvent::ProfilePathsChanged(ctx)),
+            PluginEvent::SessionTreeLoaded(items) => {
+                let decoded = items
+                    .into_iter()
+                    .filter_map(|(tid, r, b, priv_flag)| {
+                        Some((tid, r.decode_payload::<P::Route>()?, b, priv_flag))
+                    })
+                    .collect();
+                Some(PluginEvent::SessionTreeLoaded(decoded))
+            }
+            PluginEvent::TabActivated {
+                tab_id,
+                route,
+                is_private,
+            } => Some(PluginEvent::TabActivated {
+                tab_id,
+                route: route.decode_payload::<P::Route>()?,
+                is_private,
+            }),
+            PluginEvent::TabOpenedBackground {
+                tab_id,
+                route,
+                is_private,
+            } => Some(PluginEvent::TabOpenedBackground {
+                tab_id,
+                route: route.decode_payload::<P::Route>()?,
+                is_private,
+            }),
+            PluginEvent::TabRestored {
+                tab_id,
+                route,
+                is_private,
+            } => Some(PluginEvent::TabRestored {
+                tab_id,
+                route: route.decode_payload::<P::Route>()?,
+                is_private,
+            }),
+            PluginEvent::AllPrivateClosed => Some(PluginEvent::AllPrivateClosed),
+            PluginEvent::ContainerActivated {
+                container_id,
+                descendants,
+                is_private,
+            } => {
+                let decoded = descendants
+                    .into_iter()
+                    .filter_map(|(tid, r)| Some((tid, r.decode_payload::<P::Route>()?)))
+                    .collect();
+                Some(PluginEvent::ContainerActivated {
+                    container_id,
+                    descendants: decoded,
+                    is_private,
+                })
+            }
+            PluginEvent::ContainerChildrenChanged {
+                container_id,
+                descendants,
+                is_private,
+            } => {
+                let decoded = descendants
+                    .into_iter()
+                    .filter_map(|(tid, r)| Some((tid, r.decode_payload::<P::Route>()?)))
+                    .collect();
+                Some(PluginEvent::ContainerChildrenChanged {
+                    container_id,
+                    descendants: decoded,
+                    is_private,
+                })
+            }
+            PluginEvent::HeaderAction(act) => Some(PluginEvent::HeaderAction(act)),
+            PluginEvent::KeybindAction(act) => Some(PluginEvent::KeybindAction(act)),
+            PluginEvent::WindowResized {
+                active_tab,
+                content_width,
+                content_height,
+            } => Some(PluginEvent::WindowResized {
+                active_tab,
+                content_width,
+                content_height,
+            }),
+            PluginEvent::FileDropped {
+                window_id,
+                active_tab,
+                path,
+            } => Some(PluginEvent::FileDropped {
+                window_id,
+                active_tab,
+                path,
+            }),
+            PluginEvent::SearchQueryChanged { tab_id, query } => {
+                Some(PluginEvent::SearchQueryChanged { tab_id, query })
+            }
+            PluginEvent::SearchStep {
+                tab_id,
+                forward,
+                query,
+            } => Some(PluginEvent::SearchStep {
+                tab_id,
+                forward,
+                query,
+            }),
+            PluginEvent::SearchToggleHighlight { tab_id, enabled } => {
+                Some(PluginEvent::SearchToggleHighlight { tab_id, enabled })
+            }
+            PluginEvent::SearchClosed { tab_id } => Some(PluginEvent::SearchClosed { tab_id }),
+            PluginEvent::PanelClosed {
+                panel_key,
+                target_tab,
+            } => Some(PluginEvent::PanelClosed {
+                panel_key,
+                target_tab,
+            }),
+            PluginEvent::PanelPinChanged {
+                panel_key,
+                pinned_tab_id,
+            } => Some(PluginEvent::PanelPinChanged {
+                panel_key,
+                pinned_tab_id,
+            }),
         }
     }
 }
 
 impl<P: ViewPlugin> ErasedViewPlugin for PluginWrapper<P> {
     fn id(&self) -> &'static str {
-        self.0.id()
+        self.plugin.id()
     }
 
     fn name(&self) -> &'static str {
-        self.0.name()
+        self.plugin.name()
     }
 
     fn description(&self) -> &'static str {
-        self.0.description()
+        self.plugin.description()
     }
 
-    fn inner_any(&self) -> &dyn Any {
-        &self.0
+    fn wrapper_any(&self) -> &dyn Any {
+        self
     }
 
-    fn inner_any_mut(&mut self) -> &mut dyn Any {
-        &mut self.0
+    fn wrapper_any_mut(&mut self) -> &mut dyn Any {
+        self
     }
 
     fn init_from_disk(&mut self, ctx: &PluginContext) -> Task<RouterMessage> {
         let loaded = std::fs::read_to_string(&ctx.config_file)
             .ok()
             .and_then(|s| serde_json::from_str::<P::Settings>(&s).ok())
-            .unwrap_or_else(|| self.0.settings());
-        let pid = self.0.id().to_string();
-        self.0.init(ctx, loaded).map(move |m| RouterMessage {
-            plugin_id: pid.clone(),
-            payload: Box::new(m),
-        })
+            .unwrap_or_else(|| self.plugin.settings());
+        let pid = self.plugin.id().to_string();
+        self.plugin
+            .init(ctx, loaded, &mut self.tabs)
+            .map(move |m| RouterMessage {
+                plugin_id: pid.clone(),
+                payload: Box::new(m),
+            })
     }
 
-    fn save_settings_to_disk(&self, ctx: &PluginContext) {
-        let settings = self.0.settings();
-        if let Ok(json) = serde_json::to_string_pretty(&settings) {
-            crate::profile::persist_file_nonblocking(ctx.config_file.clone(), json, ctx.is_sandboxed);
-        }
+    fn serialize_exported_settings(&self) -> Option<String> {
+        serde_json::to_string_pretty(&self.plugin.export_settings()).ok()
     }
 
     fn export_settings_value(&self) -> Option<serde_json::Value> {
-        serde_json::to_value(self.0.export_settings()).ok()
+        serde_json::to_value(self.plugin.export_settings()).ok()
     }
 
     fn validate_settings_value(&self, value: &serde_json::Value) -> Result<(), String> {
         serde_json::from_value::<P::Settings>(value.clone())
             .map(|_| ())
-            .map_err(|e| format!("Invalid settings for plugin '{}': {e}", self.0.id()))
+            .map_err(|e| format!("Invalid settings for plugin '{}': {e}", self.plugin.id()))
     }
 
-    fn import_settings_value(
-        &mut self,
-        value: &serde_json::Value,
-        ctx: &PluginContext,
-    ) -> Result<(), String> {
+    fn apply_imported_settings_in_memory(&mut self, value: &serde_json::Value) -> Result<(), String> {
         let parsed: P::Settings = serde_json::from_value(value.clone())
-            .map_err(|e| format!("Invalid settings for plugin '{}': {e}", self.0.id()))?;
-        self.0.apply_settings(parsed);
-        self.save_settings_to_disk(ctx);
+            .map_err(|e| format!("Invalid settings for plugin '{}': {e}", self.plugin.id()))?;
+        self.plugin.apply_settings(parsed, &mut self.tabs);
         Ok(())
     }
 
-    fn reset_settings_to_default(&mut self, ctx: &PluginContext) {
-        self.0.apply_settings(P::Settings::default());
-        self.save_settings_to_disk(ctx);
-    }
-
-    fn on_profile_paths_changed(&mut self, ctx: &PluginContext) {
-        self.0.on_profile_paths_changed(ctx);
+    fn apply_default_settings_in_memory(&mut self) {
+        self.plugin
+            .apply_settings(P::Settings::default(), &mut self.tabs);
     }
 
     fn encode_typed_any_route(&self, route_any: &dyn Any) -> Option<PluginRoute> {
@@ -447,12 +542,12 @@ impl<P: ViewPlugin> ErasedViewPlugin for PluginWrapper<P> {
         active_route: Option<&PluginRoute>,
         is_private: bool,
     ) -> Option<(NavAction<PluginRoute>, Task<RouterMessage>)> {
-        let decoded_active = active_route.and_then(|r| r.decode_payload::<P::Route>());
+        let decoded_active = active_route.and_then(|r| r.typed::<P::Route>());
         let (nav, task) = self
-            .0
-            .parse_url(input, decoded_active.as_ref(), is_private)?;
+            .plugin
+            .parse_url(input, decoded_active, is_private)?;
         let mapped_nav = self.map_nav(nav)?;
-        let pid = self.0.id().to_string();
+        let pid = self.plugin.id().to_string();
         let mapped_task = task.map(move |m| RouterMessage {
             plugin_id: pid.clone(),
             payload: Box::new(m),
@@ -461,194 +556,213 @@ impl<P: ViewPlugin> ErasedViewPlugin for PluginWrapper<P> {
     }
 
     fn routes_match_erased(&self, a: &PluginRoute, b: &PluginRoute) -> bool {
-        if let (Some(ta), Some(tb)) = (
-            a.decode_payload::<P::Route>(),
-            b.decode_payload::<P::Route>(),
-        ) {
-            self.0.routes_match(&ta, &tb)
-        } else {
-            a == b
+        match (a.typed::<P::Route>(), b.typed::<P::Route>()) {
+            (Some(ra), Some(rb)) => self.plugin.routes_match(ra, rb),
+            _ => a == b,
         }
     }
 
     fn standalone_default_tabs_erased(&self) -> Vec<(String, PluginRoute)> {
-        self.0
+        self.plugin
             .standalone_default_tabs()
             .into_iter()
             .filter_map(|(title, r)| Some((title, self.encode_route(&r)?)))
             .collect()
     }
 
-    fn sidebar_header_actions(&self) -> Vec<PluginHeaderAction> {
-        self.0.sidebar_header_actions()
+    fn sidebar_header_actions(&self, active_route: Option<&PluginRoute>) -> Vec<PluginHeaderAction> {
+        let filtered = active_route.filter(|r| r.plugin_id == self.plugin.id());
+        self.plugin
+            .sidebar_header_actions(PluginHeaderContext::new(&self.open_panels_cache, filtered))
     }
 
-    fn on_header_action_erased(
+    fn sync_open_panels_erased(&mut self, panels: Vec<OpenPanelInfo>) {
+        self.open_panels_cache = panels;
+    }
+
+    fn open_panels(&self) -> &[OpenPanelInfo] {
+        &self.open_panels_cache
+    }
+
+    fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
+        self.plugin.keybind_specs()
+    }
+
+    fn settings_sections(&self) -> Vec<PluginSettingsSection> {
+        self.plugin.settings_sections()
+    }
+
+    fn sync_live_private_tabs(&mut self, live_private_ids: &HashSet<TabId>) {
+        self.tabs.sync_live_private_tabs(live_private_ids);
+    }
+
+    fn stash_tab(&mut self, tab_id: TabId, is_private: bool) {
+        self.tabs.stash_tab(tab_id, is_private);
+    }
+
+    fn remove_tab(&mut self, tab_id: TabId) {
+        self.tabs.remove(tab_id);
+        self.last_routes.remove(&tab_id);
+    }
+
+    fn prune_closed(&mut self, retained_closed_ids: &HashSet<TabId>) {
+        self.tabs.prune_closed(retained_closed_ids);
+        self.last_routes
+            .retain(|id, _| self.tabs.contains_live(*id) || retained_closed_ids.contains(id));
+    }
+
+    fn purge_all_private(
         &mut self,
-        action_id: &str,
+        workspace: &ShellWorkspace,
         ctx: PluginUpdateContext,
+        media: &mut MediaCache,
     ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let out = self.0.on_header_action(action_id, ctx);
-        self.map_outcome(out)
-    }
-
-    fn on_session_tree_loaded_erased(&mut self, tabs: &[(TabId, &PluginRoute, TabBadge, bool)]) {
-        let decoded: Vec<(TabId, P::Route, TabBadge, bool)> = tabs
-            .iter()
-            .filter_map(|(tid, r, badge, is_priv)| {
-                Some((*tid, r.decode_payload::<P::Route>()?, badge.clone(), *is_priv))
-            })
-            .collect();
-        self.0.on_session_tree_loaded(&decoded);
-    }
-
-    fn sync_open_tree_erased(
-        &mut self,
-        tabs: &[(TabId, &PluginRoute, &str, TabBadge, bool, bool)],
-        containers: &[(TabId, &str, Vec<(TabId, &PluginRoute, &str, bool)>, bool, bool)],
-    ) {
-        let decoded_tabs: Vec<OpenPluginTab<P::Route>> = tabs
-            .iter()
-            .filter_map(|(tid, r, title, badge, is_priv, is_act)| {
-                Some(OpenPluginTab {
-                    tab_id: *tid,
-                    route: r.decode_payload::<P::Route>()?,
-                    title: (*title).to_string(),
-                    badge: badge.clone(),
-                    is_private: *is_priv,
-                    is_active: *is_act,
-                })
-            })
-            .collect();
-        let decoded_containers: Vec<OpenPluginContainer<P::Route>> = containers
-            .iter()
-            .map(|(cid, title, children, is_priv, is_act)| OpenPluginContainer {
-                container_id: *cid,
-                title: (*title).to_string(),
-                child_routes: children
-                    .iter()
-                    .filter_map(|(tid, r, ctitle, cpriv)| {
-                        Some((
-                            *tid,
-                            r.decode_payload::<P::Route>()?,
-                            (*ctitle).to_string(),
-                            *cpriv,
-                        ))
-                    })
-                    .collect(),
-                is_private: *is_priv,
-                is_active: *is_act,
-            })
-            .collect();
-        self.0.sync_open_tree(&decoded_tabs, &decoded_containers);
-    }
-
-    fn on_tab_activated_erased(
-        &mut self,
-        tab_id: TabId,
-        route: &PluginRoute,
-        is_private: bool,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let Some(typed) = route.decode_payload::<P::Route>() else {
-            return PluginOutcome::none();
+        self.tabs.purge_all_private();
+        self.last_routes
+            .retain(|id, _| self.tabs.contains_live(*id) || self.tabs.contains_stashed(*id));
+        let topology = PluginTopology::new(
+            workspace,
+            self.plugin.id(),
+            ctx.active_tab,
+            &self.open_panels_cache,
+        );
+        let state = PluginStateRef {
+            tabs: &mut self.tabs,
+            topology,
+            media,
         };
-        let out = self.0.on_tab_activated(tab_id, &typed, is_private);
-        self.map_outcome(out)
-    }
-
-    fn on_tab_opened_background_erased(
-        &mut self,
-        tab_id: TabId,
-        route: &PluginRoute,
-        is_private: bool,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let Some(typed) = route.decode_payload::<P::Route>() else {
-            return PluginOutcome::none();
-        };
-        let out = self.0.on_tab_opened_background(tab_id, &typed, is_private);
-        self.map_outcome(out)
-    }
-
-    fn on_tab_stashed(&mut self, tab_id: TabId, is_private: bool) {
-        self.0.on_tab_stashed(tab_id, is_private);
-    }
-
-    fn on_tab_restored_erased(
-        &mut self,
-        tab_id: TabId,
-        route: &PluginRoute,
-        is_private: bool,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let Some(typed) = route.decode_payload::<P::Route>() else {
-            return PluginOutcome::none();
-        };
-        let out = self.0.on_tab_restored(tab_id, &typed, is_private);
-        self.map_outcome(out)
-    }
-
-    fn on_closed_tabs_pruned(&mut self, retained_closed_ids: &HashSet<TabId>) {
-        self.0.on_closed_tabs_pruned(retained_closed_ids);
-    }
-
-    fn on_all_private_closed(&mut self) {
-        self.0.on_all_private_closed();
-    }
-
-    fn on_container_activated_erased(
-        &mut self,
-        container_id: TabId,
-        descendants: &[(TabId, &PluginRoute)],
-        is_private: bool,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let decoded: Vec<(TabId, P::Route)> = descendants
-            .iter()
-            .filter_map(|(tid, r)| Some((*tid, r.decode_payload::<P::Route>()?)))
-            .collect();
         let out = self
-            .0
-            .on_container_activated(container_id, &decoded, is_private);
-        self.map_outcome(out)
-    }
-
-    fn on_container_children_changed_erased(
-        &mut self,
-        container_id: TabId,
-        descendants: &[(TabId, &PluginRoute)],
-        is_private: bool,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let decoded: Vec<(TabId, P::Route)> = descendants
-            .iter()
-            .filter_map(|(tid, r)| Some((*tid, r.decode_payload::<P::Route>()?)))
-            .collect();
-        let out = self
-            .0
-            .on_container_children_changed(container_id, &decoded, is_private);
+            .plugin
+            .on_event(ctx, state, PluginEvent::AllPrivateClosed);
         self.map_outcome(out)
     }
 
     fn update_erased(
         &mut self,
+        workspace: &ShellWorkspace,
         ctx: PluginUpdateContext,
+        media: &mut MediaCache,
         payload: Box<dyn DynPluginMessage>,
     ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        if let Ok(typed) = payload.into_any().downcast::<P::Message>() {
-            let out = self.0.update(ctx, *typed);
-            self.map_outcome(out)
-        } else {
-            PluginOutcome::none()
+        let Ok(typed_msg) = payload.into_any().downcast::<P::Message>() else {
+            return PluginOutcome::none();
+        };
+        let topology = PluginTopology::new(
+            workspace,
+            self.plugin.id(),
+            ctx.active_tab,
+            &self.open_panels_cache,
+        );
+        let state = PluginStateRef {
+            tabs: &mut self.tabs,
+            topology,
+            media,
+        };
+        let out = self.plugin.update(ctx, state, *typed_msg);
+        self.map_outcome(out)
+    }
+
+    fn dispatch_event_erased(
+        &mut self,
+        workspace: &ShellWorkspace,
+        ctx: PluginUpdateContext,
+        media: &mut MediaCache,
+        event: PluginEvent<PluginRoute>,
+    ) -> PluginOutcome<PluginRoute, RouterMessage> {
+        let Some(typed_event) = self.decode_event(event) else {
+            return PluginOutcome::none();
+        };
+
+        match &typed_event {
+            PluginEvent::SessionTreeLoaded(items) => {
+                for &(tab_id, ref route, _, is_private) in items {
+                    self.tabs.entry_or_default(tab_id, is_private);
+                    self.last_routes.insert(tab_id, route.clone());
+                }
+            }
+            PluginEvent::TabActivated {
+                tab_id,
+                route,
+                is_private,
+            }
+            | PluginEvent::TabOpenedBackground {
+                tab_id,
+                route,
+                is_private,
+            } => {
+                let reset = self
+                    .last_routes
+                    .get(tab_id)
+                    .is_some_and(|prev| !self.plugin.routes_match(prev, route));
+                self.tabs.activate_or_open(*tab_id, *is_private, reset);
+                self.last_routes.insert(*tab_id, route.clone());
+            }
+            PluginEvent::TabRestored {
+                tab_id,
+                route,
+                is_private,
+            } => {
+                self.tabs.restore_tab(*tab_id, *is_private);
+                self.last_routes.insert(*tab_id, route.clone());
+            }
+            PluginEvent::AllPrivateClosed => {
+                self.tabs.purge_all_private();
+                self.last_routes.retain(|id, _| {
+                    self.tabs.contains_live(*id) || self.tabs.contains_stashed(*id)
+                });
+            }
+            _ => {}
         }
+
+        let topology = PluginTopology::new(
+            workspace,
+            self.plugin.id(),
+            ctx.active_tab,
+            &self.open_panels_cache,
+        );
+        let state = PluginStateRef {
+            tabs: &mut self.tabs,
+            topology,
+            media,
+        };
+        let out = self.plugin.on_event(ctx, state, typed_event);
+        self.map_outcome(out)
+    }
+
+    fn dispatch_input_erased(
+        &mut self,
+        workspace: &ShellWorkspace,
+        ctx: PluginUpdateContext,
+        media: &mut MediaCache,
+        input: PluginInputEvent,
+    ) -> Option<PluginOutcome<PluginRoute, RouterMessage>> {
+        let topology = PluginTopology::new(
+            workspace,
+            self.plugin.id(),
+            ctx.active_tab,
+            &self.open_panels_cache,
+        );
+        let state = PluginStateRef {
+            tabs: &mut self.tabs,
+            topology,
+            media,
+        };
+        let out = self.plugin.on_input(ctx, state, input)?;
+        Some(self.map_outcome(out))
     }
 
     fn view_erased<'a>(
         &'a self,
+        workspace: &'a ShellWorkspace,
         tab_id: TabId,
-        route: &PluginRoute,
+        route: &'a PluginRoute,
+        media: &'a MediaCache,
         ctx: PluginViewContext<'a>,
     ) -> Element<'a, RouterMessage> {
         let p = ctx.palette;
-        let Some(typed) = route.decode_payload::<P::Route>() else {
+        let Some(typed) = route.typed::<P::Route>() else {
             return container(
-                text(format!("Invalid route payload for '{}'", self.0.id()))
+                text(format!("Invalid route payload for '{}'", self.plugin.id()))
                     .size(14)
                     .color(p.danger),
             )
@@ -658,9 +772,10 @@ impl<P: ViewPlugin> ErasedViewPlugin for PluginWrapper<P> {
             .center_y(Length::Fill)
             .boxed();
         };
-        let pid = self.0.id();
-        self.0
-            .view(tab_id, &typed, ctx)
+        let pid = self.plugin.id();
+        let snap = self.snapshot(workspace, Some(tab_id), media);
+        self.plugin
+            .view(tab_id, typed, snap, ctx)
             .map(move |m| RouterMessage {
                 plugin_id: pid.to_string(),
                 payload: Box::new(m),
@@ -669,22 +784,25 @@ impl<P: ViewPlugin> ErasedViewPlugin for PluginWrapper<P> {
     }
 
     fn supports_custom_container(&self) -> bool {
-        self.0.supports_custom_container()
+        self.plugin.supports_custom_container()
     }
 
     fn view_container_erased<'a>(
         &'a self,
+        workspace: &'a ShellWorkspace,
         container_id: TabId,
-        descendants: &[(TabId, &PluginRoute)],
+        descendants: &[(TabId, &'a PluginRoute)],
+        media: &'a MediaCache,
         ctx: PluginViewContext<'a>,
     ) -> Option<Element<'a, RouterMessage>> {
         let decoded: Vec<(TabId, P::Route)> = descendants
             .iter()
             .filter_map(|(tid, r)| Some((*tid, r.decode_payload::<P::Route>()?)))
             .collect();
-        let pid = self.0.id();
-        self.0
-            .view_container(container_id, &decoded, ctx)
+        let pid = self.plugin.id();
+        let snap = self.snapshot(workspace, Some(container_id), media);
+        self.plugin
+            .view_container(container_id, &decoded, snap, ctx)
             .map(|el| {
                 el.map(move |m| RouterMessage {
                     plugin_id: pid.to_string(),
@@ -694,186 +812,65 @@ impl<P: ViewPlugin> ErasedViewPlugin for PluginWrapper<P> {
             })
     }
 
-    fn feed_items_erased(&self, tab_id: TabId, route: &PluginRoute) -> Vec<FeedItem> {
-        let Some(typed) = route.decode_payload::<P::Route>() else {
+    fn feed_items_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        tab_id: TabId,
+        route: &PluginRoute,
+        media: &MediaCache,
+    ) -> Vec<FeedItem> {
+        let Some(typed) = route.typed::<P::Route>() else {
             return Vec::new();
         };
-        self.0.feed_items(tab_id, &typed)
+        self.plugin
+            .feed_items(tab_id, typed, self.snapshot(workspace, Some(tab_id), media))
     }
 
-    fn view_overlay_erased<'a>(
+    fn is_panel_active_erased(
+        &self,
+        workspace: &ShellWorkspace,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        media: &MediaCache,
+    ) -> bool {
+        self.plugin.is_panel_active(
+            panel_key,
+            target_tab,
+            self.snapshot(workspace, target_tab, media),
+        )
+    }
+
+    fn view_panel_erased<'a>(
         &'a self,
-        window_id: Option<iced::window::Id>,
-        active_tab: Option<TabId>,
+        workspace: &'a ShellWorkspace,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        media: &'a MediaCache,
         window_size: iced::Size,
+        is_detached: bool,
         palette: AppPalette,
-    ) -> Option<Element<'a, RouterMessage>> {
-        let pid = self.0.id();
-        self.0
-            .view_overlay(window_id, active_tab, window_size, palette)
-            .map(|el| {
-                el.map(move |m| RouterMessage {
+    ) -> Option<DockablePanelContent<'a, RouterMessage>> {
+        let pid = self.plugin.id();
+        let snap = self.snapshot(workspace, target_tab, media);
+        self.plugin
+            .view_panel(panel_key, target_tab, snap, window_size, is_detached, palette)
+            .map(|content| {
+                content.map(move |m| RouterMessage {
                     plugin_id: pid.to_string(),
                     payload: Box::new(m),
                 })
-                .boxed()
             })
     }
 
-    fn view_auxiliary_window_erased<'a>(
-        &'a self,
-        aux_key: &str,
-        window_id: iced::window::Id,
-        window_size: iced::Size,
-        palette: AppPalette,
-    ) -> Element<'a, RouterMessage> {
-        let pid = self.0.id();
-        self.0
-            .view_auxiliary_window(aux_key, window_id, window_size, palette)
-            .map(move |m| RouterMessage {
-                plugin_id: pid.to_string(),
-                payload: Box::new(m),
-            })
-            .boxed()
-    }
-
-    fn auxiliary_window_title(&self, aux_key: &str) -> String {
-        self.0.auxiliary_window_title(aux_key)
-    }
-
-    fn on_auxiliary_window_resized_erased(
-        &mut self,
-        aux_key: &str,
-        width: f32,
-        height: f32,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let out = self.0.on_auxiliary_window_resized(aux_key, width, height);
-        self.map_outcome(out)
-    }
-
-    fn on_auxiliary_window_moved_erased(
-        &mut self,
-        aux_key: &str,
-        pos: iced::Point,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let out = self.0.on_auxiliary_window_moved(aux_key, pos);
-        self.map_outcome(out)
-    }
-
-    fn on_auxiliary_window_close_requested_erased(
-        &mut self,
-        aux_key: &str,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let out = self.0.on_auxiliary_window_close_requested(aux_key);
-        self.map_outcome(out)
-    }
-
-    fn on_window_resized(
-        &mut self,
-        active_tab: Option<TabId>,
-        content_width: f32,
-        content_height: f32,
-    ) {
-        self.0
-            .on_window_resized(active_tab, content_width, content_height);
-    }
-
-    fn on_file_dropped_erased(
-        &mut self,
-        window_id: iced::window::Id,
-        active_tab: Option<TabId>,
-        path: PathBuf,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let out = self.0.on_file_dropped(window_id, active_tab, path);
-        self.map_outcome(out)
-    }
-
-    fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
-        self.0.keybind_specs()
-    }
-
-    fn on_keybind_action_erased(
-        &mut self,
-        action_id: &str,
-        ctx: PluginUpdateContext,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let out = self.0.on_keybind_action(action_id, ctx);
-        self.map_outcome(out)
-    }
-
-    fn on_raw_key_press_erased(
-        &mut self,
-        input: &KeyPressInput,
-        is_input_focused: bool,
-        ctx: PluginUpdateContext,
-    ) -> Option<PluginOutcome<PluginRoute, RouterMessage>> {
-        self.0
-            .on_raw_key_press(input, is_input_focused, ctx)
-            .map(|out| self.map_outcome(out))
-    }
-
-    fn on_close_overlay_erased(
-        &mut self,
-        is_input_focused: bool,
-        ctx: PluginUpdateContext,
-    ) -> Option<PluginOutcome<PluginRoute, RouterMessage>> {
-        self.0
-            .on_close_overlay(is_input_focused, ctx)
-            .map(|out| self.map_outcome(out))
-    }
-
-    fn on_mouse_nav_erased(
-        &mut self,
-        forward: bool,
-        ctx: PluginUpdateContext,
-    ) -> Option<PluginOutcome<PluginRoute, RouterMessage>> {
-        self.0
-            .on_mouse_nav(forward, ctx)
-            .map(|out| self.map_outcome(out))
-    }
-
-    fn search_status(&self, tab_id: TabId, query: &str) -> SearchStatus {
-        self.0.search_status(tab_id, query)
-    }
-
-    fn on_search_query_changed_erased(
-        &mut self,
+    fn search_status(
+        &self,
+        workspace: &ShellWorkspace,
         tab_id: TabId,
         query: &str,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let out = self.0.on_search_query_changed(tab_id, query);
-        self.map_outcome(out)
-    }
-
-    fn on_search_step_erased(
-        &mut self,
-        tab_id: TabId,
-        forward: bool,
-        query: &str,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let out = self.0.on_search_step(tab_id, forward, query);
-        self.map_outcome(out)
-    }
-
-    fn on_search_toggle_highlight_erased(
-        &mut self,
-        tab_id: TabId,
-        enabled: bool,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let out = self.0.on_search_toggle_highlight(tab_id, enabled);
-        self.map_outcome(out)
-    }
-
-    fn on_search_closed_erased(
-        &mut self,
-        tab_id: TabId,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let out = self.0.on_search_closed(tab_id);
-        self.map_outcome(out)
-    }
-
-    fn settings_sections(&self) -> Vec<PluginSettingsSection> {
-        self.0.settings_sections()
+        media: &MediaCache,
+    ) -> SearchStatus {
+        self.plugin
+            .search_status(tab_id, query, self.snapshot(workspace, Some(tab_id), media))
     }
 
     fn view_settings_section_erased<'a>(
@@ -882,8 +879,8 @@ impl<P: ViewPlugin> ErasedViewPlugin for PluginWrapper<P> {
         viewport_size: iced::Size,
         palette: AppPalette,
     ) -> Element<'a, RouterMessage> {
-        let pid = self.0.id();
-        self.0
+        let pid = self.plugin.id();
+        self.plugin
             .view_settings_section(section_id, viewport_size, palette)
             .map(move |m| RouterMessage {
                 plugin_id: pid.to_string(),
@@ -894,21 +891,30 @@ impl<P: ViewPlugin> ErasedViewPlugin for PluginWrapper<P> {
 
     fn subscription_erased(
         &self,
-        open_tabs: &[(TabId, &PluginRoute, TabBadge, bool)],
+        workspace: &ShellWorkspace,
+        active_tab: Option<TabId>,
+        media: &MediaCache,
     ) -> Subscription<RouterMessage> {
-        let decoded: Vec<(TabId, P::Route, TabBadge, bool)> = open_tabs
-            .iter()
-            .filter_map(|(tid, r, badge, is_priv)| {
-                Some((*tid, r.decode_payload::<P::Route>()?, badge.clone(), *is_priv))
-            })
-            .collect();
-        self.0
-            .subscription(&decoded)
-            .with(self.0.id())
+        self.plugin
+            .subscription(self.snapshot(workspace, active_tab, media))
+            .with(self.plugin.id())
             .map(|(pid, m)| RouterMessage {
                 plugin_id: pid.to_string(),
                 payload: Box::new(m),
             })
+    }
+
+    fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
+        self.plugin.cli_subcommands()
+    }
+
+    fn execute_cli(
+        &self,
+        ctx: &PluginContext,
+        subcommand: &str,
+        args: &[String],
+    ) -> Result<(), i32> {
+        self.plugin.execute_cli(ctx, subcommand, args)
     }
 }
 
@@ -918,8 +924,8 @@ struct PluginEntry {
 }
 
 /// Dynamic multi-plugin dispatcher owned by [`crate::shell::BrowserShell`].
-/// Routes URLs in configured priority order, isolates per-plugin settings and keybindings,
-/// and supports typed downcast inspection (`plugin::<P>` / `plugin_mut::<P>`) for tests and CLI.
+/// Routes URLs in configured priority order, isolates per-plugin settings, keybindings, and
+/// [`PluginTabStore`] lifecycles, and supports typed downcast inspection (`plugin::<P>` / `plugin_tabs::<P>`).
 #[derive(Default)]
 pub struct ViewRouter {
     entries: Vec<PluginEntry>,
@@ -936,7 +942,7 @@ impl ViewRouter {
         let empty_overrides = HashMap::new();
         let compiled = CompiledPluginKeybinds::compile(&specs, &empty_overrides);
         self.entries.push(PluginEntry {
-            plugin: Box::new(PluginWrapper(plugin)),
+            plugin: Box::new(PluginWrapper::new(plugin)),
             compiled_keybinds: compiled,
         });
     }
@@ -967,7 +973,11 @@ impl ViewRouter {
         self
     }
 
-    pub fn encode_route<P: ViewPlugin>(&self, plugin_id: &str, route: &P::Route) -> Option<PluginRoute> {
+    pub fn encode_route<P: ViewPlugin>(
+        &self,
+        plugin_id: &str,
+        route: &P::Route,
+    ) -> Option<PluginRoute> {
         let entry = self.entries.iter().find(|e| e.plugin.id() == plugin_id)?;
         entry.plugin.encode_typed_any_route(route)
     }
@@ -976,14 +986,92 @@ impl ViewRouter {
         self.entries
             .iter()
             .find(|e| e.plugin.id() == plugin_id)
-            .and_then(|e| e.plugin.inner_any().downcast_ref::<P>())
+            .and_then(|e| e.plugin.wrapper_any().downcast_ref::<PluginWrapper<P>>())
+            .map(|w| &w.plugin)
     }
 
     pub fn plugin_mut<P: ViewPlugin>(&mut self, plugin_id: &str) -> Option<&mut P> {
         self.entries
             .iter_mut()
             .find(|e| e.plugin.id() == plugin_id)
-            .and_then(|e| e.plugin.inner_any_mut().downcast_mut::<P>())
+            .and_then(|e| e.plugin.wrapper_any_mut().downcast_mut::<PluginWrapper<P>>())
+            .map(|w| &mut w.plugin)
+    }
+
+    pub fn plugin_tabs<P: ViewPlugin>(
+        &self,
+        plugin_id: &str,
+    ) -> Option<&PluginTabStore<P::TabState>> {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .and_then(|e| e.plugin.wrapper_any().downcast_ref::<PluginWrapper<P>>())
+            .map(|w| &w.tabs)
+    }
+
+    pub fn plugin_tabs_mut<P: ViewPlugin>(
+        &mut self,
+        plugin_id: &str,
+    ) -> Option<&mut PluginTabStore<P::TabState>> {
+        self.entries
+            .iter_mut()
+            .find(|e| e.plugin.id() == plugin_id)
+            .and_then(|e| e.plugin.wrapper_any_mut().downcast_mut::<PluginWrapper<P>>())
+            .map(|w| &mut w.tabs)
+    }
+
+    pub fn plugin_with_tabs<P: ViewPlugin>(
+        &self,
+        plugin_id: &str,
+    ) -> Option<(&P, &PluginTabStore<P::TabState>)> {
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .and_then(|e| e.plugin.wrapper_any().downcast_ref::<PluginWrapper<P>>())
+            .map(|w| (&w.plugin, &w.tabs))
+    }
+
+    pub fn plugin_with_tabs_mut<P: ViewPlugin>(
+        &mut self,
+        plugin_id: &str,
+    ) -> Option<(&mut P, &mut PluginTabStore<P::TabState>)> {
+        self.entries
+            .iter_mut()
+            .find(|e| e.plugin.id() == plugin_id)
+            .and_then(|e| e.plugin.wrapper_any_mut().downcast_mut::<PluginWrapper<P>>())
+            .map(|w| (&mut w.plugin, &mut w.tabs))
+    }
+
+    pub fn cli_subcommand_specs(&self) -> Vec<(&'static str, &'static [PluginCliSubcommand])> {
+        self.entries
+            .iter()
+            .map(|e| (e.plugin.id(), e.plugin.cli_subcommands()))
+            .collect()
+    }
+
+    pub fn format_help(&self, profile: &ShellProfile) -> String {
+        let specs = self.cli_subcommand_specs();
+        format_shell_help(
+            &profile.app_id,
+            &profile.app_name,
+            profile.is_standalone,
+            &specs,
+        )
+    }
+
+    pub fn execute_plugin_cli(
+        &self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        plugin_id: &str,
+        subcommand: &str,
+        args: &[String],
+    ) -> Result<(), i32> {
+        let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == plugin_id) else {
+            return Err(1);
+        };
+        let ctx = profile.plugin_context_for(plugin_id, shell_settings);
+        entry.plugin.execute_cli(&ctx, subcommand, args)
     }
 
     pub fn registered_ids(&self) -> Vec<&'static str> {
@@ -1017,27 +1105,102 @@ impl ViewRouter {
         self.recompile_plugin_keybinds(shell_settings);
         let mut tasks = Vec::new();
         for entry in &mut self.entries {
-            let ctx = profile.plugin_context(entry.plugin.id());
+            let ctx = profile.plugin_context_for(entry.plugin.id(), shell_settings);
             tasks.push(entry.plugin.init_from_disk(&ctx));
         }
         Task::batch(tasks)
     }
 
-    pub fn save_plugin_settings(&self, plugin_id: &str, profile: &ShellProfile) {
-        if let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == plugin_id) {
-            let ctx = profile.plugin_context(plugin_id);
-            entry.plugin.save_settings_to_disk(&ctx);
+    pub fn save_plugin_settings(
+        &self,
+        plugin_id: &str,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+    ) {
+        self.save_plugin_settings_with_writer(
+            plugin_id,
+            profile,
+            shell_settings,
+            |path, json| {
+                crate::profile::persist_file_nonblocking(
+                    path.to_path_buf(),
+                    json.to_string(),
+                    profile.is_sandboxed,
+                );
+            },
+        );
+    }
+
+    pub(crate) fn save_plugin_settings_with_writer(
+        &self,
+        plugin_id: &str,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        mut write_file: impl FnMut(&std::path::Path, &str),
+    ) {
+        if let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == plugin_id)
+            && let Some(json) = entry.plugin.serialize_exported_settings()
+        {
+            let ctx = profile.plugin_context_for(plugin_id, shell_settings);
+            write_file(&ctx.config_file, &json);
         }
     }
 
-    /// Rebinds every registered plugin to updated `profile` paths (`config_dir` / `data_dir`)
-    /// and persists each plugin's active configuration to `<new_config_dir>/plugins/<id>.json`.
-    pub fn rebind_profile(&mut self, profile: &ShellProfile) {
+    /// Rebinds every registered plugin to updated `profile` paths or `effective_theme`
+    /// and persists each plugin's active configuration to `<config_dir>/plugins/<id>.json`.
+    pub fn rebind_profile(
+        &mut self,
+        workspace: &ShellWorkspace,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        ctx: PluginUpdateContext,
+        media: &mut MediaCache,
+        persist_settings: bool,
+    ) -> Vec<(String, PluginOutcome<PluginRoute, RouterMessage>)> {
+        self.rebind_profile_with_writer(
+            workspace,
+            profile,
+            shell_settings,
+            ctx,
+            media,
+            persist_settings,
+            |path, json| {
+                crate::profile::persist_file_nonblocking(
+                    path.to_path_buf(),
+                    json.to_string(),
+                    profile.is_sandboxed,
+                );
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn rebind_profile_with_writer(
+        &mut self,
+        workspace: &ShellWorkspace,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        ctx: PluginUpdateContext,
+        media: &mut MediaCache,
+        persist_settings: bool,
+        mut write_file: impl FnMut(&std::path::Path, &str),
+    ) -> Vec<(String, PluginOutcome<PluginRoute, RouterMessage>)> {
+        let mut outcomes = Vec::with_capacity(self.entries.len());
         for entry in &mut self.entries {
-            let ctx = profile.plugin_context(entry.plugin.id());
-            entry.plugin.on_profile_paths_changed(&ctx);
-            entry.plugin.save_settings_to_disk(&ctx);
+            let pid = entry.plugin.id();
+            let pctx = profile.plugin_context_for(pid, shell_settings);
+            let out = entry.plugin.dispatch_event_erased(
+                workspace,
+                ctx,
+                media,
+                PluginEvent::ProfilePathsChanged(Box::new(pctx.clone())),
+            );
+            if persist_settings && let Some(json) = entry.plugin.serialize_exported_settings() {
+                write_file(&pctx.config_file, &json);
+            }
+            outcomes.push((pid.to_string(), out));
         }
+        outcomes
     }
 
     /// Exports portable JSON settings for every registered plugin.
@@ -1057,6 +1220,28 @@ impl ViewRouter {
         &mut self,
         plugins: &HashMap<String, serde_json::Value>,
         profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+    ) -> Result<usize, String> {
+        self.import_all_plugin_settings_with_writer(
+            plugins,
+            profile,
+            shell_settings,
+            |path, json| {
+                crate::profile::persist_file_nonblocking(
+                    path.to_path_buf(),
+                    json.to_string(),
+                    profile.is_sandboxed,
+                );
+            },
+        )
+    }
+
+    pub(crate) fn import_all_plugin_settings_with_writer(
+        &mut self,
+        plugins: &HashMap<String, serde_json::Value>,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        mut write_file: impl FnMut(&std::path::Path, &str),
     ) -> Result<usize, String> {
         for entry in &self.entries {
             if let Some(val) = plugins.get(entry.plugin.id()) {
@@ -1067,8 +1252,11 @@ impl ViewRouter {
         for entry in &mut self.entries {
             let pid = entry.plugin.id();
             if let Some(val) = plugins.get(pid) {
-                let ctx = profile.plugin_context(pid);
-                entry.plugin.import_settings_value(val, &ctx)?;
+                let ctx = profile.plugin_context_for(pid, shell_settings);
+                entry.plugin.apply_imported_settings_in_memory(val)?;
+                if let Some(json) = entry.plugin.serialize_exported_settings() {
+                    write_file(&ctx.config_file, &json);
+                }
                 applied += 1;
             }
         }
@@ -1076,20 +1264,66 @@ impl ViewRouter {
     }
 
     /// Restores factory-default settings across all registered plugins and writes `<id>.json` to disk.
-    pub fn reset_all_plugin_settings(&mut self, profile: &ShellProfile) {
+    pub fn reset_all_plugin_settings(
+        &mut self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+    ) {
+        self.reset_all_plugin_settings_with_writer(profile, shell_settings, |path, json| {
+            crate::profile::persist_file_nonblocking(
+                path.to_path_buf(),
+                json.to_string(),
+                profile.is_sandboxed,
+            );
+        });
+    }
+
+    pub(crate) fn reset_all_plugin_settings_with_writer(
+        &mut self,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        mut write_file: impl FnMut(&std::path::Path, &str),
+    ) {
         for entry in &mut self.entries {
-            let ctx = profile.plugin_context(entry.plugin.id());
-            entry.plugin.reset_settings_to_default(&ctx);
+            let ctx = profile.plugin_context_for(entry.plugin.id(), shell_settings);
+            entry.plugin.apply_default_settings_in_memory();
+            if let Some(json) = entry.plugin.serialize_exported_settings() {
+                write_file(&ctx.config_file, &json);
+            }
         }
     }
 
     /// Restores factory-default settings for a single registered plugin and writes `<id>.json` to disk.
-    pub fn reset_plugin_settings(&mut self, plugin_id: &str, profile: &ShellProfile) -> bool {
+    pub fn reset_plugin_settings(
+        &mut self,
+        plugin_id: &str,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+    ) -> bool {
+        self.reset_plugin_settings_with_writer(plugin_id, profile, shell_settings, |path, json| {
+            crate::profile::persist_file_nonblocking(
+                path.to_path_buf(),
+                json.to_string(),
+                profile.is_sandboxed,
+            );
+        })
+    }
+
+    pub(crate) fn reset_plugin_settings_with_writer(
+        &mut self,
+        plugin_id: &str,
+        profile: &ShellProfile,
+        shell_settings: &ShellSettings,
+        mut write_file: impl FnMut(&std::path::Path, &str),
+    ) -> bool {
         let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id) else {
             return false;
         };
-        let ctx = profile.plugin_context(plugin_id);
-        entry.plugin.reset_settings_to_default(&ctx);
+        let ctx = profile.plugin_context_for(plugin_id, shell_settings);
+        entry.plugin.apply_default_settings_in_memory();
+        if let Some(json) = entry.plugin.serialize_exported_settings() {
+            write_file(&ctx.config_file, &json);
+        }
         true
     }
 
@@ -1308,6 +1542,7 @@ impl ViewRouter {
 
     pub fn header_buttons(
         &self,
+        active_route: Option<&PluginRoute>,
         shell_settings: &ShellSettings,
         is_standalone: bool,
         is_settings_active: bool,
@@ -1322,7 +1557,7 @@ impl ViewRouter {
             let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == pid) else {
                 continue;
             };
-            for act in entry.plugin.sidebar_header_actions() {
+            for act in entry.plugin.sidebar_header_actions(active_route) {
                 buttons.push(SidebarHeaderButton::Host(SidebarActionSpec {
                     icon: act.icon,
                     label: act.label,
@@ -1344,163 +1579,331 @@ impl ViewRouter {
         buttons
     }
 
-    pub fn on_plugin_header_action(
+    pub fn dispatch_event(
         &mut self,
+        workspace: &ShellWorkspace,
         plugin_id: &str,
-        action_id: &str,
         ctx: PluginUpdateContext,
+        media: &mut MediaCache,
+        event: PluginEvent<PluginRoute>,
     ) -> PluginOutcome<PluginRoute, RouterMessage> {
         let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id) else {
             return PluginOutcome::none();
         };
-        entry.plugin.on_header_action_erased(action_id, ctx)
+        entry.plugin.dispatch_event_erased(workspace, ctx, media, event)
     }
 
-    pub fn notify_session_tree_loaded(&mut self, tree: &TabTree<PluginRoute>) {
-        for entry in &mut self.entries {
-            let pid = entry.plugin.id();
-            let mut matching: Vec<(TabId, &PluginRoute, TabBadge, bool)> = Vec::new();
-            for (&tid, node) in &tree.nodes {
-                if let ShellTabKind::View(route) = &node.kind
-                    && route.plugin_id == pid
+    pub fn dispatch_input(
+        &mut self,
+        workspace: &ShellWorkspace,
+        plugin_id: &str,
+        ctx: PluginUpdateContext,
+        media: &mut MediaCache,
+        input: PluginInputEvent,
+    ) -> Option<PluginOutcome<PluginRoute, RouterMessage>> {
+        let entry = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id)?;
+        entry.plugin.dispatch_input_erased(workspace, ctx, media, input)
+    }
+
+    /// Reconciles all [`PluginTabStore`] lifecycles, `MediaCache` private byte purges, and
+    /// plugin activation/restoration events in strict causal order from a [`WorkspaceEffects`] delta.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reconcile(
+        &mut self,
+        workspace: &ShellWorkspace,
+        fx: &WorkspaceEffects<iced::window::Id, PluginRoute>,
+        modifiers: iced::keyboard::Modifiers,
+        media: &mut MediaCache,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Vec<(String, PluginOutcome<PluginRoute, RouterMessage>)> {
+        let mut outcomes: Vec<(String, PluginOutcome<PluginRoute, RouterMessage>)> = Vec::new();
+        let make_ctx = |wid_opt: Option<iced::window::Id>| -> PluginUpdateContext {
+            let eff_wid = wid_opt
+                .filter(|w| workspace.contains_window(*w))
+                .or_else(|| workspace.focused_id());
+            let (active_tab, is_private, window_size) = eff_wid
+                .and_then(|w| workspace.window(w))
+                .map(|win| {
+                    let act = win.active_tab_id();
+                    let priv_flag = win.tab_tree().is_private_context(act);
+                    let sz = iced::Size::new(win.geometry.width, win.geometry.height);
+                    (act, priv_flag, sz)
+                })
+                .unwrap_or((None, false, iced::Size::new(1280.0, 840.0)));
+            PluginUpdateContext {
+                active_tab,
+                is_private,
+                current_window: eff_wid,
+                window_size,
+                modifiers,
+            }
+        };
+
+        // 1. Stash closed tabs into undo stashes before pruning.
+        for (tid, maybe_route, is_priv) in &fx.stashed_tabs {
+            if let Some(r) = maybe_route {
+                if let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == r.plugin_id)
                 {
-                    let is_priv = tree.is_private_window || node.is_private;
-                    matching.push((tid, route, node.badge.clone(), is_priv));
+                    entry.plugin.stash_tab(*tid, *is_priv);
+                }
+            } else {
+                for entry in &mut self.entries {
+                    entry.plugin.stash_tab(*tid, *is_priv);
                 }
             }
-            if !matching.is_empty() {
-                entry.plugin.on_session_tree_loaded_erased(&matching);
+        }
+
+        // 2. Remove permanently discarded tabs (e.g. replaced Blank tabs or evicted tabs).
+        for &tid in &fx.discarded_tabs {
+            for entry in &mut self.entries {
+                entry.plugin.remove_tab(tid);
             }
         }
-    }
 
-    pub fn sync_open_trees(&mut self, trees: &[&TabTree<PluginRoute>]) {
+        // 3. Restore reopened tabs/windows from undo stashes BEFORE pruning closed stashes.
+        for (wid, tid, route, is_priv) in &fx.restored_tabs {
+            if route.plugin_id == SYSTEM_PLUGIN_ID {
+                continue;
+            }
+            let mut ctx = make_ctx(Some(*wid));
+            ctx.is_private = *is_priv;
+            let out = self.dispatch_event(
+                workspace,
+                &route.plugin_id,
+                ctx,
+                media,
+                PluginEvent::TabRestored {
+                    tab_id: *tid,
+                    route: route.clone(),
+                    is_private: *is_priv,
+                },
+            );
+            outcomes.push((route.plugin_id.clone(), out));
+        }
+
+        // 4. Sync live private tab flags across all open windows.
+        let live_private = workspace.all_private_live_tab_ids();
         for entry in &mut self.entries {
-            let pid = entry.plugin.id();
-            let mut tabs = Vec::new();
-            let mut containers = Vec::new();
-            for tree in trees {
-                for (&tid, node) in &tree.nodes {
-                    let is_priv = tree.is_private_window || node.is_private;
-                    let is_act = tree.active_tab_id == Some(tid);
-                    match &node.kind {
-                        ShellTabKind::View(r) if r.plugin_id == pid => {
-                            tabs.push((
-                                tid,
-                                r,
-                                node.title.as_str(),
-                                node.badge.clone(),
-                                is_priv,
-                                is_act,
-                            ));
+            entry.plugin.sync_live_private_tabs(&live_private);
+        }
+
+        // 5. Prune closed-tab stashes to match Workspace closed history stacks.
+        if fx.closed_history_changed || !fx.stashed_tabs.is_empty() || !fx.discarded_tabs.is_empty()
+        {
+            let retained = workspace.retained_closed_tab_ids();
+            for entry in &mut self.entries {
+                entry.plugin.prune_closed(&retained);
+            }
+        }
+
+        // 6. Purge all private state + private decoded media when all private context closes.
+        if fx.all_private_closed {
+            media.clear_private();
+            let ctx = make_ctx(None);
+            for entry in &mut self.entries {
+                let pid = entry.plugin.id().to_string();
+                let out = entry.plugin.purge_all_private(workspace, ctx, media);
+                outcomes.push((pid, out));
+            }
+        }
+
+        // 7. Hydrate session-loaded windows.
+        if !fx.session_loaded_windows.is_empty() {
+            let ctx = make_ctx(fx.session_loaded_windows.first().copied());
+            for entry in &mut self.entries {
+                let pid = entry.plugin.id();
+                let mut matching: Vec<(TabId, PluginRoute, TabBadge, bool)> = Vec::new();
+                for &wid in &fx.session_loaded_windows {
+                    if let Some(win) = workspace.window(wid) {
+                        let tree = win.tab_tree();
+                        for (&tid, node) in &tree.nodes {
+                            if let ShellTabKind::View(route) = &node.kind
+                                && route.plugin_id == pid
+                            {
+                                let is_priv = tree.is_private_window || node.is_private;
+                                matching.push((tid, route.clone(), node.badge.clone(), is_priv));
+                            }
                         }
-                        ShellTabKind::Container => {
-                            let mut desc = Vec::new();
-                            collect_view_descendants(tree, tid, &mut desc);
-                            let children: Vec<(TabId, &PluginRoute, &str, bool)> = desc
-                                .into_iter()
-                                .filter(|(_, r)| r.plugin_id == pid)
-                                .map(|(ctid, cr)| {
-                                    let cnode = tree.nodes.get(&ctid);
-                                    let ctitle = cnode.map(|n| n.title.as_str()).unwrap_or("");
-                                    let cpriv = tree.is_private_window
-                                        || cnode.is_some_and(|n| n.is_private);
-                                    (ctid, cr, ctitle, cpriv)
-                                })
-                                .collect();
-                            containers.push((tid, node.title.as_str(), children, is_priv, is_act));
+                    }
+                }
+                if !matching.is_empty() {
+                    let out = entry.plugin.dispatch_event_erased(
+                        workspace,
+                        ctx,
+                        media,
+                        PluginEvent::SessionTreeLoaded(matching),
+                    );
+                    outcomes.push((pid.to_string(), out));
+                }
+            }
+        }
+
+        // 8. Notify background-opened tabs (and purge stale TabState from non-owning plugins).
+        for (wid, tid, route, is_priv) in &fx.background_opened_tabs {
+            for entry in &mut self.entries {
+                if entry.plugin.id() != route.plugin_id {
+                    entry.plugin.remove_tab(*tid);
+                }
+            }
+            if route.plugin_id == SYSTEM_PLUGIN_ID
+                || !self.is_plugin_enabled(&route.plugin_id, shell_settings, is_standalone)
+            {
+                continue;
+            }
+            let mut ctx = make_ctx(Some(*wid));
+            ctx.is_private = *is_priv;
+            let out = self.dispatch_event(
+                workspace,
+                &route.plugin_id,
+                ctx,
+                media,
+                PluginEvent::TabOpenedBackground {
+                    tab_id: *tid,
+                    route: route.clone(),
+                    is_private: *is_priv,
+                },
+            );
+            outcomes.push((route.plugin_id.clone(), out));
+        }
+
+        // 9. Activate focused tabs and containers (purging stale TabState from outgoing plugins).
+        for (wid, tid, kind, is_priv) in &fx.activated_tabs {
+            let mut ctx = make_ctx(Some(*wid));
+            ctx.active_tab = Some(*tid);
+            ctx.is_private = *is_priv;
+            match kind {
+                ShellTabKind::View(route) => {
+                    for entry in &mut self.entries {
+                        if entry.plugin.id() != route.plugin_id {
+                            entry.plugin.remove_tab(*tid);
                         }
-                        _ => {}
+                    }
+                    if route.plugin_id != SYSTEM_PLUGIN_ID
+                        && self.is_plugin_enabled(&route.plugin_id, shell_settings, is_standalone)
+                    {
+                        let out = self.dispatch_event(
+                            workspace,
+                            &route.plugin_id,
+                            ctx,
+                            media,
+                            PluginEvent::TabActivated {
+                                tab_id: *tid,
+                                route: route.clone(),
+                                is_private: *is_priv,
+                            },
+                        );
+                        outcomes.push((route.plugin_id.clone(), out));
+                    }
+                }
+                ShellTabKind::Container => {
+                    if let Some(win) = workspace.window(*wid) {
+                        let owner_pid = self
+                            .homogeneous_container_plugin(
+                                win.tab_tree(),
+                                *tid,
+                                shell_settings,
+                                is_standalone,
+                            )
+                            .map(|(pid, _)| pid.to_string());
+                        for entry in &mut self.entries {
+                            if owner_pid.as_deref() != Some(entry.plugin.id()) {
+                                entry.plugin.remove_tab(*tid);
+                            }
+                        }
+                        outcomes.extend(self.dispatch_container_tree_event(
+                            workspace,
+                            win.tab_tree(),
+                            *tid,
+                            *is_priv,
+                            ctx,
+                            media,
+                            shell_settings,
+                            is_standalone,
+                            false,
+                        ));
+                    }
+                }
+                ShellTabKind::Blank => {
+                    for entry in &mut self.entries {
+                        entry.plugin.remove_tab(*tid);
                     }
                 }
             }
-            entry.plugin.sync_open_tree_erased(&tabs, &containers);
         }
+
+        // 10. Refresh active containers whose descendant sets mutated.
+        for (wid, cid, is_priv) in &fx.dirty_containers {
+            if let Some(win) = workspace.window(*wid) {
+                let mut ctx = make_ctx(Some(*wid));
+                ctx.is_private = *is_priv;
+                outcomes.extend(self.dispatch_container_tree_event(
+                    workspace,
+                    win.tab_tree(),
+                    *cid,
+                    *is_priv,
+                    ctx,
+                    media,
+                    shell_settings,
+                    is_standalone,
+                    true,
+                ));
+            }
+        }
+
+        outcomes
     }
 
-    pub fn on_tab_activated(
+    /// Re-activates the currently focused window's active tab or container (used when toggling a plugin enabled in settings).
+    pub fn activate_window_current_tab(
         &mut self,
-        tab_id: TabId,
-        route: &PluginRoute,
-        is_private: bool,
+        workspace: &ShellWorkspace,
+        wid: iced::window::Id,
+        ctx: PluginUpdateContext,
+        media: &mut MediaCache,
         shell_settings: &ShellSettings,
         is_standalone: bool,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        if route.plugin_id == SYSTEM_PLUGIN_ID
-            || !self.is_plugin_enabled(&route.plugin_id, shell_settings, is_standalone)
-        {
-            return PluginOutcome::none();
-        }
-        let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.plugin.id() == route.plugin_id)
-        else {
-            return PluginOutcome::none();
+    ) -> Vec<(String, PluginOutcome<PluginRoute, RouterMessage>)> {
+        let Some(win) = workspace.window(wid) else {
+            return Vec::new();
         };
-        entry
-            .plugin
-            .on_tab_activated_erased(tab_id, route, is_private)
-    }
-
-    pub fn on_tab_opened_background(
-        &mut self,
-        tab_id: TabId,
-        route: &PluginRoute,
-        is_private: bool,
-        shell_settings: &ShellSettings,
-        is_standalone: bool,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        if route.plugin_id == SYSTEM_PLUGIN_ID
-            || !self.is_plugin_enabled(&route.plugin_id, shell_settings, is_standalone)
-        {
-            return PluginOutcome::none();
-        }
-        let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.plugin.id() == route.plugin_id)
-        else {
-            return PluginOutcome::none();
+        let Some(active) = win.active_tab() else {
+            return Vec::new();
         };
-        entry
-            .plugin
-            .on_tab_opened_background_erased(tab_id, route, is_private)
-    }
-
-    pub fn on_tab_stashed(&mut self, tab_id: TabId, plugin_id: &str, is_private: bool) {
-        if let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id) {
-            entry.plugin.on_tab_stashed(tab_id, is_private);
-        }
-    }
-
-    pub fn on_tab_restored(
-        &mut self,
-        tab_id: TabId,
-        route: &PluginRoute,
-        is_private: bool,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.plugin.id() == route.plugin_id)
-        else {
-            return PluginOutcome::none();
-        };
-        entry
-            .plugin
-            .on_tab_restored_erased(tab_id, route, is_private)
-    }
-
-    pub fn on_closed_tabs_pruned(&mut self, retained_closed_ids: &HashSet<TabId>) {
-        for entry in &mut self.entries {
-            entry.plugin.on_closed_tabs_pruned(retained_closed_ids);
-        }
-    }
-
-    pub fn on_all_private_closed(&mut self) {
-        for entry in &mut self.entries {
-            entry.plugin.on_all_private_closed();
+        let is_priv = win.is_private_window() || active.is_private;
+        match &active.kind {
+            ShellTabKind::View(route) => {
+                if route.plugin_id == SYSTEM_PLUGIN_ID
+                    || !self.is_plugin_enabled(&route.plugin_id, shell_settings, is_standalone)
+                {
+                    return Vec::new();
+                }
+                let pid = route.plugin_id.clone();
+                let out = self.dispatch_event(
+                    workspace,
+                    &pid,
+                    ctx,
+                    media,
+                    PluginEvent::TabActivated {
+                        tab_id: active.id,
+                        route: route.clone(),
+                        is_private: is_priv,
+                    },
+                );
+                vec![(pid, out)]
+            }
+            ShellTabKind::Container => self.dispatch_container_tree_event(
+                workspace,
+                win.tab_tree(),
+                active.id,
+                is_priv,
+                ctx,
+                media,
+                shell_settings,
+                is_standalone,
+                false,
+            ),
+            ShellTabKind::Blank => Vec::new(),
         }
     }
 
@@ -1532,71 +1935,23 @@ impl ViewRouter {
         Some((entry.plugin.id(), descendants))
     }
 
-    pub fn on_container_activated(
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_container_tree_event(
         &mut self,
+        workspace: &ShellWorkspace,
         tab_tree: &TabTree<PluginRoute>,
         container_id: TabId,
         is_private: bool,
+        ctx: PluginUpdateContext,
+        media: &mut MediaCache,
         shell_settings: &ShellSettings,
         is_standalone: bool,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let mut descendants = Vec::new();
-        collect_view_descendants(tab_tree, container_id, &mut descendants);
-        if descendants.is_empty() {
-            return PluginOutcome::none();
-        }
-        let first_pid = descendants[0].1.plugin_id.clone();
-        let is_homogeneous = first_pid != SYSTEM_PLUGIN_ID
-            && self.is_plugin_enabled(&first_pid, shell_settings, is_standalone)
-            && descendants.iter().all(|(_, r)| r.plugin_id == first_pid);
-        if is_homogeneous
-            && let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == first_pid)
-            && entry.plugin.supports_custom_container()
-        {
-            return entry
-                .plugin
-                .on_container_activated_erased(container_id, &descendants, is_private);
-        }
-
-        let mut outcomes = Vec::new();
-        for (tid, route) in descendants {
-            if route.plugin_id == SYSTEM_PLUGIN_ID
-                || !self.is_plugin_enabled(&route.plugin_id, shell_settings, is_standalone)
-            {
-                continue;
-            }
-            let child_priv = is_private
-                || tab_tree
-                    .nodes
-                    .get(&tid)
-                    .is_some_and(|n| n.is_private);
-            if let Some(entry) = self
-                .entries
-                .iter_mut()
-                .find(|e| e.plugin.id() == route.plugin_id)
-            {
-                outcomes.push(
-                    entry
-                        .plugin
-                        .on_tab_opened_background_erased(tid, route, child_priv),
-                );
-            }
-        }
-        batch_plugin_outcomes(outcomes)
-    }
-
-    pub fn on_container_children_changed(
-        &mut self,
-        tab_tree: &TabTree<PluginRoute>,
-        container_id: TabId,
-        is_private: bool,
-        shell_settings: &ShellSettings,
-        is_standalone: bool,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
+        is_children_changed: bool,
+    ) -> Vec<(String, PluginOutcome<PluginRoute, RouterMessage>)> {
         let mut descendants = Vec::new();
         collect_view_descendants(tab_tree, container_id, &mut descendants);
         let Some(first_pid) = descendants.first().map(|(_, r)| r.plugin_id.clone()) else {
-            return PluginOutcome::none();
+            return Vec::new();
         };
         let is_homogeneous = first_pid != SYSTEM_PLUGIN_ID
             && self.is_plugin_enabled(&first_pid, shell_settings, is_standalone)
@@ -1605,9 +1960,27 @@ impl ViewRouter {
             && let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == first_pid)
             && entry.plugin.supports_custom_container()
         {
-            return entry
+            let owned_desc: Vec<(TabId, PluginRoute)> = descendants
+                .into_iter()
+                .map(|(tid, r)| (tid, r.clone()))
+                .collect();
+            let ev = if is_children_changed {
+                PluginEvent::ContainerChildrenChanged {
+                    container_id,
+                    descendants: owned_desc,
+                    is_private,
+                }
+            } else {
+                PluginEvent::ContainerActivated {
+                    container_id,
+                    descendants: owned_desc,
+                    is_private,
+                }
+            };
+            let out = entry
                 .plugin
-                .on_container_children_changed_erased(container_id, &descendants, is_private);
+                .dispatch_event_erased(workspace, ctx, media, ev);
+            return vec![(first_pid, out)];
         }
 
         let mut outcomes = Vec::new();
@@ -1617,30 +1990,31 @@ impl ViewRouter {
             {
                 continue;
             }
-            let child_priv = is_private
-                || tab_tree
-                    .nodes
-                    .get(&tid)
-                    .is_some_and(|n| n.is_private);
-            if let Some(entry) = self
-                .entries
-                .iter_mut()
-                .find(|e| e.plugin.id() == route.plugin_id)
-            {
-                outcomes.push(
-                    entry
-                        .plugin
-                        .on_tab_opened_background_erased(tid, route, child_priv),
-                );
-            }
+            let child_priv =
+                is_private || tab_tree.nodes.get(&tid).is_some_and(|n| n.is_private);
+            let pid = route.plugin_id.clone();
+            let out = self.dispatch_event(
+                workspace,
+                &pid,
+                ctx,
+                media,
+                PluginEvent::TabOpenedBackground {
+                    tab_id: tid,
+                    route: route.clone(),
+                    is_private: child_priv,
+                },
+            );
+            outcomes.push((pid, out));
         }
-        batch_plugin_outcomes(outcomes)
+        outcomes
     }
 
     pub fn collect_feed_items(
         &self,
+        workspace: &ShellWorkspace,
         tab_tree: &TabTree<PluginRoute>,
         container_id: TabId,
+        media: &MediaCache,
         shell_settings: &ShellSettings,
         is_standalone: bool,
     ) -> (Vec<FeedItem>, usize) {
@@ -1658,7 +2032,7 @@ impl ViewRouter {
                 .iter()
                 .find(|e| e.plugin.id() == route.plugin_id)
             {
-                let tab_items = entry.plugin.feed_items_erased(tid, route);
+                let tab_items = entry.plugin.feed_items_erased(workspace, tid, route, media);
                 if tab_items.is_empty() {
                     unprojected_tabs += 1;
                 } else {
@@ -1673,7 +2047,9 @@ impl ViewRouter {
 
     pub fn update_plugin(
         &mut self,
+        workspace: &ShellWorkspace,
         ctx: PluginUpdateContext,
+        media: &mut MediaCache,
         msg: RouterMessage,
     ) -> PluginOutcome<PluginRoute, RouterMessage> {
         let Some(entry) = self
@@ -1683,13 +2059,17 @@ impl ViewRouter {
         else {
             return PluginOutcome::none();
         };
-        entry.plugin.update_erased(ctx, msg.payload)
+        entry
+            .plugin
+            .update_erased(workspace, ctx, media, msg.payload)
     }
 
     pub fn view_route<'a>(
         &'a self,
+        workspace: &'a ShellWorkspace,
         tab_id: TabId,
         route: &'a PluginRoute,
+        media: &'a MediaCache,
         ctx: PluginViewContext<'a>,
     ) -> Element<'a, RouterMessage> {
         if let Some(entry) = self
@@ -1697,7 +2077,9 @@ impl ViewRouter {
             .iter()
             .find(|e| e.plugin.id() == route.plugin_id)
         {
-            entry.plugin.view_erased(tab_id, route, ctx)
+            entry
+                .plugin
+                .view_erased(workspace, tab_id, route, media, ctx)
         } else {
             let p = ctx.palette;
             container(
@@ -1715,238 +2097,136 @@ impl ViewRouter {
 
     pub fn view_custom_container<'a>(
         &'a self,
+        workspace: &'a ShellWorkspace,
         plugin_id: &str,
         container_id: TabId,
         descendants: &[(TabId, &'a PluginRoute)],
+        media: &'a MediaCache,
         ctx: PluginViewContext<'a>,
     ) -> Option<Element<'a, RouterMessage>> {
         let entry = self.entries.iter().find(|e| e.plugin.id() == plugin_id)?;
         entry
             .plugin
-            .view_container_erased(container_id, descendants, ctx)
+            .view_container_erased(workspace, container_id, descendants, media, ctx)
     }
 
-    pub fn view_overlays<'a>(
-        &'a self,
-        window_id: Option<iced::window::Id>,
-        active_tab: Option<TabId>,
-        window_size: iced::Size,
-        palette: AppPalette,
-        shell_settings: &ShellSettings,
-        is_standalone: bool,
-    ) -> Vec<Element<'a, RouterMessage>> {
-        let mut out = Vec::new();
-        for entry in &self.entries {
-            if !self.is_plugin_enabled(entry.plugin.id(), shell_settings, is_standalone) {
-                continue;
-            }
-            if let Some(ov) =
-                entry
-                    .plugin
-                    .view_overlay_erased(window_id, active_tab, window_size, palette)
-            {
-                out.push(ov);
-            }
-        }
-        out
-    }
-
-    pub fn view_auxiliary_window<'a>(
-        &'a self,
-        plugin_id: &str,
-        aux_key: &str,
-        window_id: iced::window::Id,
-        window_size: iced::Size,
-        palette: AppPalette,
-    ) -> Element<'a, RouterMessage> {
-        if let Some(entry) = self.entries.iter().find(|e| e.plugin.id() == plugin_id) {
-            entry
-                .plugin
-                .view_auxiliary_window_erased(aux_key, window_id, window_size, palette)
-        } else {
-            iced::widget::Space::new().boxed()
+    pub fn sync_open_panels(&mut self, dockable_panels: &HashMap<DockablePanelId, DockablePanelState>) {
+        for entry in &mut self.entries {
+            let pid = entry.plugin.id();
+            let mut panels: Vec<OpenPanelInfo> = dockable_panels
+                .iter()
+                .filter(|(id, st)| id.plugin_id == pid && st.is_open)
+                .map(|(id, st)| OpenPanelInfo {
+                    panel_key: id.panel_key.clone(),
+                    pinned_tab_id: st.pinned_tab_id,
+                    is_detached: st.is_detached,
+                })
+                .collect();
+            panels.sort_by(|a, b| a.panel_key.cmp(&b.panel_key));
+            entry.plugin.sync_open_panels_erased(panels);
         }
     }
 
-    pub fn auxiliary_window_title(&self, plugin_id: &str, aux_key: &str) -> String {
+    pub fn open_panels_for(&self, plugin_id: &str) -> &[OpenPanelInfo] {
         self.entries
             .iter()
             .find(|e| e.plugin.id() == plugin_id)
-            .map(|e| e.plugin.auxiliary_window_title(aux_key))
-            .unwrap_or_else(|| aux_key.to_string())
+            .map(|e| e.plugin.open_panels())
+            .unwrap_or(&[])
     }
 
-    pub fn on_auxiliary_window_resized(
-        &mut self,
+    #[allow(clippy::too_many_arguments)]
+    pub fn is_plugin_panel_active(
+        &self,
+        workspace: &ShellWorkspace,
         plugin_id: &str,
-        aux_key: &str,
-        width: f32,
-        height: f32,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id) else {
-            return PluginOutcome::none();
-        };
-        entry
-            .plugin
-            .on_auxiliary_window_resized_erased(aux_key, width, height)
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        media: &MediaCache,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> bool {
+        if !self.is_plugin_enabled(plugin_id, shell_settings, is_standalone) {
+            return false;
+        }
+        self.entries
+            .iter()
+            .find(|e| e.plugin.id() == plugin_id)
+            .is_some_and(|e| {
+                e.plugin
+                    .is_panel_active_erased(workspace, panel_key, target_tab, media)
+            })
     }
 
-    pub fn on_auxiliary_window_moved(
-        &mut self,
+    #[allow(clippy::too_many_arguments)]
+    pub fn view_plugin_panel<'a>(
+        &'a self,
+        workspace: &'a ShellWorkspace,
         plugin_id: &str,
-        aux_key: &str,
-        pos: iced::Point,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id) else {
-            return PluginOutcome::none();
-        };
-        entry
-            .plugin
-            .on_auxiliary_window_moved_erased(aux_key, pos)
-    }
-
-    pub fn on_auxiliary_window_close_requested(
-        &mut self,
-        plugin_id: &str,
-        aux_key: &str,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id) else {
-            return PluginOutcome::none();
-        };
-        entry
-            .plugin
-            .on_auxiliary_window_close_requested_erased(aux_key)
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        media: &'a MediaCache,
+        window_size: iced::Size,
+        is_detached: bool,
+        palette: AppPalette,
+        shell_settings: &ShellSettings,
+        is_standalone: bool,
+    ) -> Option<DockablePanelContent<'a, RouterMessage>> {
+        if !self.is_plugin_enabled(plugin_id, shell_settings, is_standalone) {
+            return None;
+        }
+        let entry = self.entries.iter().find(|e| e.plugin.id() == plugin_id)?;
+        entry.plugin.view_panel_erased(
+            workspace,
+            panel_key,
+            target_tab,
+            media,
+            window_size,
+            is_detached,
+            palette,
+        )
     }
 
     pub fn notify_window_resized(
         &mut self,
+        workspace: &ShellWorkspace,
         active_tab: Option<TabId>,
         content_width: f32,
         content_height: f32,
-    ) {
+        ctx: PluginUpdateContext,
+        media: &mut MediaCache,
+    ) -> Vec<(String, PluginOutcome<PluginRoute, RouterMessage>)> {
+        let mut outcomes = Vec::with_capacity(self.entries.len());
         for entry in &mut self.entries {
-            entry
-                .plugin
-                .on_window_resized(active_tab, content_width, content_height);
+            let pid = entry.plugin.id().to_string();
+            let out = entry.plugin.dispatch_event_erased(
+                workspace,
+                ctx,
+                media,
+                PluginEvent::WindowResized {
+                    active_tab,
+                    content_width,
+                    content_height,
+                },
+            );
+            outcomes.push((pid, out));
         }
+        outcomes
     }
 
-    pub fn on_file_dropped(
-        &mut self,
+    pub fn search_status(
+        &self,
+        workspace: &ShellWorkspace,
         plugin_id: &str,
-        window_id: iced::window::Id,
-        active_tab: Option<TabId>,
-        path: PathBuf,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id) else {
-            return PluginOutcome::none();
-        };
-        entry
-            .plugin
-            .on_file_dropped_erased(window_id, active_tab, path)
-    }
-
-    pub fn on_keybind_action(
-        &mut self,
-        plugin_id: &str,
-        action_id: &str,
-        ctx: PluginUpdateContext,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id) else {
-            return PluginOutcome::none();
-        };
-        entry.plugin.on_keybind_action_erased(action_id, ctx)
-    }
-
-    pub fn on_raw_key_press(
-        &mut self,
-        plugin_id: &str,
-        input: &KeyPressInput,
-        is_input_focused: bool,
-        ctx: PluginUpdateContext,
-    ) -> Option<PluginOutcome<PluginRoute, RouterMessage>> {
-        let entry = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id)?;
-        entry
-            .plugin
-            .on_raw_key_press_erased(input, is_input_focused, ctx)
-    }
-
-    pub fn on_close_overlay(
-        &mut self,
-        plugin_id: &str,
-        is_input_focused: bool,
-        ctx: PluginUpdateContext,
-    ) -> Option<PluginOutcome<PluginRoute, RouterMessage>> {
-        let entry = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id)?;
-        entry.plugin.on_close_overlay_erased(is_input_focused, ctx)
-    }
-
-    pub fn on_mouse_nav(
-        &mut self,
-        plugin_id: &str,
-        forward: bool,
-        ctx: PluginUpdateContext,
-    ) -> Option<PluginOutcome<PluginRoute, RouterMessage>> {
-        let entry = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id)?;
-        entry.plugin.on_mouse_nav_erased(forward, ctx)
-    }
-
-    pub fn search_status(&self, plugin_id: &str, tab_id: TabId, query: &str) -> SearchStatus {
+        tab_id: TabId,
+        query: &str,
+        media: &MediaCache,
+    ) -> SearchStatus {
         self.entries
             .iter()
             .find(|e| e.plugin.id() == plugin_id)
-            .map(|e| e.plugin.search_status(tab_id, query))
+            .map(|e| e.plugin.search_status(workspace, tab_id, query, media))
             .unwrap_or_default()
-    }
-
-    pub fn on_search_query_changed(
-        &mut self,
-        plugin_id: &str,
-        tab_id: TabId,
-        query: &str,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id) else {
-            return PluginOutcome::none();
-        };
-        entry.plugin.on_search_query_changed_erased(tab_id, query)
-    }
-
-    pub fn on_search_step(
-        &mut self,
-        plugin_id: &str,
-        tab_id: TabId,
-        forward: bool,
-        query: &str,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id) else {
-            return PluginOutcome::none();
-        };
-        entry.plugin.on_search_step_erased(tab_id, forward, query)
-    }
-
-    pub fn on_search_toggle_highlight(
-        &mut self,
-        plugin_id: &str,
-        tab_id: TabId,
-        enabled: bool,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id) else {
-            return PluginOutcome::none();
-        };
-        entry
-            .plugin
-            .on_search_toggle_highlight_erased(tab_id, enabled)
-    }
-
-    pub fn on_search_closed(
-        &mut self,
-        plugin_id: &str,
-        tab_id: TabId,
-    ) -> PluginOutcome<PluginRoute, RouterMessage> {
-        let Some(entry) = self.entries.iter_mut().find(|e| e.plugin.id() == plugin_id) else {
-            return PluginOutcome::none();
-        };
-        entry.plugin.on_search_closed_erased(tab_id)
     }
 
     pub fn view_plugin_settings_section<'a>(
@@ -1985,7 +2265,9 @@ impl ViewRouter {
 
     pub fn subscription(
         &self,
-        all_trees: &[&TabTree<PluginRoute>],
+        workspace: &ShellWorkspace,
+        active_tab: Option<TabId>,
+        media: &MediaCache,
         shell_settings: &ShellSettings,
         is_standalone: bool,
     ) -> Subscription<RouterMessage> {
@@ -1995,18 +2277,11 @@ impl ViewRouter {
             if !self.is_plugin_enabled(pid, shell_settings, is_standalone) {
                 continue;
             }
-            let mut open_tabs = Vec::new();
-            for tree in all_trees {
-                for (&tid, node) in &tree.nodes {
-                    if let ShellTabKind::View(route) = &node.kind
-                        && route.plugin_id == pid
-                    {
-                        let is_priv = tree.is_private_window || node.is_private;
-                        open_tabs.push((tid, route, node.badge.clone(), is_priv));
-                    }
-                }
-            }
-            subs.push(entry.plugin.subscription_erased(&open_tabs));
+            subs.push(
+                entry
+                    .plugin
+                    .subscription_erased(workspace, active_tab, media),
+            );
         }
         Subscription::batch(subs)
     }
@@ -2027,33 +2302,4 @@ pub fn collect_view_descendants<'a>(
             }
         }
     }
-}
-
-fn batch_plugin_outcomes(
-    outcomes: Vec<PluginOutcome<PluginRoute, RouterMessage>>,
-) -> PluginOutcome<PluginRoute, RouterMessage> {
-    if outcomes.is_empty() {
-        return PluginOutcome::none();
-    }
-    let mut merged = PluginOutcome::none();
-    let mut tasks = Vec::with_capacity(outcomes.len());
-    for out in outcomes {
-        tasks.push(out.task);
-        merged.nav_actions.extend(out.nav_actions);
-        merged.cross_url_actions.extend(out.cross_url_actions);
-        merged.badge_updates.extend(out.badge_updates);
-        merged.title_updates.extend(out.title_updates);
-        merged.route_updates.extend(out.route_updates);
-        merged.shell_commands.extend(out.shell_commands);
-        if merged.open_settings_section.is_none() {
-            merged.open_settings_section = out.open_settings_section;
-        }
-        merged.aux_window_actions.extend(out.aux_window_actions);
-        merged.save_settings |= out.save_settings;
-        if out.clipboard_write.is_some() {
-            merged.clipboard_write = out.clipboard_write;
-        }
-    }
-    merged.task = Task::batch(tasks);
-    merged
 }

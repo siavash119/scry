@@ -9,8 +9,8 @@ use crate::gui::components::post_card::{
 use crate::gui::components::rich_comment::{
     render_collapsible_op_comment, render_selectable_comment_static,
 };
-use crate::gui::components::toolbar::{
-    toolbar_button, toolbar_disabled_button_style, toolbar_toggle_button, Toolbar,
+use bough_iced::{
+    PageLayout, Toolbar, toolbar_button, toolbar_disabled_button_style, toolbar_toggle_button,
 };
 use crate::gui::components::ViewContext;
 use crate::model::api::post::Post;
@@ -79,7 +79,7 @@ impl BoardView {
     ) -> Element<'a, BoardMessage> {
         let palette = ctx.palette;
         let p = *palette;
-        let index_page = ctx.tab_state.board_data.as_ref();
+        let index_page = ctx.tab_state.board_data();
         let search_filter = &ctx.tab_state.search_filter;
         let focused_idx = ctx.tab_state.focused_idx;
 
@@ -318,7 +318,8 @@ impl BoardView {
                             .boxed()
                         });
 
-                    let mut op_card = PostCard::new(op, ctx.storage_dir, idx, palette)
+                    let mut op_card = PostCard::new(op, idx, palette)
+                        .flag_from_ctx(ctx)
                         .id(thread_card_id(op.no))
                         .body_id(board_op_card_id(op.no))
                         .card_width(op_card_len)
@@ -374,7 +375,7 @@ impl BoardView {
             .on_scroll(|scroll| BoardMessage::Scrolled(scroll.viewport))
             .height(Length::Fill);
 
-        crate::gui::components::page_layout::PageLayout::view(
+        PageLayout::view(
             toolbar_container,
             body_content.boxed(),
             palette,
@@ -471,7 +472,8 @@ impl BoardView {
             )
         });
 
-        let reply_card = PostCard::new(reply, ctx.storage_dir, 0, palette)
+        let reply_card = PostCard::new(reply, 0, palette)
+            .flag_from_ctx(ctx)
             .id(crate::gui::components::thread_view::post_path_card_id(&reply_card_path))
             .card_width(reply_card_len)
             .compact(true)

@@ -43,6 +43,84 @@ fn default_true() -> bool {
     true
 }
 
+fn default_dockable_panel_width() -> f32 {
+    420.0
+}
+
+fn default_dockable_panel_height() -> f32 {
+    380.0
+}
+
+/// Persisted geometry and windowing preferences for a dockable/detachable auxiliary panel.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct DockablePanelPrefs {
+    #[serde(default = "default_dockable_panel_width")]
+    pub width: f32,
+    #[serde(default = "default_dockable_panel_height")]
+    pub height: f32,
+    #[serde(default)]
+    pub detached: bool,
+    #[serde(default)]
+    pub always_on_top: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detached_x: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detached_y: Option<f32>,
+}
+
+impl Default for DockablePanelPrefs {
+    fn default() -> Self {
+        Self {
+            width: default_dockable_panel_width(),
+            height: default_dockable_panel_height(),
+            detached: false,
+            always_on_top: false,
+            x: None,
+            y: None,
+            detached_x: None,
+            detached_y: None,
+        }
+    }
+}
+
+impl DockablePanelPrefs {
+    pub fn normalized(mut self) -> Self {
+        self.width = if self.width.is_finite() {
+            self.width.clamp(240.0, 2400.0)
+        } else {
+            default_dockable_panel_width()
+        };
+        self.height = if self.height.is_finite() {
+            self.height.clamp(160.0, 2000.0)
+        } else {
+            default_dockable_panel_height()
+        };
+        self.x = self.x.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 16384.0));
+        self.y = self.y.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 16384.0));
+        if self.x.is_none() || self.y.is_none() {
+            self.x = None;
+            self.y = None;
+        }
+        self.detached_x = self
+            .detached_x
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(-16384.0, 32768.0));
+        self.detached_y = self
+            .detached_y
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(-16384.0, 32768.0));
+        if self.detached_x.is_none() || self.detached_y.is_none() {
+            self.detached_x = None;
+            self.detached_y = None;
+        }
+        self
+    }
+}
+
 /// Global browser shell configuration persisted at `<config_dir>/shell.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShellSettings {
@@ -72,6 +150,8 @@ pub struct ShellSettings {
     pub settings_window_width: f32,
     #[serde(default = "default_settings_window_height")]
     pub settings_window_height: f32,
+    #[serde(default)]
+    pub dockable_panels: HashMap<String, DockablePanelPrefs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_browser_command: Option<String>,
     #[serde(default = "default_true")]
@@ -100,6 +180,7 @@ impl Default for ShellSettings {
             window_height: default_window_height(),
             settings_window_width: default_settings_window_width(),
             settings_window_height: default_settings_window_height(),
+            dockable_panels: HashMap::new(),
             fallback_browser_command: None,
             unified_feed_newest_first: true,
             custom_config_dir: None,
@@ -116,6 +197,9 @@ impl ShellSettings {
         self.window_height = self.window_height.max(360.0);
         self.settings_window_width = self.settings_window_width.max(MIN_SETTINGS_WINDOW_WIDTH);
         self.settings_window_height = self.settings_window_height.max(MIN_SETTINGS_WINDOW_HEIGHT);
+        for prefs in self.dockable_panels.values_mut() {
+            *prefs = std::mem::take(prefs).normalized();
+        }
         self
     }
 
@@ -212,6 +296,12 @@ impl ShellSettings {
         } else {
             self.resolve_content_colors(active_plugin)
         }
+    }
+
+    /// Resolves the effective palette colors for `plugin_id`, applying any per-plugin theme
+    /// override or falling back to the global shell theme.
+    pub fn resolve_plugin_theme(&self, plugin_id: &str) -> CustomColors {
+        self.resolve_content_colors(Some(plugin_id))
     }
 }
 
@@ -449,4 +539,300 @@ where
     }
 
     Ok(ParsedShellCli::GuiLaunch(req))
+}
+
+/// Declarative CLI subcommand descriptor contributed by a plugin for help text and routing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginCliSubcommand {
+    pub name: &'static str,
+    pub args_synopsis: &'static str,
+    pub summary: &'static str,
+}
+
+/// Formats standard shell CLI help text for either a standalone single-plugin binary
+/// (`is_standalone == true`) or a multi-plugin shell binary (`is_standalone == false`).
+pub fn format_shell_help(
+    app_id: &str,
+    app_name: &str,
+    is_standalone: bool,
+    plugins: &[(&str, &[PluginCliSubcommand])],
+) -> String {
+    let mut formatted_subs: Vec<(String, &str)> = Vec::new();
+    for (plugin_id, subs) in plugins {
+        for sub in *subs {
+            let synopsis = sub.args_synopsis.trim();
+            let cmd = if is_standalone {
+                if synopsis.is_empty() {
+                    format!("{app_id} {}", sub.name)
+                } else {
+                    format!("{app_id} {} {synopsis}", sub.name)
+                }
+            } else if synopsis.is_empty() {
+                format!("{app_id} {plugin_id} {}", sub.name)
+            } else {
+                format!("{app_id} {plugin_id} {} {synopsis}", sub.name)
+            };
+            formatted_subs.push((cmd, sub.summary));
+        }
+    }
+
+    let mut out = String::new();
+    out.push_str(app_name);
+    out.push_str("\n\nUSAGE:\n");
+    out.push_str(&format!("    {app_id} [OPTIONS] [URL...]\n"));
+    if !formatted_subs.is_empty() {
+        if is_standalone {
+            out.push_str(&format!("    {app_id} <SUBCOMMAND> [ARGS...]\n"));
+        } else {
+            out.push_str(&format!("    {app_id} <PLUGIN_ID> <SUBCOMMAND> [ARGS...]\n"));
+        }
+    }
+
+    out.push_str(
+        "\nOPTIONS:\n\
+\x20   -n, --new-window          Open URLs (or a blank tab) in a new browser window\n\
+\x20   --private-tab             Open URLs (or a blank tab) as private tabs in an existing regular window\n\
+\x20   -p, --private-window      Open a Private Window (no local session, history, or media saved)\n\
+\x20   --background, --bg        Open tabs in the background without stealing window focus\n\
+\x20   --profile-dir <DIR>       Use <DIR> for config, data, cache, and single-instance IPC socket\n\
+\x20   -h, --help                Print this help message\n",
+    );
+
+    if !formatted_subs.is_empty() {
+        let heading = if is_standalone {
+            "\nSUBCOMMANDS:\n"
+        } else {
+            "\nPLUGIN SUBCOMMANDS:\n"
+        };
+        out.push_str(heading);
+        let col_width = formatted_subs
+            .iter()
+            .map(|(cmd, _)| cmd.len())
+            .max()
+            .unwrap_or(24)
+            .max(24);
+        for (cmd, summary) in formatted_subs {
+            out.push_str(&format!("    {cmd:<col_width$}  {summary}\n"));
+        }
+    }
+
+    out
+}
+
+/// Returns `true` if the current executable is running inside `cargo test` (unit or integration tests).
+pub fn is_test_env() -> bool {
+    if cfg!(test) {
+        return true;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let path_str = exe.to_string_lossy();
+        if path_str.contains("/deps/") || path_str.contains("\\deps\\") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns the unified root directory under `std::env::temp_dir()` for test artifacts (`/tmp/rschan-tests`).
+pub fn test_temp_root() -> PathBuf {
+    let root = std::env::temp_dir().join("rschan-tests");
+    let _ = std::fs::create_dir_all(&root);
+    root
+}
+
+/// Process-scoped default fallback directory under [`test_temp_root()`] for unconfigured test runs.
+pub fn test_process_temp_dir() -> PathBuf {
+    test_temp_root()
+        .join(format!("pid_{}", std::process::id()))
+        .join("rschan")
+}
+
+/// Removes the current test process's fallback directory under [`test_temp_root()`].
+pub fn cleanup_test_temp_root() {
+    let pid_root = test_temp_root().join(format!("pid_{}", std::process::id()));
+    if pid_root.exists() {
+        let _ = std::fs::remove_dir_all(&pid_root);
+    }
+}
+
+/// RAII temporary directory guard under [`test_temp_root()`] (`/tmp/rschan-tests/<prefix>_<pid>_<nanos>_<seq>`)
+/// that automatically removes its directory and prunes empty parent test folders on `Drop`.
+#[derive(Debug, Clone)]
+pub struct TestSandbox {
+    path: PathBuf,
+}
+
+impl TestSandbox {
+    /// Allocates a unique sandbox path under [`test_temp_root()`] without eagerly creating it on disk.
+    pub fn lazy(prefix: &str) -> Self {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = test_temp_root().join(format!(
+            "{}_{}_{}_{}",
+            prefix,
+            std::process::id(),
+            nanos,
+            seq
+        ));
+        Self { path }
+    }
+
+    /// Allocates and creates a unique sandbox directory under [`test_temp_root()`].
+    pub fn new(prefix: &str) -> Self {
+        let s = Self::lazy(prefix);
+        let _ = std::fs::create_dir_all(&s.path);
+        s
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl std::ops::Deref for TestSandbox {
+    type Target = Path;
+    fn deref(&self) -> &Self::Target {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for TestSandbox {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for TestSandbox {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.path.as_os_str()
+    }
+}
+
+impl Drop for TestSandbox {
+    fn drop(&mut self) {
+        if self.path.exists() {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+        cleanup_test_temp_root();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palette::ThemePreset;
+
+    #[test]
+    fn test_dockable_panel_prefs_defaults_and_portable_export() {
+        let prefs = DockablePanelPrefs::default();
+        assert_eq!(prefs.width, 420.0);
+        assert_eq!(prefs.height, 380.0);
+        assert!(!prefs.detached);
+        assert!(!prefs.always_on_top);
+
+        let mut settings = ShellSettings {
+            custom_config_dir: Some(PathBuf::from("/tmp/local-only")),
+            ..ShellSettings::default()
+        };
+        settings.dockable_panels.insert(
+            "chan:quick_reply".to_string(),
+            DockablePanelPrefs {
+                width: 520.0,
+                height: 440.0,
+                detached: true,
+                always_on_top: true,
+                x: Some(120.0),
+                y: Some(80.0),
+                detached_x: Some(300.0),
+                detached_y: Some(200.0),
+            },
+        );
+
+        let exported = settings.for_portable_export();
+        assert!(exported.custom_config_dir.is_none());
+        assert_eq!(
+            exported.dockable_panels.get("chan:quick_reply"),
+            Some(&DockablePanelPrefs {
+                width: 520.0,
+                height: 440.0,
+                detached: true,
+                always_on_top: true,
+                x: Some(120.0),
+                y: Some(80.0),
+                detached_x: Some(300.0),
+                detached_y: Some(200.0),
+            })
+        );
+    }
+
+    #[test]
+    fn test_resolve_plugin_theme_uses_override_or_global_fallback() {
+        let mut settings = ShellSettings {
+            theme: "tomorrow".to_string(),
+            ..ShellSettings::default()
+        };
+        settings.plugin_themes.insert(
+            "chan".to_string(),
+            PluginThemeOverride::preset(ThemePreset::YotsubaB),
+        );
+
+        assert_eq!(
+            settings.resolve_plugin_theme("chan"),
+            ThemePreset::YotsubaB.colors()
+        );
+        assert_eq!(
+            settings.resolve_plugin_theme("notes"),
+            ThemePreset::Tomorrow.colors()
+        );
+    }
+
+    #[test]
+    fn test_format_shell_help_standalone_and_multi_plugin() {
+        const CHAN_SUBS: &[PluginCliSubcommand] = &[
+            PluginCliSubcommand {
+                name: "download",
+                args_synopsis: "<TARGET> [-d <DIR>]",
+                summary: "Download a thread and all media into the local archive",
+            },
+            PluginCliSubcommand {
+                name: "rescan",
+                args_synopsis: "",
+                summary: "Scan the local archive directory into archive.db",
+            },
+        ];
+
+        let standalone_help =
+            format_shell_help("rschan", "rschan - Imageboard Browser", true, &[("chan", CHAN_SUBS)]);
+        assert!(standalone_help.contains("USAGE:"));
+        assert!(standalone_help.contains("rschan [OPTIONS] [URL...]"));
+        assert!(standalone_help.contains("rschan <SUBCOMMAND> [ARGS...]"));
+        assert!(standalone_help.contains("-n, --new-window"));
+        assert!(standalone_help.contains("--private-tab"));
+        assert!(standalone_help.contains("-p, --private-window"));
+        assert!(standalone_help.contains("--background, --bg"));
+        assert!(standalone_help.contains("--profile-dir <DIR>"));
+        assert!(standalone_help.contains("-h, --help"));
+        assert!(standalone_help.contains("\nSUBCOMMANDS:\n"));
+        assert!(!standalone_help.contains("PLUGIN SUBCOMMANDS:"));
+        assert!(standalone_help.contains("rschan download <TARGET> [-d <DIR>]"));
+        assert!(standalone_help.contains("rschan rescan"));
+
+        let multi_help = format_shell_help(
+            "bough",
+            "Bough - Tree Style Tab Desktop Browser Shell",
+            false,
+            &[("chan", CHAN_SUBS), ("notes", &[])],
+        );
+        assert!(multi_help.contains("bough <PLUGIN_ID> <SUBCOMMAND> [ARGS...]"));
+        assert!(multi_help.contains("\nPLUGIN SUBCOMMANDS:\n"));
+        assert!(multi_help.contains("bough chan download <TARGET> [-d <DIR>]"));
+        assert!(multi_help.contains("bough chan rescan"));
+
+        let no_sub_help = format_shell_help("notes-app", "Notes App", true, &[("notes", &[])]);
+        assert!(!no_sub_help.contains("SUBCOMMANDS:"));
+    }
 }

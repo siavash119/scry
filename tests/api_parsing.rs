@@ -338,15 +338,28 @@ async fn test_download_and_save_original_media_pipeline() {
     let fname = "1792502739356166.jpg";
 
     // 1. Download original media from remote CDN into local thread archive
-    let result = client.download_and_save_original(board, thread_no, url, fname, &temp_dir).await;
+    let result = client
+        .download_and_save_original(board, thread_no, 1729324800, url, fname, Some(&store))
+        .await;
     if let Ok(dest) = result {
-        assert!(dest.exists(), "Original media must be saved to disk");
-        assert!(ArchiveStore::is_real_media_file(&dest), "Downloaded original must be recognized as real media");
-        let meta = std::fs::metadata(&dest).unwrap();
-        assert!(meta.len() > 1000, "Downloaded original must be real full-size file, got len: {}", meta.len());
+        let dest_path = dest.as_disk_path().expect("disk MediaKey");
+        assert!(dest_path.exists(), "Original media must be saved to disk");
+        assert!(
+            ArchiveStore::is_real_media_file(dest_path),
+            "Downloaded original must be recognized as real media"
+        );
+        let meta = std::fs::metadata(dest_path).unwrap();
+        assert!(
+            meta.len() > 1000,
+            "Downloaded original must be real full-size file, got len: {}",
+            meta.len()
+        );
 
         // 2. Secondary call must recognize the existing real media and return immediately without re-downloading
-        let cached_dest = client.download_and_save_original(board, thread_no, url, fname, &temp_dir).await.unwrap();
+        let cached_dest = client
+            .download_and_save_original(board, thread_no, 1729324800, url, fname, Some(&store))
+            .await
+            .unwrap();
         assert_eq!(cached_dest, dest);
     } else {
         // In offline environments, verify path resolution and directory structure
@@ -640,8 +653,8 @@ async fn test_original_images_only_downloaded_on_demand_when_expanded() {
     }"#;
     let thread = parse_thread(thread_json).unwrap();
 
-    // 1. Calling download_thread_thumbnails only downloads thumbnails and flags, NOT the original full-size image
-    client.download_thread_thumbnails(&temp_dir, board, &thread);
+    // 1. Calling download_thread_media only downloads thumbnails and flags, NOT the original full-size image
+    client.download_thread_media(Some(&store), board, &thread);
 
     // Wait a brief moment for background task
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -656,7 +669,9 @@ async fn test_original_images_only_downloaded_on_demand_when_expanded() {
     let orig_fname = format!("{}{}", op.tim.unwrap(), op.ext.as_deref().unwrap());
 
     // Simulating user clicking to expand the image
-    let _ = client.download_and_save_original(board, thread_no, &full_url, &orig_fname, &temp_dir).await;
+    let _ = client
+        .download_and_save_original(board, thread_no, op_time, &full_url, &orig_fname, Some(&store))
+        .await;
 }
 
 #[tokio::test]

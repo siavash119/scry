@@ -100,7 +100,7 @@ pub enum SidebarMessage<A = ()> {
 
 pub struct SidebarViewParams<'a, R, A = ()> {
     pub tab_tree: &'a TabTree<R>,
-    pub history_tree: &'a TabTree<R>,
+    pub closed_history: bough_core::ClosedHistorySlice<'a, R>,
     pub url_input: &'a str,
     pub url_placeholder: &'a str,
     pub header_buttons: Vec<SidebarHeaderButton<A>>,
@@ -224,7 +224,7 @@ impl Sidebar {
         A: Clone + 'a,
     {
         let tab_tree = params.tab_tree;
-        let history_tree = params.history_tree;
+        let closed_history = params.closed_history;
         let url_input = params.url_input;
         let dragged_tab = params.dragged_tab;
         let drop_target = params.drop_target;
@@ -1145,20 +1145,12 @@ impl Sidebar {
         let mut content = column![nav_box, top_actions].spacing(6).padding(8);
 
         if is_history_open {
-            let is_private_history = tab_tree.is_private_window
-                || tab_tree.get_active_tab().is_some_and(|t| t.is_private);
-            let (closed_tabs, closed_windows, hist_header) = if is_private_history {
-                (
-                    &history_tree.private_closed_tabs,
-                    &history_tree.private_closed_windows,
-                    "🕶️ RECENTLY CLOSED PRIVATE",
-                )
+            let closed_tabs = closed_history.tabs;
+            let closed_windows = closed_history.windows;
+            let hist_header = if closed_history.is_private_scope {
+                "🕶️ RECENTLY CLOSED PRIVATE"
             } else {
-                (
-                    &history_tree.closed_tabs,
-                    &history_tree.closed_windows,
-                    "RECENTLY CLOSED",
-                )
+                "RECENTLY CLOSED"
             };
             let mut hist_col: iced::widget::Column<Element<'_, SidebarMessage<A>>> =
                 column![].spacing(4);

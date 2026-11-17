@@ -109,7 +109,7 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
             .update(tree, event, layout, cursor, renderer, shell, viewport);
 
         if is_keyboard && !shell.is_event_captured() {
-            let is_escape_or_ctrl_or_tab = matches!(
+            let is_let_through = matches!(
                 event,
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
                     key,
@@ -122,8 +122,9 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
                     )
                 ) || modifiers.control()
                     || modifiers.command()
+                    || modifiers.alt()
             );
-            if !is_escape_or_ctrl_or_tab {
+            if !is_let_through {
                 let mut is_now_focused = was_focused;
                 if !is_now_focused {
                     let mut op = HasFocusedInput { is_focused: false };

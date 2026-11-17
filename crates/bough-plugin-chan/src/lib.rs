@@ -2,16 +2,17 @@ pub mod cli;
 pub mod gui;
 pub mod model;
 
-pub use gui::app::{CHAN_PLUGIN_ID, ChanPlugin};
+pub use cli::CHAN_CLI_SUBCOMMAND_SPECS;
+pub use gui::app::{CHAN_PLUGIN_ID, ChanPlugin, Message, TabSession};
 
 /// CLI subcommands registered by [`ChanPlugin`] for standalone (`rschan <subcommand>`) and
 /// multi-plugin (`bough chan <subcommand>`) dispatch.
 pub const CHAN_CLI_SUBCOMMANDS: &[&str] = &["download", "screenshot", "rescan", "rebuild-db"];
 
-/// Executes a headless [`ChanPlugin`] CLI subcommand using the isolated plugin directories from `profile`
-/// when `--config` or `--directory` are not explicitly passed.
-pub fn execute_plugin_cli(
-    profile: &bough_iced::ShellProfile,
+/// Executes a headless [`ChanPlugin`] CLI subcommand using the isolated plugin directories and
+/// effective theme from `ctx` when `--config` or `--directory` are not explicitly passed.
+pub fn execute_cli_with_context(
+    ctx: &bough_iced::PluginContext,
     subcommand: &str,
     args: &[String],
 ) -> Result<(), i32> {
@@ -19,29 +20,51 @@ pub fn execute_plugin_cli(
     full_args.push(subcommand.to_string());
     full_args.extend(args.iter().cloned());
 
-    let mut cli_args = match cli::CliArgs::parse(full_args) {
+    let cmd_prefix = if ctx.is_standalone {
+        ctx.app_id.clone()
+    } else {
+        format!("{} {}", ctx.app_id, ctx.plugin_id)
+    };
+
+    let mut cli_args = match cli::CliArgs::parse_with_prefix(full_args, &cmd_prefix) {
         Ok(parsed) => parsed,
         Err(err) => {
             tracing::error!(error = %err, "invalid command-line arguments");
-            cli::print_help();
+            cli::print_help_for(&cmd_prefix, ctx.is_standalone);
             return Err(1);
         }
     };
 
-    let ctx = profile.plugin_context(CHAN_PLUGIN_ID);
-    if cli_args.config_file.is_none() && ctx.config_file.exists() {
-        cli_args.config_file = Some(ctx.config_file);
-    } else if cli_args.config_file.is_none()
-        && cli_args.directory.is_none()
-        && std::env::var("RSCHAN_CONFIG_FILE").is_err()
-        && std::env::var("RSCHAN_STORAGE_DIR").is_err()
-    {
-        cli_args.directory = Some(ctx.plugin_data_dir.join("storage"));
+    let mut fallback_settings = None;
+    if cli_args.config_file.is_none() {
+        let mut settings = if ctx.config_file.exists() {
+            match model::settings::AppSettings::load_from(&ctx.config_file) {
+                Some(loaded) => loaded,
+                None => {
+                    tracing::error!(
+                        path = %ctx.config_file.display(),
+                        "failed to load plugin configuration"
+                    );
+                    eprintln!(
+                        "Error: Failed to load configuration from {}",
+                        ctx.config_file.display()
+                    );
+                    return Err(1);
+                }
+            }
+        } else {
+            model::settings::AppSettings::default()
+        };
+        settings.bind_default_dirs(
+            ctx.default_data_subdir("storage"),
+            ctx.default_data_subdir("screenshots"),
+        );
+        fallback_settings = Some(settings);
     }
 
     match cli_args.command.clone() {
         Some(cli::CliCommand::Help) | None => {
-            cli::print_help();
+            cli::print_help_for(&cmd_prefix, ctx.is_standalone);
             Ok(())
         }
         Some(cli::CliCommand::Download { .. }) => {
@@ -54,7 +77,10 @@ pub fn execute_plugin_cli(
                     1
                 })?;
             cli_args.private = false;
-            match rt.block_on(cli::run_cli_download(cli_args)) {
+            match rt.block_on(cli::run_cli_download_with_fallback(
+                cli_args,
+                fallback_settings,
+            )) {
                 Ok(summary) => {
                     tracing::info!(
                         board = %summary.board,
@@ -83,7 +109,15 @@ pub fn execute_plugin_cli(
                     1
                 })?;
             cli_args.private = false;
-            match rt.block_on(gui::screenshot::execute_cli_screenshot(cli_args)) {
+            let theme = Some(ctx.effective_theme.clone());
+            match rt.block_on(
+                gui::screenshot::execute_cli_screenshot_with_context_options(
+                    cli_args,
+                    theme,
+                    fallback_settings,
+                    ctx.is_sandboxed,
+                ),
+            ) {
                 Ok(summary) => {
                     println!(
                         "Screenshot saved: {} ({}x{} px, {} posts)",
@@ -103,7 +137,7 @@ pub fn execute_plugin_cli(
         }
         Some(cli::CliCommand::Rescan { .. }) => {
             cli_args.private = false;
-            match cli::run_cli_rescan(cli_args) {
+            match cli::run_cli_rescan_with_fallback(cli_args, fallback_settings) {
                 Ok(report) => {
                     println!(
                         "Local archive database scan complete:\n  Storage dir: {}\n  Database:    {}\n  Threads:     {} found ({} inserted, {} updated, {} errors)\n  Duration:    {:.2?}",
@@ -125,6 +159,18 @@ pub fn execute_plugin_cli(
             }
         }
     }
+}
+
+/// Executes a headless [`ChanPlugin`] CLI subcommand using the isolated plugin directories and
+/// resolved `shell.json` theme/overrides from `profile` when `--config` or `--directory` are not
+/// explicitly passed.
+pub fn execute_plugin_cli(
+    profile: &bough_iced::ShellProfile,
+    subcommand: &str,
+    args: &[String],
+) -> Result<(), i32> {
+    let ctx = profile.load_resolved_plugin_context(CHAN_PLUGIN_ID);
+    execute_cli_with_context(&ctx, subcommand, args)
 }
 
 #[cfg(test)]

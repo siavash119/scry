@@ -156,6 +156,34 @@ impl ChanSite {
     pub fn auth_url(&self) -> String {
         format!("{}/auth", self.sys_base)
     }
+
+    /// URL for email verification sign-in (`/signin`).
+    pub fn signin_url(&self) -> String {
+        format!("{}/signin", self.sys_base)
+    }
+
+    /// Normalizes trimmed URL fields, falling back any empty field to [`ChanSite::four_chan`].
+    pub fn normalize(&mut self) {
+        let def = Self::four_chan();
+        let norm_name = self.name.trim();
+        self.name = if norm_name.is_empty() {
+            def.name
+        } else {
+            norm_name.to_string()
+        };
+        let norm_url = |val: &str, fallback: String| {
+            let trimmed = val.trim().trim_end_matches('/');
+            if trimmed.is_empty() {
+                fallback
+            } else {
+                trimmed.to_string()
+            }
+        };
+        self.api_base = norm_url(&self.api_base, def.api_base);
+        self.image_base = norm_url(&self.image_base, def.image_base);
+        self.static_base = norm_url(&self.static_base, def.static_base);
+        self.sys_base = norm_url(&self.sys_base, def.sys_base);
+    }
 }
 
 /// A target destination parsed from user input (URL or shorthand format).

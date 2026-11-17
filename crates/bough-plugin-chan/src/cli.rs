@@ -1,9 +1,34 @@
 use std::path::PathBuf;
 use crate::model::api::client::ChanClient;
-use crate::model::api::endpoint::{parse_target_url, ChanSite, ParsedTarget};
+use crate::model::api::endpoint::{parse_target_url, ParsedTarget};
 use crate::model::archive_store::ArchiveStore;
 use crate::model::session::ThreadViewMode;
 use crate::model::settings::AppSettings;
+
+pub const CHAN_CLI_SUBCOMMANDS: &[&str] = &["download", "screenshot", "rescan", "rebuild-db"];
+
+pub const CHAN_CLI_SUBCOMMAND_SPECS: &[bough_core::PluginCliSubcommand] = &[
+    bough_core::PluginCliSubcommand {
+        name: "download",
+        args_synopsis: "<TARGET> [-d <DIR>] [-c <FILE>]",
+        summary: "Download a thread, all thumbnails, and original media into the local archive",
+    },
+    bough_core::PluginCliSubcommand {
+        name: "screenshot",
+        args_synopsis: "<TARGET> [--posts <CSV>] [--mode <MODE>] [--width <PX>] [-o <FILE>]",
+        summary: "Render a PNG screenshot of a thread or selected posts",
+    },
+    bough_core::PluginCliSubcommand {
+        name: "rescan",
+        args_synopsis: "[-d <DIR>] [--rebuild]",
+        summary: "Scan the local archive directory and update archive.db",
+    },
+    bough_core::PluginCliSubcommand {
+        name: "rebuild-db",
+        args_synopsis: "[-d <DIR>]",
+        summary: "Wipe and rebuild the local archive SQLite database from disk",
+    },
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliArgs {
@@ -43,6 +68,7 @@ pub struct DownloadSummary {
 pub struct PreparedScreenshotInput {
     pub storage_dir: PathBuf,
     pub settings: AppSettings,
+    pub effective_theme: bough_core::CustomColors,
     pub board: String,
     pub thread_no: u64,
     pub thread: crate::model::api::Thread,
@@ -65,8 +91,17 @@ pub struct ScreenshotSummary {
 }
 
 impl CliArgs {
-    /// Parses command line arguments.
+    /// Parses command line arguments using default standalone command prefix in error examples.
     pub fn parse<I, T>(args: I) -> Result<Self, String>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<String>,
+    {
+        Self::parse_with_prefix(args, "./rschan")
+    }
+
+    /// Parses command line arguments using `cmd_prefix` (e.g. `rschan` or `bough chan`) in error hints.
+    pub fn parse_with_prefix<I, T>(args: I, cmd_prefix: &str) -> Result<Self, String>
     where
         I: IntoIterator<Item = T>,
         T: Into<String>,
@@ -198,7 +233,9 @@ impl CliArgs {
                             target: positional[1].clone(),
                         });
                     } else {
-                        return Err("Missing thread target for 'download' command. Example: ./rschan download https://boards.4chan.org/g/thread/110203754".to_string());
+                        return Err(format!(
+                            "Missing thread target for 'download' command. Example: {cmd_prefix} download https://boards.4chan.org/g/thread/110203754"
+                        ));
                     }
                 }
                 "screenshot" => {
@@ -213,7 +250,9 @@ impl CliArgs {
                             clipboard,
                         });
                     } else {
-                        return Err("Missing thread target for 'screenshot' command. Example: ./rschan screenshot /g/110203754".to_string());
+                        return Err(format!(
+                            "Missing thread target for 'screenshot' command. Example: {cmd_prefix} screenshot /g/110203754"
+                        ));
                     }
                 }
                 "rescan" | "rebuild-db" | "scan" => {
@@ -239,46 +278,74 @@ impl CliArgs {
     }
 }
 
+/// Formats the CLI help string dynamically for standalone (`rschan`) or multi-plugin (`bough chan`) dispatch.
+pub fn format_help_for(cmd_prefix: &str, is_standalone: bool) -> String {
+    let header = if is_standalone {
+        format!("{cmd_prefix} - High-performance desktop imageboard client & archiver")
+    } else {
+        format!("{cmd_prefix} - Imageboard client & archiver plugin CLI")
+    };
+    let standalone_usage = if is_standalone {
+        format!("    {cmd_prefix} [OPTIONS]\n")
+    } else {
+        String::new()
+    };
+    let standalone_opts = if is_standalone {
+        "    -n, --new-window          Open URLs (or a blank tab) in a new browser window\n\
+    -p, --private             Launch the GUI directly in a Private Window (no local files or archive saved)\n\
+    --profile-dir <DIR>       Use <DIR> for config, data, cache, and single-instance IPC socket\n"
+    } else {
+        ""
+    };
+    format!(
+        "{header}\n\n\
+USAGE:\n\
+{standalone_usage}\
+    {cmd_prefix} download <TARGET> [OPTIONS]\n\
+    {cmd_prefix} screenshot <TARGET> [OPTIONS]\n\
+    {cmd_prefix} rescan [OPTIONS]\n\
+    {cmd_prefix} rebuild-db [OPTIONS]\n\n\
+COMMANDS:\n\
+    download <TARGET>    Download a thread, all its thumbnails, and all original media\n\
+                         into the local archive. TARGET can be a full 4chan URL or shorthand:\n\
+                           - https://boards.4chan.org/g/thread/110203754\n\
+                           - /g/110203754 or g/110203754\n\
+                           - /g/thread/110203754\n\
+    screenshot <TARGET>  Render a PNG screenshot of a thread or selected posts.\n\
+    rescan, rebuild-db   Scan the local archive directory and build/update the local SQLite database.\n\
+    help, -h, --help     Print this help message\n\n\
+OPTIONS:\n\
+{standalone_opts}\
+    --posts <P1,P2,...>       Comma-separated post numbers to include in screenshot\n\
+    --mode <all|images|gallery> View mode for screenshot rendering (default: all)\n\
+    --expand-images           Expand full-size images inline when rendering screenshot\n\
+    --width <PX>              Screenshot viewport width in pixels (default: 960)\n\
+    -o, --output <FILE>       Explicit PNG output path for screenshot\n\
+    --clipboard               Copy rendered screenshot PNG to system clipboard\n\
+    --rebuild                 Wipe existing database records and perform a complete clean rebuild\n\
+    -c, --config <FILE>       Load settings from a specific config file instead of default\n\
+    -d, --directory <DIR>     Override the local archive storage directory\n"
+    )
+}
+
+pub fn print_help_for(cmd_prefix: &str, is_standalone: bool) {
+    print!("{}", format_help_for(cmd_prefix, is_standalone));
+}
+
 pub fn print_help() {
-    println!(
-        r#"rschan - High-performance desktop imageboard client & archiver
-
-USAGE:
-    rschan [OPTIONS]
-    rschan download <TARGET> [OPTIONS]
-    rschan screenshot <TARGET> [OPTIONS]
-    rschan rescan [OPTIONS]
-    rschan rebuild-db [OPTIONS]
-
-COMMANDS:
-    download <TARGET>    Download a thread, all its thumbnails, and all original media
-                         into the local archive. TARGET can be a full 4chan URL or shorthand:
-                           - https://boards.4chan.org/g/thread/110203754
-                           - /g/110203754 or g/110203754
-                           - /g/thread/110203754
-    screenshot <TARGET>  Render a PNG screenshot of a thread or selected posts.
-    rescan, rebuild-db   Scan the local archive directory and build/update the local SQLite database.
-    help, -h, --help     Print this help message
-
-OPTIONS:
-    -n, --new-window          Open URLs (or a blank tab) in a new browser window
-    -p, --private             Launch the GUI directly in a Private Window (no local files or archive saved)
-    --profile-dir <DIR>       Use <DIR> for config, data, cache, and single-instance IPC socket
-    --posts <P1,P2,...>       Comma-separated post numbers to include in screenshot
-    --mode <all|images|gallery> View mode for screenshot rendering (default: all)
-    --expand-images           Expand full-size images inline when rendering screenshot
-    --width <PX>              Screenshot viewport width in pixels (default: 960)
-    -o, --output <FILE>       Explicit PNG output path for screenshot
-    --clipboard               Copy rendered screenshot PNG to system clipboard
-    --rebuild                 Wipe existing database records and perform a complete clean rebuild
-    -c, --config <FILE>       Load settings from a specific config file instead of default
-    -d, --directory <DIR>     Override the local archive storage directory
-"#
-    );
+    print_help_for("rschan", true);
 }
 
 /// Executes the CLI rescan / rebuild-db command to scan local archives and update the SQLite database.
 pub fn run_cli_rescan(args: CliArgs) -> Result<crate::model::db::ScanReport, String> {
+    run_cli_rescan_with_fallback(args, None)
+}
+
+/// Executes the CLI rescan / rebuild-db command using `fallback_settings` when no `--config` file is passed.
+pub fn run_cli_rescan_with_fallback(
+    args: CliArgs,
+    fallback_settings: Option<AppSettings>,
+) -> Result<crate::model::db::ScanReport, String> {
     let rebuild = match args.command {
         Some(CliCommand::Rescan { rebuild }) => rebuild,
         _ => false,
@@ -288,7 +355,7 @@ pub fn run_cli_rescan(args: CliArgs) -> Result<crate::model::db::ScanReport, Str
         AppSettings::load_from(config_path)
             .ok_or_else(|| format!("Failed to load configuration from {}", config_path.display()))?
     } else {
-        AppSettings::load_or_default()
+        fallback_settings.unwrap_or_default()
     };
 
     let storage_dir = args.directory.unwrap_or(settings.storage_directory);
@@ -297,6 +364,14 @@ pub fn run_cli_rescan(args: CliArgs) -> Result<crate::model::db::ScanReport, Str
 
 /// Executes the CLI download command for the specified target.
 pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> {
+    run_cli_download_with_fallback(args, None).await
+}
+
+/// Executes the CLI download command using `fallback_settings` when no `--config` file is passed.
+pub async fn run_cli_download_with_fallback(
+    args: CliArgs,
+    fallback_settings: Option<AppSettings>,
+) -> Result<DownloadSummary, String> {
     let target = match args.command {
         Some(CliCommand::Download { target }) => target,
         Some(CliCommand::Screenshot { .. }) => {
@@ -315,7 +390,7 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
         AppSettings::load_from(config_path)
             .ok_or_else(|| format!("Failed to load configuration from {}", config_path.display()))?
     } else {
-        AppSettings::load_or_default()
+        fallback_settings.unwrap_or_default()
     };
 
     // 2. Parse target destination
@@ -364,13 +439,13 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
 
     // 4. Fetch thread JSON and archive it
     tracing::info!("fetching thread metadata");
-    let client = ChanClient::new(ChanSite::four_chan());
+    let store = ArchiveStore::new(&storage_dir);
+    let client = ChanClient::new(settings.site.clone());
     let thread = client
-        .fetch_thread(&clean_board, thread_no, Some(&storage_dir))
+        .fetch_thread(&clean_board, thread_no, Some(&store))
         .await
         .map_err(|e| format!("Failed to fetch thread /{}/{}: {}", clean_board, thread_no, e))?;
 
-    let store = ArchiveStore::new(&storage_dir);
     let op_time = thread.op().map(|op| op.time).unwrap_or(0);
     let thread_dir = store.thread_dir(&clean_board, op_time, thread_no);
     let thumb_dir = store.thread_thumbnails_dir(&clean_board, op_time, thread_no);
@@ -396,7 +471,14 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
             let thumb_url = client.site.thumbnail_url(&clean_board, tim);
 
             match client
-                .download_and_save_thumbnail(&clean_board, thread_no, &thumb_url, &thumb_filename, &storage_dir)
+                .download_and_save_thumbnail(
+                    &clean_board,
+                    thread_no,
+                    op_time,
+                    &thumb_url,
+                    &thumb_filename,
+                    Some(&store),
+                )
                 .await
             {
                 Ok(_) => thumbnails_downloaded += 1,
@@ -404,7 +486,7 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
             }
 
             if let Some(ref code) = post.country {
-                let _ = client.download_and_save_flag(code, &storage_dir).await;
+                let _ = client.download_and_save_flag(code, Some(&store)).await;
             }
         }
         tracing::info!(downloaded = thumbnails_downloaded, "downloaded thumbnails");
@@ -426,7 +508,7 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
             let remote_url = client.site.image_url(&clean_board, tim, &clean_ext);
             let dest = thread_dir.join(&filename);
 
-            if ArchiveStore::is_real_media_file(&dest) {
+            if store.is_valid_media(&dest) {
                 tracing::debug!(
                     index = i + 1,
                     total = media_posts.len(),
@@ -438,7 +520,14 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
             }
 
             match client
-                .download_and_save_original(&clean_board, thread_no, &remote_url, &filename, &storage_dir)
+                .download_and_save_original(
+                    &clean_board,
+                    thread_no,
+                    op_time,
+                    &remote_url,
+                    &filename,
+                    Some(&store),
+                )
                 .await
             {
                 Ok(_) => {
@@ -484,6 +573,13 @@ pub async fn run_cli_download(args: CliArgs) -> Result<DownloadSummary, String> 
 /// Prepares a thread and its required local media files (thumbnails and optional expanded originals)
 /// for headless CLI screenshot rendering. Loads from local `ArchiveStore` first or fetches from remote.
 pub async fn prepare_cli_screenshot(args: CliArgs) -> Result<PreparedScreenshotInput, String> {
+    prepare_cli_screenshot_with_fallback(args, None).await
+}
+
+pub async fn prepare_cli_screenshot_with_fallback(
+    args: CliArgs,
+    fallback_settings: Option<AppSettings>,
+) -> Result<PreparedScreenshotInput, String> {
     let (target, posts, mode, expand_images, width, output, clipboard) = match args.command {
         Some(CliCommand::Screenshot {
             target,
@@ -501,7 +597,7 @@ pub async fn prepare_cli_screenshot(args: CliArgs) -> Result<PreparedScreenshotI
         AppSettings::load_from(config_path)
             .ok_or_else(|| format!("Failed to load configuration from {}", config_path.display()))?
     } else {
-        AppSettings::load_or_default()
+        fallback_settings.unwrap_or_default()
     };
 
     if let Some(dir) = args.directory {
@@ -539,13 +635,13 @@ pub async fn prepare_cli_screenshot(args: CliArgs) -> Result<PreparedScreenshotI
 
     let clean_board = ArchiveStore::clean_board(&board_code);
     let store = ArchiveStore::new(&storage_dir);
-    let client = ChanClient::new(ChanSite::four_chan());
+    let client = ChanClient::new(settings.site.clone());
 
     let thread = if let Some(cached) = store.load_thread(&clean_board, thread_no) {
         cached
     } else {
         client
-            .fetch_thread(&clean_board, thread_no, Some(&storage_dir))
+            .fetch_thread(&clean_board, thread_no, Some(&store))
             .await
             .map_err(|e| format!("Failed to fetch thread /{}/{}: {}", clean_board, thread_no, e))?
     };
@@ -554,7 +650,7 @@ pub async fn prepare_cli_screenshot(args: CliArgs) -> Result<PreparedScreenshotI
     let thread_dir = store.resolve_thread_dir(&clean_board, op_time, thread_no);
 
     let (session, tab_kind, plan) =
-        crate::model::session::TabSession::<()>::from_cli_screenshot_request_with_config(
+        crate::model::session::TabSession::from_cli_screenshot_request_with_config(
             &clean_board,
             thread_no,
             thread.clone(),
@@ -569,15 +665,16 @@ pub async fn prepare_cli_screenshot(args: CliArgs) -> Result<PreparedScreenshotI
         let tim = post.tim.unwrap_or(post.no);
         let thumb_filename = format!("{}s.jpg", tim);
         let thumb_dest = store.thread_thumbnail_save_path(&clean_board, thread_no, &post);
-        if !ArchiveStore::is_real_media_file(&thumb_dest) {
+        if !store.is_valid_media(&thumb_dest) {
             let thumb_url = client.site.thumbnail_url(&clean_board, tim);
             let _ = client
                 .download_and_save_thumbnail(
                     &clean_board,
                     thread_no,
+                    op_time,
                     &thumb_url,
                     &thumb_filename,
-                    &storage_dir,
+                    Some(&store),
                 )
                 .await;
         }
@@ -585,16 +682,17 @@ pub async fn prepare_cli_screenshot(args: CliArgs) -> Result<PreparedScreenshotI
         if expand_images && !post.is_video() {
             let filename = ArchiveStore::post_original_filename(&post);
             let orig_dest = thread_dir.join(&filename);
-            if !ArchiveStore::is_real_media_file(&orig_dest) {
+            if !store.is_valid_media(&orig_dest) {
                 let ext = post.ext.as_deref().unwrap_or(".jpg");
                 let remote_url = client.site.image_url(&clean_board, tim, ext);
                 let _ = client
                     .download_and_save_original(
                         &clean_board,
                         thread_no,
+                        op_time,
                         &remote_url,
                         &filename,
-                        &storage_dir,
+                        Some(&store),
                     )
                     .await;
             }
@@ -604,6 +702,7 @@ pub async fn prepare_cli_screenshot(args: CliArgs) -> Result<PreparedScreenshotI
     Ok(PreparedScreenshotInput {
         storage_dir,
         settings,
+        effective_theme: bough_core::ThemePreset::Dark.colors(),
         board: clean_board,
         thread_no,
         thread,

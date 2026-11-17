@@ -8,8 +8,8 @@ use crate::gui::components::post_card::{
 use crate::gui::components::rich_comment::{
     measure_exact_text_size, render_collapsible_op_comment,
 };
-use crate::gui::components::toolbar::{
-    toolbar_button, toolbar_button_style, toolbar_toggle_button_style, Toolbar,
+use bough_iced::{
+    PageLayout, Toolbar, toolbar_button, toolbar_button_style, toolbar_toggle_button_style,
 };
 use crate::gui::components::ViewContext;
 use crate::model::db::{format_unix_timestamp, ArchivedThreadRecord};
@@ -55,14 +55,14 @@ impl ArchiveView {
         let p = *palette;
         let font_scale = ctx.font_scale;
         let highlight_matches = ctx.highlight_matches;
-        let threads = ctx.tab_state.archive_threads.as_deref();
-        let all_boards = &ctx.tab_state.archive_boards;
+        let threads = ctx.tab_state.archive_threads();
+        let all_boards = ctx.tab_state.archive_boards();
         let search_filter = &ctx.tab_state.search_filter;
-        let full_media_only = ctx.tab_state.archive_full_media_only;
-        let is_board_picker_open = ctx.tab_state.archive_board_picker_open;
-        let board_picker_focused_idx = ctx.tab_state.archive_board_picker_idx;
-        let is_scanning = ctx.tab_state.is_scanning;
-        let scan_status_message = ctx.tab_state.scan_status_message.as_deref();
+        let full_media_only = ctx.tab_state.archive_full_media_only();
+        let is_board_picker_open = ctx.tab_state.archive_board_picker_open();
+        let board_picker_focused_idx = ctx.tab_state.archive_board_picker_idx();
+        let is_scanning = ctx.tab_state.is_scanning();
+        let scan_status_message = ctx.tab_state.scan_status_message();
         let focused_idx = ctx.tab_state.focused_idx;
         let expanded_media = &ctx.tab_state.expanded_media;
         let scale = font_scale.clamp(0.5, 3.0);
@@ -470,7 +470,8 @@ impl ArchiveView {
                         .spacing(12)
                         .align_y(Alignment::Center);
 
-                        let mut card = PostCard::new(&post, ctx.storage_dir, visible_idx, palette)
+                        let mut card = PostCard::new(&post, visible_idx, palette)
+                            .flag_from_ctx(ctx)
                             .id(archive_thread_card_id(thread_no))
                             .card_width(card_len)
                             .focused(is_focused)
@@ -538,7 +539,7 @@ impl ArchiveView {
             .height(Length::Fill)
             .on_scroll(|s| ArchiveMessage::Scrolled(s.viewport));
 
-        let page = crate::gui::components::page_layout::PageLayout::view(
+        let page = PageLayout::view(
             toolbar_container,
             scroller.boxed(),
             palette,
@@ -573,8 +574,8 @@ impl ArchiveView {
                         Some(p.bg_card.into())
                     },
                     border: iced::Border {
-                        color: if is_focused { p.accent } else { iced::Color::TRANSPARENT },
-                        width: 1.0,
+                        color: p.accent,
+                        width: if is_focused { 1.0 } else { 0.0 },
                         radius: 3.0.into(),
                     },
                     ..Default::default()
@@ -595,7 +596,7 @@ impl ArchiveView {
                         radius: 6.0.into(),
                     },
                     shadow: iced::Shadow {
-                        color: iced::Color { a: 0.45, ..iced::Color::BLACK },
+                        color: iced::Color { a: 0.45, ..p.bg_base },
                         offset: iced::Vector::new(0.0, 4.0),
                         blur_radius: 10.0,
                     },

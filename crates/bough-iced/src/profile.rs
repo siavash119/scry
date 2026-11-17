@@ -164,6 +164,29 @@ impl ShellProfile {
     }
 
     pub fn plugin_context(&self, plugin_id: &str) -> PluginContext {
+        self.build_plugin_context(plugin_id, bough_core::ThemePreset::Dark.colors())
+    }
+
+    pub fn plugin_context_for(
+        &self,
+        plugin_id: &str,
+        shell_settings: &bough_core::ShellSettings,
+    ) -> PluginContext {
+        self.build_plugin_context(plugin_id, shell_settings.resolve_plugin_theme(plugin_id))
+    }
+
+    /// Loads `shell.json` (including relocated custom config/data directory overrides) and resolves
+    /// `plugin_id`'s effective [`bough_core::ShellSettings`] / [`bough_core::PluginThemeOverride`] palette.
+    pub fn load_resolved_plugin_context(&self, plugin_id: &str) -> PluginContext {
+        let settings = crate::settings_controller::SettingsController::load(self.clone());
+        settings.profile().plugin_context_for(plugin_id, &settings)
+    }
+
+    fn build_plugin_context(
+        &self,
+        plugin_id: &str,
+        effective_theme: bough_core::CustomColors,
+    ) -> PluginContext {
         PluginContext {
             plugin_id: plugin_id.to_string(),
             app_id: self.app_id.clone(),
@@ -176,6 +199,7 @@ impl ShellProfile {
             plugin_config_dir: self.config_dir.join("plugins").join(plugin_id),
             plugin_data_dir: self.data_dir.join("plugins").join(plugin_id),
             plugin_cache_dir: self.cache_dir.join("plugins").join(plugin_id),
+            effective_theme,
         }
     }
 }
@@ -191,6 +215,31 @@ pub struct PluginContext {
     pub plugin_config_dir: PathBuf,
     pub plugin_data_dir: PathBuf,
     pub plugin_cache_dir: PathBuf,
+    pub effective_theme: bough_core::CustomColors,
+}
+
+impl PluginContext {
+    pub fn default_data_subdir(&self, subdir: &str) -> PathBuf {
+        self.plugin_data_dir.join(subdir)
+    }
+
+    pub fn resolve_data_subdir(&self, custom_override: Option<&Path>, subdir: &str) -> PathBuf {
+        if let Some(p) = custom_override
+            && !p.as_os_str().is_empty()
+        {
+            p.to_path_buf()
+        } else {
+            self.default_data_subdir(subdir)
+        }
+    }
+
+    pub fn normalize_data_subdir_override(&self, candidate: &Path, subdir: &str) -> Option<PathBuf> {
+        if candidate.as_os_str().is_empty() || candidate == self.default_data_subdir(subdir) {
+            None
+        } else {
+            Some(candidate.to_path_buf())
+        }
+    }
 }
 
 fn resolve_os_dirs(app_id: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {

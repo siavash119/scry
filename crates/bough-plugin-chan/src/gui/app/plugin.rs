@@ -1,12 +1,11 @@
-use std::collections::HashSet;
-use std::path::PathBuf;
-
 use bough_core::{
-    FeedItem, KeyPressInput, NavAction, PluginKeybindSpec, RouteMeta, TabBadge, TabId, TabNode,
+    FeedItem, KeyPressInput, NavAction, PluginCliSubcommand, PluginKeybindSpec, PluginTabStore,
+    RouteMeta, TabBadge, TabId,
 };
 use bough_iced::{
-    AppPalette, OpenPluginContainer, OpenPluginTab, PluginContext, PluginHeaderAction,
-    PluginOutcome, PluginRouteMeta, PluginSettingsSection, PluginUpdateContext, PluginViewContext,
+    AppPalette, DockablePanelContent, PluginContext, PluginEvent, PluginHeaderAction,
+    PluginHeaderContext, PluginInputEvent, PluginOutcome, PluginPanelAction, PluginRouteMeta,
+    PluginSettingsSection, PluginSnapshot, PluginStateRef, PluginUpdateContext, PluginViewContext,
     SearchStatus, ViewPlugin,
 };
 use iced::{Element, Subscription, Task, Widget};
@@ -14,12 +13,14 @@ use iced::{Element, Subscription, Task, Widget};
 use crate::gui::app::tasks::{
     fetch_archive_threads, fetch_board, fetch_catalog, fetch_thread,
 };
-use crate::gui::app::{CHAN_PLUGIN_ID, ChanPlugin, IcedApp, Message, TabSession};
+use crate::gui::app::{
+    CHAN_PLUGIN_ID, ChanOutcome, ChanPlugin, ChanTopology, Message, QUICK_REPLY_PANEL_KEY,
+    TabSession,
+};
+use crate::gui::components::chan_settings::{ChanSettingsState, ChanSettingsView};
 use crate::gui::components::content::ContentArea;
 use crate::gui::components::quick_reply::{QuickReplyMessage, QuickReplyPanel};
-use crate::gui::components::settings_modal::{SettingsModal, SettingsModalState};
 use crate::model::api::endpoint::{ParsedTarget, parse_target_url_with_post};
-use crate::model::archive_store::ArchiveStore;
 use crate::model::command::{
     AppCommand, KeyPressAction, KeyPressContext, default_keybinds, resolve_key_press,
 };
@@ -28,35 +29,27 @@ use crate::model::settings::AppSettings;
 use crate::model::tab::{ChanRoute, TabKind};
 
 impl ChanPlugin {
-    fn sync_update_ctx(&mut self, ctx: PluginUpdateContext) {
+    fn sync_update_ctx(&mut self, ctx: PluginUpdateContext, media: &bough_iced::MediaCache) {
         self.current_modifiers = ctx.modifiers;
         self.window_width = ctx.window_size.width;
         self.window_height = ctx.window_size.height;
-        self.tab_tree.active_tab_id = ctx
-            .active_tab
-            .filter(|id| self.tab_tree.nodes.contains_key(id));
-    }
-
-    fn ensure_shadow_tab_node(&mut self, tab_id: TabId, route: &ChanRoute, is_private: bool) {
-        if let Some(existing) = self.tab_tree.nodes.get_mut(&tab_id) {
-            existing.kind = TabKind::View(route.clone());
-            existing.is_private = is_private;
-        } else {
-            let mut node = TabNode::new(
-                tab_id,
-                None,
-                route.default_title(),
-                TabKind::View(route.clone()),
-            );
-            node.is_private = is_private;
-            self.tab_tree.nodes.insert(tab_id, node);
-            if !self.tab_tree.root_tabs.contains(&tab_id) {
-                self.tab_tree.root_tabs.push(tab_id);
-            }
+        if self.archive.storage_dir() != self.settings.storage_directory {
+            self.rebuild_archive();
         }
+        if self.client.site != self.settings.site || self.client.is_fixture() != self.is_sandboxed()
+        {
+            self.rebuild_client();
+        }
+        self.client.bind_private_bytes(media.private_bytes().clone());
     }
 
-    fn apply_pending_fragment_post(&mut self, tab_id: TabId, route: &ChanRoute) {
+    fn apply_pending_fragment_post(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        tab_id: TabId,
+        route: &ChanRoute,
+        is_private: bool,
+    ) {
         if let ChanRoute::Thread {
             board_code,
             thread_no,
@@ -65,32 +58,309 @@ impl ChanPlugin {
         {
             let key = (board_code.trim_matches('/').to_lowercase(), *thread_no);
             if let Some(target_post) = self.pending_route_target_posts.remove(&key) {
-                self.tab_states
-                    .entry(tab_id)
-                    .or_default()
-                    .pending_target_post = Some(target_post);
+                tabs.entry_or_default(tab_id, is_private)
+                    .set_pending_target_post(Some(target_post));
             }
         }
     }
 
-    fn is_cmd_allowed_while_input_focused(cmd: AppCommand) -> bool {
-        matches!(
-            cmd,
-            AppCommand::SubmitPost
-                | AppCommand::LoadCaptcha
-                | AppCommand::ToggleCaptchaFocus
-                | AppCommand::TogglePostPreview
-                | AppCommand::FocusFilterInput
-                | AppCommand::OpenArchive
-                | AppCommand::IncreaseFontSize
-                | AppCommand::DecreaseFontSize
-                | AppCommand::ResetFontSize
-                | AppCommand::ScreenshotThread
-                | AppCommand::TogglePostSelection
-                | AppCommand::ToggleSelectedOnly
-                | AppCommand::ToggleQuickReply
-                | AppCommand::CloseOverlay
-        )
+    fn handle_profile_paths_changed(&mut self, ctx: &PluginContext) {
+        let prev_data_dir = self.plugin_ctx.as_ref().map(|c| c.plugin_data_dir.clone());
+        self.plugin_ctx = Some(ctx.clone());
+        if let Some(ref prev_data) = prev_data_dir {
+            self.settings.rebind_profile_data_dirs(
+                &prev_data.join("storage"),
+                &prev_data.join("screenshots"),
+                ctx.default_data_subdir("storage"),
+                ctx.default_data_subdir("screenshots"),
+            );
+            if self.cookie_store.cookie_path.as_ref() == Some(&prev_data.join("cookies.json")) {
+                self.cookie_store.cookie_path = Some(ctx.plugin_data_dir.join("cookies.json"));
+            }
+        } else {
+            self.settings.bind_default_dirs(
+                ctx.default_data_subdir("storage"),
+                ctx.default_data_subdir("screenshots"),
+            );
+        }
+        let mut state = ChanSettingsState::new(&self.settings);
+        state.sync_cookies(&self.cookie_store);
+        self.settings_state = state;
+        self.rebuild_archive();
+        self.rebuild_client();
+    }
+
+    fn handle_session_tree_loaded(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        loaded: &[(TabId, ChanRoute, TabBadge, bool)],
+    ) {
+        for (tab_id, _route, badge, is_private) in loaded {
+            let is_dead = badge.alert_label.is_some();
+            let state = tabs.entry_or_default(*tab_id, *is_private);
+            if state.viewport_width <= 0.0 {
+                state.viewport_width = self.default_state.viewport_width;
+            }
+            if state.viewport_height <= 0.0 {
+                state.viewport_height = self.default_state.viewport_height;
+            }
+            if badge.primary_count > 0 || badge.highlight_count > 0 || is_dead {
+                state.unread_count = badge.primary_count;
+                state.unread_you_count = badge.highlight_count;
+                if is_dead {
+                    state.mark_dead();
+                }
+            }
+        }
+    }
+
+    fn handle_container_activated(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        container_id: TabId,
+        is_private: bool,
+    ) -> ChanOutcome {
+        let mut out = ChanOutcome::none();
+        let _ = tabs.entry_or_default(container_id, is_private);
+        let task = self.switch_to_tab_kind(tabs, topo, &mut out, container_id, &TabKind::Container);
+        out.with_task(task)
+    }
+
+    fn handle_raw_key_press(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        qr_pinned_tab: Option<TabId>,
+        input: &KeyPressInput,
+        is_input_focused: bool,
+    ) -> Option<ChanOutcome> {
+        let qr_target = Self::quick_reply_target_tab_id(topo, qr_pinned_tab);
+        let (qr_open, qr_captcha_focused, qr_captcha_complete) = qr_target
+            .and_then(|id| tabs.get(id))
+            .map(|s| {
+                (
+                    s.draft.is_open,
+                    s.draft.is_open && s.draft.captcha_focused,
+                    s.draft.is_captcha_complete(),
+                )
+            })
+            .unwrap_or((false, false, false));
+        let delete_confirm_has_file = topo
+            .active_tab
+            .and_then(|id| tabs.get(id))
+            .and_then(|s| s.delete_confirm.as_ref())
+            .map(|c| c.has_file);
+
+        if delete_confirm_has_file.is_none() && !qr_open {
+            return None;
+        }
+
+        let kp_ctx = KeyPressContext {
+            delete_confirm_has_file,
+            qr_open,
+            qr_captcha_focused,
+            qr_captcha_complete,
+            is_input_focused,
+        };
+
+        let mut out = ChanOutcome::none();
+        let task = match resolve_key_press(input, kp_ctx) {
+            KeyPressAction::None => return None,
+            KeyPressAction::QrToggleDetach => {
+                out.panel_actions.push(PluginPanelAction::ToggleDetach {
+                    panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
+                });
+                Task::none()
+            }
+            KeyPressAction::FocusWidget { reverse } => {
+                if reverse {
+                    iced::widget::operation::focus_previous()
+                } else {
+                    iced::widget::operation::focus_next()
+                }
+            }
+            KeyPressAction::ConfirmDelete { image_only } => self.handle_quick_reply_message(
+                tabs,
+                topo,
+                &mut out,
+                qr_pinned_tab,
+                QuickReplyMessage::ConfirmDelete { image_only },
+            ),
+            KeyPressAction::QrPasteOrAttachClipboard => self.handle_quick_reply_message(
+                tabs,
+                topo,
+                &mut out,
+                qr_pinned_tab,
+                QuickReplyMessage::PasteOrAttachClipboard,
+            ),
+            KeyPressAction::QrToggleSage => self.handle_quick_reply_message(
+                tabs,
+                topo,
+                &mut out,
+                qr_pinned_tab,
+                QuickReplyMessage::ToggleSage,
+            ),
+            KeyPressAction::QrToggleSpoiler => {
+                let cur = qr_target
+                    .and_then(|id| tabs.get(id))
+                    .map(|s| s.draft.spoiler)
+                    .unwrap_or(false);
+                self.handle_quick_reply_message(
+                    tabs,
+                    topo,
+                    &mut out,
+                    qr_pinned_tab,
+                    QuickReplyMessage::ToggleSpoiler(!cur),
+                )
+            }
+            KeyPressAction::QrToggleRandomizeFilename => {
+                let cur = qr_target
+                    .and_then(|id| tabs.get(id))
+                    .map(|s| s.draft.randomize_filename)
+                    .unwrap_or(false);
+                self.handle_quick_reply_message(
+                    tabs,
+                    topo,
+                    &mut out,
+                    qr_pinned_tab,
+                    QuickReplyMessage::ToggleRandomizeFilename(!cur),
+                )
+            }
+            KeyPressAction::QrTogglePin => {
+                let next_pin = if qr_pinned_tab.is_some() {
+                    None
+                } else {
+                    topo.active_tab
+                };
+                out.panel_actions.push(PluginPanelAction::SetPin {
+                    panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
+                    pinned_tab_id: next_pin,
+                });
+                Task::none()
+            }
+            KeyPressAction::CaptchaUnfocus => self.handle_quick_reply_message(
+                tabs,
+                topo,
+                &mut out,
+                qr_pinned_tab,
+                QuickReplyMessage::SetCaptchaFocus(false),
+            ),
+            KeyPressAction::CaptchaSelectDigit(digit_1_to_9) => {
+                if let Some(tid) = qr_target {
+                    let is_priv = self.is_tab_private(tabs, topo, tid);
+                    let _ = tabs
+                        .entry_or_default(tid, is_priv)
+                        .draft
+                        .select_captcha_digit(digit_1_to_9);
+                }
+                Task::none()
+            }
+            KeyPressAction::CaptchaMoveFocus { dx, dy } => self.handle_quick_reply_message(
+                tabs,
+                topo,
+                &mut out,
+                qr_pinned_tab,
+                QuickReplyMessage::CaptchaMoveFocus { dx, dy },
+            ),
+            KeyPressAction::CaptchaPrevTask => self.handle_quick_reply_message(
+                tabs,
+                topo,
+                &mut out,
+                qr_pinned_tab,
+                QuickReplyMessage::CaptchaPrevTask,
+            ),
+            KeyPressAction::CaptchaActivateFocused => self.handle_quick_reply_message(
+                tabs,
+                topo,
+                &mut out,
+                qr_pinned_tab,
+                QuickReplyMessage::CaptchaActivateFocused,
+            ),
+            KeyPressAction::CaptchaSubmit => self.handle_quick_reply_message(
+                tabs,
+                topo,
+                &mut out,
+                qr_pinned_tab,
+                QuickReplyMessage::Submit,
+            ),
+        };
+
+        Some(out.with_task(task))
+    }
+
+    fn handle_close_overlay(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        qr_pinned_tab: Option<TabId>,
+        is_input_focused: bool,
+    ) -> Option<ChanOutcome> {
+        let active_id = topo.active_tab;
+
+        if let Some(id) = active_id {
+            let is_priv = self.is_tab_private(tabs, topo, id);
+            if tabs.entry_or_default(id, is_priv).dismiss_modal_overlay() {
+                return Some(ChanOutcome::none());
+            }
+        }
+
+        if let Some(target_id) = Self::quick_reply_target_tab_id(topo, qr_pinned_tab)
+            && let Some(captcha_focused) = tabs
+                .get(target_id)
+                .filter(|s| s.draft.is_open)
+                .map(|s| s.draft.captcha_focused)
+        {
+            let mut out = ChanOutcome::none();
+            let task = if captcha_focused {
+                self.handle_quick_reply_message_for_tab(
+                    tabs,
+                    topo,
+                    &mut out,
+                    qr_pinned_tab,
+                    Some(target_id),
+                    QuickReplyMessage::SetCaptchaFocus(false),
+                )
+            } else {
+                let close_task = self.handle_quick_reply_message_for_tab(
+                    tabs,
+                    topo,
+                    &mut out,
+                    qr_pinned_tab,
+                    Some(target_id),
+                    QuickReplyMessage::Close,
+                );
+                let unfocus_task = iced::advanced::widget::operate(
+                    iced::advanced::widget::operation::focusable::unfocus(),
+                );
+                Task::batch(vec![close_task, unfocus_task])
+            };
+            return Some(out.with_task(task));
+        }
+
+        if is_input_focused {
+            return None;
+        }
+
+        let mut handled = false;
+        if let Some(id) = active_id {
+            let tab_kind = Self::tab_kind(topo, id).unwrap_or(TabKind::Blank);
+            let is_priv = self.is_tab_private(tabs, topo, id);
+            let state = tabs.entry_or_default(id, is_priv);
+            let had_overlay = state.archive_board_picker_open()
+                || state.in_page_search_highlight
+                || state.screenshot_status.is_some()
+                || !state.selected_posts.is_empty()
+                || !state.expanded_media.is_empty()
+                || !state.expanded_comments.is_empty()
+                || state.view_mode != crate::gui::components::thread_view::ThreadViewMode::All;
+            if had_overlay {
+                state.clear_active_overlays(&tab_kind, &self.compiled_filters, false);
+                handled = true;
+            }
+        }
+
+        handled.then(ChanOutcome::none)
     }
 }
 
@@ -98,6 +368,7 @@ impl ViewPlugin for ChanPlugin {
     type Route = ChanRoute;
     type Settings = AppSettings;
     type Message = Message;
+    type TabState = TabSession;
 
     fn id(&self) -> &'static str {
         CHAN_PLUGIN_ID
@@ -111,51 +382,25 @@ impl ViewPlugin for ChanPlugin {
         "Offline-first 4chan imageboard browser, recursive reply tree, and local SQLite archiver."
     }
 
-    fn init(&mut self, ctx: &PluginContext, mut settings: Self::Settings) -> Task<Self::Message> {
+    fn init(
+        &mut self,
+        ctx: &PluginContext,
+        mut settings: Self::Settings,
+        tabs: &mut PluginTabStore<Self::TabState>,
+    ) -> Task<Self::Message> {
         self.plugin_ctx = Some(ctx.clone());
-        settings.config_path = Some(ctx.config_file.clone());
-
-        let os_defaults = AppSettings::default();
-        if settings.storage_directory == os_defaults.storage_directory {
-            settings.storage_directory = ctx.plugin_data_dir.join("storage");
-        }
-        if settings.screenshots_directory == os_defaults.screenshots_directory {
-            settings.screenshots_directory = ctx.plugin_data_dir.join("screenshots");
-        }
+        settings.bind_default_dirs(
+            ctx.default_data_subdir("storage"),
+            ctx.default_data_subdir("screenshots"),
+        );
 
         if self.cookie_store.cookie_path.is_none() && self.cookie_store.cookies.is_empty() {
-            let cookie_path = if let Ok(explicit) = std::env::var("RSCHAN_COOKIES_FILE")
-                && !explicit.trim().is_empty()
-            {
-                PathBuf::from(explicit.trim())
-            } else {
-                ctx.plugin_data_dir.join("cookies.json")
-            };
+            let cookie_path = ctx.plugin_data_dir.join("cookies.json");
             self.cookie_store = CookieStore::load_from_path(&cookie_path);
         }
 
-        self.apply_settings(settings);
+        self.apply_settings(settings, tabs);
         Task::none()
-    }
-
-    fn on_profile_paths_changed(&mut self, ctx: &PluginContext) {
-        let prev_data_dir = self.plugin_ctx.as_ref().map(|c| c.plugin_data_dir.clone());
-        self.plugin_ctx = Some(ctx.clone());
-        self.settings.config_path = Some(ctx.config_file.clone());
-        if let Some(ref prev_data) = prev_data_dir {
-            if self.settings.storage_directory == prev_data.join("storage") {
-                self.settings.storage_directory = ctx.plugin_data_dir.join("storage");
-            }
-            if self.settings.screenshots_directory == prev_data.join("screenshots") {
-                self.settings.screenshots_directory = ctx.plugin_data_dir.join("screenshots");
-            }
-            if self.cookie_store.cookie_path.as_ref() == Some(&prev_data.join("cookies.json")) {
-                self.cookie_store.cookie_path = Some(ctx.plugin_data_dir.join("cookies.json"));
-            }
-        }
-        let mut modal = SettingsModalState::new(&self.settings);
-        modal.sync_cookies(&self.cookie_store);
-        self.settings_modal = modal;
     }
 
     fn settings(&self) -> Self::Settings {
@@ -163,46 +408,34 @@ impl ViewPlugin for ChanPlugin {
     }
 
     fn export_settings(&self) -> Self::Settings {
-        let mut exported = self.settings.clone();
-        exported.config_path = None;
-        exported.session_path = None;
         if let Some(ctx) = &self.plugin_ctx {
-            let os_defaults = AppSettings::default();
-            if exported.storage_directory == ctx.plugin_data_dir.join("storage") {
-                exported.storage_directory = os_defaults.storage_directory;
-            }
-            if exported.screenshots_directory == ctx.plugin_data_dir.join("screenshots") {
-                exported.screenshots_directory = os_defaults.screenshots_directory;
-            }
+            self.settings.to_portable_export(
+                &ctx.default_data_subdir("storage"),
+                &ctx.default_data_subdir("screenshots"),
+            )
+        } else {
+            self.settings.clone()
         }
-        exported
     }
 
-    fn apply_settings(&mut self, mut settings: Self::Settings) {
+    fn apply_settings(
+        &mut self,
+        mut settings: Self::Settings,
+        _tabs: &mut PluginTabStore<Self::TabState>,
+    ) {
         if let Some(ctx) = &self.plugin_ctx {
-            settings.config_path = Some(ctx.config_file.clone());
-            settings.session_path = None;
-            let os_defaults = AppSettings::default();
-            if settings.storage_directory == os_defaults.storage_directory {
-                settings.storage_directory = ctx.plugin_data_dir.join("storage");
-            }
-            if settings.screenshots_directory == os_defaults.screenshots_directory {
-                settings.screenshots_directory = ctx.plugin_data_dir.join("screenshots");
-            }
+            settings.bind_default_dirs(
+                ctx.default_data_subdir("storage"),
+                ctx.default_data_subdir("screenshots"),
+            );
         }
         self.settings = settings;
-        self.active_palette = self.settings.resolve_palette();
         self.compiled_filters = self.settings.compile_filters();
-        self.compiled_keybinds = self.settings.compile_keybinds();
-        self.quick_reply_window.width = self.settings.quick_reply_width.max(320.0);
-        self.quick_reply_window.height = self.settings.quick_reply_height.max(240.0);
-        let mut modal = SettingsModalState::new(&self.settings);
-        modal.sync_cookies(&self.cookie_store);
-        self.settings_modal = modal;
-        let tab_ids: Vec<TabId> = self.tab_tree.nodes.keys().copied().collect();
-        for tab_id in tab_ids {
-            self.ensure_focused_item_visible(tab_id);
-        }
+        let mut state = ChanSettingsState::new(&self.settings);
+        state.sync_cookies(&self.cookie_store);
+        self.settings_state = state;
+        self.rebuild_archive();
+        self.rebuild_client();
     }
 
     fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
@@ -221,21 +454,19 @@ impl ViewPlugin for ChanPlugin {
         _is_private: bool,
     ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
         let (target, fragment_post) = parse_target_url_with_post(input)?;
+        let site = self.settings.site.name.clone();
         let nav = match target {
             ParsedTarget::Board { board_code } => NavAction::OpenNew {
                 title: format!("/{}/ - Board", board_code),
                 route: ChanRoute::Board {
                     board_code,
                     page: 1,
-                    site: "4chan".to_string(),
+                    site,
                 },
             },
             ParsedTarget::Catalog { board_code } => NavAction::OpenNew {
                 title: format!("/{}/ - Catalog", board_code),
-                route: ChanRoute::Catalog {
-                    board_code,
-                    site: "4chan".to_string(),
-                },
+                route: ChanRoute::Catalog { board_code, site },
             },
             ParsedTarget::Thread {
                 board_code,
@@ -251,7 +482,7 @@ impl ViewPlugin for ChanPlugin {
                         board_code,
                         thread_no,
                         title: String::new(),
-                        site: "4chan".to_string(),
+                        site,
                     },
                     focus: true,
                 }
@@ -315,15 +546,15 @@ impl ViewPlugin for ChanPlugin {
             ChanRoute::Board {
                 board_code: "g".to_string(),
                 page: 1,
-                site: "4chan".to_string(),
+                site: self.settings.site.name.clone(),
             },
         )]
     }
 
-    fn sidebar_header_actions(&self) -> Vec<PluginHeaderAction> {
+    fn sidebar_header_actions(&self, ctx: PluginHeaderContext<'_>) -> Vec<PluginHeaderAction> {
         let is_archive_active = matches!(
-            self.tab_tree.get_active_tab().map(|t| &t.kind),
-            Some(TabKind::View(ChanRoute::Archive { .. }))
+            ctx.active_typed::<ChanRoute>(),
+            Some(ChanRoute::Archive { .. })
         );
         vec![PluginHeaderAction {
             action_id: "open_archives".to_string(),
@@ -333,331 +564,309 @@ impl ViewPlugin for ChanPlugin {
         }]
     }
 
-    fn on_header_action(
-        &mut self,
-        action_id: &str,
-        ctx: PluginUpdateContext,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        self.sync_update_ctx(ctx);
-        if action_id == "open_archives" {
-            let task = self.handle_command(AppCommand::OpenArchive);
-            return self.take_outcome(task);
-        }
-        PluginOutcome::none()
-    }
-
-    fn on_session_tree_loaded(&mut self, tabs: &[(TabId, Self::Route, TabBadge, bool)]) {
-        for (tab_id, route, badge, is_private) in tabs {
-            self.ensure_shadow_tab_node(*tab_id, route, *is_private);
-            if let Some(node) = self.tab_tree.nodes.get_mut(tab_id) {
-                node.badge = badge.clone();
-            }
-            self.last_activated_route.insert(*tab_id, route.clone());
-            let is_dead = badge.alert_label.is_some();
-            if badge.primary_count > 0 || badge.highlight_count > 0 || is_dead {
-                let state = self.tab_states.entry(*tab_id).or_insert_with(|| TabSession {
-                    viewport_width: self.default_state.viewport_width,
-                    viewport_height: self.default_state.viewport_height,
-                    ..Default::default()
+    fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
+        let defaults = default_keybinds();
+        let mut out = Vec::new();
+        for section in AppCommand::KEYBIND_SECTIONS {
+            for &cmd in section.commands {
+                let name = cmd.action_name();
+                let seqs = defaults.get(name).cloned().unwrap_or_default();
+                out.push(PluginKeybindSpec {
+                    action_id: name.to_string(),
+                    label: cmd.label().to_string(),
+                    default_sequences: seqs,
+                    allow_while_input_focused: cmd.is_allowed_while_input_focused(),
+                    category: Some(section.title.to_string()),
                 });
-                state.unread_count = badge.primary_count;
-                state.unread_you_count = badge.highlight_count;
-                state.is_dead = is_dead;
             }
         }
-    }
-
-    fn sync_open_tree(
-        &mut self,
-        tabs: &[OpenPluginTab<Self::Route>],
-        containers: &[OpenPluginContainer<Self::Route>],
-    ) {
-        self.tab_tree.nodes.clear();
-        self.tab_tree.root_tabs.clear();
-        let mut active_id = None;
-
-        for t in tabs {
-            let mut node = TabNode::new(
-                t.tab_id,
-                None,
-                t.title.clone(),
-                TabKind::View(t.route.clone()),
-            );
-            node.badge = t.badge.clone();
-            node.is_private = t.is_private;
-            self.tab_tree.nodes.insert(t.tab_id, node);
-            self.tab_tree.root_tabs.push(t.tab_id);
-            if t.is_active {
-                active_id = Some(t.tab_id);
-            }
-        }
-
-        for c in containers {
-            let mut child_ids = Vec::new();
-            for (cid, croute, ctitle, cpriv) in &c.child_routes {
-                child_ids.push(*cid);
-                self.tab_tree
-                    .nodes
-                    .entry(*cid)
-                    .and_modify(|n| {
-                        n.parent_id = Some(c.container_id);
-                    })
-                    .or_insert_with(|| {
-                        let mut cn = TabNode::new(
-                            *cid,
-                            Some(c.container_id),
-                            ctitle.clone(),
-                            TabKind::View(croute.clone()),
-                        );
-                        cn.is_private = *cpriv;
-                        cn
-                    });
-            }
-            let mut cnode = TabNode::new(
-                c.container_id,
-                None,
-                c.title.clone(),
-                TabKind::Container,
-            );
-            cnode.children = child_ids;
-            cnode.is_private = c.is_private;
-            self.tab_tree.nodes.insert(c.container_id, cnode);
-            if !self.tab_tree.root_tabs.contains(&c.container_id) {
-                self.tab_tree.root_tabs.push(c.container_id);
-            }
-            if c.is_active {
-                active_id = Some(c.container_id);
-            }
-        }
-
-        self.tab_tree.active_tab_id = active_id;
-    }
-
-    fn on_tab_activated(
-        &mut self,
-        tab_id: TabId,
-        route: &Self::Route,
-        is_private: bool,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        self.ensure_shadow_tab_node(tab_id, route, is_private);
-        self.tab_tree.active_tab_id = Some(tab_id);
-
-        let prev = self.last_activated_route.insert(tab_id, route.clone());
-        if prev.as_ref().is_some_and(|p| !self.routes_match(p, route)) {
-            self.tab_states_reset_for_replaced_tab(tab_id);
-        }
-        self.apply_pending_fragment_post(tab_id, route);
-
-        let task = self.switch_to_active_tab();
-        self.take_outcome(task)
-    }
-
-    fn on_tab_opened_background(
-        &mut self,
-        tab_id: TabId,
-        route: &Self::Route,
-        is_private: bool,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        self.ensure_shadow_tab_node(tab_id, route, is_private);
-        self.last_activated_route.insert(tab_id, route.clone());
-        self.apply_pending_fragment_post(tab_id, route);
-
-        let fetch_dir = (!is_private).then(|| self.settings.storage_directory.clone());
-        let task = match route {
-            ChanRoute::Thread {
-                board_code,
-                thread_no,
-                ..
-            } => {
-                if self
-                    .tab_states
-                    .get(&tab_id)
-                    .and_then(|s| s.thread_data.as_ref())
-                    .is_some()
-                {
-                    Task::none()
-                } else {
-                    fetch_thread(tab_id, board_code, *thread_no, fetch_dir)
-                }
-            }
-            ChanRoute::Board {
-                board_code, page, ..
-            } => fetch_board(tab_id, board_code, *page, fetch_dir),
-            ChanRoute::Catalog { board_code, .. } => fetch_catalog(tab_id, board_code, fetch_dir),
-            ChanRoute::Archive { board_code } => fetch_archive_threads(
-                tab_id,
-                board_code.clone(),
-                self.settings.storage_directory.clone(),
-            ),
-            ChanRoute::Custom { .. } => Task::none(),
-        };
-        self.take_outcome(task)
-    }
-
-    fn on_tab_stashed(&mut self, tab_id: TabId, _is_private: bool) {
-        if let Some(session) = self.tab_states.remove(&tab_id) {
-            self.closed_tab_sessions.insert(tab_id, session);
-        }
-        self.last_activated_route.remove(&tab_id);
-        if self.quick_reply_window.pinned_tab_id == Some(tab_id) {
-            self.quick_reply_window.pinned_tab_id = None;
-        }
-    }
-
-    fn on_tab_restored(
-        &mut self,
-        tab_id: TabId,
-        route: &Self::Route,
-        is_private: bool,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        self.ensure_shadow_tab_node(tab_id, route, is_private);
-        self.last_activated_route.insert(tab_id, route.clone());
-        if let Some(session) = self.closed_tab_sessions.remove(&tab_id) {
-            self.tab_states.insert(tab_id, session);
-        }
-        PluginOutcome::none()
-    }
-
-    fn on_closed_tabs_pruned(&mut self, retained_closed_ids: &HashSet<TabId>) {
-        self.closed_tab_sessions
-            .retain(|id, _| retained_closed_ids.contains(id));
-    }
-
-    fn on_all_private_closed(&mut self) {
-        crate::gui::media::clear_private_media_cache();
-        self.gif_cache
-            .retain(|p, _| !ArchiveStore::is_private_path(p));
-    }
-
-    fn on_container_activated(
-        &mut self,
-        container_id: TabId,
-        descendants: &[(TabId, Self::Route)],
-        is_private: bool,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        let mut child_ids = Vec::new();
-        for (cid, croute) in descendants {
-            child_ids.push(*cid);
-            self.ensure_shadow_tab_node(*cid, croute, is_private);
-            if let Some(cn) = self.tab_tree.nodes.get_mut(cid) {
-                cn.parent_id = Some(container_id);
-            }
-        }
-        let cnode = self
-            .tab_tree
-            .nodes
-            .entry(container_id)
-            .or_insert_with(|| {
-                TabNode::new(
-                    container_id,
-                    None,
-                    "Container".to_string(),
-                    TabKind::Container,
-                )
-            });
-        cnode.kind = TabKind::Container;
-        cnode.children = child_ids;
-        cnode.is_private = is_private;
-        self.tab_tree.active_tab_id = Some(container_id);
-
-        let task = self.switch_to_active_tab();
-        self.take_outcome(task)
-    }
-
-    fn on_container_children_changed(
-        &mut self,
-        container_id: TabId,
-        descendants: &[(TabId, Self::Route)],
-        is_private: bool,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        if let Some(state) = self.tab_states.get_mut(&container_id) {
-            state.merged_container_thread_ids.clear();
-        }
-        self.on_container_activated(container_id, descendants, is_private)
+        out
     }
 
     fn update(
         &mut self,
         ctx: PluginUpdateContext,
+        state: PluginStateRef<'_, Self::Route, Self::TabState>,
         msg: Self::Message,
     ) -> PluginOutcome<Self::Route, Self::Message> {
-        self.sync_update_ctx(ctx);
-        let is_settings_msg = matches!(msg, Message::Settings(_));
-        let clears_status = matches!(
-            msg,
-            Message::Settings(
-                crate::gui::components::settings_modal::SettingsMessage::Open
-                    | crate::gui::components::settings_modal::SettingsMessage::Close
-                    | crate::gui::components::settings_modal::SettingsMessage::TabSelected(_)
-            )
-        );
-        let prev_saved = if is_settings_msg {
-            (
-                self.settings_modal.status_message.take(),
-                self.settings_modal.status_message_tab.take(),
-                self.settings_modal.status_message_section.take(),
-            )
-        } else {
-            (
-                self.settings_modal.status_message.clone(),
-                self.settings_modal.status_message_tab,
-                self.settings_modal.status_message_section.clone(),
-            )
-        };
+        let topo = state.topology;
+        let qr_pinned_tab = topo.panel_pinned_tab(QUICK_REPLY_PANEL_KEY);
+        self.sync_update_ctx(ctx, state.media);
+        let mut out = ChanOutcome::none();
+        let task = self.update_inner(state.tabs, state.media, topo, &mut out, qr_pinned_tab, msg);
+        out.with_task(task)
+    }
 
-        let task = IcedApp::update(self, msg);
-        let mut out = self.take_outcome(task);
-
-        let newly_emitted = if is_settings_msg {
-            if self.settings_modal.status_message.is_some() {
-                self.settings_modal.status_message.clone()
-            } else {
-                if !clears_status {
-                    self.settings_modal.status_message = prev_saved.0;
-                    self.settings_modal.status_message_tab = prev_saved.1;
-                    self.settings_modal.status_message_section = prev_saved.2;
-                }
-                None
+    fn on_event(
+        &mut self,
+        ctx: PluginUpdateContext,
+        state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        event: PluginEvent<Self::Route>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let topo = state.topology;
+        let qr_panel_open = topo.is_panel_open(QUICK_REPLY_PANEL_KEY);
+        let qr_pinned_tab = topo.panel_pinned_tab(QUICK_REPLY_PANEL_KEY);
+        self.sync_update_ctx(ctx, state.media);
+        let tabs = state.tabs;
+        let media = state.media;
+        match event {
+            PluginEvent::ProfilePathsChanged(new_ctx) => {
+                self.handle_profile_paths_changed(&new_ctx);
+                PluginOutcome::none()
             }
-        } else if self.settings_modal.status_message != prev_saved.0 {
-            self.settings_modal.status_message.clone()
-        } else {
-            None
-        };
-
-        if let Some(raw_status) = newly_emitted {
-            let trimmed = raw_status.trim();
-            if !trimmed.is_empty() {
-                let lower = trimmed.to_ascii_lowercase();
-                let is_err = trimmed.starts_with('⚠')
-                    || lower.starts_with("error")
-                    || lower.starts_with("failed")
-                    || lower.starts_with("invalid")
-                    || lower.starts_with("cannot");
-                let clean = trimmed
-                    .trim_start_matches('✓')
-                    .trim_start_matches('⚠')
-                    .trim()
-                    .to_string();
-                let status = if is_err {
-                    bough_iced::SettingsStatus::Error(clean)
-                } else {
-                    bough_iced::SettingsStatus::Success(clean)
+            PluginEvent::SessionTreeLoaded(loaded) => {
+                self.handle_session_tree_loaded(tabs, &loaded);
+                PluginOutcome::none()
+            }
+            PluginEvent::TabActivated {
+                tab_id,
+                route,
+                is_private,
+            } => {
+                let mut out = ChanOutcome::none();
+                let reopen_qr_panel = {
+                    let s = tabs.entry_or_default(tab_id, is_private);
+                    if s.viewport_width <= 0.0 {
+                        s.viewport_width = self.default_state.viewport_width;
+                    }
+                    if s.viewport_height <= 0.0 {
+                        s.viewport_height = self.default_state.viewport_height;
+                    }
+                    s.draft.is_open && !qr_panel_open
                 };
-                out = out.with_settings_status(status);
+                if reopen_qr_panel {
+                    out.panel_actions.push(PluginPanelAction::Open {
+                        panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
+                        pin_to_tab: None,
+                    });
+                }
+                self.apply_pending_fragment_post(tabs, tab_id, &route, is_private);
+                let task =
+                    self.switch_to_tab_kind(tabs, topo, &mut out, tab_id, &TabKind::View(route));
+                out.with_task(task)
+            }
+            PluginEvent::TabOpenedBackground {
+                tab_id,
+                route,
+                is_private,
+            } => {
+                self.apply_pending_fragment_post(tabs, tab_id, &route, is_private);
+                let store = (!is_private).then(|| self.archive.clone());
+                let task = match &route {
+                    ChanRoute::Thread {
+                        board_code,
+                        thread_no,
+                        ..
+                    } => {
+                        if tabs
+                            .get(tab_id)
+                            .and_then(|s| s.thread_data())
+                            .is_some()
+                        {
+                            Task::none()
+                        } else {
+                            fetch_thread(self.client.clone(), store, tab_id, board_code, *thread_no)
+                        }
+                    }
+                    ChanRoute::Board {
+                        board_code, page, ..
+                    } => fetch_board(self.client.clone(), store, tab_id, board_code, *page),
+                    ChanRoute::Catalog { board_code, .. } => {
+                        fetch_catalog(self.client.clone(), store, tab_id, board_code)
+                    }
+                    ChanRoute::Archive { board_code } => {
+                        fetch_archive_threads(self.archive.clone(), tab_id, board_code.clone())
+                    }
+                    ChanRoute::Custom { .. } => Task::none(),
+                };
+                PluginOutcome::from_task(task)
+            }
+            PluginEvent::TabRestored { .. } => PluginOutcome::none(),
+            PluginEvent::AllPrivateClosed => {
+                if qr_panel_open {
+                    let target = qr_pinned_tab.or(topo.active_tab);
+                    let has_live_draft = target
+                        .and_then(|tid| tabs.get(tid))
+                        .is_some_and(|s| s.draft.is_open);
+                    if !has_live_draft {
+                        return PluginOutcome::none().with_panel_action(PluginPanelAction::Close {
+                            panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
+                        });
+                    }
+                }
+                PluginOutcome::none()
+            }
+            PluginEvent::ContainerActivated {
+                container_id,
+                is_private,
+                ..
+            } => self.handle_container_activated(tabs, topo, container_id, is_private),
+            PluginEvent::ContainerChildrenChanged {
+                container_id,
+                is_private,
+                ..
+            } => {
+                if let Some(s) = tabs.get_mut(container_id) {
+                    s.clear_merged_container_thread_ids();
+                }
+                self.handle_container_activated(tabs, topo, container_id, is_private)
+            }
+            PluginEvent::HeaderAction(action_id) => {
+                if action_id == "open_archives" {
+                    let mut out = ChanOutcome::none();
+                    let task = self.update_inner(
+                        tabs,
+                        media,
+                        topo,
+                        &mut out,
+                        qr_pinned_tab,
+                        Message::OpenArchive { board_code: None },
+                    );
+                    return out.with_task(task);
+                }
+                PluginOutcome::none()
+            }
+            PluginEvent::KeybindAction(action_id) => {
+                if let Some(cmd) = AppCommand::from_action_name(&action_id) {
+                    let mut out = ChanOutcome::none();
+                    let task =
+                        self.handle_command(tabs, media, topo, &mut out, qr_pinned_tab, cmd);
+                    return out.with_task(task);
+                }
+                PluginOutcome::none()
+            }
+            PluginEvent::WindowResized {
+                active_tab,
+                content_width,
+                content_height,
+            } => {
+                let vp_w = content_width.max(400.0);
+                let vp_h = (content_height - 80.0).max(300.0);
+                self.window_width = content_width;
+                self.window_height = content_height;
+                self.default_state.viewport_width = vp_w;
+                self.default_state.viewport_height = vp_h;
+                if let Some(tid) = active_tab
+                    && let Some(s) = tabs.get_mut(tid)
+                {
+                    s.viewport_width = vp_w;
+                    s.viewport_height = vp_h;
+                }
+                for (_, s) in tabs.iter_live_mut() {
+                    s.viewport_width = vp_w;
+                    s.viewport_height = vp_h;
+                }
+                PluginOutcome::none()
+            }
+            PluginEvent::FileDropped {
+                active_tab, path, ..
+            } => {
+                let target = qr_pinned_tab.or(active_tab);
+                if let Some(tid) = target
+                    && self.resolve_posting_target(tabs, topo, tid).is_some()
+                {
+                    let is_priv = self.is_tab_private(tabs, topo, tid);
+                    {
+                        let st = tabs.entry_or_default(tid, is_priv);
+                        st.draft.is_open = true;
+                        st.draft.captcha_focused = false;
+                        st.draft.clipboard_image_png = None;
+                        st.draft.file_path = Some(path);
+                    }
+                    let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, tid);
+                    return PluginOutcome::from_task(prep_task).with_panel_action(
+                        PluginPanelAction::Open {
+                            panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
+                            pin_to_tab: None,
+                        },
+                    );
+                }
+                PluginOutcome::none()
+            }
+            PluginEvent::SearchQueryChanged { tab_id, query } => {
+                self.apply_search_query_changed(tabs, topo, tab_id, &query);
+                PluginOutcome::none()
+            }
+            PluginEvent::SearchStep {
+                tab_id,
+                forward,
+                query,
+            } => {
+                let mut out = ChanOutcome::none();
+                let task = self.apply_search_step(tabs, topo, &mut out, tab_id, forward, &query);
+                out.with_task(task)
+            }
+            PluginEvent::SearchToggleHighlight { tab_id, enabled } => {
+                self.apply_search_toggle_highlight(tabs, topo, tab_id, enabled);
+                PluginOutcome::none()
+            }
+            PluginEvent::SearchClosed { tab_id } => {
+                self.apply_search_closed(tabs, tab_id);
+                PluginOutcome::none()
+            }
+            PluginEvent::PanelClosed {
+                panel_key,
+                target_tab,
+            } => {
+                if panel_key == QUICK_REPLY_PANEL_KEY
+                    && let Some(tid) = target_tab
+                        .or_else(|| Self::quick_reply_target_tab_id(topo, qr_pinned_tab))
+                    && let Some(st) = tabs.get_mut(tid)
+                {
+                    st.draft.is_open = false;
+                    st.draft.captcha_focused = false;
+                }
+                PluginOutcome::none()
+            }
+            PluginEvent::PanelPinChanged { .. } => PluginOutcome::none(),
+        }
+    }
+
+    fn on_input(
+        &mut self,
+        ctx: PluginUpdateContext,
+        state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        input: PluginInputEvent,
+    ) -> Option<PluginOutcome<Self::Route, Self::Message>> {
+        let topo = state.topology;
+        let qr_pinned_tab = topo.panel_pinned_tab(QUICK_REPLY_PANEL_KEY);
+        self.sync_update_ctx(ctx, state.media);
+        match input {
+            PluginInputEvent::RawKeyPress {
+                input,
+                is_input_focused,
+            } => self.handle_raw_key_press(state.tabs, topo, qr_pinned_tab, &input, is_input_focused),
+            PluginInputEvent::CloseOverlay { is_input_focused } => {
+                self.handle_close_overlay(state.tabs, topo, qr_pinned_tab, is_input_focused)
+            }
+            PluginInputEvent::MouseNav { forward } => {
+                let cmd = if forward {
+                    AppCommand::JumpForward
+                } else {
+                    AppCommand::JumpBackward
+                };
+                let mut out = ChanOutcome::none();
+                let task = self.handle_command(
+                    state.tabs,
+                    state.media,
+                    topo,
+                    &mut out,
+                    qr_pinned_tab,
+                    cmd,
+                );
+                Some(out.with_task(task))
             }
         }
-        out
     }
 
     fn view<'a>(
         &'a self,
         tab_id: TabId,
         route: &Self::Route,
+        snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
         ctx: PluginViewContext<'a>,
     ) -> Element<'a, Self::Message> {
-        self.last_view_palette.set(Some(ctx.palette));
-        ContentArea::view_plugin_route(self, tab_id, route, ctx)
+        ContentArea::view_plugin_route(self, tab_id, route, snap, ctx)
     }
 
     fn supports_custom_container(&self) -> bool {
@@ -668,15 +877,10 @@ impl ViewPlugin for ChanPlugin {
         &'a self,
         container_id: TabId,
         descendants: &[(TabId, Self::Route)],
+        snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
         ctx: PluginViewContext<'a>,
     ) -> Option<Element<'a, Self::Message>> {
-        self.last_view_palette.set(Some(ctx.palette));
-        let title = self
-            .tab_tree
-            .nodes
-            .get(&container_id)
-            .map(|n| n.title.as_str())
-            .unwrap_or("Container");
+        let title = snap.tab_title(container_id).unwrap_or("Container");
         let child_thread_count = descendants
             .iter()
             .filter(|(_, r)| matches!(r, ChanRoute::Thread { .. }))
@@ -686,23 +890,29 @@ impl ViewPlugin for ChanPlugin {
             container_id,
             title,
             child_thread_count,
+            snap,
             ctx,
         ))
     }
 
-    fn feed_items(&self, tab_id: TabId, route: &Self::Route) -> Vec<FeedItem> {
-        let is_priv = self.is_tab_private(tab_id);
-        let store = (!is_priv).then(|| ArchiveStore::new(&self.settings.storage_directory));
+    fn feed_items(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<FeedItem> {
+        let is_priv = snap.is_tab_private(tab_id);
+        let store = (!is_priv).then_some(&self.archive);
         match route {
             ChanRoute::Thread {
                 board_code,
                 thread_no,
                 ..
             } => {
-                let Some(tab_state) = self.tab_states.get(&tab_id) else {
+                let Some(tab_state) = snap.tab(tab_id) else {
                     return Vec::new();
                 };
-                let Some(ref td) = tab_state.thread_data else {
+                let Some(td) = tab_state.thread_data() else {
                     return Vec::new();
                 };
                 td.posts
@@ -711,13 +921,9 @@ impl ViewPlugin for ChanPlugin {
                         tab_state.is_post_visible_in_tab(p, board_code, &self.compiled_filters)
                     })
                     .map(|p| {
-                        let thumb = if p.has_file() {
-                            store
-                                .as_ref()
-                                .and_then(|s| s.peek_cached_thread_thumbnail(board_code, *thread_no, p))
-                        } else {
-                            None
-                        };
+                        let thumb =
+                            self.client
+                                .peek_thread_thumbnail(store, board_code, *thread_no, p);
                         let is_you = tab_state.is_you_post(p.no);
                         FeedItem {
                             id: format!("{}:{}:{}", board_code, thread_no, p.no),
@@ -747,10 +953,10 @@ impl ViewPlugin for ChanPlugin {
                     .collect()
             }
             ChanRoute::Board { board_code, .. } => {
-                let Some(state) = self.tab_states.get(&tab_id) else {
+                let Some(state) = snap.tab(tab_id) else {
                     return Vec::new();
                 };
-                let Some(ref index) = state.board_data else {
+                let Some(index) = state.board_data() else {
                     return Vec::new();
                 };
                 index
@@ -758,13 +964,7 @@ impl ViewPlugin for ChanPlugin {
                     .iter()
                     .filter_map(|t| {
                         let op = t.op()?;
-                        let thumb = if op.has_file() {
-                            store
-                                .as_ref()
-                                .and_then(|s| s.peek_cached_board_thumbnail(board_code, op))
-                        } else {
-                            None
-                        };
+                        let thumb = self.client.peek_board_thumbnail(store, board_code, op);
                         Some(FeedItem {
                             id: format!("{}:{}:{}", board_code, op.no, op.no),
                             plugin_id: CHAN_PLUGIN_ID.to_string(),
@@ -796,424 +996,72 @@ impl ViewPlugin for ChanPlugin {
         }
     }
 
-    fn view_overlay<'a>(
+    fn is_panel_active(
+        &self,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> bool {
+        if panel_key != QUICK_REPLY_PANEL_KEY || !snap.is_panel_open(QUICK_REPLY_PANEL_KEY) {
+            return false;
+        }
+        let Some(tid) = target_tab else {
+            return false;
+        };
+        let Some(ts) = snap.tab(tid) else {
+            return false;
+        };
+        ts.draft.is_open && Self::tab_kind(snap.topology(), tid).is_some()
+    }
+
+    fn view_panel<'a>(
         &'a self,
-        _window_id: Option<iced::window::Id>,
-        active_tab: Option<TabId>,
-        window_size: iced::Size,
+        panel_key: &str,
+        target_tab: Option<TabId>,
+        snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+        _window_size: iced::Size,
+        _is_detached: bool,
         palette: AppPalette,
-    ) -> Option<Element<'a, Self::Message>> {
-        if self.detached_qr_open || self.quick_reply_window.detached_window_id.is_some() {
+    ) -> Option<DockablePanelContent<'a, Self::Message>> {
+        if !self.is_panel_active(panel_key, target_tab, snap) {
             return None;
         }
-        let target_id = self
-            .quick_reply_window
-            .pinned_tab_id
-            .filter(|id| self.tab_tree.nodes.contains_key(id))
-            .or_else(|| active_tab.filter(|id| self.tab_tree.nodes.contains_key(id)))?;
-        let state = self.tab_states.get(&target_id)?;
-        if !state.draft.is_open {
-            return None;
-        }
-        let node = self.tab_tree.nodes.get(&target_id)?;
-        let p = palette;
+        let tid = target_tab?;
+        let ts = snap.tab(tid)?;
+        let tab_kind = Self::tab_kind(snap.topology(), tid)?;
+
         Some(
-            QuickReplyPanel::view(
-                &state.draft,
-                state.draft_comment_content.as_ref(),
-                &state.you_posts,
-                &node.kind,
-                &self.quick_reply_window,
+            QuickReplyPanel::view_dockable(
+                &ts.draft,
+                ts.draft_comment_content.as_ref(),
+                &ts.you_posts,
+                &tab_kind,
+                &self.quick_reply_cache,
+                snap.media,
                 self.cookie_store.has_active_pass(),
-                false,
-                window_size.width,
-                window_size.height,
-                &p,
+                &palette,
             )
-            .map(Message::QuickReply)
-            .boxed(),
+            .map(move |m| Message::QuickReplyForTab(tid, m)),
         )
     }
 
-    fn view_auxiliary_window<'a>(
-        &'a self,
-        aux_key: &str,
-        _window_id: iced::window::Id,
-        window_size: iced::Size,
-        palette: AppPalette,
-    ) -> Element<'a, Self::Message> {
-        if aux_key == "quick_reply" {
-            let target_id = self.quick_reply_target_tab_id();
-            let target_state = target_id
-                .and_then(|id| self.tab_states.get(&id))
-                .unwrap_or(&self.default_state);
-            let tab_kind = target_id
-                .and_then(|id| self.tab_tree.nodes.get(&id))
-                .map(|n| &n.kind)
-                .unwrap_or(&TabKind::Container);
-            let p = palette;
-            return QuickReplyPanel::view(
-                &target_state.draft,
-                target_state.draft_comment_content.as_ref(),
-                &target_state.you_posts,
-                tab_kind,
-                &self.quick_reply_window,
-                self.cookie_store.has_active_pass(),
-                true,
-                window_size.width.max(self.quick_reply_window.width),
-                window_size.height.max(self.quick_reply_window.height),
-                &p,
-            )
-            .map(Message::QuickReply)
-            .boxed();
-        }
-        iced::widget::Space::new().boxed()
-    }
-
-    fn auxiliary_window_title(&self, aux_key: &str) -> String {
-        if aux_key == "quick_reply" {
-            return self.auxiliary_qr_title();
-        }
-        self.name().to_string()
-    }
-
-    fn on_auxiliary_window_resized(
-        &mut self,
-        aux_key: &str,
-        width: f32,
-        height: f32,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        if aux_key == "quick_reply" {
-            let w = width.max(320.0);
-            let h = height.max(240.0);
-            self.quick_reply_window.width = w;
-            self.quick_reply_window.height = h;
-            if (self.settings.quick_reply_width - w).abs() > 0.5
-                || (self.settings.quick_reply_height - h).abs() > 0.5
-            {
-                self.settings.quick_reply_width = w;
-                self.settings.quick_reply_height = h;
-                return PluginOutcome::none().with_save_settings();
-            }
-        }
-        PluginOutcome::none()
-    }
-
-    fn on_auxiliary_window_close_requested(
-        &mut self,
-        aux_key: &str,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        if aux_key == "quick_reply" {
-            self.detached_qr_open = false;
-            if let Some(target_id) = self.quick_reply_target_tab_id() {
-                let state = self.tab_states.entry(target_id).or_default();
-                state.draft.is_open = false;
-                state.draft.captcha_focused = false;
-            }
-            self.quick_reply_window.pinned_tab_id = None;
-        }
-        PluginOutcome::none()
-    }
-
-    fn on_window_resized(
-        &mut self,
-        active_tab: Option<TabId>,
-        content_width: f32,
-        content_height: f32,
-    ) {
-        let vp_w = content_width.max(400.0);
-        let vp_h = (content_height - 80.0).max(300.0);
-        self.default_state.viewport_width = vp_w;
-        self.default_state.viewport_height = vp_h;
-        if let Some(tid) = active_tab
-            && let Some(state) = self.tab_states.get_mut(&tid)
-        {
-            state.viewport_width = vp_w;
-            state.viewport_height = vp_h;
-        }
-        for state in self.tab_states.values_mut() {
-            state.viewport_width = vp_w;
-            state.viewport_height = vp_h;
-        }
-    }
-
-    fn on_file_dropped(
-        &mut self,
-        _window_id: iced::window::Id,
-        active_tab: Option<TabId>,
-        path: PathBuf,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        self.tab_tree.active_tab_id = active_tab.filter(|id| self.tab_tree.nodes.contains_key(id));
-        let task = IcedApp::update(self, Message::FileDropped(path));
-        self.take_outcome(task)
-    }
-
-    fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
-        let defaults = default_keybinds();
-        let mut out = Vec::new();
-        for section in AppCommand::KEYBIND_SECTIONS {
-            for &cmd in section.commands {
-                if Self::shell_command_for(cmd).is_some() || cmd == AppCommand::OpenSettings {
-                    continue;
-                }
-                let name = cmd.action_name();
-                let seqs = defaults.get(name).cloned().unwrap_or_default();
-                out.push(PluginKeybindSpec {
-                    action_id: name.to_string(),
-                    label: cmd.label().to_string(),
-                    default_sequences: seqs,
-                    allow_while_input_focused: Self::is_cmd_allowed_while_input_focused(cmd),
-                    category: Some(section.title.to_string()),
-                });
-            }
-        }
-        out
-    }
-
-    fn on_keybind_action(
-        &mut self,
-        action_id: &str,
-        ctx: PluginUpdateContext,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        self.sync_update_ctx(ctx);
-        if let Some(cmd) = AppCommand::from_action_name(action_id) {
-            let task = self.handle_command(cmd);
-            return self.take_outcome(task);
-        }
-        PluginOutcome::none()
-    }
-
-    fn on_raw_key_press(
-        &mut self,
-        input: &KeyPressInput,
-        is_input_focused: bool,
-        ctx: PluginUpdateContext,
-    ) -> Option<PluginOutcome<Self::Route, Self::Message>> {
-        self.sync_update_ctx(ctx);
-        let qr_target = self
-            .quick_reply_window
-            .pinned_tab_id
-            .filter(|id| self.tab_tree.nodes.contains_key(id))
-            .or(self.tab_tree.active_tab_id);
-        let (qr_open, qr_captcha_focused, qr_captcha_complete) = qr_target
-            .and_then(|id| self.tab_states.get(&id))
-            .map(|s| {
-                (
-                    s.draft.is_open,
-                    s.draft.is_open && s.draft.captcha_focused,
-                    s.draft.is_captcha_complete(),
-                )
-            })
-            .unwrap_or((false, false, false));
-        let delete_confirm_has_file = self
-            .tab_tree
-            .active_tab_id
-            .and_then(|id| self.tab_states.get(&id))
-            .and_then(|s| s.delete_confirm.as_ref())
-            .map(|c| c.has_file);
-
-        if delete_confirm_has_file.is_none() && !qr_open {
-            return None;
-        }
-
-        let kp_ctx = KeyPressContext {
-            settings_open: false,
-            delete_confirm_has_file,
-            qr_open,
-            qr_captcha_focused,
-            qr_captcha_complete,
-            is_input_focused,
-        };
-
-        let task = match resolve_key_press(input, kp_ctx, &self.compiled_keybinds) {
-            KeyPressAction::None | KeyPressAction::SettingsCycleTab { .. } | KeyPressAction::SettingsSelectTabIndex(_) => {
-                return None;
-            }
-            KeyPressAction::Command(cmd) => {
-                if cmd == AppCommand::CloseOverlay {
-                    return None;
-                }
-                let is_modal_or_qr_cmd = delete_confirm_has_file.is_some()
-                    || matches!(
-                        cmd,
-                        AppCommand::SubmitPost
-                            | AppCommand::LoadCaptcha
-                            | AppCommand::ToggleCaptchaFocus
-                            | AppCommand::TogglePostPreview
-                            | AppCommand::ToggleQuickReply
-                    );
-                if !is_modal_or_qr_cmd {
-                    return None;
-                }
-                self.handle_command(cmd)
-            }
-            KeyPressAction::FocusWidget { reverse } => {
-                if reverse {
-                    iced::widget::operation::focus_previous()
-                } else {
-                    iced::widget::operation::focus_next()
-                }
-            }
-            KeyPressAction::ConfirmDelete { image_only } => {
-                self.handle_quick_reply_message(QuickReplyMessage::ConfirmDelete { image_only })
-            }
-            KeyPressAction::QrPasteOrAttachClipboard => {
-                self.handle_quick_reply_message(QuickReplyMessage::PasteOrAttachClipboard)
-            }
-            KeyPressAction::QrToggleSage => {
-                self.handle_quick_reply_message(QuickReplyMessage::ToggleSage)
-            }
-            KeyPressAction::QrToggleSpoiler => {
-                let cur = qr_target
-                    .and_then(|id| self.tab_states.get(&id))
-                    .map(|s| s.draft.spoiler)
-                    .unwrap_or(false);
-                self.handle_quick_reply_message(QuickReplyMessage::ToggleSpoiler(!cur))
-            }
-            KeyPressAction::QrToggleRandomizeFilename => {
-                let cur = qr_target
-                    .and_then(|id| self.tab_states.get(&id))
-                    .map(|s| s.draft.randomize_filename)
-                    .unwrap_or(false);
-                self.handle_quick_reply_message(QuickReplyMessage::ToggleRandomizeFilename(!cur))
-            }
-            KeyPressAction::QrTogglePin => {
-                self.handle_quick_reply_message(QuickReplyMessage::TogglePin)
-            }
-            KeyPressAction::QrToggleDetach => {
-                if self.detached_qr_open || self.quick_reply_window.detached_window_id.is_some() {
-                    self.handle_quick_reply_message(QuickReplyMessage::DockToMainWindow)
-                } else {
-                    self.handle_quick_reply_message(QuickReplyMessage::DetachToWindow)
-                }
-            }
-            KeyPressAction::CaptchaUnfocus => {
-                self.handle_quick_reply_message(QuickReplyMessage::SetCaptchaFocus(false))
-            }
-            KeyPressAction::CaptchaSelectDigit(digit_1_to_9) => {
-                if let Some(tid) = qr_target {
-                    let _ = self
-                        .tab_states
-                        .entry(tid)
-                        .or_default()
-                        .draft
-                        .select_captcha_digit(digit_1_to_9);
-                }
-                Task::none()
-            }
-            KeyPressAction::CaptchaMoveFocus { dx, dy } => {
-                self.handle_quick_reply_message(QuickReplyMessage::CaptchaMoveFocus { dx, dy })
-            }
-            KeyPressAction::CaptchaPrevTask => {
-                self.handle_quick_reply_message(QuickReplyMessage::CaptchaPrevTask)
-            }
-            KeyPressAction::CaptchaActivateFocused => {
-                self.handle_quick_reply_message(QuickReplyMessage::CaptchaActivateFocused)
-            }
-            KeyPressAction::CaptchaSubmit => {
-                self.handle_quick_reply_message(QuickReplyMessage::Submit)
-            }
-        };
-
-        Some(self.take_outcome(task))
-    }
-
-    fn on_close_overlay(
-        &mut self,
-        is_input_focused: bool,
-        ctx: PluginUpdateContext,
-    ) -> Option<PluginOutcome<Self::Route, Self::Message>> {
-        self.sync_update_ctx(ctx);
-        let active_id = self.tab_tree.active_tab_id;
-
-        if let Some(id) = active_id
-            && self
-                .tab_states
-                .entry(id)
-                .or_default()
-                .dismiss_modal_overlay()
-        {
-            return Some(self.take_outcome(Task::none()));
-        }
-
-        if let Some(target_id) = self.quick_reply_target_tab_id()
-            && let Some(state) = self.tab_states.get(&target_id)
-            && state.draft.is_open
-        {
-            let task = if state.draft.captcha_focused {
-                self.handle_quick_reply_message(QuickReplyMessage::SetCaptchaFocus(false))
-            } else {
-                let close_task = self.handle_quick_reply_message(QuickReplyMessage::Close);
-                let unfocus_task = iced::advanced::widget::operate(
-                    iced::advanced::widget::operation::focusable::unfocus(),
-                );
-                Task::batch(vec![close_task, unfocus_task])
-            };
-            return Some(self.take_outcome(task));
-        }
-
-        if is_input_focused {
-            return None;
-        }
-
-        let mut handled = false;
-        if let Some(player) = &self.video_player {
-            let _ = player.stop();
-            handled = true;
-        }
-
-        if let Some(id) = active_id {
-            let tab_kind = self
-                .tab_tree
-                .get_active_tab()
-                .map(|t| t.kind.clone())
-                .unwrap_or(TabKind::Blank);
-            let state = self.tab_states.entry(id).or_default();
-            let had_overlay = state.archive_board_picker_open
-                || state.in_page_search_highlight
-                || state.screenshot_status.is_some()
-                || !state.selected_posts.is_empty()
-                || !state.expanded_media.is_empty()
-                || !state.expanded_comments.is_empty()
-                || state.view_mode != crate::gui::components::thread_view::ThreadViewMode::All;
-            if had_overlay {
-                state.clear_active_overlays(&tab_kind, &self.compiled_filters, false);
-                handled = true;
-            }
-        }
-
-        handled.then(|| self.take_outcome(Task::none()))
-    }
-
-    fn on_mouse_nav(
-        &mut self,
-        forward: bool,
-        ctx: PluginUpdateContext,
-    ) -> Option<PluginOutcome<Self::Route, Self::Message>> {
-        self.sync_update_ctx(ctx);
-        let cmd = if forward {
-            AppCommand::JumpForward
-        } else {
-            AppCommand::JumpBackward
-        };
-        let task = self.handle_command(cmd);
-        Some(self.take_outcome(task))
-    }
-
-    fn search_status(&self, tab_id: TabId, query: &str) -> SearchStatus {
+    fn search_status(
+        &self,
+        tab_id: TabId,
+        query: &str,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> SearchStatus {
         if query.trim().is_empty() {
             return SearchStatus::default();
         }
-        let Some(state) = self.tab_states.get(&tab_id) else {
+        let Some(state) = snap.tab(tab_id) else {
             return SearchStatus::default();
         };
-        let board_code = match self.tab_tree.nodes.get(&tab_id).map(|n| &n.kind) {
-            Some(TabKind::View(
-                ChanRoute::Board { board_code, .. } | ChanRoute::Thread { board_code, .. },
-            )) => board_code.as_str(),
-            Some(TabKind::View(ChanRoute::Archive { board_code })) => {
-                board_code.as_deref().unwrap_or("")
+        let board_code = match snap.route(tab_id) {
+            Some(ChanRoute::Board { board_code, .. } | ChanRoute::Thread { board_code, .. }) => {
+                board_code.as_str()
             }
+            Some(ChanRoute::Archive { board_code }) => board_code.as_deref().unwrap_or(""),
             _ => "",
         };
         let matches = state.matching_visible_post_indices(board_code, &self.compiled_filters);
@@ -1222,53 +1070,6 @@ impl ViewPlugin for ChanPlugin {
             match_count: matches.len(),
             current_match_idx,
         }
-    }
-
-    fn on_search_query_changed(
-        &mut self,
-        tab_id: TabId,
-        query: &str,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        self.tab_states
-            .entry(tab_id)
-            .or_default()
-            .in_page_search_query = query.to_string();
-        PluginOutcome::none()
-    }
-
-    fn on_search_step(
-        &mut self,
-        tab_id: TabId,
-        forward: bool,
-        query: &str,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        self.tab_tree.active_tab_id = Some(tab_id);
-        self.tab_states
-            .entry(tab_id)
-            .or_default()
-            .in_page_search_query = query.to_string();
-        let task = self.navigate_search_match(forward);
-        self.take_outcome(task)
-    }
-
-    fn on_search_toggle_highlight(
-        &mut self,
-        tab_id: TabId,
-        enabled: bool,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        self.tab_states
-            .entry(tab_id)
-            .or_default()
-            .in_page_search_highlight = enabled;
-        PluginOutcome::none()
-    }
-
-    fn on_search_closed(&mut self, tab_id: TabId) -> PluginOutcome<Self::Route, Self::Message> {
-        self.tab_states
-            .entry(tab_id)
-            .or_default()
-            .in_page_search_highlight = false;
-        PluginOutcome::none()
     }
 
     fn settings_sections(&self) -> Vec<PluginSettingsSection> {
@@ -1302,16 +1103,17 @@ impl ViewPlugin for ChanPlugin {
         viewport_size: iced::Size,
         palette: AppPalette,
     ) -> Element<'a, Self::Message> {
-        let detail_w = (viewport_size.width - 36.0).max(240.0);
-        let vp_h = viewport_size.height.max(320.0);
-        let p = palette;
-        SettingsModal::view_plugin_section(
+        let default_storage = self.default_storage_directory();
+        let default_screenshots = self.default_screenshots_directory();
+        ChanSettingsView::view_plugin_section(
             section_id,
-            &self.settings_modal,
+            &self.settings_state,
             &self.settings,
-            detail_w,
-            vp_h,
-            &p,
+            &default_storage,
+            &default_screenshots,
+            viewport_size.width,
+            viewport_size.height.max(320.0),
+            &palette,
         )
         .map(Message::Settings)
         .boxed()
@@ -1319,30 +1121,15 @@ impl ViewPlugin for ChanPlugin {
 
     fn subscription(
         &self,
-        open_tabs: &[(TabId, Self::Route, TabBadge, bool)],
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> Subscription<Self::Message> {
         let mut subs = Vec::new();
 
-        if self.quick_reply_window.is_dragging || self.quick_reply_window.is_resizing {
-            subs.push(iced::event::listen_with(|event, _status, _window_id| match event {
-                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-                    Some(Message::QuickReply(QuickReplyMessage::PointerMoved(
-                        position,
-                    )))
-                }
-                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
-                    iced::mouse::Button::Left,
-                )) => Some(Message::QuickReply(QuickReplyMessage::PointerReleased)),
-                _ => None,
-            }));
-        }
-
-        let has_auto_updating_threads = open_tabs.iter().any(|(id, route, badge, _)| {
-            badge.alert_label.is_none()
-                && matches!(route, ChanRoute::Thread { .. })
-                && self
-                    .tab_states
-                    .get(id)
+        let has_auto_updating_threads = snap.open_tabs().iter().any(|t| {
+            t.badge.alert_label.is_none()
+                && matches!(t.route, ChanRoute::Thread { .. })
+                && snap
+                    .tab(t.tab_id)
                     .map(|s| s.is_auto_update_enabled(self.settings.auto_update_threads))
                     .unwrap_or(self.settings.auto_update_threads)
         });
@@ -1353,8 +1140,8 @@ impl ViewPlugin for ChanPlugin {
             );
         }
 
-        let has_expanded_gifs = self.tab_states.values().any(|state| {
-            let has_thread_gif = if let Some(thread) = &state.thread_data {
+        let has_expanded_gifs = snap.tabs.iter_live().any(|(_, state)| {
+            let has_thread_gif = if let Some(thread) = state.thread_data() {
                 thread.posts.iter().any(|p| {
                     state
                         .expanded_media
@@ -1367,7 +1154,7 @@ impl ViewPlugin for ChanPlugin {
             } else {
                 false
             };
-            let has_merged_gif = state.merged_posts.iter().any(|item| {
+            let has_merged_gif = state.merged_posts().iter().any(|item| {
                 state
                     .expanded_media
                     .iter()
@@ -1387,24 +1174,27 @@ impl ViewPlugin for ChanPlugin {
             );
         }
 
-        if crate::model::api::client::has_active_media_downloads() {
+        if self.client.has_active_media_downloads() {
             subs.push(
                 iced::time::every(std::time::Duration::from_millis(100))
                     .map(|_| Message::MediaDownloadTick),
             );
         }
 
-        if self
-            .tab_states
-            .values()
-            .any(|s| s.has_pending_frame_request())
+        if snap
+            .tabs
+            .iter_live()
+            .any(|(_, s)| s.has_pending_frame_request())
         {
             subs.push(iced::window::frames().map(|_| Message::ProcessPendingFrameLifecycle));
         }
 
-        let has_active_captcha_timer = self
-            .quick_reply_target_tab_id()
-            .and_then(|id| self.tab_states.get(&id))
+        let has_active_captcha_timer = snap.is_panel_open(QUICK_REPLY_PANEL_KEY)
+            && Self::quick_reply_target_tab_id(
+                snap.topology(),
+                snap.panel_pinned_tab(QUICK_REPLY_PANEL_KEY),
+            )
+            .and_then(|id| snap.tab(id))
             .is_some_and(|s| s.draft.is_open && s.draft.captcha_challenge.is_some());
         if has_active_captcha_timer {
             subs.push(
@@ -1414,5 +1204,18 @@ impl ViewPlugin for ChanPlugin {
         }
 
         Subscription::batch(subs)
+    }
+
+    fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
+        crate::cli::CHAN_CLI_SUBCOMMAND_SPECS
+    }
+
+    fn execute_cli(
+        &self,
+        ctx: &PluginContext,
+        subcommand: &str,
+        args: &[String],
+    ) -> Result<(), i32> {
+        crate::execute_cli_with_context(ctx, subcommand, args)
     }
 }

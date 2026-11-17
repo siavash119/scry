@@ -1,4 +1,3 @@
-use std::path::Path;
 use iced::Element;
 
 pub use crate::gui::components::rich_comment::{
@@ -9,10 +8,9 @@ pub use crate::gui::components::PostStreamMessage;
 pub use crate::gui::media::{calculate_expanded_image_size, calculate_thumbnail_size};
 pub use crate::model::session::ThreadViewMode;
 
+use bough_iced::AppPalette;
 use crate::gui::components::post_stream_view::{PostStreamVariant, PostStreamView};
 use crate::gui::components::ViewContext;
-use crate::gui::theme::AppPalette;
-use crate::model::api::post::Post;
 
 pub const THREAD_SCROLLABLE_ID: &str = "thread_scrollable";
 
@@ -111,17 +109,6 @@ impl ThreadView {
             ctx,
         )
     }
-}
-
-pub(crate) fn check_original_media_exists(
-    storage_dir: &Path,
-    board_code: &str,
-    thread_no: u64,
-    post: &Post,
-) -> bool {
-    crate::model::archive_store::ArchiveStore::new(storage_dir)
-        .get_existing_thread_media(board_code, thread_no, post)
-        .is_some()
 }
 
 pub(crate) fn format_filesize(bytes: u64) -> String {

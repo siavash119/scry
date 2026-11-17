@@ -1,7 +1,6 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 
 use crate::feed::ContainerViewMode;
 
@@ -218,6 +217,7 @@ pub struct NavOutcome {
     pub tab_id: TabId,
     pub was_existing: bool,
     pub replaced_in_place: bool,
+    pub removed_blank_tab: Option<TabId>,
 }
 
 fn is_auto_container_mode(mode: &ContainerViewMode) -> bool {
@@ -426,28 +426,16 @@ impl<R> ClosedWindowEntry<R> {
     }
 }
 
-/// Hierarchical Tree Style Tab state machine for a browser window (plus multi-window snapshots and closed history).
+/// Hierarchical Tree Style Tab state machine for a single browser window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(bound(serialize = "R: Serialize", deserialize = "R: DeserializeOwned"))]
 pub struct TabTree<R> {
     pub nodes: HashMap<TabId, TabNode<R>>,
     pub root_tabs: Vec<TabId>,
     pub active_tab_id: Option<TabId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_path: Option<PathBuf>,
     next_id: u64,
-    #[serde(default = "default_empty_vec", skip_serializing_if = "Vec::is_empty")]
-    pub closed_tabs: Vec<ClosedTabEntry<R>>,
-    #[serde(default = "default_empty_vec", skip_serializing_if = "Vec::is_empty")]
-    pub closed_windows: Vec<ClosedWindowEntry<R>>,
-    #[serde(default = "default_empty_vec", skip_serializing_if = "Vec::is_empty")]
-    pub secondary_windows: Vec<WindowTreeSnapshot<R>>,
     #[serde(default)]
     pub is_private_window: bool,
-    #[serde(skip, default = "default_empty_vec")]
-    pub private_closed_tabs: Vec<ClosedTabEntry<R>>,
-    #[serde(skip, default = "default_empty_vec")]
-    pub private_closed_windows: Vec<ClosedWindowEntry<R>>,
 }
 
 impl<R> Default for TabTree<R> {
@@ -462,14 +450,8 @@ impl<R> TabTree<R> {
             nodes: HashMap::new(),
             root_tabs: Vec::new(),
             active_tab_id: None,
-            session_path: None,
             next_id: 1,
-            closed_tabs: Vec::new(),
-            closed_windows: Vec::new(),
-            secondary_windows: Vec::new(),
             is_private_window: false,
-            private_closed_tabs: Vec::new(),
-            private_closed_windows: Vec::new(),
         }
     }
 
@@ -484,23 +466,6 @@ impl<R> TabTree<R> {
             .nodes
             .keys()
             .copied()
-            .chain(
-                self.closed_tabs
-                    .iter()
-                    .chain(self.private_closed_tabs.iter())
-                    .flat_map(|e| e.subtree.nodes.iter().map(|n| n.id)),
-            )
-            .chain(
-                self.closed_windows
-                    .iter()
-                    .chain(self.private_closed_windows.iter())
-                    .flat_map(|w| w.window.nodes.keys().copied()),
-            )
-            .chain(
-                self.secondary_windows
-                    .iter()
-                    .flat_map(|w| w.nodes.keys().copied()),
-            )
             .max()
             .map(|m| m + 1)
             .unwrap_or(1);
@@ -511,6 +476,60 @@ impl<R> TabTree<R> {
         if min_next_id > self.next_id {
             self.next_id = min_next_id;
         }
+    }
+
+    /// Remaps any node IDs in this tree that collide with `reserved_ids`, updating `root_tabs`,
+    /// `active_tab_id`, `parent_id`, and `children` links in-place so cross-window ID collisions
+    /// can never occur.
+    pub fn remap_colliding_ids(&mut self, reserved_ids: &HashSet<TabId>, next_id: &mut u64) {
+        let mut sorted_ids: Vec<TabId> = self.nodes.keys().copied().collect();
+        sorted_ids.sort_unstable();
+        for &id in &sorted_ids {
+            if id >= *next_id {
+                *next_id = id + 1;
+            }
+        }
+        let mut remap: HashMap<TabId, TabId> = HashMap::new();
+        for id in sorted_ids {
+            if reserved_ids.contains(&id) {
+                while reserved_ids.contains(next_id) || self.nodes.contains_key(next_id) {
+                    *next_id += 1;
+                }
+                let fresh = *next_id;
+                *next_id += 1;
+                remap.insert(id, fresh);
+            }
+        }
+        if remap.is_empty() {
+            self.bump_next_id(*next_id);
+            return;
+        }
+
+        let old_nodes = std::mem::take(&mut self.nodes);
+        for (old_id, mut node) in old_nodes {
+            let new_id = remap.get(&old_id).copied().unwrap_or(old_id);
+            node.id = new_id;
+            node.parent_id = node
+                .parent_id
+                .map(|pid| remap.get(&pid).copied().unwrap_or(pid));
+            for child_id in &mut node.children {
+                if let Some(&mapped) = remap.get(child_id) {
+                    *child_id = mapped;
+                }
+            }
+            self.nodes.insert(new_id, node);
+        }
+        for root_id in &mut self.root_tabs {
+            if let Some(&mapped) = remap.get(root_id) {
+                *root_id = mapped;
+            }
+        }
+        if let Some(active) = self.active_tab_id
+            && let Some(&mapped) = remap.get(&active)
+        {
+            self.active_tab_id = Some(mapped);
+        }
+        self.bump_next_id(*next_id);
     }
 
     fn alloc_id(&mut self) -> TabId {
@@ -1137,57 +1156,6 @@ impl<R> TabTree<R> {
         Some(root_id)
     }
 
-    pub fn push_closed_tab(&mut self, subtree: TabSubtree<R>) {
-        if !subtree.should_record_in_history() {
-            return;
-        }
-        if subtree.is_private() || self.is_private_window {
-            let mut priv_subtree = subtree;
-            for node in &mut priv_subtree.nodes {
-                node.is_private = true;
-            }
-            self.private_closed_tabs
-                .retain(|entry| entry.subtree.root_id != priv_subtree.root_id);
-            self.private_closed_tabs.push(ClosedTabEntry {
-                subtree: priv_subtree,
-            });
-            while self.private_closed_tabs.len() > MAX_CLOSED_TABS {
-                self.private_closed_tabs.remove(0);
-            }
-        } else {
-            self.closed_tabs
-                .retain(|entry| entry.subtree.root_id != subtree.root_id);
-            self.closed_tabs.push(ClosedTabEntry { subtree });
-            while self.closed_tabs.len() > MAX_CLOSED_TABS {
-                self.closed_tabs.remove(0);
-            }
-        }
-    }
-
-    pub fn pop_closed_tab(&mut self) -> Option<ClosedTabEntry<R>> {
-        self.closed_tabs.pop()
-    }
-
-    pub fn pop_private_closed_tab(&mut self) -> Option<ClosedTabEntry<R>> {
-        self.private_closed_tabs.pop()
-    }
-
-    pub fn remove_closed_tab_at(&mut self, index: usize) -> Option<ClosedTabEntry<R>> {
-        if index < self.closed_tabs.len() {
-            Some(self.closed_tabs.remove(index))
-        } else {
-            None
-        }
-    }
-
-    pub fn remove_private_closed_tab_at(&mut self, index: usize) -> Option<ClosedTabEntry<R>> {
-        if index < self.private_closed_tabs.len() {
-            Some(self.private_closed_tabs.remove(index))
-        } else {
-            None
-        }
-    }
-
     pub fn restore_closed_tab_entry(&mut self, entry: ClosedTabEntry<R>) -> Option<TabId> {
         let parent_id = entry
             .subtree
@@ -1195,96 +1163,6 @@ impl<R> TabTree<R> {
             .filter(|pid| self.nodes.contains_key(pid));
         let sibling_idx = Some(entry.subtree.old_sibling_index);
         self.insert_subtree(entry.subtree, parent_id, sibling_idx)
-    }
-
-    pub fn reopen_last_closed_tab(&mut self) -> Option<TabId> {
-        let entry = if self.is_private_window {
-            self.pop_private_closed_tab()
-        } else {
-            self.pop_closed_tab()
-        }?;
-        self.restore_closed_tab_entry(entry)
-    }
-
-    pub fn reopen_closed_tab_at(&mut self, index: usize) -> Option<TabId> {
-        let entry = if self.is_private_window {
-            self.remove_private_closed_tab_at(index)
-        } else {
-            self.remove_closed_tab_at(index)
-        }?;
-        self.restore_closed_tab_entry(entry)
-    }
-
-    pub fn clear_closed_tabs(&mut self) {
-        self.closed_tabs.clear();
-    }
-
-    pub fn clear_private_closed_tabs(&mut self) {
-        self.private_closed_tabs.clear();
-    }
-
-    pub fn push_closed_window(&mut self, snapshot: WindowTreeSnapshot<R>) {
-        if !snapshot.has_meaningful_tabs() {
-            return;
-        }
-        if snapshot.is_private() {
-            self.private_closed_windows
-                .push(ClosedWindowEntry { window: snapshot });
-            while self.private_closed_windows.len() > MAX_CLOSED_WINDOWS {
-                self.private_closed_windows.remove(0);
-            }
-        } else {
-            self.closed_windows
-                .push(ClosedWindowEntry { window: snapshot });
-            while self.closed_windows.len() > MAX_CLOSED_WINDOWS {
-                self.closed_windows.remove(0);
-            }
-        }
-    }
-
-    pub fn pop_closed_window(&mut self) -> Option<ClosedWindowEntry<R>> {
-        self.closed_windows.pop()
-    }
-
-    pub fn pop_private_closed_window(&mut self) -> Option<ClosedWindowEntry<R>> {
-        self.private_closed_windows.pop()
-    }
-
-    pub fn remove_closed_window_at(&mut self, index: usize) -> Option<ClosedWindowEntry<R>> {
-        if index < self.closed_windows.len() {
-            Some(self.closed_windows.remove(index))
-        } else {
-            None
-        }
-    }
-
-    pub fn remove_private_closed_window_at(
-        &mut self,
-        index: usize,
-    ) -> Option<ClosedWindowEntry<R>> {
-        if index < self.private_closed_windows.len() {
-            Some(self.private_closed_windows.remove(index))
-        } else {
-            None
-        }
-    }
-
-    pub fn clear_closed_windows(&mut self) {
-        self.closed_windows.clear();
-    }
-
-    pub fn clear_private_closed_windows(&mut self) {
-        self.private_closed_windows.clear();
-    }
-
-    pub fn clear_all_closed_history(&mut self) {
-        self.closed_tabs.clear();
-        self.closed_windows.clear();
-    }
-
-    pub fn clear_all_private_closed_history(&mut self) {
-        self.private_closed_tabs.clear();
-        self.private_closed_windows.clear();
     }
 
     pub fn remove_tab_with_removed_ids(&mut self, id: TabId) -> Option<(TabNode<R>, Vec<TabId>)> {
@@ -1332,12 +1210,18 @@ impl<R> TabTree<R> {
             .find_map(|(&tid, node)| predicate(tid, node).then_some(tid))
     }
 
-    pub fn focus_existing_tab(&mut self, parent_id: Option<TabId>, existing_id: TabId) {
+    pub fn focus_existing_tab(
+        &mut self,
+        parent_id: Option<TabId>,
+        existing_id: TabId,
+    ) -> Option<TabId> {
+        let mut removed_blank = None;
         if let Some(pid) = parent_id
             && pid != existing_id
             && self.is_replaceable_blank_tab(pid)
         {
             self.remove_tab(pid);
+            removed_blank = Some(pid);
         }
         let path = self.get_path(existing_id);
         for ancestor_id in path.into_iter().filter(|&aid| aid != existing_id) {
@@ -1346,6 +1230,7 @@ impl<R> TabTree<R> {
             }
         }
         self.select_tab(existing_id);
+        removed_blank
     }
 
     pub fn get_path(&self, id: TabId) -> Vec<TabId> {
@@ -1503,71 +1388,34 @@ impl<R: Clone> TabTree<R> {
             nodes: snapshot.nodes,
             root_tabs: snapshot.root_tabs,
             active_tab_id: snapshot.active_tab_id,
-            session_path: None,
             next_id: next_id.max(max_node_id + 1),
-            closed_tabs: Vec::new(),
-            closed_windows: Vec::new(),
-            secondary_windows: Vec::new(),
             is_private_window: snapshot.is_private_window,
-            private_closed_tabs: Vec::new(),
-            private_closed_windows: Vec::new(),
         }
     }
 
-    /// Returns a copy of this [`TabTree`] stripped of all private tabs, private secondary windows,
-    /// and private closed-tab/window history so private browsing state is never persisted to disk.
-    pub fn sanitized_for_session_save(&self) -> Self {
+    /// Returns `(sanitized_tree, had_private_removed)` stripped of all private tabs
+    /// so private browsing state is never persisted to disk.
+    pub fn sanitized_for_window_session(&self) -> (Self, bool) {
         let mut copy = self.clone();
-        copy.private_closed_tabs.clear();
-        copy.private_closed_windows.clear();
-        copy.closed_tabs.retain(|e| !e.is_private());
-        copy.closed_windows.retain(|e| !e.is_private());
-
         if copy.is_private_window {
+            let had = true;
             copy.nodes.clear();
             copy.root_tabs.clear();
             copy.active_tab_id = None;
             copy.is_private_window = false;
-        } else {
-            let private_ids: Vec<TabId> = copy
-                .nodes
-                .iter()
-                .filter_map(|(&id, node)| node.is_private.then_some(id))
-                .collect();
-            for id in private_ids {
-                copy.remove_tab(id);
-            }
+            return (copy, had);
         }
 
-        let next_id = copy.next_id_value();
-        copy.secondary_windows = copy
-            .secondary_windows
-            .into_iter()
-            .filter_map(|snap| {
-                if snap.is_private_window {
-                    return None;
-                }
-                let w = snap.width;
-                let h = snap.height;
-                let sb = snap.sidebar_visible;
-                let mut sub_tree = Self::from_window_snapshot(snap, next_id);
-                let priv_ids: Vec<TabId> = sub_tree
-                    .nodes
-                    .iter()
-                    .filter_map(|(&id, node)| node.is_private.then_some(id))
-                    .collect();
-                for id in priv_ids {
-                    sub_tree.remove_tab(id);
-                }
-                if sub_tree.nodes.is_empty() {
-                    None
-                } else {
-                    Some(sub_tree.to_window_snapshot(w, h, sb))
-                }
-            })
+        let private_ids: Vec<TabId> = copy
+            .nodes
+            .iter()
+            .filter_map(|(&id, node)| node.is_private.then_some(id))
             .collect();
-
-        copy
+        let had_private = !private_ids.is_empty();
+        for id in private_ids {
+            copy.remove_tab(id);
+        }
+        (copy, had_private)
     }
 
     /// Flattens the visible tree for rendering in the Tree Style Tabs sidebar.
@@ -1773,6 +1621,7 @@ impl<R: Clone + PartialEq> TabTree<R> {
                         tab_id: pid,
                         was_existing: false,
                         replaced_in_place: true,
+                        removed_blank_tab: None,
                     };
                 }
                 let tab_id = self.add_tab(parent_id, title, kind);
@@ -1785,6 +1634,7 @@ impl<R: Clone + PartialEq> TabTree<R> {
                     tab_id,
                     was_existing: false,
                     replaced_in_place: false,
+                    removed_blank_tab: None,
                 }
             }
             NavAction::OpenBackground { title, route } => {
@@ -1799,6 +1649,7 @@ impl<R: Clone + PartialEq> TabTree<R> {
                     tab_id,
                     was_existing: false,
                     replaced_in_place: false,
+                    removed_blank_tab: None,
                 }
             }
             NavAction::FocusOrOpen {
@@ -1821,13 +1672,16 @@ impl<R: Clone + PartialEq> TabTree<R> {
                     }
                 });
                 if let Some(existing_id) = existing {
-                    if focus {
-                        self.focus_existing_tab(parent_id, existing_id);
-                    }
+                    let removed_blank_tab = if focus {
+                        self.focus_existing_tab(parent_id, existing_id)
+                    } else {
+                        None
+                    };
                     NavOutcome {
                         tab_id: existing_id,
                         was_existing: true,
                         replaced_in_place: false,
+                        removed_blank_tab,
                     }
                 } else if focus {
                     self.apply_nav_action(
@@ -1859,6 +1713,7 @@ impl<R: Clone + PartialEq> TabTree<R> {
                         tab_id: tid,
                         was_existing: false,
                         replaced_in_place: true,
+                        removed_blank_tab: None,
                     }
                 } else {
                     let tab_id = self.add_tab(None, title, kind);
@@ -1871,6 +1726,7 @@ impl<R: Clone + PartialEq> TabTree<R> {
                         tab_id,
                         was_existing: false,
                         replaced_in_place: false,
+                        removed_blank_tab: None,
                     }
                 }
             }
@@ -1892,32 +1748,5 @@ impl<R: Clone + PartialEq> TabTree<R> {
             return true;
         }
         false
-    }
-}
-
-impl<R: Clone + Serialize + DeserializeOwned> TabTree<R> {
-    /// Serializes this [`TabTree`] to pretty JSON after stripping all private tabs, private windows,
-    /// and private closed-history entries.
-    pub fn serialize_session_pretty(&self) -> Result<String, String> {
-        let sanitized = self.sanitized_for_session_save();
-        serde_json::to_string_pretty(&sanitized).map_err(|e| e.to_string())
-    }
-
-    /// Serializes and saves tab tree state to `path`, stripping all private tabs, private windows,
-    /// and private closed-history entries.
-    pub fn save_session_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let json = self
-            .serialize_session_pretty()
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        std::fs::write(path, json)
-    }
-
-    /// Deserializes and loads tab tree state from `path`.
-    pub fn load_session_from(path: &Path) -> Option<Self> {
-        let content = std::fs::read_to_string(path).ok()?;
-        serde_json::from_str(&content).ok()
     }
 }

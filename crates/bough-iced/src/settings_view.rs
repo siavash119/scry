@@ -2,18 +2,20 @@ use std::collections::HashMap;
 
 use bough_core::{
     CustomColors, KeybindCollision, PluginKeybindSpec, ShellCommand, ShellSettings, ThemePreset,
-    default_shell_keybinds, parse_plugin_sequence_csv, parse_shell_chord_csv,
+    default_shell_keybinds, parse_keybind_sequence_csv,
 };
-use iced::widget::{Space, button, checkbox, column, container, row, scrollable, text, text_input};
+use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Size, Widget};
 
 use crate::input_capture::capture_focused_keyboard;
 use crate::page_layout::PageLayout;
 pub use crate::plugin::SettingsStatus;
 use crate::profile::ShellProfile;
-use crate::theme::{
-    AppPalette, checkbox_style, hex_to_color, text_input_style, validated_text_input_style,
+use crate::settings_form::{
+    SettingsPathRowSpec, settings_card, settings_danger_button, settings_path_row,
+    settings_reset_chip, settings_row, settings_toggle_row,
 };
+use crate::theme::{AppPalette, hex_to_color, text_input_style, validated_text_input_style};
 use crate::toolbar::{Toolbar, toolbar_button, toolbar_toggle_button};
 
 /// Settings surface width threshold below which the `210px` left rail collapses into a wrapping top bar.
@@ -21,6 +23,27 @@ pub const SETTINGS_TOP_NAV_BREAKPOINT: f32 = 680.0;
 
 /// Fixed height reserved at the bottom of `SettingsWindow` / `SettingsTab` for non-shifting status notifications.
 pub const SETTINGS_STATUS_FOOTER_HEIGHT: f32 = 28.0;
+
+/// Stable widget identifier for the main settings content area above the status footer.
+pub const SETTINGS_DETAIL_PANE_ID: &str = "bough_settings_detail_pane";
+
+/// Stable widget identifier for the fixed-height persistent bottom status footer.
+pub const SETTINGS_STATUS_FOOTER_ID: &str = "bough_settings_status_footer";
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum ColorDraftKey {
+    Global(String),
+    Plugin { plugin_id: String, field: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum KeybindDraftKey {
+    Shell(String),
+    Plugin {
+        plugin_id: String,
+        action_id: String,
+    },
+}
 
 #[derive(Debug, Clone)]
 pub struct PluginSettingsSummary {
@@ -47,15 +70,14 @@ pub enum PendingSettingsReset {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct SettingsBackupUiState<'a> {
+pub(crate) struct SettingsBackupUiState<'a> {
     pub backup_path: &'a str,
     pub status: Option<&'a SettingsBackupStatus>,
-    pub confirming_reset_all: bool,
     pub is_standalone_window: bool,
 }
 
 /// Complete borrowed view state required to render either `SettingsWindow` or `bough://settings`.
-pub struct SettingsViewContext<'a> {
+pub(crate) struct SettingsViewContext<'a> {
     pub active_section: &'a str,
     pub surface_size: Size,
     pub is_standalone: bool,
@@ -68,8 +90,8 @@ pub struct SettingsViewContext<'a> {
     pub data_dir_draft: &'a str,
     pub session_file_draft: &'a str,
     pub keybind_filter: &'a str,
-    pub custom_color_drafts: &'a HashMap<String, String>,
-    pub keybind_drafts: &'a HashMap<String, String>,
+    pub custom_color_drafts: &'a HashMap<ColorDraftKey, String>,
+    pub keybind_drafts: &'a HashMap<KeybindDraftKey, String>,
     pub fallback_browser_draft: &'a str,
     pub backup_ui: SettingsBackupUiState<'a>,
     pub plugins: &'a [PluginSettingsSummary],
@@ -77,7 +99,7 @@ pub struct SettingsViewContext<'a> {
 }
 
 #[derive(Debug, Clone)]
-pub enum ShellSettingsMessage {
+pub(crate) enum ShellSettingsMessage {
     SelectSection(String),
     CloseSettingsWindow,
     DismissSettingsStatus,
@@ -130,6 +152,9 @@ pub enum ShellSettingsMessage {
         up: bool,
     },
     BackupPathChanged(String),
+    BrowseSettingsBackupFile,
+    OpenBackupFolder,
+    ResetSettingsBackupPath,
     BrowseExportSettingsFile,
     BrowseImportSettingsFile,
     ExportAllSettings,
@@ -154,8 +179,6 @@ pub enum ShellSettingsMessage {
         plugin_name: String,
     },
     RequestResetAllSettings,
-    CancelResetAllSettings,
-    ConfirmResetAllSettings,
     CancelPendingReset,
     ConfirmPendingReset,
 }
@@ -202,7 +225,7 @@ pub fn ordered_settings_sections(
     out
 }
 
-pub fn view_settings_tab<'a, M: Clone + 'static>(
+pub(crate) fn view_settings_tab<'a, M: Clone + 'static>(
     ctx: SettingsViewContext<'_>,
     custom_plugin_body: Option<Element<'a, M>>,
     map_shell_msg: impl Fn(ShellSettingsMessage) -> M + Copy + 'a,
@@ -245,8 +268,8 @@ pub fn view_settings_tab<'a, M: Clone + 'static>(
             view_inline_confirm_banner(
                 "Reset all Browser Shell and plugin settings to factory defaults? Cookies, open tabs, and local archives are preserved.",
                 "Confirm Reset All",
-                ShellSettingsMessage::ConfirmResetAllSettings,
-                ShellSettingsMessage::CancelResetAllSettings,
+                ShellSettingsMessage::ConfirmPendingReset,
+                ShellSettingsMessage::CancelPendingReset,
                 p,
             )
             .map(map_shell_msg)
@@ -260,17 +283,6 @@ pub fn view_settings_tab<'a, M: Clone + 'static>(
                 "Confirm Plugin Reset",
                 ShellSettingsMessage::ConfirmPendingReset,
                 ShellSettingsMessage::CancelPendingReset,
-                p,
-            )
-            .map(map_shell_msg)
-            .boxed(),
-        ),
-        _ if ctx.backup_ui.confirming_reset_all => Some(
-            view_inline_confirm_banner(
-                "Reset all Browser Shell and plugin settings to factory defaults? Cookies, open tabs, and local archives are preserved.",
-                "Confirm Reset All",
-                ShellSettingsMessage::ConfirmResetAllSettings,
-                ShellSettingsMessage::CancelResetAllSettings,
                 p,
             )
             .map(map_shell_msg)
@@ -333,9 +345,15 @@ pub fn view_settings_tab<'a, M: Clone + 'static>(
         main_area
     };
 
+    let detail_pane = container(body_with_banner)
+        .id(iced::widget::Id::new(SETTINGS_DETAIL_PANE_ID))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .boxed();
+
     let effective_status = ctx.settings_status.or(ctx.backup_ui.status);
     let status_footer = view_settings_status_footer(effective_status, map_shell_msg, p);
-    let page_body = column![body_with_banner, status_footer]
+    let page_body = column![detail_pane, status_footer]
         .width(Length::Fill)
         .height(Length::Fill)
         .boxed();
@@ -409,6 +427,7 @@ fn view_settings_status_footer<'a, M: Clone + 'static>(
     };
 
     container(inner)
+        .id(iced::widget::Id::new(SETTINGS_STATUS_FOOTER_ID))
         .width(Length::Fill)
         .height(Length::Fixed(SETTINGS_STATUS_FOOTER_HEIGHT))
         .padding([0, 14])
@@ -435,7 +454,7 @@ fn view_inline_confirm_banner<'a>(
     let inner = row![
         text(prompt.to_string()).size(12).color(p.text_primary),
         row![
-            danger_button(confirm_label, p, confirm_msg),
+            settings_danger_button(confirm_label, &p, confirm_msg),
             toolbar_button("Cancel", &p, cancel_msg),
         ]
         .spacing(6)
@@ -679,13 +698,6 @@ fn view_appearance_section<'a>(
     let mut col: iced::widget::Column<Element<'a, ShellSettingsMessage>> =
         column![].spacing(14).padding(20);
 
-    col = col.push(
-        text("Global Shell Theme")
-            .size(16)
-            .color(p.text_primary)
-            .boxed(),
-    );
-
     let mut preset_row: iced::widget::Row<Element<'a, ShellSettingsMessage>> =
         row![].spacing(6).align_y(Alignment::Center);
     for &preset in ThemePreset::ALL {
@@ -704,16 +716,17 @@ fn view_appearance_section<'a>(
         &p,
         ShellSettingsMessage::SetGlobalTheme("custom".to_string()),
     ));
-    col = col.push(preset_row.wrap().boxed());
+    let mut global_body: iced::widget::Column<Element<'a, ShellSettingsMessage>> =
+        column![preset_row.wrap().boxed()].spacing(12);
 
     if is_custom {
         let custom = shell_settings
             .custom_colors
             .clone()
             .unwrap_or_else(|| shell_settings.global_colors());
-        col = col.push(view_custom_colors_editor(
+        global_body = global_body.push(view_custom_colors_editor(
             &custom,
-            "global",
+            ColorScope::Global,
             ctx.custom_color_drafts,
             detail_width,
             ShellSettingsMessage::LoadPresetIntoGlobalCustom,
@@ -722,23 +735,29 @@ fn view_appearance_section<'a>(
         ));
     }
 
+    col = col.push(settings_card(
+        "Global Shell Theme",
+        Some("Applies across Browser Shell chrome and plugins that follow the global theme."),
+        None,
+        global_body.boxed(),
+        &p,
+    ));
+
     if !ctx.is_standalone && !ctx.plugins.is_empty() {
-        col = col.push(Space::new().height(Length::Fixed(6.0)).boxed());
-        col = col.push(
-            text("Per-Plugin Theme Overrides")
-                .size(16)
-                .color(p.text_primary)
-                .boxed(),
-        );
-        col = col.push(
-            checkbox(shell_settings.keep_sidebar_global_theme)
-                .label("Keep sidebar on global theme when viewing plugin tabs")
-                .size(15)
-                .text_size(13)
-                .style(move |_theme, status| checkbox_style(&p, status))
-                .on_toggle(ShellSettingsMessage::ToggleKeepSidebarGlobal)
-                .boxed(),
-        );
+        col = col.push(settings_card(
+            "Sidebar Chrome Theme",
+            None,
+            None,
+            settings_toggle_row(
+                "Keep sidebar on global theme",
+                Some("Keep sidebar chrome on the global theme when viewing plugin tabs with custom overrides."),
+                shell_settings.keep_sidebar_global_theme,
+                ShellSettingsMessage::ToggleKeepSidebarGlobal,
+                detail_width,
+                &p,
+            ),
+            &p,
+        ));
 
         for plug in ctx.plugins {
             let pid = plug.plugin_id.clone();
@@ -748,7 +767,7 @@ fn view_appearance_section<'a>(
             let mut ov_row: iced::widget::Row<Element<'a, ShellSettingsMessage>> =
                 row![].spacing(6).align_y(Alignment::Center);
             ov_row = ov_row.push(toolbar_toggle_button(
-                "Use Global",
+                "Inherit Global",
                 current_theme.is_none(),
                 &p,
                 ShellSettingsMessage::SetPluginThemeOverride {
@@ -782,27 +801,19 @@ fn view_appearance_section<'a>(
             ));
 
             let mut plug_card_col: iced::widget::Column<Element<'a, ShellSettingsMessage>> =
-                column![
-                    text(format!("{} ({})", plug.plugin_name, plug.plugin_id))
-                        .size(14)
-                        .color(p.text_primary)
-                        .boxed(),
-                    ov_row.wrap().boxed(),
-                ]
-                .spacing(10);
+                column![ov_row.wrap().boxed()].spacing(10);
 
             if plug_is_custom {
                 let plug_colors = current_override
                     .and_then(|o| o.custom_colors.clone())
                     .unwrap_or_else(|| shell_settings.global_colors());
-                let scope_prefix = format!("plugin:{}", plug.plugin_id);
                 let pid_load = plug.plugin_id.clone();
                 let pid_edit = plug.plugin_id.clone();
                 plug_card_col = plug_card_col.push(view_custom_colors_editor(
                     &plug_colors,
-                    &scope_prefix,
+                    ColorScope::Plugin(&plug.plugin_id),
                     ctx.custom_color_drafts,
-                    (detail_width - 28.0).max(240.0),
+                    (detail_width - 32.0).max(240.0),
                     move |preset_id| ShellSettingsMessage::LoadPresetIntoPluginCustom {
                         plugin_id: pid_load.clone(),
                         preset_id,
@@ -816,7 +827,23 @@ fn view_appearance_section<'a>(
                 ));
             }
 
-            col = col.push(card_box(plug_card_col.boxed(), p));
+            let reset_ov = current_theme.is_some().then(|| {
+                (
+                    "Reset".to_string(),
+                    ShellSettingsMessage::SetPluginThemeOverride {
+                        plugin_id: plug.plugin_id.clone(),
+                        theme: None,
+                    },
+                )
+            });
+
+            col = col.push(settings_card(
+                format!("{} ({})", plug.plugin_name, plug.plugin_id),
+                Some("Per-plugin theme override."),
+                reset_ov,
+                plug_card_col.boxed(),
+                &p,
+            ));
         }
     }
 
@@ -827,10 +854,28 @@ fn view_appearance_section<'a>(
         .boxed()
 }
 
+#[derive(Debug, Clone, Copy)]
+enum ColorScope<'a> {
+    Global,
+    Plugin(&'a str),
+}
+
+impl ColorScope<'_> {
+    fn key(self, field: &str) -> ColorDraftKey {
+        match self {
+            ColorScope::Global => ColorDraftKey::Global(field.to_string()),
+            ColorScope::Plugin(plugin_id) => ColorDraftKey::Plugin {
+                plugin_id: plugin_id.to_string(),
+                field: field.to_string(),
+            },
+        }
+    }
+}
+
 fn view_custom_colors_editor<'a>(
     colors: &CustomColors,
-    scope_prefix: &str,
-    drafts: &HashMap<String, String>,
+    scope: ColorScope<'_>,
+    drafts: &HashMap<ColorDraftKey, String>,
     available_width: f32,
     on_load_preset: impl Fn(String) -> ShellSettingsMessage + Clone + 'a,
     on_edit_field: impl Fn(String, String) -> ShellSettingsMessage + Clone + 'a,
@@ -849,22 +894,26 @@ fn view_custom_colors_editor<'a>(
     }
 
     let mut outer: iced::widget::Column<Element<'a, ShellSettingsMessage>> = column![
-        card_box(loader_row.wrap().boxed(), p),
+        settings_card(
+            "Preset Template",
+            None,
+            None,
+            loader_row.wrap().boxed(),
+            &p,
+        ),
     ]
     .spacing(10);
 
     let two_columns = available_width >= 520.0;
 
     for &(group_title, fields) in CustomColors::GROUPS {
-        let mut group_col: iced::widget::Column<Element<'a, ShellSettingsMessage>> = column![
-            text(group_title).size(13).color(p.accent).boxed(),
-        ]
-        .spacing(8);
+        let mut group_col: iced::widget::Column<Element<'a, ShellSettingsMessage>> =
+            column![].spacing(8);
 
         let mut cells: Vec<Element<'a, ShellSettingsMessage>> = Vec::with_capacity(fields.len());
         for &(field_key, field_label) in fields {
             let valid_hex = colors.get_field(field_key).unwrap_or("#000000").to_string();
-            let draft_key = format!("{scope_prefix}:{field_key}");
+            let draft_key = scope.key(field_key);
             let shown_val = drafts
                 .get(&draft_key)
                 .cloned()
@@ -931,7 +980,13 @@ fn view_custom_colors_editor<'a>(
             }
         }
 
-        outer = outer.push(card_box(group_col.boxed(), p));
+        outer = outer.push(settings_card(
+            group_title,
+            None,
+            None,
+            group_col.boxed(),
+            &p,
+        ));
     }
 
     outer.boxed()
@@ -1024,16 +1079,10 @@ fn view_keybindings_section<'a>(
         || ctx
             .keybind_drafts
             .keys()
-            .any(|k| k.starts_with("shell:"));
-    let shell_header = section_card_header(
-        "Browser Shell",
-        has_shell_overrides.then_some(ShellSettingsMessage::ResetAllShellKeybinds),
-        detail_width,
-        p,
-    );
+            .any(|k| matches!(k, KeybindDraftKey::Shell(_)));
 
     let mut shell_rows: iced::widget::Column<Element<'a, ShellSettingsMessage>> =
-        column![shell_header].spacing(6);
+        column![].spacing(6);
     let mut any_shell_shown = false;
 
     for &cmd in ShellCommand::ALL {
@@ -1046,7 +1095,7 @@ fn view_keybindings_section<'a>(
             .cloned()
             .unwrap_or_else(|| default_vec.clone());
         let effective_csv = effective_vec.join(", ");
-        let draft_key = format!("shell:{act_name}");
+        let draft_key = KeybindDraftKey::Shell(act_name.to_string());
         let shown_csv = ctx
             .keybind_drafts
             .get(&draft_key)
@@ -1064,7 +1113,7 @@ fn view_keybindings_section<'a>(
         any_shell_shown = true;
 
         let is_modified = effective_vec != default_vec;
-        let is_invalid = parse_shell_chord_csv(&shown_csv).is_err();
+        let is_invalid = parse_keybind_sequence_csv(&shown_csv).is_err();
         let show_row_reset = is_modified
             || is_invalid
             || (ctx.keybind_drafts.contains_key(&draft_key)
@@ -1095,7 +1144,7 @@ fn view_keybindings_section<'a>(
         let label_color = if is_modified { p.accent } else { p.text_primary };
 
         let reset_slot: Element<'a, ShellSettingsMessage> = if show_row_reset {
-            toolbar_button(
+            settings_reset_chip(
                 "Reset",
                 &p,
                 ShellSettingsMessage::ResetShellKeybind(act_reset),
@@ -1130,7 +1179,19 @@ fn view_keybindings_section<'a>(
         shell_rows = shell_rows.push(row_el);
     }
     if any_shell_shown || filter_lower.is_empty() {
-        col = col.push(card_box(shell_rows.boxed(), p));
+        let shell_reset = has_shell_overrides.then(|| {
+            (
+                "Reset Section".to_string(),
+                ShellSettingsMessage::ResetAllShellKeybinds,
+            )
+        });
+        col = col.push(settings_card(
+            "Browser Shell",
+            None,
+            shell_reset,
+            shell_rows.boxed(),
+            &p,
+        ));
     }
 
     // 2. Per-Plugin Keybinds
@@ -1139,23 +1200,16 @@ fn view_keybindings_section<'a>(
             continue;
         }
         let plug_overrides = shell_settings.plugin_keybinds.get(&plug.plugin_id);
-        let plug_draft_prefix = format!("plugin:{}:", plug.plugin_id);
         let has_plug_overrides = plug_overrides.is_some_and(|m| !m.is_empty())
-            || ctx
-                .keybind_drafts
-                .keys()
-                .any(|k| k.starts_with(&plug_draft_prefix));
-
-        let plug_header = section_card_header(
-            plug.plugin_name.clone(),
-            has_plug_overrides
-                .then(|| ShellSettingsMessage::ResetAllPluginKeybinds(plug.plugin_id.clone())),
-            detail_width,
-            p,
-        );
+            || ctx.keybind_drafts.keys().any(|k| {
+                matches!(
+                    k,
+                    KeybindDraftKey::Plugin { plugin_id, .. } if plugin_id == &plug.plugin_id
+                )
+            });
 
         let mut plug_rows: iced::widget::Column<Element<'a, ShellSettingsMessage>> =
-            column![plug_header].spacing(8);
+            column![].spacing(8);
 
         let mut category_order: Vec<String> = Vec::new();
         for spec in &plug.keybind_specs {
@@ -1193,7 +1247,10 @@ fn view_keybindings_section<'a>(
                     .and_then(|m| m.get(&spec.action_id))
                     .unwrap_or(&spec.default_sequences);
                 let effective_csv = effective_seqs.join(", ");
-                let draft_key = format!("plugin:{}:{}", plug.plugin_id, spec.action_id);
+                let draft_key = KeybindDraftKey::Plugin {
+                    plugin_id: plug.plugin_id.clone(),
+                    action_id: spec.action_id.clone(),
+                };
                 let shown_csv = ctx
                     .keybind_drafts
                     .get(&draft_key)
@@ -1214,7 +1271,7 @@ fn view_keybindings_section<'a>(
                 cat_has_rows = true;
 
                 let is_modified = effective_seqs != &spec.default_sequences;
-                let is_invalid = parse_plugin_sequence_csv(&shown_csv).is_err();
+                let is_invalid = parse_keybind_sequence_csv(&shown_csv).is_err();
                 let show_row_reset = is_modified
                     || is_invalid
                     || (ctx.keybind_drafts.contains_key(&draft_key)
@@ -1267,7 +1324,7 @@ fn view_keybindings_section<'a>(
                     });
 
                 let reset_slot: Element<'a, ShellSettingsMessage> = if show_row_reset {
-                    toolbar_button(
+                    settings_reset_chip(
                         "Reset",
                         &p,
                         ShellSettingsMessage::ResetPluginKeybind {
@@ -1316,7 +1373,19 @@ fn view_keybindings_section<'a>(
         }
 
         if any_shown {
-            col = col.push(card_box(plug_rows.boxed(), p));
+            let plug_reset = has_plug_overrides.then(|| {
+                (
+                    "Reset Section".to_string(),
+                    ShellSettingsMessage::ResetAllPluginKeybinds(plug.plugin_id.clone()),
+                )
+            });
+            col = col.push(settings_card(
+                plug.plugin_name.clone(),
+                None,
+                plug_reset,
+                plug_rows.boxed(),
+                &p,
+            ));
         }
     }
 
@@ -1327,31 +1396,6 @@ fn view_keybindings_section<'a>(
         .boxed()
 }
 
-fn section_card_header<'a>(
-    title: impl Into<String>,
-    reset_msg: Option<ShellSettingsMessage>,
-    detail_width: f32,
-    p: AppPalette,
-) -> Element<'a, ShellSettingsMessage> {
-    let title_el = text(title.into()).size(14).color(p.accent);
-    let Some(msg) = reset_msg else {
-        return title_el.boxed();
-    };
-    let btn = toolbar_button("Reset Section", &p, msg);
-    if detail_width < 420.0 {
-        row![title_el, btn]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .wrap()
-            .boxed()
-    } else {
-        row![title_el, Space::new().width(Length::Fill), btn]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .boxed()
-    }
-}
-
 fn view_privacy_section<'a>(
     ctx: &SettingsViewContext<'_>,
     detail_width: f32,
@@ -1359,50 +1403,56 @@ fn view_privacy_section<'a>(
 ) -> Element<'a, ShellSettingsMessage> {
     let p = *palette;
     let fallback_val = ctx.fallback_browser_draft.to_string();
-    let input_w = if detail_width < 480.0 {
+    let input_w = if detail_width < 500.0 {
         Length::Fill
     } else {
-        Length::Fixed(380.0)
+        Length::Fixed(320.0)
     };
 
-    let browser_card = column![
-        text("Fallback External Browser Command")
-            .size(15)
-            .color(p.text_primary),
-        text("Optional explicit browser command (for example: firefox or chromium %u). Used when opening unclaimed links and prevents recursive OS default-browser loops when Bough handles HTTP links.")
-            .size(12)
-            .color(p.text_secondary),
-        text_input("e.g. firefox --new-tab %u", fallback_val)
-            .size(13)
-            .padding([6, 10])
-            .width(input_w)
-            .style(move |_theme, status| text_input_style(&p, status))
-            .on_input(ShellSettingsMessage::SetFallbackBrowser),
-    ]
-    .spacing(8);
+    let browser_input = text_input("e.g. firefox --new-tab %u", fallback_val)
+        .size(13)
+        .padding([6, 10])
+        .width(input_w)
+        .style(move |_theme, status| text_input_style(&p, status))
+        .on_input(ShellSettingsMessage::SetFallbackBrowser)
+        .boxed();
 
-    let history_card = column![
-        text("Closed Tabs & Windows History")
-            .size(15)
-            .color(p.text_primary),
-        text("Private tabs and private windows never touch disk and automatically purge RAM caches when closed.")
-            .size(12)
-            .color(p.text_secondary),
-        toolbar_button(
-            "Clear Closed History",
+    let browser_card = settings_card(
+        "Fallback External Browser Command",
+        Some("Used when opening unclaimed links and prevents recursive OS default-browser loops when Bough handles HTTP links."),
+        None,
+        settings_row(
+            "Browser Command",
+            Some("Optional explicit command (for example: firefox or chromium %u)."),
+            browser_input,
+            detail_width,
             &p,
-            ShellSettingsMessage::ClearClosedHistory,
         ),
-    ]
-    .spacing(8);
+        &p,
+    );
+
+    let history_card = settings_card(
+        "Closed Tabs & Windows History",
+        Some("Private tabs and private windows never touch disk and automatically purge RAM caches when closed."),
+        None,
+        settings_row(
+            "Recently Closed History",
+            Some("Clears recently closed tabs and windows from the current session."),
+            toolbar_button(
+                "Clear Closed History",
+                &p,
+                ShellSettingsMessage::ClearClosedHistory,
+            ),
+            detail_width,
+            &p,
+        ),
+        &p,
+    );
 
     scrollable(
-        column![
-            card_box(browser_card.boxed(), p),
-            card_box(history_card.boxed(), p),
-        ]
-        .spacing(14)
-        .padding(20),
+        column![browser_card, history_card]
+            .spacing(14)
+            .padding(20),
     )
     .auto_scroll(true)
     .width(Length::Fill)
@@ -1486,9 +1536,6 @@ fn view_plugins_section<'a>(
         let status_badge = if plug.enabled { "Enabled" } else { "Disabled" };
         let info_col = column![
             row![
-                text(format!("#{} {}", idx + 1, plug.plugin_name))
-                    .size(14)
-                    .color(p.text_primary),
                 text(format!("({}) — {}", plug.plugin_id, status_badge))
                     .size(12)
                     .color(if plug.enabled {
@@ -1516,7 +1563,13 @@ fn view_plugins_section<'a>(
                 .boxed()
         };
 
-        col = col.push(card_box(card_inner, p));
+        col = col.push(settings_card(
+            format!("#{} {}", idx + 1, plug.plugin_name),
+            None,
+            None,
+            card_inner,
+            &p,
+        ));
     }
 
     scrollable(col)
@@ -1532,21 +1585,30 @@ fn view_backup_section<'a>(
 ) -> Element<'a, ShellSettingsMessage> {
     let p = *palette;
     let backup_ui = ctx.backup_ui;
-    let path_str = backup_ui.backup_path.to_string();
 
-    let bundle_card = column![
-        text("Export & Import Settings Bundle")
-            .size(15)
-            .color(p.text_primary),
-        text("Saves or restores Browser Shell preferences and every registered plugin's configuration in a single portable JSON file. Authentication cookies, open tab sessions, and downloaded archives are never exported or overwritten.")
-            .size(12)
-            .color(p.text_secondary),
-        text_input("Path to settings-backup.json...", path_str)
-            .size(13)
-            .padding([6, 10])
-            .width(Length::Fill)
-            .style(move |_theme, status| text_input_style(&p, status))
-            .on_input(ShellSettingsMessage::BackupPathChanged),
+    let default_backup_str = ctx
+        .profile
+        .default_settings_backup_path()
+        .to_string_lossy()
+        .into_owned();
+    let show_backup_reset = backup_ui.backup_path.trim() != default_backup_str;
+
+    let backup_path_row = settings_path_row(
+        SettingsPathRowSpec::new(
+            "Settings Bundle Backup File",
+            "Path to settings-backup.json...",
+            backup_ui.backup_path,
+            &default_backup_str,
+            ShellSettingsMessage::BackupPathChanged,
+            ShellSettingsMessage::BrowseSettingsBackupFile,
+        )
+        .on_open_folder(ShellSettingsMessage::OpenBackupFolder)
+        .on_reset(show_backup_reset.then_some(ShellSettingsMessage::ResetSettingsBackupPath)),
+        &p,
+    );
+
+    let bundle_body = column![
+        backup_path_row,
         row![
             toolbar_button(
                 "Export All Settings",
@@ -1572,15 +1634,32 @@ fn view_backup_section<'a>(
         .spacing(8)
         .wrap(),
     ]
-    .spacing(10);
+    .spacing(10)
+    .boxed();
 
-    let default_config_str = ctx.profile.default_config_dir.to_string_lossy().to_string();
-    let default_data_str = ctx.profile.default_data_dir.to_string_lossy().to_string();
+    let bundle_card = settings_card(
+        "Export & Import Settings Bundle",
+        Some("Saves or restores Browser Shell preferences and every registered plugin's configuration in a single portable JSON file. Authentication cookies, open tab sessions, and downloaded archives are never exported or overwritten."),
+        None,
+        bundle_body,
+        &p,
+    );
+
+    let default_config_str = ctx.profile.default_config_dir.to_string_lossy().into_owned();
+    let default_data_str = ctx.profile.default_data_dir.to_string_lossy().into_owned();
     let default_session_str = ctx
         .profile
         .default_session_file_path()
         .to_string_lossy()
-        .to_string();
+        .into_owned();
+
+    let active_config_str = ctx.profile.config_dir.to_string_lossy().into_owned();
+    let active_data_str = ctx.profile.data_dir.to_string_lossy().into_owned();
+    let active_session_str = ctx
+        .profile
+        .session_file_path()
+        .to_string_lossy()
+        .into_owned();
 
     let is_config_custom = ctx.profile.config_dir != ctx.profile.default_config_dir;
     let is_data_custom = ctx.profile.data_dir != ctx.profile.default_data_dir;
@@ -1591,52 +1670,65 @@ fn view_backup_section<'a>(
     let show_session_reset =
         is_session_custom || ctx.session_file_draft.trim() != default_session_str;
 
-    let profile_paths_card = column![
-        text("Active Profile Paths").size(15).color(p.text_primary),
-        text("Configure where Browser Shell preferences, plugin data, and Tree Style Tab sessions are stored for this profile.")
-            .size(12)
-            .color(p.text_secondary),
-        editable_profile_path_row(
-            "Config Directory",
-            is_config_custom,
-            ctx.config_dir_draft,
-            "Path to config directory...",
-            ShellSettingsMessage::ProfileConfigDirChanged,
-            ShellSettingsMessage::SaveProfileConfigDir,
-            ShellSettingsMessage::BrowseProfileConfigDir,
-            ShellSettingsMessage::OpenProfileConfigFolder,
-            show_config_reset.then_some(ShellSettingsMessage::ResetProfileConfigDir),
-            p,
+    let profile_paths_body = column![
+        settings_path_row(
+            SettingsPathRowSpec::new(
+                "Config Directory",
+                "Path to config directory...",
+                ctx.config_dir_draft,
+                &active_config_str,
+                ShellSettingsMessage::ProfileConfigDirChanged,
+                ShellSettingsMessage::BrowseProfileConfigDir,
+            )
+            .show_active_caption(is_config_custom)
+            .on_save(ShellSettingsMessage::SaveProfileConfigDir)
+            .on_open_folder(ShellSettingsMessage::OpenProfileConfigFolder)
+            .on_reset(show_config_reset.then_some(ShellSettingsMessage::ResetProfileConfigDir)),
+            &p,
         ),
-        editable_profile_path_row(
-            "Data Directory",
-            is_data_custom,
-            ctx.data_dir_draft,
-            "Path to data directory...",
-            ShellSettingsMessage::ProfileDataDirChanged,
-            ShellSettingsMessage::SaveProfileDataDir,
-            ShellSettingsMessage::BrowseProfileDataDir,
-            ShellSettingsMessage::OpenProfileDataFolder,
-            show_data_reset.then_some(ShellSettingsMessage::ResetProfileDataDir),
-            p,
+        settings_path_row(
+            SettingsPathRowSpec::new(
+                "Data Directory",
+                "Path to data directory...",
+                ctx.data_dir_draft,
+                &active_data_str,
+                ShellSettingsMessage::ProfileDataDirChanged,
+                ShellSettingsMessage::BrowseProfileDataDir,
+            )
+            .show_active_caption(is_data_custom)
+            .on_save(ShellSettingsMessage::SaveProfileDataDir)
+            .on_open_folder(ShellSettingsMessage::OpenProfileDataFolder)
+            .on_reset(show_data_reset.then_some(ShellSettingsMessage::ResetProfileDataDir)),
+            &p,
         ),
-        editable_profile_path_row(
-            "Session File",
-            is_session_custom,
-            ctx.session_file_draft,
-            "Path to tab_tree_session.json...",
-            ShellSettingsMessage::ProfileSessionFileChanged,
-            ShellSettingsMessage::SaveProfileSessionFile,
-            ShellSettingsMessage::BrowseProfileSessionFile,
-            ShellSettingsMessage::OpenProfileSessionFolder,
-            show_session_reset.then_some(ShellSettingsMessage::ResetProfileSessionFile),
-            p,
+        settings_path_row(
+            SettingsPathRowSpec::new(
+                "Session File",
+                "Path to tab_tree_session.json...",
+                ctx.session_file_draft,
+                &active_session_str,
+                ShellSettingsMessage::ProfileSessionFileChanged,
+                ShellSettingsMessage::BrowseProfileSessionFile,
+            )
+            .show_active_caption(is_session_custom)
+            .on_save(ShellSettingsMessage::SaveProfileSessionFile)
+            .on_open_folder(ShellSettingsMessage::OpenProfileSessionFolder)
+            .on_reset(show_session_reset.then_some(ShellSettingsMessage::ResetProfileSessionFile)),
+            &p,
         ),
     ]
-    .spacing(12);
+    .spacing(12)
+    .boxed();
 
-    let is_confirming_all = backup_ui.confirming_reset_all
-        || matches!(ctx.pending_reset, Some(PendingSettingsReset::AllSettings));
+    let profile_paths_card = settings_card(
+        "Active Profile Paths",
+        Some("Configure where Browser Shell preferences, plugin data, and Tree Style Tab sessions are stored for this profile."),
+        None,
+        profile_paths_body,
+        &p,
+    );
+
+    let is_confirming_all = matches!(ctx.pending_reset, Some(PendingSettingsReset::AllSettings));
 
     let reset_controls: Element<'a, ShellSettingsMessage> = if is_confirming_all {
         column![
@@ -1644,15 +1736,15 @@ fn view_backup_section<'a>(
                 .size(13)
                 .color(p.danger),
             row![
-                danger_button(
+                settings_danger_button(
                     "Confirm Reset All",
-                    p,
-                    ShellSettingsMessage::ConfirmResetAllSettings,
+                    &p,
+                    ShellSettingsMessage::ConfirmPendingReset,
                 ),
                 toolbar_button(
                     "Cancel",
                     &p,
-                    ShellSettingsMessage::CancelResetAllSettings,
+                    ShellSettingsMessage::CancelPendingReset,
                 ),
             ]
             .spacing(8)
@@ -1662,28 +1754,25 @@ fn view_backup_section<'a>(
         .spacing(8)
         .boxed()
     } else {
-        danger_button(
+        settings_danger_button(
             "Reset All Settings to Default",
-            p,
+            &p,
             ShellSettingsMessage::RequestResetAllSettings,
         )
     };
 
-    let reset_card = column![
-        text("Reset All Settings to Default")
-            .size(15)
-            .color(p.text_primary),
-        text("Restores factory defaults across Browser Shell themes, keybindings, plugin routing, profile paths, and all registered plugin settings immediately. Cookies, open tabs, and local archives are preserved.")
-            .size(12)
-            .color(p.text_secondary),
+    let reset_card = settings_card(
+        "Reset All Settings to Default",
+        Some("Restores factory defaults across Browser Shell themes, keybindings, plugin routing, profile paths, and all registered plugin settings immediately. Cookies, open tabs, and local archives are preserved."),
+        None,
         reset_controls,
-    ]
-    .spacing(10);
+        &p,
+    );
 
     let body_col: iced::widget::Column<Element<'a, ShellSettingsMessage>> = column![
-        card_box(bundle_card.boxed(), p),
-        card_box(profile_paths_card.boxed(), p),
-        card_box(reset_card.boxed(), p),
+        bundle_card,
+        profile_paths_card,
+        reset_card,
     ]
     .spacing(14)
     .padding(20);
@@ -1692,97 +1781,5 @@ fn view_backup_section<'a>(
         .auto_scroll(true)
         .width(Length::Fill)
         .height(Length::Fill)
-        .boxed()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn editable_profile_path_row<'a>(
-    label: &'static str,
-    is_custom: bool,
-    draft_value: &str,
-    placeholder: &'static str,
-    on_change: fn(String) -> ShellSettingsMessage,
-    save_msg: ShellSettingsMessage,
-    browse_msg: ShellSettingsMessage,
-    open_folder_msg: ShellSettingsMessage,
-    reset_msg: Option<ShellSettingsMessage>,
-    p: AppPalette,
-) -> Element<'a, ShellSettingsMessage> {
-    let label_text = if is_custom {
-        format!("{label} •")
-    } else {
-        label.to_string()
-    };
-    let label_color = if is_custom { p.accent } else { p.text_muted };
-
-    let input = text_input(placeholder, draft_value.to_string())
-        .size(12)
-        .padding([6, 10])
-        .width(Length::Fill)
-        .style(move |_theme, status| text_input_style(&p, status))
-        .on_input(on_change)
-        .on_submit(save_msg.clone());
-
-    let mut actions = row![
-        toolbar_button("Save", &p, save_msg),
-        toolbar_button("Browse…", &p, browse_msg),
-        toolbar_button("Open Folder", &p, open_folder_msg),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center);
-    if let Some(rst) = reset_msg {
-        actions = actions.push(toolbar_button("Reset", &p, rst));
-    }
-
-    column![
-        text(label_text).size(12).color(label_color),
-        input,
-        actions.wrap(),
-    ]
-    .spacing(5)
-    .boxed()
-}
-
-fn danger_button<'a>(
-    label: &'static str,
-    p: AppPalette,
-    msg: ShellSettingsMessage,
-) -> Element<'a, ShellSettingsMessage> {
-    button(text(label).size(12).color(p.text_primary))
-        .padding([6, 12])
-        .style(move |_theme, status| iced::widget::button::Style {
-            background: Some(
-                if matches!(status, iced::widget::button::Status::Hovered) {
-                    p.danger_hover
-                } else {
-                    p.danger
-                }
-                .into(),
-            ),
-            border: iced::Border {
-                color: p.danger,
-                width: 1.0,
-                radius: 4.0.into(),
-            },
-            text_color: p.text_primary,
-            ..Default::default()
-        })
-        .on_press(msg)
-        .boxed()
-}
-
-fn card_box<'a, M: 'a>(content: Element<'a, M>, p: AppPalette) -> Element<'a, M> {
-    container(content)
-        .width(Length::Fill)
-        .padding(14)
-        .style(move |_theme| iced::widget::container::Style {
-            background: Some(p.bg_surface.into()),
-            border: iced::Border {
-                color: p.border_color,
-                width: 1.0,
-                radius: 6.0.into(),
-            },
-            ..Default::default()
-        })
         .boxed()
 }
