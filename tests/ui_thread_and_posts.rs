@@ -5465,5 +5465,177 @@ fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_ta
     );
 }
 
+#[test]
+fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_catalog() {
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::{Layout, Widget};
+    use iced::{Rectangle, Size};
+    use rschan::model::api::catalog::{CatalogPage, CatalogThread};
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::command::AppCommand;
+    use rschan::model::settings::PostCardWidthMode;
+
+    let mut renderer = iced::futures::executor::block_on(
+        <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        ),
+    )
+    .expect("tiny-skia headless renderer");
+
+    let mut base_app = create_test_app();
+    let palette = base_app.shell.settings_mut().global_palette();
+
+    let count_blue_accent_pixels = |rgba: &[u8]| -> usize {
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| {
+                (px[2] as i32) - (px[0] as i32) > 45 && (px[2] as i32) > (px[1] as i32) + 25
+            })
+            .count()
+    };
+
+    let mut draw_blue_px = |app: &TestApp, tree: &mut iced::advanced::widget::Tree| -> usize {
+        let viewport = Rectangle::with_size(Size::new(1280.0, 840.0));
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(
+            tree,
+            &renderer,
+            &Limits::new(Size::ZERO, Size::new(1280.0, 840.0)),
+        );
+        <iced::Renderer as iced::advanced::Renderer>::reset(&mut renderer, viewport);
+        root.draw(
+            tree,
+            &mut renderer,
+            &iced::Theme::Dark,
+            &iced::advanced::renderer::Style {
+                text_color: palette.text_primary,
+            },
+            Layout::new(tree.size),
+            iced::advanced::mouse::Cursor::Unavailable,
+            &viewport,
+        );
+        let rgba = <iced::Renderer as Headless>::screenshot(
+            &mut renderer,
+            Size::new(1280, 840),
+            1.0,
+            palette.bg_base,
+        );
+        count_blue_accent_pixels(&rgba)
+    };
+
+    // 1. Pressing `j` (`NavigateNext`) onto a rendered reply must NOT wipe quote coloring on reused widget Tree
+    {
+        let mut app = create_test_app();
+        app.chan_mut().settings.post_card_width_mode = PostCardWidthMode::Expand;
+        let mut tree = iced::advanced::widget::Tree::empty();
+        let t = app.add_tab(None, "/g/ - #100", TabKind::thread("g", 100, "T", "4chan"));
+        let _ = app.select_tab(t);
+        let _ = app.send(Message::ThreadLoaded {
+            tab_id: t,
+            result: Ok(Thread {
+                posts: vec![
+                    Post { no: 100, com: Some("OP".into()), ..Default::default() },
+                    Post { no: 101, resto: 100, com: Some("&gt;&gt;999999 reply".into()), ..Default::default() },
+                ],
+            }),
+        });
+        let _ = draw_blue_px(&app, &mut tree);
+        let _ = app.cmd(AppCommand::NavigateNext);
+        let reused = draw_blue_px(&app, &mut tree);
+        let fresh = draw_blue_px(&app, &mut iced::advanced::widget::Tree::empty());
+        assert_eq!(
+            reused, fresh,
+            "Pressing j onto a reply must preserve >>postnumber coloring on reused widget Tree"
+        );
+    }
+
+    // 2. Rebuilding comment_contents in-place (e.g. TogglePostYou / YouPostsLoaded / HashMap bucket reuse)
+    // must reset ChanHighlighter and keep all quotes colored on reused widget Tree
+    {
+        let mut app = create_test_app();
+        app.chan_mut().settings.post_card_width_mode = PostCardWidthMode::Expand;
+        let mut tree = iced::advanced::widget::Tree::empty();
+        let t = app.add_tab(None, "/g/ - #100", TabKind::thread("g", 100, "T", "4chan"));
+        let _ = app.select_tab(t);
+        let _ = app.send(Message::ThreadLoaded {
+            tab_id: t,
+            result: Ok(Thread {
+                posts: vec![
+                    Post { no: 100, com: Some("OP".into()), ..Default::default() },
+                    Post { no: 101, resto: 100, com: Some("&gt;&gt;100 and &gt;&gt;999999".into()), ..Default::default() },
+                ],
+            }),
+        });
+        let _ = draw_blue_px(&app, &mut tree);
+        app.tab_mut(t).focused_idx = 0;
+        let _ = app.cmd(AppCommand::TogglePostYou);
+        let reused = draw_blue_px(&app, &mut tree);
+        let fresh = draw_blue_px(&app, &mut iced::advanced::widget::Tree::empty());
+        assert_eq!(
+            reused, fresh,
+            "Toggling (You) / rebuilding comment_contents must preserve >>postnumber coloring on reused widget Tree"
+        );
+    }
+
+    // 3. Quoted post `>>postnumber` inside a greentext line (`>implying >>999999 is real`) must be colored
+    {
+        let render_line = |draw_fn: &mut dyn FnMut(&TestApp, &mut iced::advanced::widget::Tree) -> usize, com: &str| -> usize {
+            let mut app = create_test_app();
+            app.chan_mut().settings.post_card_width_mode = PostCardWidthMode::Expand;
+            let t = app.add_tab(None, "/g/ - #100", TabKind::thread("g", 100, "T", "4chan"));
+            let _ = app.select_tab(t);
+            let _ = app.send(Message::ThreadLoaded {
+                tab_id: t,
+                result: Ok(Thread {
+                    posts: vec![
+                        Post { no: 100, com: Some("OP".into()), ..Default::default() },
+                        Post { no: 101, resto: 100, com: Some(com.to_string()), ..Default::default() },
+                    ],
+                }),
+            });
+            draw_fn(&app, &mut iced::advanced::widget::Tree::empty())
+        };
+        let with_quote = render_line(&mut draw_blue_px, "&gt;implying &gt;&gt;999999 is real");
+        let without_quote = render_line(&mut draw_blue_px, "&gt;implying ==999999 is real");
+        assert!(
+            with_quote > without_quote + 50,
+            "Quote >>999999 inside a greentext line must be colored with palette.accent (with={with_quote}, without={without_quote})"
+        );
+    }
+
+    // 4. Static comment fallback (`render_comment_static`) and Catalog teaser comments must color inline quotes
+    {
+        let render_catalog = |draw_fn: &mut dyn FnMut(&TestApp, &mut iced::advanced::widget::Tree) -> usize, com: &str| -> usize {
+            let mut app = create_test_app();
+            let c = app.add_tab(None, "/g/ - Catalog", TabKind::catalog("g", "4chan"));
+            let _ = app.select_tab(c);
+            let _ = app.send(Message::CatalogLoaded {
+                tab_id: c,
+                result: Ok(vec![CatalogPage {
+                    page: 1,
+                    threads: vec![CatalogThread {
+                        no: 100,
+                        com: Some(com.to_string()),
+                        ..Default::default()
+                    }],
+                }]),
+            });
+            draw_fn(&app, &mut iced::advanced::widget::Tree::empty())
+        };
+        let cat_with = render_catalog(&mut draw_blue_px, "Check &gt;&gt;999999 teaser");
+        let cat_without = render_catalog(&mut draw_blue_px, "Check ==999999 teaser");
+        assert!(
+            cat_with > cat_without + 30,
+            "Catalog teaser comment must color >>999999 with palette.accent (with={cat_with}, without={cat_without})"
+        );
+    }
+}
+
+
 
 

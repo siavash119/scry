@@ -1,11 +1,12 @@
 use iced::advanced::widget::text::Ellipsis;
 use iced::widget::text::Wrapping;
 use iced::Widget;
-use iced::widget::{column, container, image, mouse_area, row, scrollable, text};
+use iced::widget::{column, container, image, mouse_area, rich_text, row, scrollable, text};
 use iced::{Alignment, ContentFit, Element, Length};
 
 use crate::gui::app::state::CatalogSort;
 use bough_iced::{PageLayout, Toolbar, toolbar_button, toolbar_toggle_button};
+use crate::gui::components::rich_comment::build_highlighted_comment_spans;
 use crate::gui::components::ViewContext;
 use crate::model::api::catalog::CatalogThread;
 
@@ -220,14 +221,28 @@ impl CatalogView {
 
             // Teaser Comment
             let clean_com = thread.clean_com();
-            let com_element = text(clean_com)
-                .size(s_com)
-                .color(p.text_secondary)
-                .width(Length::Fill)
-                .height(Length::Shrink.max(72.0 * scale))
-                .align_x(iced::alignment::Horizontal::Center)
-                .wrapping(Wrapping::WordOrGlyph)
-                .ellipsis(Ellipsis::End);
+            let com_element: Element<'a, CatalogMessage> = if clean_com.is_empty() {
+                text("")
+                    .size(s_com)
+                    .width(Length::Fill)
+                    .boxed()
+            } else {
+                let spans = build_highlighted_comment_spans::<std::convert::Infallible>(
+                    clean_com,
+                    p.text_secondary,
+                    palette,
+                );
+                rich_text(spans)
+                    .on_link_click(iced::never)
+                    .size(s_com)
+                    .color(p.text_secondary)
+                    .width(Length::Fill)
+                    .height(Length::Shrink.max(72.0 * scale))
+                    .align_x(iced::alignment::Horizontal::Center)
+                    .wrapping(Wrapping::WordOrGlyph)
+                    .ellipsis(Ellipsis::End)
+                    .boxed()
+            };
 
             let card_content = column![
                 media_element,

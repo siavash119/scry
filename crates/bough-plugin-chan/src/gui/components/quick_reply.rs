@@ -836,46 +836,44 @@ impl QuickReplyPanel {
                         lines_col = lines_col.push(Space::new().height(Length::Fixed(4.0)).boxed());
                         continue;
                     }
-                    if l.trim_start().starts_with('>') && !l.trim_start().starts_with(">>") {
-                        lines_col = lines_col.push(
-                            text(l.to_string())
-                                .size(12)
-                                .color(p.accent_green)
-                                .boxed(),
-                        );
+                    let trimmed_l = l.trim_start();
+                    let is_greentext = trimmed_l.starts_with('>') && !trimmed_l.starts_with(">>");
+                    let line_text_color = if is_greentext {
+                        p.accent_green
                     } else {
-                        let tokens =
-                            crate::gui::components::rich_comment::tokenize_comment_line(l);
-                        let mut line_row = row![].spacing(0).align_y(Alignment::Center);
-                        for tok in tokens {
-                            match tok {
-                                crate::gui::components::rich_comment::CommentToken::Text(t) => {
-                                    line_row = line_row.push(
-                                        text(t.to_string())
-                                            .size(12)
-                                            .color(p.text_primary)
-                                            .boxed(),
-                                    );
-                                }
-                                crate::gui::components::rich_comment::CommentToken::Quote {
-                                    text: qt,
-                                    ..
-                                }
-                                | crate::gui::components::rich_comment::CommentToken::Url {
-                                    text: qt,
-                                    ..
-                                } => {
-                                    line_row = line_row.push(
-                                        text(qt.to_string())
-                                            .size(12)
-                                            .color(p.accent)
-                                            .boxed(),
-                                    );
-                                }
+                        p.text_primary
+                    };
+                    let tokens =
+                        crate::gui::components::rich_comment::tokenize_comment_line(l);
+                    let mut line_row = row![].spacing(0).align_y(Alignment::Center);
+                    for tok in tokens {
+                        match tok {
+                            crate::gui::components::rich_comment::CommentToken::Text(t) => {
+                                line_row = line_row.push(
+                                    text(t.to_string())
+                                        .size(12)
+                                        .color(line_text_color)
+                                        .boxed(),
+                                );
+                            }
+                            crate::gui::components::rich_comment::CommentToken::Quote {
+                                text: qt,
+                                ..
+                            }
+                            | crate::gui::components::rich_comment::CommentToken::Url {
+                                text: qt,
+                                ..
+                            } => {
+                                line_row = line_row.push(
+                                    text(qt.to_string())
+                                        .size(12)
+                                        .color(p.accent)
+                                        .boxed(),
+                                );
                             }
                         }
-                        lines_col = lines_col.push(line_row.wrap().boxed());
                     }
+                    lines_col = lines_col.push(line_row.wrap().boxed());
                 }
             }
 
@@ -911,7 +909,8 @@ impl QuickReplyPanel {
             .boxed()
         } else {
             let editor_content = comment_editor.unwrap_or(&composer_cache.empty_comment_editor);
-            let highlighter_settings = ChanHighlighter::settings_for_content(editor_content);
+            let highlighter_settings =
+                ChanHighlighter::settings_for_comment(editor_content, None, palette);
             text_editor(editor_content)
                 .id(iced::widget::Id::new(QUICK_REPLY_COMMENT_INPUT_ID))
                 .placeholder("Write comment or >>quote...")

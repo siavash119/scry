@@ -5,8 +5,10 @@ use std::sync::{Arc, RwLock};
 use crate::gui::components::post_card::{
     estimate_post_card_height, layout_geometry_key_with_card_width, MeasuredPostLayoutCache,
 };
+use crate::model::api::index::IndexPage;
 use crate::model::api::post::QuoteTarget;
 use crate::model::api::{PostSubmissionOutcome, Thread};
+use crate::model::db::ArchivedThreadRecord;
 use crate::model::filter::FilterRule;
 pub use crate::model::session::{
     is_catalog_thread_visible, is_post_visible, is_thread_visible, matches_filter, ArchiveSession,
@@ -33,6 +35,37 @@ pub enum CommentInteractionOutcome {
     QuoteClicked(QuoteTarget),
 }
 
+static NEXT_COMMENT_GENERATION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+/// Monotonically increasing generation tag attached to each `text_editor::Content` instance
+/// (and refreshed on `Clone`) so `ChanHighlighter` always resets `current_line` to `0` when
+/// an unhighlighted `Content` buffer is placed at a reused memory address.
+#[derive(Debug)]
+pub struct ContentGeneration(u64);
+
+impl ContentGeneration {
+    pub fn next() -> Self {
+        Self(NEXT_COMMENT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+
+    pub fn get(&self) -> u64 {
+        self.0
+    }
+}
+
+impl Default for ContentGeneration {
+    fn default() -> Self {
+        Self::next()
+    }
+}
+
+impl Clone for ContentGeneration {
+    fn clone(&self) -> Self {
+        Self::next()
+    }
+}
+
 /// GUI-layer per-tab viewing state wrapping the toolkit-free [`crate::model::session::TabSession`]
 /// with Iced `text_editor::Content` comment buffers, Quick Reply editor state, and layout-measured
 /// `PostCard` height caches.
@@ -40,7 +73,9 @@ pub enum CommentInteractionOutcome {
 pub struct TabSession {
     pub inner: crate::model::session::TabSession,
     pub comment_contents: HashMap<NestedReplyPath, iced::widget::text_editor::Content>,
+    pub comment_generations: HashMap<NestedReplyPath, ContentGeneration>,
     pub draft_comment_content: Option<iced::widget::text_editor::Content>,
+    pub draft_comment_generation: ContentGeneration,
     pub measured_layout_cache: Arc<RwLock<MeasuredPostLayoutCache>>,
 }
 
@@ -64,9 +99,23 @@ impl TabSession {
         Self {
             inner,
             comment_contents: HashMap::new(),
+            comment_generations: HashMap::new(),
             draft_comment_content: None,
+            draft_comment_generation: ContentGeneration::next(),
             measured_layout_cache: Arc::new(RwLock::new(MeasuredPostLayoutCache::default())),
         }
+    }
+
+    /// Returns the monotonic generation tag associated with `path`'s `comment_contents` entry, if tracked.
+    pub fn comment_generation(&self, path: &[u64]) -> Option<u64> {
+        self.comment_generations.get(path).map(ContentGeneration::get)
+    }
+
+    fn insert_comment_content(&mut self, path: NestedReplyPath, text: &str) {
+        self.comment_generations
+            .insert(path.clone(), ContentGeneration::next());
+        self.comment_contents
+            .insert(path, iced::widget::text_editor::Content::with_text(text));
     }
 
     /// Computes `(viewport_width_px, font_scale_pct, is_container, state_hash)` with `Expand` width mode.
@@ -205,9 +254,9 @@ impl TabSession {
     /// Rebuilds the initial `comment_contents` window from scratch (clearing stale buffers).
     pub fn rebuild_comment_contents(&mut self) {
         self.comment_contents.clear();
+        self.comment_generations.clear();
         for (path, text) in self.inner.collect_initial_comment_texts() {
-            self.comment_contents
-                .insert(path, iced::widget::text_editor::Content::with_text(&text));
+            self.insert_comment_content(path, &text);
         }
     }
 
@@ -219,17 +268,16 @@ impl TabSession {
         }
         let text = self.inner.clean_comment_for_post(None, post_no);
         if !text.is_empty() {
-            self.comment_contents
-                .insert(key, iced::widget::text_editor::Content::with_text(&text));
+            self.insert_comment_content(key, &text);
         }
     }
 
     /// Ensures the initial comment window is hydrated without clearing existing buffers.
     pub fn ensure_comment_contents(&mut self) {
         for (path, text) in self.inner.collect_initial_comment_texts() {
-            self.comment_contents
-                .entry(path)
-                .or_insert_with(|| iced::widget::text_editor::Content::with_text(&text));
+            if !self.comment_contents.contains_key(&path) {
+                self.insert_comment_content(path, &text);
+            }
         }
     }
 
@@ -240,8 +288,7 @@ impl TabSession {
             .inner
             .collect_comment_texts_around_index(center_idx, |k| existing.contains_key(k));
         for (key, text) in to_insert {
-            self.comment_contents
-                .insert(key, iced::widget::text_editor::Content::with_text(&text));
+            self.insert_comment_content(key, &text);
         }
     }
 
@@ -253,20 +300,24 @@ impl TabSession {
             .collect_comment_texts_for_scroll(|k| existing.contains_key(k));
         let inserted = !to_insert.is_empty();
         for (key, text) in to_insert {
-            self.comment_contents
-                .insert(key, iced::widget::text_editor::Content::with_text(&text));
+            self.insert_comment_content(key, &text);
         }
         inserted
     }
 
-    /// Re-hydrates (replacing any stale buffer) the root comment buffer for `post_no`.
+    /// Ensures the root comment buffer for `post_no` is populated and matches current cleaned/annotated text,
+    /// without destroying an already up-to-date `Content` buffer (preserving highlighting and selection).
     pub fn ensure_comment_content_for_post_no(&mut self, post_no: u64) {
         let text = self.inner.clean_comment_for_post(None, post_no);
         if !text.is_empty() {
-            self.comment_contents.insert(
-                vec![post_no],
-                iced::widget::text_editor::Content::with_text(&text),
-            );
+            let key = vec![post_no];
+            let up_to_date = self
+                .comment_contents
+                .get(&key)
+                .is_some_and(|existing| existing.text() == text);
+            if !up_to_date {
+                self.insert_comment_content(key, &text);
+            }
         }
     }
 
@@ -277,8 +328,7 @@ impl TabSession {
             if !self.comment_contents.contains_key(&key) {
                 let text = self.inner.clean_comment_for_post(None, no);
                 if !text.is_empty() {
-                    self.comment_contents
-                        .insert(key, iced::widget::text_editor::Content::with_text(&text));
+                    self.insert_comment_content(key, &text);
                 }
             }
         }
@@ -340,6 +390,21 @@ impl TabSession {
     }
 
     // --- Shadowed mutators keeping UI comment/draft buffers synchronized ---
+
+    pub fn set_thread_data(&mut self, thread: Option<Thread>) {
+        self.inner.set_thread_data(thread);
+        self.rebuild_comment_contents();
+    }
+
+    pub fn set_board_data(&mut self, page: Option<IndexPage>) {
+        self.inner.set_board_data(page);
+        self.rebuild_comment_contents();
+    }
+
+    pub fn set_archive_threads(&mut self, threads: Option<Vec<ArchivedThreadRecord>>) {
+        self.inner.set_archive_threads(threads);
+        self.rebuild_comment_contents();
+    }
 
     pub fn set_merged_posts(&mut self, posts: Vec<MergedPostItem>) {
         self.inner.set_merged_posts(posts);
@@ -423,6 +488,8 @@ impl TabSession {
         } else {
             self.comment_contents
                 .retain(|path, _| !path.starts_with(&child_prefix));
+            self.comment_generations
+                .retain(|path, _| !path.starts_with(&child_prefix));
         }
         expanded
     }
@@ -452,6 +519,8 @@ impl TabSession {
             } else {
                 self.comment_contents
                     .retain(|path, _| !(path.len() > 1 && path[0] == root));
+                self.comment_generations
+                    .retain(|path, _| !(path.len() > 1 && path[0] == root));
             }
         }
         expanded
@@ -478,6 +547,9 @@ impl TabSession {
                 }
             } else {
                 self.comment_contents.retain(|path, _| {
+                    !(path.len() > parent_path.len() && path.starts_with(&parent_path))
+                });
+                self.comment_generations.retain(|path, _| {
                     !(path.len() > parent_path.len() && path.starts_with(&parent_path))
                 });
             }
@@ -609,10 +681,12 @@ impl TabSession {
             iced::widget::text_editor::Action::Click(_, kind) => {
                 self.focus_comment_path(tab_kind, &path, post_no);
                 let clean = self.inner.clean_comment_for_post(tab_kind, post_no);
-                let content = self
-                    .comment_contents
-                    .entry(path)
-                    .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+                if !self.comment_contents.contains_key(&path) {
+                    self.insert_comment_content(path.clone(), &clean);
+                }
+                let Some(content) = self.comment_contents.get_mut(&path) else {
+                    return CommentInteractionOutcome::None;
+                };
                 content.perform(action);
                 if kind == iced::advanced::mouse::click::Kind::Single {
                     let cursor = content.cursor();
@@ -631,11 +705,12 @@ impl TabSession {
             iced::widget::text_editor::Action::Edit(_) => CommentInteractionOutcome::None,
             action => {
                 let clean = self.inner.clean_comment_for_post(tab_kind, post_no);
-                let content = self
-                    .comment_contents
-                    .entry(path)
-                    .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
-                content.perform(action);
+                if !self.comment_contents.contains_key(&path) {
+                    self.insert_comment_content(path.clone(), &clean);
+                }
+                if let Some(content) = self.comment_contents.get_mut(&path) {
+                    content.perform(action);
+                }
                 CommentInteractionOutcome::None
             }
         }
@@ -650,10 +725,10 @@ impl TabSession {
         point: iced::Point,
     ) -> Option<QuoteTarget> {
         let clean = self.inner.clean_comment_for_post(tab_kind, post_no);
-        let content = self
-            .comment_contents
-            .entry(path)
-            .or_insert_with(|| iced::widget::text_editor::Content::with_text(&clean));
+        if !self.comment_contents.contains_key(&path) {
+            self.insert_comment_content(path.clone(), &clean);
+        }
+        let content = self.comment_contents.get_mut(&path)?;
         content.perform(iced::widget::text_editor::Action::Click(
             point,
             iced::advanced::mouse::click::Kind::Single,
@@ -678,6 +753,7 @@ impl TabSession {
                 iced::widget::text_editor::Motion::DocumentEnd,
             ));
             self.draft_comment_content = Some(content);
+            self.draft_comment_generation = ContentGeneration::next();
         }
     }
 
