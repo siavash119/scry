@@ -6,35 +6,38 @@ This document specifies the framework-agnostic domain model, unified `bough` plu
 
 ## 1. Architectural Separation of Concerns (6-Crate Workspace)
 
-To run both the multi-plugin `bough` browser shell and standalone single-plugin distributions like `rschan` on a single unified runtime with zero duplicated shell code, the workspace is organized into six crates (see [`docs/adr/0001-extract-bough-browser-shell.md`](adr/0001-extract-bough-browser-shell.md) and [`docs/adr/0002-unified-plugin-shell-and-standalone-profiles.md`](adr/0002-unified-plugin-shell-and-standalone-profiles.md)):
+To run both the multi-plugin `bough` browser shell and standalone single-plugin distributions like `rschan` on a single unified runtime with zero duplicated shell code, the workspace is organized into six crates (see [`docs/adr/0001-extract-bough-browser-shell.md`](adr/0001-extract-bough-browser-shell.md), [`docs/adr/0002-unified-plugin-shell-and-standalone-profiles.md`](adr/0002-unified-plugin-shell-and-standalone-profiles.md), and [`docs/adr/0003-deepen-view-plugin-and-bough-plugin-kit.md`](adr/0003-deepen-view-plugin-and-bough-plugin-kit.md)):
 
 1. **Toolkit-Free Browser Shell Core (`crates/bough-core`):**
    - Zero GUI, HTTP, or SQLite dependencies (`serde` + `serde_json` only).
-   - Owns `TabId`, `RouteMeta` (`&str` `display_type`/`icon_label` so arbitrary plugins never edit central icon tables), `ShellTabKind<R>` (`Blank`, `Container`, `View(R)`), `ContainerViewMode` (`Auto`, `PluginMerged`, `UnifiedFeed`, `FolderOverview`), `FeedItem` (cross-plugin chronological container feed item), `TabBadge` (with ancestor rollups across collapsed/container subtrees), per-tab `RouteHistory<R>` (`back_stack` / `forward_stack`, max 50 each), `NavAction<R>`, `TabNode<R>`, `FlatTabItem<R>`, `TabTree<R>`, `TabSubtree<R>`, `ClosedTabEntry<R>`, `ClosedWindowEntry<R>`, `WindowTreeSnapshot<R>`, private tab/window sanitization, 19-token `CustomColors` (`CustomColors::GROUPS` + hex validation/normalization helpers), `ThemePreset` (`Dark`, `Light`, `Yotsuba`, `YotsubaB`, `Tomorrow`, `Photon`, `CatppuccinMocha`, `LightsOut`, `Custom`), `PluginThemeOverride` (including per-plugin `Custom` palettes), `ShellSettings` (including `settings_window_width` & `settings_window_height`, editable `custom_config_dir` / `custom_data_dir` / `custom_session_file`, and `for_portable_export`), portable `SettingsBundle` (`version: 1`, `shell: ShellSettings`, `plugins: HashMap<String, serde_json::Value>`), `ExternalOpenRequest`, CLI arg parser (`parse_shell_cli_args`), and multi-key chord sequence types (`DomainKey`, `KeyPressInput`, `KeybindChord`, `KeybindSequence`, `KeybindAction`, `PluginKeybindSpec` with `category`, `ShellCommand`, `CompiledKeybinds<C>`, `CompiledSequenceMap<C>`, `parse_shell_chord_csv`, `parse_plugin_sequence_csv`).
+   - Owns `TabId`, `WindowWorkspace<W, R>` (first-class multi-window domain container owning per-window `WorkspaceWindow<R>` (`TabTree<R>` + `WindowGeometry`), monotonic `next_tab_id`, regular + `#[serde(skip)]` private `ClosedTabEntry<R>` / `ClosedWindowEntry<R>` stacks, `ClosedHistorySlice<'a, R>`, `WorkspaceSession<R>` JSON persistence, `navigate_in_window`, `navigate_workspace`, `modify_tab`, `tear_off_subtree`, `move_subtree`, and `#[must_use] WorkspaceEffects<W, R>`), `PluginTabStore<S>` (generic per-tab plugin session store managing live `TabId -> S` state, privacy flags, automatic reset on non-matching route replacement vs preservation on `routes_match`, closed-tab/window stash & undo restore, history-cap eviction pruning, and `PrivateTab` teardown purge), `RouteMeta` (`&str` `display_type`/`icon_label`), `ShellTabKind<R>` (`Blank`, `Container`, `View(R)`), `ContainerViewMode` (`Auto`, `PluginMerged`, `UnifiedFeed`, `FolderOverview`), `FeedItem` (cross-plugin chronological container feed item), `TabBadge` (with ancestor rollups across collapsed/container subtrees), per-tab `RouteHistory<R>` (`back_stack` / `forward_stack`, max 50 each), `NavAction<R>`, `TabNode<R>`, `FlatTabItem<R>`, `TabTree<R>` (pure single-window hierarchical tree), `TabSubtree<R>`, 19-token `CustomColors` (`CustomColors::GROUPS` + hex validation/normalization helpers), `ThemePreset` (`Dark`, `Light`, `Yotsuba`, `YotsubaB`, `Tomorrow`, `Photon`, `CatppuccinMocha`, `LightsOut`, `Custom`), `PluginThemeOverride`, `DockablePanelPrefs` (`width`, `height`, `detached`, `always_on_top` persisted per `"<plugin_id>:<panel_key>"`), `ShellSettings` (including `settings_window_width` & `settings_window_height`, editable `custom_config_dir` / `custom_data_dir` / `custom_session_file`, `dockable_panels`, and `for_portable_export`), portable `SettingsBundle` (`version: 1`), `PluginCliSubcommand` & dynamic `format_shell_help`, `ExternalOpenRequest`, CLI arg parser (`parse_shell_cli_args`), and unified multi-key chord sequence types (`DomainKey`, `KeyPressInput`, `KeybindChord`, `KeybindSequence` with `conflicts_with`, `KeybindAction`, `PluginKeybindSpec` with `category`, `ShellCommand`, `CompiledSequenceMap<A>`, `CompiledKeybinds<C>`, `CompiledPluginKeybinds`, `parse_shell_chord_csv`, `parse_plugin_sequence_csv`).
 
-2. **Unified Iced Browser Shell (`crates/bough-iced`):**
-   - Re-exports `bough-core` and provides the single unified multi-window `BrowserShell` daemon host, `ShellProfile` (`multi_plugin` vs `standalone` + `sandboxed` + `apply_shell_path_overrides` + `rfd::AsyncFileDialog`-powered `pick_save_file` / `pick_open_file` / `pick_directory`), `PluginContext` (isolated per-plugin `plugins/<id>.json` and `plugins/<id>/`), `ViewPlugin` (sole public plugin trait with typed `Route`, `Settings`, and `Message`, responsive `view_settings_section(..., viewport_size)`, `on_close_overlay`, `on_profile_paths_changed`, `PluginOutcome::settings_status`, and portable `export_settings`/`apply_settings` hooks), `ViewRouter` (ordered URL routing priority, runtime plugin enable/disable, non-destructive dormant plugin tabs, closed-tab plugin state stash/restore, `PluginMerged`/`UnifiedFeed`/`FolderOverview` container rendering, `rebind_profile`, `on_close_overlay`, `export_all_plugin_settings`/`import_all_plugin_settings`/`reset_all_plugin_settings`/`reset_plugin_settings`, and `bough://unclaimed` fallback guard), standalone singleton `SettingsWindow` (`Ctrl+,` / `⚙ Settings`) alongside deep-linkable `bough://settings` `SettingsTab` (`view_settings_tab` with `< 680px` top-bar collapse, scrollable plugin panes, toolbar per-plugin/global resets, and fixed-height bottom `SettingsStatus` footer), `AuxiliaryWindow` (for plugin-owned companion windows such as detached Quick Reply), `Sidebar`, `Toolbar`, `PageLayout`, `SearchBar`, `capture_focused_keyboard`, and per-`ShellProfile` single-instance Unix domain socket IPC (`ipc.rs`).
+2. **Unified Iced Browser Shell & Plugin Kit (`crates/bough-iced`):**
+   - Re-exports `bough-core` and provides:
+     - **`BrowserShell` & `BrowserShell::run(profile, build_router)`:** Single unified multi-window daemon entrypoint absorbing `tracing_subscriber`, panic hook, `--profile-dir`, dynamic `--help`, headless plugin CLI subcommand dispatch (exiting before `iced`/GPU init), single-instance Unix domain socket IPC forwarding, and `iced::daemon` execution. Internally decomposes multi-window state into disjoint fields: `ShellWorkspace` (`WindowWorkspace<iced::window::Id, PluginRoute>`), `WindowChrome` (ephemeral URL bar, tab rename, and context menu state), `SettingsController` (owning `ShellProfile`, `ShellSettings` via read-only `Deref`, pre-cached `AppPalette`s, compiled `ShellCommand` sequences, opaque `SettingsEvent` + `SettingsSurface`, and internal `SettingsIo` adapters `OsSettingsIo` / `SandboxedFsIo` / `InMemorySettingsIo`), `ViewRouter`, and `MediaCache`, funneling all workspace mutations through `BrowserShell::commit(fx)` -> `ViewRouter::reconcile`.
+     - **Deepened `ViewPlugin`, `PluginTopology`, & `ViewRouter`:** `ViewPlugin` declares `type Route`, `type Settings`, `type Message`, and `type TabState: Default + Send + 'static` (managed automatically by `ViewRouter`'s `PluginTabStore<P::TabState>` and passed alongside zero-allocation `Copy` `PluginTopology<'a, P::Route>` via `PluginStateRef` in `update`/`on_event`/`on_input` and `PluginSnapshot` in `view`/`view_container`/`feed_items`/`view_panel`/`search_status`/`subscription` + read-only `OpenPanelInfo` visibility), grouped `PluginEvent<R>` & `PluginInputEvent` lifecycles (`RawKeyPress` scoped strictly to active-tab + open-panel plugins), `PluginContext` (carrying `default_data_subdir` and resolved `effective_theme: CustomColors`), `cli_subcommands()` / `execute_cli()`, `DockablePanelContent` via `view_panel()`, and `PluginSettingsSection`s. `PluginRoute` caches `OnceLock<Arc<dyn Any + Send + Sync>>` for O(1) typed route projection without shadow open-tab caches.
+     - **Reusable Plugin Toolkit Modules:** `bough_iced::settings_form` (`settings_card`, `settings_row`, `settings_path_row` with mandatory `rfd` `Browse…` picker + editable `text_input`, `settings_toggle_row`, `settings_stepper`, `settings_segmented_buttons`, `settings_danger_button`, `settings_reset_chip`), `bough_iced::dockable_panel` (shell-hosted floating/collapsible/pinnable/always-on-top/detachable companion panels), `bough_iced::media` (`MAX_SYNC_RGBA_PIXELS`, `MediaCache` + shared `EphemeralMediaBytes` for private tabs, `AspectFittedImage`, `GifAnimation`, `ExternalMediaPlayer`), and `bough_iced::scroll_ops` (`WidgetPlacement`, `ExpandedMediaPlacement`, `ScrollAlignmentMode`, `find_bounds`, `find_expanded_media_bounds`, `scroll_into_view`), alongside `Sidebar`, `Toolbar`, `PageLayout`, `SearchBar`, `SettingsWindow`, and `bough://settings` `SettingsTab`.
 
 3. **Reference Starter Plugin (`crates/bough-plugin-notes`):**
-   - Minimal self-contained `NotesPlugin` (`id() == "notes"`) demonstrating `NotesRoute`, `NotesSettings`, `note:<slug>` and `https://notes.local/<slug>` URL routing, `bough://settings/notes:general` settings contribution, scoped multi-key sequences (`g g`), cross-plugin URL clicks, and `FeedItem` projection.
+   - Self-contained `NotesPlugin` (`id() == "notes"`, `type TabState = NoteTabState`) demonstrating `NotesRoute`, `NotesSettings`, `note:<slug>` / `notes://<slug>` / `https://notes.local/<slug>` URL routing, `bough://settings/notes:general` built with `settings_form`, scoped multi-key sequences (`g g`), `scroll_ops::scroll_into_view` on search match stepping, `DockablePanel` (`"quick_note"` scratchpad composer reading shell panel visibility), cross-plugin URL clicks, and `FeedItem` projection.
 
 4. **Imageboard Plugin (`crates/bough-plugin-chan`):**
-   - Implements `ChanPlugin` (`id() == "chan"`, `impl ViewPlugin`) plus headless `execute_plugin_cli` (`download`, `screenshot`, `rescan`, `rebuild-db`):
+   - Implements `ChanPlugin` (`id() == "chan"`, `type TabState = gui::app::state::TabSession`) plus `ViewPlugin::cli_subcommands` / `execute_cli` (`download`, `screenshot` honoring `ctx.effective_theme`, `rescan`, `rebuild-db`):
    - **Core Model Layer (`crates/bough-plugin-chan/src/model/` & `cli.rs`):**
-     - **API & Multi-Site Engine (`model::api`):** URL routing, unified conditional-GET pipeline (`fetch_cached_json`) over `TransportBackend` (`Reqwest` or `Fixture`), JSON deserialization, HTML sanitization, comment tokenization, and background media downloading.
-     - **Canonical Local Archive Coordinator (`model::archive_store`):** Single owner (`ArchiveStore`) of `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/`, atomic `.part` writes, magic-byte media validation (`is_real_media_file`), ghost-post merging, and SQLite indexing.
+     - **API & Multi-Site Engine (`model::api`):** `ChanSite`, URL routing, instance-owned `ChanClient` executing conditional-GET (`fetch_cached_json`) over `TransportBackend` (`Reqwest` or `Fixture`), pure media path resolution (`resolve_*` / `peek_*` taking `Option<&ArchiveStore>`, passing `None` for `PrivateTab`s to route through shared `EphemeralMediaBytes`), JSON deserialization, HTML sanitization, comment tokenization, and background media downloading (`Arc<DownloadTracker>`).
+     - **Canonical Local Archive Coordinator (`model::archive_store`):** Instance-owned `ArchiveStore` managing `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/`, atomic `.part` writes, magic-byte media validation (`is_real_media_file`), instance-owned `Arc<ArchiveCaches>`, ghost-post merging, and SQLite indexing with zero process-global statics.
      - **Local Archive Database (`model::db`):** SQLite index (`archive.db`) for instant local search, filtering, and directory rescanning.
-     - **Per-Tab Session Domain State (`model::session`):** Framework-independent `TabSession<C>` owning per-tab data, `ThreadViewMode`, `CatalogSort`, inline quote nesting (`nested_quotes`), media expansion (`expanded_media`), `JumpList`, and domain transitions.
+     - **Per-Tab Session, Draft & Screenshot Domain State (`model::session`, `model::draft`, `model::screenshot_filename`):** Toolkit-free `TabSession` with typed `RouteSession` variants (`Empty`, `Thread(ThreadSession)`, `Board(BoardSession)`, `Catalog(CatalogSession)`, `Archive(ArchiveSession)`, `ContainerMerged(ContainerMergedSession)`), `PostDraft`, `ScreenshotFilenameConfig` / `ScreenshotPlan`, `ThreadViewMode`, `CatalogSort`, inline quote nesting (`nested_quotes`), media expansion (`expanded_media`), `JumpList`, and pure viewport focus clamping (`clamp_focus_to_viewport_with_estimator`).
      - **Imageboard Route & Tab Adapter (`model::tab`):** Defines `ChanRoute` (`Board`, `Thread`, `Catalog`, `Archive`, `Custom` implementing `RouteMeta`) and unread / `(You)` / `404` `TabBadge` projection.
      - **Cookie & Auth Store (`model::cookie_store`):** Stores `pass_id`, `pass_enabled`, `4chan_pass`, `cf_clearance`, `captcha_ticket`, and `Set-Cookie` headers (`0600` Unix permissions).
-     - **Command & 4chan X Filter Engines (`model::command`, `model::filter`, `model::settings`):** `AppCommand`, 14-category 4chan X regex/exact post filters, and `AppSettings` (`plugins/chan.json`).
-   - **GUI Layer (`crates/bough-plugin-chan/src/gui/`):** Renders `BoardView`, `CatalogView`, `ThreadView`, `ContainerMergedView`, `ArchiveView`, `QuickReplyPanel` (docked overlay or detached `AuxiliaryWindow`), `bough://settings/chan:*` sections, `FeedItem` projection for mixed containers, and headless `tiny-skia` PNG screenshots.
+     - **Command & 4chan X Filter Engines (`model::command`, `model::filter`, `model::settings`):** `AppCommand` (strictly plugin-scoped actions, zero duplicated shell tab/window commands), 14-category 4chan X regex/exact post filters, and portable `AppSettings` (`plugins/chan.json`, owning `site: ChanSite` with legacy `api_base_url` migration, `SettingsEdit`/`SettingsEffect`, and `Option<PathBuf>` directory overrides resolved via `PluginContext::default_data_subdir`).
+   - **GUI Layer (`crates/bough-plugin-chan/src/gui/`):** Wraps `model::session::TabSession` with `comment_contents`, `draft_comment_content`, and `MeasuredPostLayoutCache` (`gui::app::state::TabSession`), unifies `PostCard` rendering + width/height estimation (`post_card.rs`), renders `BoardView`, `CatalogView`, `ThreadView`, `ContainerMergedView`, `ArchiveView`, `QuickReplyPanel` (`"quick_reply"` `DockablePanel`), `bough://settings/chan:*` sections (including editable `ChanSite` endpoints), `FeedItem` projection, and pure `ChanPlugin::view` + headless `tiny-skia` PNG screenshots.
 
 5. **Multi-Plugin Shell Binary (`crates/bough`):**
-   - Thin binary (`default = ["chan", "notes"]` Cargo features) launching `BrowserShell` with `ShellProfile::multi_plugin("bough", "Bough")`, dispatching `bough <plugin_id> <subcommand>` headless CLI commands and forwarding `bough [flags] [url...]` to a running `bough` instance over IPC (or cold-starting `BrowserShell`).
+   - 19-line launcher (`default = ["chan", "notes"]` Cargo features) calling `BrowserShell::run(ShellProfile::multi_plugin("bough", "Bough"), || { ... })`.
 
 6. **Standalone `rschan` Binary & Re-Export Crate (Root `Cargo.toml`, `src/main.rs`, `src/lib.rs`):**
-   - Thin standalone launcher registering only `ChanPlugin` with `ShellProfile::standalone("rschan", "rschan")`, dispatching top-level `rschan <subcommand>` (`download`, `screenshot`, `rescan`, `rebuild-db`) directly to `ChanPlugin` and running the exact same `BrowserShell` + IPC runtime. Re-exports `bough_plugin_chan::{cli, gui, model}` for downstream and integration test ergonomics.
+   - 16-line standalone launcher calling `BrowserShell::run(ShellProfile::standalone("rschan", "rschan"), || { ... })` with only `ChanPlugin` registered, plus `src/lib.rs` re-exports (`bough_core`, `bough_iced`, `bough_plugin_chan::*`).
 
 ---
 
@@ -138,11 +141,11 @@ Root archive directory defaults to `dirs::data_dir()/rschan/archives/` (configur
 2. **Conditional Refresh:** When fetching from remote, read the local file's modification time and send an `If-Modified-Since` HTTP header. If the server returns `304 Not Modified`, keep the local data without re-downloading.
 3. **Deleted Post Preservation (Ghost Posts):** When merging a remote `thread.json` update into an existing local `thread.json`:
    - Any post present in the local archive that is missing from the remote response must be **retained** in its chronological position (`no` order) and marked with `deleted = Some(1)`.
-4. **Media Validation (`is_real_media_file`) & In-Memory Path/Media Caching:**
+4. **Media Validation (`is_real_media_file`) & Instance-Owned Path/Media Caching:**
    - Before treating a local media file or thumbnail as cached, verify it exists, has size `> 64` bytes, and does not begin with HTML error tags (`<!DOCTYPE`, `<html`, `<head`, `404 Not Found`).
-   - `ArchiveStore` maintains thread-safe in-memory caches (`THREAD_DIR_CACHE`, `MISSING_THREAD_DIR_CACHE`, `VALID_MEDIA_CACHE`, `NEGATIVE_MEDIA_CACHE`) invalidated on atomic writes, background media download ticks (`mark_media_updated` / `invalidate_negative_media_caches`), and archive rescans so `view()` frames never execute filesystem `read_dir` or `File::open` syscalls.
-5. **On-Demand Original Media:**
-   - Thumbnails (`{tim}s.jpg`) are fetched automatically in the background and tracked via atomic counters (`ACTIVE_DOWNLOAD_COUNT`, `MEDIA_UPDATED`) so the UI refreshes within 100ms as thumbnails arrive.
+   - Each `ArchiveStore` owns an instance-scoped `Arc<ArchiveCaches>` (`thread_dirs`, `missing_thread_dirs`, `valid_media`, `negative_media`) invalidated on atomic writes (`write_media_file` / `save_thread`), background media download ticks (`invalidate_negative_caches`), and archive rescans so `view()` frames remain 100% pure and never execute filesystem `read_dir` or `File::open` syscalls or spawn background downloads.
+5. **On-Demand Original Media & Explicit Load/Refresh Warming:**
+   - Thumbnails (`{tim}s.jpg`) are warmed explicitly in `Message::{ThreadLoaded, BoardLoaded, CatalogLoaded}` and `switch_to_tab_kind` via `ChanClient`'s instance-owned `Arc<DownloadTracker>` (`active_download_count`, `take_media_updated`) so the UI refreshes within 100ms as thumbnails arrive.
    - Full-size images/videos (`{tim}{ext}`) are downloaded **only** when the user explicitly expands the media inline, opens it externally, or runs `rschan download`.
 
 ---
@@ -203,12 +206,12 @@ A thread is marked `is_fully_archived = true` if and only if `thread.json` exist
 
 ---
 
-## 6. Hierarchical Tab Tree (`bough_core::tab` & `model::tab`)
+## 6. Multi-Window Workspace & Hierarchical Tab Tree (`bough_core::workspace`, `bough_core::tab` & `model::tab`)
 
 ### Data Structures
-- `TabId`: `u64` (monotonically increasing unique ID).
+- `TabId`: `u64` (monotonically increasing workspace-wide unique ID).
 - `ShellTabKind<R>` (aliased in `rschan` as `TabKind = ShellTabKind<ChanRoute>`):
-  - `Container`: Folder tab; in `rschan`, merges all descendant `Thread` tabs into a single chronological stream (`ContainerMergedView`), while `bough-iced` provides a default clickable child-tab list view (`default_views::view_container_tab`).
+  - `Container`: Folder tab; in `rschan`, merges all descendant `Thread` tabs into a single chronological stream (`ContainerMergedView`), while `bough-iced` provides a 3-mode switcher (`PluginMerged`, `UnifiedFeed`, `FolderOverview`).
   - `Blank`: Empty new tab (`default_views::view_blank_tab`).
   - `View(ChanRoute)`:
     - `ChanRoute::Board { board_code, page, site }`
@@ -223,26 +226,27 @@ A thread is marked `is_fully_archived = true` if and only if `thread.json` exist
 - `TabNode<R>`:
   - `id: TabId`, `parent_id: Option<TabId>`, `children: Vec<TabId>`
   - `title: String`, `kind: ShellTabKind<R>`, `is_collapsed: bool`, `is_private: bool`, `badge: TabBadge`, `route_history: RouteHistory<R>`
-- `TabTree<R>`:
-  - `nodes: HashMap<TabId, TabNode<R>>`, `root_tabs: Vec<TabId>`, `active_tab_id: Option<TabId>`, `next_id: TabId`, `closed_tabs`, `closed_windows`, `secondary_windows`, `is_private_window`, plus `#[serde(skip)]` `private_closed_tabs` and `private_closed_windows`.
+- `TabTree<R>` (Pure Single-Window Tree):
+  - `nodes: HashMap<TabId, TabNode<R>>`, `root_tabs: Vec<TabId>`, `active_tab_id: Option<TabId>`, `is_private_window: bool`.
+- `WindowWorkspace<W, R>` (Multi-Window Workspace Domain Container):
+  - Owns `windows: HashMap<W, WorkspaceWindow<R>>` (`TabTree<R>` + `WindowGeometry`), `window_order: Vec<W>`, `focused_id: Option<W>`, `next_tab_id: TabId`, regular `closed_tabs` & `closed_windows`, and `#[serde(skip)]` `private_closed_tabs` & `private_closed_windows`, serializing cleanly as `WorkspaceSession<R>` in `tab_tree_session.json` and emitting `#[must_use] WorkspaceEffects<W, R>` on every mutation.
 
-### Tree Operations & Invariants
-1. **Flattening (`flatten_visible`):** Depth-first traversal starting from `root_tabs`. If a node has `is_collapsed == true`, its descendants are omitted from the visible list, and `total_unread_count` aggregates the node's own `unread_count` plus all hidden descendants' unread counts.
+### Tree & Workspace Operations & Invariants
+1. **Flattening (`flatten_visible`):** Depth-first traversal starting from `root_tabs`. If a node has `is_collapsed == true`, its descendants are omitted from the visible list, and `total_primary_count` aggregates the node's own `primary_count` plus all hidden descendants' counts.
 2. **Adding Child Tabs:** Adding a child to a parent automatically sets `parent.is_collapsed = false` so the new child is immediately visible.
 3. **Indentation (`increase_indent` / `decrease_indent`):**
    - `increase_indent(id)`: Makes `id` the last child of its immediately preceding sibling.
    - `decrease_indent(id)`: Promotes `id` to become the immediate next sibling of its current parent.
-4. **Drag-and-Drop (`move_tab`):**
+4. **Drag-and-Drop (`move_tab` & `WindowWorkspace::move_subtree`):**
    - Supports `DropPosition::Before(target_id)`, `DropPosition::After(target_id)`, and `DropPosition::Into(target_id)`.
    - **Cycle Prevention:** Moving a node into itself or any of its own descendants is a no-op.
-   - Moving a parent tab moves its entire descendant subtree intact.
-5. **Recursive Removal, Subtree Splicing & Closed History (`extract_subtree`, `insert_subtree`, `remove_tab`):**
-   - Removing a tab extracts its `TabSubtree` (root node + all recursive descendants), detaches it from its parent (or `root_tabs`), selects the nearest visible neighbor if the active tab was removed, and records a `ClosedTabEntry` (capped at `MAX_CLOSED_TABS = 100`, skipping childless `TabKind::Blank` tabs).
-   - `extract_subtree` and `insert_subtree` allow any tab subtree to be moved losslessly across windows or torn off into a new window (`can_move_to_new_window`).
-   - Navigating on a childless `TabKind::Blank` ("New Tab") replaces that tab's `kind` and `title` in-place (`open_or_replace_blank`) rather than spawning a child tab underneath an empty parent.
-   - Closing a non-empty secondary window records a `ClosedWindowEntry` (`WindowTreeSnapshot`, capped at `MAX_CLOSED_WINDOWS = 100`).
-6. **Recursive Child Thread Collection (`collect_child_threads`):**
-   - Returns all descendant `TabKind::Thread` nodes in depth-first order for `TabKind::Container` merged views.
+   - Moving a parent tab moves its entire descendant subtree intact (and moving into a Private Window marks the subtree `is_private = true`).
+5. **Recursive Removal, Subtree Splicing & Closed History (`close_tab`, `tear_off_subtree`, `reopen_closed_tab`, `reopen_closed_window`):**
+   - Closing a tab via `WindowWorkspace::close_tab` extracts its `TabSubtree`, detaches it from its parent (or `root_tabs`), selects the nearest visible neighbor, records a `ClosedTabEntry` (capped at `MAX_CLOSED_TABS = 100`, skipping childless `Blank` tabs), auto-closes secondary windows when emptied, or spawns a fresh `Blank` tab when the last open window empties.
+   - `navigate_in_window` (single-window `FocusOrOpen`) and `navigate_workspace` (all-regular-window CLI/IPC `FocusOrOpen`) replace childless `Blank` tabs (`active_tab_id` or `parent_id`) in-place rather than spawning children under empty tabs.
+   - Closing a non-empty browser window records a `ClosedWindowEntry` (`WindowTreeSnapshot`, capped at `MAX_CLOSED_WINDOWS = 100`).
+6. **Live Typed Plugin Topology (`PluginTopology::descendant_routes`):**
+   - Returns all descendant `ChanRoute::Thread` routes in depth-first order directly from `ShellWorkspace` via `PluginRoute`'s cached `OnceLock<Arc<dyn Any + Send + Sync>>` for `Container` merged views.
 
 ---
 
@@ -276,13 +280,13 @@ A thread is marked `is_fully_archived = true` if and only if `thread.json` exist
 ## 9. Private Tabs & Private Windows
 
 - **Private Tab (`TabNode::is_private = true`):**
-  - Can be opened in any window (`Ctrl+Alt+t` / `AppCommand::NewPrivateTab` or right-click context menu) and is prefixed with `🕶️` in the sidebar.
+  - Can be opened in any window (`Ctrl+Alt+t` / `ShellCommand::NewPrivateTab` or right-click context menu) and is prefixed with `🕶️` in the sidebar.
   - Child tabs spawned from a Private Tab inherit `is_private = true`.
-  - Fetches pass `storage_dir: None` to `ChanClient`, bypassing all disk writes (`index_page_{N}.json`, `catalog.json`, `thread.json`) and SQLite `archive.db` updates (`threads` and `user_posts`).
-  - Thumbnails, expanded images, and GIFs use `ArchiveStore`'s ephemeral in-memory store (`PRIVATE_MEDIA_ROOT = "__private_media__"`) so media renders in the UI with zero local disk writes.
+  - Fetches pass `archive: None` (`Option<&ArchiveStore>`) to `ChanClient`, bypassing all disk writes (`index_page_{N}.json`, `catalog.json`, `thread.json`) and SQLite `archive.db` updates (`threads` and `user_posts`).
+  - Thumbnails, expanded images, and GIFs write into shared `EphemeralMediaBytes` owned by `bough_iced::MediaCache` and `ChanClient` (`ephemeral://chan/...` virtual keys) so media renders in the UI with zero local disk writes and zero global statics.
 - **Private Window (`TabTree::is_private_window = true`):**
-  - Opened via `Ctrl+Alt+n` (`AppCommand::NewPrivateWindow`), right-click context menu, tearing off a Private Tab, or CLI `--private` / `-p`.
+  - Opened via `Ctrl+Alt+n` (`ShellCommand::NewPrivateWindow`), right-click context menu, tearing off a Private Tab, or CLI `--private` / `-p`.
   - Marks all tabs inside it as `is_private = true` and displays `rschan [Private]` in the window title and `🕶️ TABS [PRIVATE]` in the sidebar header.
 - **Ephemeral Private History & Session Sanitization:**
-  - Private closed tabs and windows are stored in in-memory `private_closed_tabs` and `private_closed_windows` stacks (`#[serde(skip)]`) and never written to `tab_tree_session.json`.
-  - When the **last** open Private Window is closed, `private_closed_tabs`, `private_closed_windows`, their `closed_tab_sessions`, and the in-memory private media cache are immediately purged.
+  - Private closed tabs and windows are stored in `WindowWorkspace`'s in-memory `private_closed_tabs` and `private_closed_windows` stacks (`#[serde(skip)]`) and never written to `tab_tree_session.json`.
+  - When the **last** open Private Window or Private Tab is closed (`fx.all_private_closed`), `private_closed_tabs`, `private_closed_windows`, stashed private `PluginTabStore` entries, and `MediaCache::clear_private()` (`EphemeralMediaBytes`) are immediately purged.

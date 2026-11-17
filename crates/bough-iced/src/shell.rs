@@ -1,14 +1,13 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use bough_core::{
-    CompiledKeybinds, ContainerViewMode, CustomColors, DomainKey, DomainKeyCode, DomainNamedKey,
-    ExternalOpenRequest, KeyPressInput, KeySequenceState, MIN_SETTINGS_WINDOW_HEIGHT,
-    MIN_SETTINGS_WINDOW_WIDTH, NavAction, RouteMeta, SequenceMatchOutcome, SettingsBundle,
-    ShellCommand, ShellSettings, ShellTabKind, TabId, TabTree, ThemePreset,
-    assign_plugin_keybind_exclusive, assign_shell_keybind_exclusive, default_shell_keybinds,
-    parse_action_with_compiled, parse_plugin_sequence_csv, parse_shell_chord_csv,
-    sort_feed_items_chronologically,
+    CompiledKeybinds, ContainerViewMode, DockablePanelPrefs, DomainKey, DomainNamedKey,
+    ExternalOpenRequest, HistoryDirection, HistoryPruneOp, KeyPressInput, KeySequenceState,
+    NavAction, ParsedShellCli, PluginTabStore, RouteMeta, SequenceMatchOutcome, ShellCommand,
+    ShellSettings, ShellTabKind, SubtreeDropPos, TabId, TabModifyOp, TabStep, TabTree,
+    TreeArrange, WindowGeometry, WorkspaceEffects, WorkspaceWindow, parse_shell_cli_args,
+    sort_feed_items_chronologically, strip_profile_dir_args,
 };
 use iced::widget::{Id, Space, column, container, mouse_area, operation, row};
 use iced::{Element, Length, Subscription, Task, Widget};
@@ -17,55 +16,41 @@ use crate::default_views::{
     DefaultViewMessage, build_container_mode_bar, view_blank_tab, view_container_overview_with_bar,
     view_container_unified_feed, view_dormant_plugin_tab, view_unclaimed_url_tab,
 };
+use crate::dockable_panel::{
+    DockableDragOutcome, DockablePanelAction, DockablePanelId, DockablePanelState,
+    view_detached_panel, view_docked_panel,
+};
 use crate::input_capture::{capture_focused_keyboard, key_press_input_from_iced};
-use crate::ipc::ipc_listener_subscription;
+use crate::ipc::{ipc_listener_subscription, send_external_open_if_running};
+use crate::media::MediaCache;
 use crate::plugin::{
-    AppWindowState, AuxWindowAction, AuxiliaryWindowSpec, CrossUrlMode, CrossUrlRequest,
-    PluginOutcome, PluginRoute, PluginUpdateContext, PluginViewContext, SYSTEM_PLUGIN_ID,
-    SettingsStatus, ViewPlugin,
+    CrossUrlMode, CrossUrlRequest, PluginEvent, PluginHeaderContext, PluginInputEvent,
+    PluginOutcome, PluginPanelAction, PluginRoute, PluginUpdateContext, PluginViewContext,
+    SYSTEM_PLUGIN_ID, SettingsStatus, ViewPlugin,
 };
-use crate::profile::{
-    ShellProfile, launch_external_url, open_local_folder, persist_file_nonblocking, pick_directory,
-    pick_open_settings_file, pick_save_file, pick_save_settings_file,
-};
+use crate::profile::ShellProfile;
 use crate::router::{RouterHeaderAction, RouterMessage, ViewRouter};
 use crate::search_bar::{BOTTOM_SEARCH_INPUT_ID, SearchBar, SearchBarMessage, TabSearchState};
-use crate::settings_view::{
-    PendingSettingsReset, SettingsBackupStatus, SettingsBackupUiState, SettingsViewContext,
-    ShellSettingsMessage, ordered_settings_sections, settings_detail_pane_size, view_settings_tab,
+use crate::settings_controller::{
+    SettingsController, SettingsEvent, SettingsOutcome, SettingsSurface,
 };
+use crate::settings_view::PendingSettingsReset;
 use crate::sidebar::{
     DropPosition, DropTarget, SIDEBAR_URL_INPUT_ID, Sidebar, SidebarMessage, SidebarViewParams,
     TAB_RENAME_INPUT_ID, TabBlinkState,
 };
-use crate::theme::{AppPalette, CustomColorsExt, palette_to_iced_theme, resolve_palette};
+use crate::theme::{AppPalette, palette_to_iced_theme};
+use crate::workspace::{ShellWorkspace, WindowChrome};
 
 const MIN_SIDEBAR_WIDTH: f32 = 140.0;
 const MAX_SIDEBAR_WIDTH: f32 = 700.0;
-
-#[derive(Debug, Clone)]
-pub struct ActiveAuxWindow {
-    pub plugin_id: String,
-    pub key: String,
-    pub width: f32,
-    pub height: f32,
-    pub always_on_top: bool,
-}
 
 #[derive(Debug, Clone)]
 pub enum ShellMessage {
     Sidebar(SidebarMessage<RouterHeaderAction>),
     SearchBar(SearchBarMessage),
     DefaultView(DefaultViewMessage),
-    SettingsUi(ShellSettingsMessage),
-    SettingsWindowUi(ShellSettingsMessage),
-    ExportSettingsFilePicked(Option<PathBuf>),
-    ImportSettingsFilePicked(Option<PathBuf>),
-    ProfileConfigDirPicked(Option<PathBuf>),
-    ProfileDataDirPicked(Option<PathBuf>),
-    ProfileSessionFilePicked(Option<PathBuf>),
-    SettingsExportCompleted(Result<PathBuf, String>),
-    SettingsImportCompleted(Result<Box<(PathBuf, SettingsBundle)>, String>),
+    Settings(SettingsEvent),
     Plugin(RouterMessage),
     ShellCmd(ShellCommand),
     ExternalOpen(ExternalOpenRequest),
@@ -87,11 +72,20 @@ pub enum ShellMessage {
         position: iced::Point,
     },
     DragCursorLeftWindow(iced::window::Id),
+    DockablePanel {
+        window_id: Option<iced::window::Id>,
+        panel_id: DockablePanelId,
+        action: DockablePanelAction,
+    },
+    DockablePanelCursorMoved {
+        window_id: iced::window::Id,
+        position: iced::Point,
+    },
+    DockablePanelPointerReleased,
     TabBlinkTick,
     MainWindowOpened(iced::window::Id),
     AppWindowOpened(iced::window::Id),
-    SettingsWindowOpened(iced::window::Id),
-    AuxWindowOpened(iced::window::Id),
+    DetachedPanelWindowOpened(iced::window::Id),
     WindowPositionUpdated {
         window_id: iced::window::Id,
         position: Option<iced::Point>,
@@ -110,68 +104,165 @@ pub enum ShellMessage {
 /// Unified multi-window Tree Style Tab desktop browser shell hosting one or more [`ViewPlugin`]s.
 /// Both multi-plugin `bough` and standalone single-plugin builds (`rschan`) run on this exact struct.
 pub struct BrowserShell {
-    pub profile: ShellProfile,
-    pub shell_settings: ShellSettings,
-    pub router: ViewRouter,
-    pub tab_tree: TabTree<PluginRoute>,
-    pub sidebar_url_input: String,
-    pub sidebar_visible: bool,
-    pub is_search_open: bool,
-    pub is_history_open: bool,
-    pub context_menu_tab: Option<TabId>,
-    pub renaming_tab: Option<TabId>,
-    pub renaming_title: String,
-    pub pending_drag_tab: Option<TabId>,
-    pub pending_drag_origin: Option<iced::Point>,
-    pub dragged_tab: Option<TabId>,
-    pub dragged_source_window: Option<iced::window::Id>,
-    pub drop_target: Option<DropTarget>,
-    pub drop_target_window: Option<iced::window::Id>,
-    pub drag_outside_sidebar: bool,
-    pub is_resizing_sidebar: bool,
-    pub window_width: f32,
-    pub window_height: f32,
-    pub window_position: Option<iced::Point>,
-    pub tab_blink: Option<TabBlinkState>,
-    pub current_modifiers: iced::keyboard::Modifiers,
-    pub compiled_keybinds: CompiledKeybinds<ShellCommand>,
-    pub key_seq_state: KeySequenceState,
-    pub keybind_filter_query: String,
-    pub feed_newest_first: bool,
-    pub search_states: HashMap<TabId, TabSearchState>,
-    pub main_window_id: Option<iced::window::Id>,
-    pub settings_window_id: Option<iced::window::Id>,
-    pub is_settings_window_open: bool,
-    pub settings_window_section: String,
-    pub settings_backup_path: String,
-    pub settings_backup_status: Option<SettingsBackupStatus>,
-    pub profile_config_dir_draft: String,
-    pub profile_data_dir_draft: String,
-    pub profile_session_file_draft: String,
-    pub confirming_reset_all_settings: bool,
-    pub pending_settings_reset: Option<PendingSettingsReset>,
-    pub custom_color_drafts: HashMap<String, String>,
-    pub keybind_drafts: HashMap<String, String>,
-    pub fallback_browser_draft: String,
-    pub opened_profile_folders: Vec<PathBuf>,
-    pub app_windows: HashMap<iced::window::Id, AppWindowState<PluginRoute>>,
-    pub app_window_order: Vec<iced::window::Id>,
-    pub aux_windows: HashMap<iced::window::Id, ActiveAuxWindow>,
-    pub last_clipboard_content: Option<iced::clipboard::Content>,
-    pub external_urls_launched: Vec<String>,
+    pub(crate) settings: SettingsController,
+    pub(crate) router: ViewRouter,
+    pub(crate) workspace: ShellWorkspace,
+    pub(crate) chrome: HashMap<iced::window::Id, WindowChrome>,
+    pub(crate) primary_os_window_opened: bool,
+    pub(crate) media_cache: MediaCache,
+    pub(crate) dockable_panels: HashMap<DockablePanelId, DockablePanelState>,
+    pub(crate) pending_panel_interaction: Option<(DockablePanelId, bool)>,
+    pub(crate) pending_drag_tab: Option<TabId>,
+    pub(crate) pending_drag_origin: Option<iced::Point>,
+    pub(crate) dragged_tab: Option<TabId>,
+    pub(crate) dragged_source_window: Option<iced::window::Id>,
+    pub(crate) drop_target: Option<DropTarget>,
+    pub(crate) drop_target_window: Option<iced::window::Id>,
+    pub(crate) drag_outside_sidebar: bool,
+    pub(crate) is_resizing_sidebar: bool,
+    pub(crate) tab_blink: Option<TabBlinkState>,
+    pub(crate) current_modifiers: iced::keyboard::Modifiers,
+    pub(crate) key_seq_state: KeySequenceState,
+    pub(crate) search_states: HashMap<TabId, TabSearchState>,
+    pub(crate) last_clipboard_content: Option<iced::clipboard::Content>,
 }
 
 impl BrowserShell {
-    pub fn new(mut profile: ShellProfile, mut router: ViewRouter) -> (Self, Task<ShellMessage>) {
-        let preloaded_settings = Self::load_effective_shell_settings(&profile);
-        profile.apply_shell_path_overrides(&preloaded_settings);
-        let session_path = profile.session_file_path();
-        let initial_tree = if let Some(loaded) = Self::load_session_from_file(&session_path) {
-            loaded
-        } else {
-            router.default_tree(profile.is_standalone)
+    /// Unified application entry point for both multi-plugin `bough` and single-plugin standalone binaries.
+    /// Initializes structured tracing + panic logging, parses `--profile-dir` and dynamic plugin CLI
+    /// subcommands before launching `iced`, forwards URLs over single-instance Unix socket IPC when
+    /// another instance is active, and runs `iced::daemon`.
+    pub fn run(
+        mut profile: ShellProfile,
+        build_router: impl Fn() -> ViewRouter + Send + Sync + 'static,
+    ) -> iced::Result {
+        let default_filter = format!(
+            "warn,wgpu_hal=error,{}=info,bough=info,bough_core=info,bough_iced=info,bough_plugin_chan=info,bough_plugin_notes=info",
+            profile.app_id.replace('-', "_")
+        );
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_filter)),
+            )
+            .try_init();
+
+        let hook_app_id = profile.app_id.clone();
+        std::panic::set_hook(Box::new(move |info| {
+            let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+                *s
+            } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                s.as_str()
+            } else {
+                "unknown panic payload"
+            };
+            let loc = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "unknown location".to_string());
+            tracing::error!(app = %hook_app_id, location = %loc, message = %msg, "caught panic");
+        }));
+
+        let raw_args: Vec<String> = std::env::args().skip(1).collect();
+        let router = build_router();
+        let (profile_dir_opt, stripped_args) = match strip_profile_dir_args(&raw_args) {
+            Ok(pair) => pair,
+            Err(err) => {
+                tracing::error!(error = %err, "invalid command-line arguments");
+                eprintln!("Error: {err}");
+                print!("{}", router.format_help(&profile));
+                std::process::exit(1);
+            }
         };
-        Self::new_with_tree(profile, router, initial_tree)
+        if let Some(ref dir) = profile_dir_opt {
+            profile = profile.with_profile_dir(dir);
+        }
+
+        let specs = router.cli_subcommand_specs();
+        let subcommand_names: Vec<(&str, Vec<&str>)> = specs
+            .iter()
+            .map(|(pid, list)| (*pid, list.iter().map(|s| s.name).collect()))
+            .collect();
+        let subcommand_slices: Vec<(&str, &[&str])> = subcommand_names
+            .iter()
+            .map(|(pid, v)| (*pid, v.as_slice()))
+            .collect();
+        let standalone_plugin = if profile.is_standalone {
+            subcommand_slices.first().copied()
+        } else {
+            None
+        };
+
+        match parse_shell_cli_args(&stripped_args, standalone_plugin, &subcommand_slices) {
+            Ok(ParsedShellCli::Help) => {
+                print!("{}", router.format_help(&profile));
+                Ok(())
+            }
+            Ok(ParsedShellCli::PluginSubcommand {
+                plugin_id,
+                subcommand,
+                args,
+            }) => {
+                let settings = SettingsController::load(profile);
+                if let Err(code) = router.execute_plugin_cli(
+                    settings.profile(),
+                    &settings,
+                    &plugin_id,
+                    &subcommand,
+                    &args,
+                ) {
+                    std::process::exit(code);
+                }
+                Ok(())
+            }
+            Ok(ParsedShellCli::GuiLaunch(mut ext_req)) => {
+                ext_req.profile_dir = profile_dir_opt;
+                if profile.ipc_enabled
+                    && send_external_open_if_running(&profile.runtime_socket_path, &ext_req)
+                {
+                    return Ok(());
+                }
+                let initial_req = (!ext_req.is_empty_default()).then_some(ext_req);
+                iced::daemon(
+                    move || {
+                        BrowserShell::boot_daemon(
+                            profile.clone(),
+                            build_router(),
+                            initial_req.clone(),
+                        )
+                    },
+                    BrowserShell::update,
+                    BrowserShell::view_window,
+                )
+                .title(BrowserShell::window_title)
+                .theme(BrowserShell::theme)
+                .subscription(BrowserShell::subscription)
+                .run()
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "invalid command-line arguments");
+                eprintln!("Error: {err}");
+                print!("{}", router.format_help(&profile));
+                std::process::exit(1);
+            }
+        }
+    }
+
+    pub fn new(profile: ShellProfile, mut router: ViewRouter) -> (Self, Task<ShellMessage>) {
+        let settings = SettingsController::load(profile);
+        let init_geom = WindowGeometry {
+            width: settings.window_width.max(480.0),
+            height: settings.window_height.max(360.0),
+            sidebar_visible: true,
+        };
+        let (workspace, startup_fx) =
+            if let Some((ws, fx)) = Self::load_workspace_from_settings(&settings, init_geom) {
+                (ws, fx)
+            } else {
+                let tree = router.default_tree(settings.profile().is_standalone);
+                ShellWorkspace::from_single_tree(iced::window::Id::unique(), tree, init_geom)
+            };
+        Self::new_with_settings_and_workspace(settings, router, workspace, startup_fx)
     }
 
     pub fn new_private(profile: ShellProfile, router: ViewRouter) -> (Self, Task<ShellMessage>) {
@@ -181,62 +272,41 @@ impl BrowserShell {
     }
 
     pub fn new_with_tree(
-        mut profile: ShellProfile,
-        mut router: ViewRouter,
-        mut tab_tree: TabTree<PluginRoute>,
+        profile: ShellProfile,
+        router: ViewRouter,
+        tab_tree: TabTree<PluginRoute>,
     ) -> (Self, Task<ShellMessage>) {
-        let shell_settings = Self::load_effective_shell_settings(&profile);
-        profile.apply_shell_path_overrides(&shell_settings);
-        if tab_tree.session_path.is_none() && !tab_tree.is_private_window {
-            tab_tree.session_path = Some(profile.session_file_path());
-        }
-
-        let secondary_snapshots = std::mem::take(&mut tab_tree.secondary_windows);
-
-        let mut merged_shell_binds = default_shell_keybinds();
-        for (k, v) in &shell_settings.shell_keybinds {
-            merged_shell_binds.insert(k.clone(), v.clone());
-        }
-        let compiled_keybinds = CompiledKeybinds::compile(&merged_shell_binds);
-
-        let init_plugins_task = router
-            .init_all(&profile, &shell_settings)
-            .map(ShellMessage::Plugin);
-        router.notify_session_tree_loaded(&tab_tree);
-
-        let initial_url = tab_tree
-            .get_active_tab()
-            .and_then(|t| t.kind.canonical_uri())
-            .unwrap_or_default();
-
-        let default_backup_path = profile
-            .default_settings_backup_path()
-            .to_string_lossy()
-            .to_string();
-        let init_cfg_draft = profile.config_dir.to_string_lossy().to_string();
-        let init_data_draft = profile.data_dir.to_string_lossy().to_string();
-        let init_sess_draft = profile.session_file_path().to_string_lossy().to_string();
-
-        let init_win_width = shell_settings.window_width.max(480.0);
-        let init_win_height = shell_settings.window_height.max(360.0);
-        let init_feed_newest_first = shell_settings.unified_feed_newest_first;
-        let init_fallback_draft = shell_settings
-            .fallback_browser_command
-            .clone()
-            .unwrap_or_default();
-
-        let mut shell = Self {
-            profile,
-            shell_settings,
-            router,
-            tab_tree,
-            sidebar_url_input: initial_url,
+        let settings = SettingsController::load(profile);
+        let init_geom = WindowGeometry {
+            width: settings.window_width.max(480.0),
+            height: settings.window_height.max(360.0),
             sidebar_visible: true,
-            is_search_open: false,
-            is_history_open: false,
-            context_menu_tab: None,
-            renaming_tab: None,
-            renaming_title: String::new(),
+        };
+        let (workspace, startup_fx) =
+            ShellWorkspace::from_single_tree(iced::window::Id::unique(), tab_tree, init_geom);
+        Self::new_with_settings_and_workspace(settings, router, workspace, startup_fx)
+    }
+
+    fn new_with_settings_and_workspace(
+        settings: SettingsController,
+        mut router: ViewRouter,
+        workspace: ShellWorkspace,
+        startup_fx: WorkspaceEffects<iced::window::Id, PluginRoute>,
+    ) -> (Self, Task<ShellMessage>) {
+        let init_plugins_task = router
+            .init_all(settings.profile(), &settings)
+            .map(ShellMessage::Plugin);
+
+        let open_multi_os_windows = workspace.len() > 1;
+        let mut shell = Self {
+            settings,
+            router,
+            workspace,
+            chrome: HashMap::new(),
+            primary_os_window_opened: false,
+            media_cache: MediaCache::new(),
+            dockable_panels: HashMap::new(),
+            pending_panel_interaction: None,
             pending_drag_tab: None,
             pending_drag_origin: None,
             dragged_tab: None,
@@ -245,84 +315,15 @@ impl BrowserShell {
             drop_target_window: None,
             drag_outside_sidebar: false,
             is_resizing_sidebar: false,
-            window_width: init_win_width,
-            window_height: init_win_height,
-            window_position: None,
             tab_blink: None,
             current_modifiers: iced::keyboard::Modifiers::empty(),
-            compiled_keybinds,
             key_seq_state: KeySequenceState::default(),
-            keybind_filter_query: String::new(),
-            feed_newest_first: init_feed_newest_first,
             search_states: HashMap::new(),
-            main_window_id: None,
-            settings_window_id: None,
-            is_settings_window_open: false,
-            settings_window_section: "appearance".to_string(),
-            settings_backup_path: default_backup_path,
-            settings_backup_status: None,
-            profile_config_dir_draft: init_cfg_draft,
-            profile_data_dir_draft: init_data_draft,
-            profile_session_file_draft: init_sess_draft,
-            confirming_reset_all_settings: false,
-            pending_settings_reset: None,
-            custom_color_drafts: HashMap::new(),
-            keybind_drafts: HashMap::new(),
-            fallback_browser_draft: init_fallback_draft,
-            opened_profile_folders: Vec::new(),
-            app_windows: HashMap::new(),
-            app_window_order: Vec::new(),
-            aux_windows: HashMap::new(),
             last_clipboard_content: None,
-            external_urls_launched: Vec::new(),
         };
 
-        let mut tasks = vec![init_plugins_task];
-        shell.sync_plugins_open_tree();
-        tasks.push(shell.activate_current_tab());
-
-        if !secondary_snapshots.is_empty() {
-            let open_main = shell.ensure_main_window_opened();
-            tasks.insert(0, open_main);
-            for snap in secondary_snapshots {
-                let next_id = shell.max_next_tab_id();
-                let w_width = (snap.width as f32).max(480.0);
-                let w_height = (snap.height as f32).max(360.0);
-                let w_sidebar = snap.sidebar_visible;
-                let sec_tree = TabTree::from_window_snapshot(snap, next_id);
-                shell.router.notify_session_tree_loaded(&sec_tree);
-
-                let (sec_id, sec_open_task) = iced::window::open(Self::window_settings(
-                    &shell.profile.app_id,
-                    w_width,
-                    w_height,
-                    iced::window::Position::Default,
-                ));
-                tasks.push(sec_open_task.map(ShellMessage::AppWindowOpened));
-                if let Some(active) = sec_tree.get_active_tab().cloned() {
-                    let is_priv = sec_tree.is_private_window || active.is_private;
-                    if let ShellTabKind::View(route) = &active.kind {
-                        let out = shell.router.on_tab_activated(
-                            active.id,
-                            route,
-                            is_priv,
-                            &shell.shell_settings,
-                            shell.profile.is_standalone,
-                        );
-                        tasks.push(shell.apply_plugin_outcome(None, out));
-                    }
-                }
-                let mut win_state = AppWindowState::new(sec_id, sec_tree);
-                win_state.sidebar_visible = w_sidebar;
-                win_state.window_width = w_width;
-                win_state.window_height = w_height;
-                shell.app_window_order.push(sec_id);
-                shell.app_windows.insert(sec_id, win_state);
-            }
-            shell.sync_global_next_tab_id();
-        }
-
-        (shell, Task::batch(tasks))
+        let commit_task = shell.commit_inner(startup_fx, open_multi_os_windows, false);
+        (shell, Task::batch(vec![init_plugins_task, commit_task]))
     }
 
     pub fn boot_daemon(
@@ -357,10 +358,253 @@ impl BrowserShell {
         let mut tasks = vec![open_task, init_task];
         if let Some(req) = initial_open
             && !req.urls.is_empty()
+            && let Some(wid) = shell.workspace.focused_id()
         {
-            tasks.push(shell.open_urls_in_active_window(&req.urls, true, !req.background));
+            tasks.push(shell.open_external_urls_in_window(wid, &req.urls, true, !req.background));
         }
         (shell, Task::batch(tasks))
+    }
+
+    // --- Public Accessors & Query Helpers ---
+
+    pub fn profile(&self) -> &ShellProfile {
+        self.settings.profile()
+    }
+
+    pub fn shell_settings(&self) -> &ShellSettings {
+        &self.settings
+    }
+
+    pub fn settings(&self) -> &SettingsController {
+        &self.settings
+    }
+
+    pub fn settings_mut(&mut self) -> &mut SettingsController {
+        &mut self.settings
+    }
+
+    /// Runs a [`SettingsController`] state transition against `self.router` and coordinates all
+    /// resulting [`SettingsOutcome`] side effects (plugin rebinding, tab activation, session save,
+    /// history clearing, or async I/O tasks).
+    pub fn apply_settings(
+        &mut self,
+        f: impl FnOnce(&mut SettingsController, &mut ViewRouter) -> SettingsOutcome,
+    ) -> Task<ShellMessage> {
+        let out = f(&mut self.settings, &mut self.router);
+        self.apply_settings_outcome(out)
+    }
+
+    pub fn router(&self) -> &ViewRouter {
+        &self.router
+    }
+
+    pub fn router_mut(&mut self) -> &mut ViewRouter {
+        &mut self.router
+    }
+
+    pub fn workspace(&self) -> &ShellWorkspace {
+        &self.workspace
+    }
+
+    pub fn focused_window(&self) -> Option<&WorkspaceWindow<PluginRoute>> {
+        self.workspace.focused_window()
+    }
+
+    pub fn chrome(&self, window_id: iced::window::Id) -> Option<&WindowChrome> {
+        self.chrome.get(&window_id)
+    }
+
+    pub fn focused_chrome(&self) -> Option<&WindowChrome> {
+        self.workspace
+            .focused_id()
+            .and_then(|wid| self.chrome.get(&wid))
+    }
+
+    pub fn focused_tree(&self) -> Option<&TabTree<PluginRoute>> {
+        self.workspace.focused_window().map(|w| w.tab_tree())
+    }
+
+    pub fn focused_window_id(&self) -> Option<iced::window::Id> {
+        self.workspace.focused_id()
+    }
+
+    pub fn primary_window_id(&self) -> Option<iced::window::Id> {
+        self.workspace.primary_id()
+    }
+
+    pub fn window(&self, id: iced::window::Id) -> Option<&WorkspaceWindow<PluginRoute>> {
+        self.workspace.window(id)
+    }
+
+    pub fn window_ids(&self) -> &[iced::window::Id] {
+        self.workspace.window_ids()
+    }
+
+    /// Applies a [`TabModifyOp`] to the focused window and commits all resulting [`WorkspaceEffects`]
+    /// through [`ViewRouter::reconcile`] and session persistence, returning `(affected_tab, task)`.
+    pub fn modify_focused_tab(
+        &mut self,
+        op: TabModifyOp<PluginRoute>,
+    ) -> (Option<TabId>, Task<ShellMessage>) {
+        let Some(wid) = self.workspace.focused_id() else {
+            return (None, Task::none());
+        };
+        let fx = self.workspace.modify_tab(wid, op);
+        let affected = fx.affected_tab;
+        let task = self.commit(fx);
+        (affected, task)
+    }
+
+    /// Sets sidebar visibility on the focused window and commits session persistence if needed.
+    pub fn set_focused_sidebar_visible(&mut self, visible: bool) -> Task<ShellMessage> {
+        let Some(wid) = self.workspace.focused_id() else {
+            return Task::none();
+        };
+        let Some(mut geom) = self.workspace.window(wid).map(|w| w.geometry) else {
+            return Task::none();
+        };
+        geom.sidebar_visible = visible;
+        let fx = self.workspace.set_window_geometry(wid, geom);
+        self.commit(fx)
+    }
+
+    pub fn active_url_input(&self) -> &str {
+        self.focused_chrome()
+            .map(|c| c.sidebar_url_input.as_str())
+            .unwrap_or("")
+    }
+
+    pub fn is_sidebar_visible(&self) -> bool {
+        self.workspace
+            .focused_window()
+            .map(|w| w.geometry.sidebar_visible)
+            .unwrap_or(true)
+    }
+
+    pub fn is_search_open(&self) -> bool {
+        self.focused_chrome()
+            .map(|c| c.is_search_open)
+            .unwrap_or(false)
+    }
+
+    pub fn is_history_open(&self) -> bool {
+        self.focused_chrome()
+            .map(|c| c.is_history_open)
+            .unwrap_or(false)
+    }
+
+    pub fn is_settings_window_open(&self) -> bool {
+        self.settings.is_window_open()
+    }
+
+    pub fn settings_window_id(&self) -> Option<iced::window::Id> {
+        self.settings.window_id()
+    }
+
+    pub fn settings_window_section(&self) -> &str {
+        self.settings.window_section()
+    }
+
+    pub fn settings_status(&self) -> Option<&SettingsStatus> {
+        self.settings.status()
+    }
+
+    pub fn pending_settings_reset(&self) -> Option<&PendingSettingsReset> {
+        self.settings.pending_reset()
+    }
+
+    pub fn fallback_browser_draft(&self) -> &str {
+        self.settings.fallback_browser_draft()
+    }
+
+    pub fn opened_profile_folders(&self) -> &[PathBuf] {
+        self.settings.opened_folders()
+    }
+
+    pub fn external_urls_launched(&self) -> &[String] {
+        self.settings.external_urls_launched()
+    }
+
+    pub fn last_clipboard_content(&self) -> Option<&iced::clipboard::Content> {
+        self.last_clipboard_content.as_ref()
+    }
+
+    pub fn media_cache(&self) -> &MediaCache {
+        &self.media_cache
+    }
+
+    pub fn media_cache_mut(&mut self) -> &mut MediaCache {
+        &mut self.media_cache
+    }
+
+    pub fn dockable_panel(&self, plugin_id: &str, panel_key: &str) -> Option<&DockablePanelState> {
+        self.dockable_panels
+            .get(&DockablePanelId::new(plugin_id, panel_key))
+    }
+
+    pub fn dockable_panel_mut(
+        &mut self,
+        plugin_id: &str,
+        panel_key: &str,
+    ) -> Option<&mut DockablePanelState> {
+        self.dockable_panels
+            .get_mut(&DockablePanelId::new(plugin_id, panel_key))
+    }
+
+    pub fn is_panel_open(&self, plugin_id: &str, panel_key: &str) -> bool {
+        self.dockable_panel(plugin_id, panel_key)
+            .is_some_and(|st| st.is_open)
+    }
+
+    pub fn panel_pinned_tab(&self, plugin_id: &str, panel_key: &str) -> Option<TabId> {
+        self.dockable_panel(plugin_id, panel_key)
+            .filter(|st| st.is_open)
+            .and_then(|st| st.pinned_tab_id)
+    }
+
+    pub fn plugin_header_context(&self, plugin_id: &str) -> PluginHeaderContext<'_> {
+        let active_route = self
+            .focused_tree()
+            .and_then(|t| t.get_active_tab())
+            .and_then(|n| n.kind.as_view())
+            .filter(|r| r.plugin_id == plugin_id);
+        PluginHeaderContext::new(self.router.open_panels_for(plugin_id), active_route)
+    }
+
+    pub fn search_state(&self, tab_id: TabId) -> Option<&TabSearchState> {
+        self.search_states.get(&tab_id)
+    }
+
+    pub fn tab_blink(&self) -> Option<&TabBlinkState> {
+        self.tab_blink.as_ref()
+    }
+
+    pub fn pending_drag_tab(&self) -> Option<TabId> {
+        self.pending_drag_tab
+    }
+
+    pub fn dragged_tab(&self) -> Option<TabId> {
+        self.dragged_tab
+    }
+
+    pub fn drop_target(&self) -> Option<&DropTarget> {
+        self.drop_target.as_ref()
+    }
+
+    pub fn drop_target_window(&self) -> Option<iced::window::Id> {
+        self.drop_target_window
+    }
+
+    pub fn is_resizing_sidebar(&self) -> bool {
+        self.is_resizing_sidebar
+    }
+
+    pub fn compiled_keybinds(&self) -> &CompiledKeybinds<ShellCommand> {
+        self.settings.compiled_keybinds()
+    }
+
+    pub fn current_modifiers(&self) -> iced::keyboard::Modifiers {
+        self.current_modifiers
     }
 
     pub fn plugin<P: ViewPlugin>(&self, plugin_id: &str) -> Option<&P> {
@@ -371,6 +615,42 @@ impl BrowserShell {
         self.router.plugin_mut::<P>(plugin_id)
     }
 
+    pub fn plugin_tabs<P: ViewPlugin>(
+        &self,
+        plugin_id: &str,
+    ) -> Option<&PluginTabStore<P::TabState>> {
+        self.router.plugin_tabs::<P>(plugin_id)
+    }
+
+    pub fn plugin_tabs_mut<P: ViewPlugin>(
+        &mut self,
+        plugin_id: &str,
+    ) -> Option<&mut PluginTabStore<P::TabState>> {
+        self.router.plugin_tabs_mut::<P>(plugin_id)
+    }
+
+    pub fn plugin_with_tabs<P: ViewPlugin>(
+        &self,
+        plugin_id: &str,
+    ) -> Option<(&P, &PluginTabStore<P::TabState>)> {
+        self.router.plugin_with_tabs::<P>(plugin_id)
+    }
+
+    pub fn plugin_with_tabs_mut<P: ViewPlugin>(
+        &mut self,
+        plugin_id: &str,
+    ) -> Option<(&mut P, &mut PluginTabStore<P::TabState>)> {
+        self.router.plugin_with_tabs_mut::<P>(plugin_id)
+    }
+
+    pub fn plugin_with_tabs_and_workspace_mut<P: ViewPlugin>(
+        &mut self,
+        plugin_id: &str,
+    ) -> Option<(&mut P, &mut PluginTabStore<P::TabState>, &ShellWorkspace)> {
+        let (plugin, tabs) = self.router.plugin_with_tabs_mut::<P>(plugin_id)?;
+        Some((plugin, tabs, &self.workspace))
+    }
+
     pub fn send_plugin_message<P: ViewPlugin>(
         &mut self,
         plugin_id: &str,
@@ -379,159 +659,110 @@ impl BrowserShell {
         self.update(ShellMessage::Plugin(RouterMessage::new(plugin_id, msg)))
     }
 
-    fn load_shell_settings(path: &Path) -> ShellSettings {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<ShellSettings>(&s).ok())
-            .unwrap_or_default()
-            .normalized()
-    }
-
-    fn load_effective_shell_settings(profile: &ShellProfile) -> ShellSettings {
-        let bootstrap_path = profile.bootstrap_shell_settings_path();
-        let bootstrap = Self::load_shell_settings(&bootstrap_path);
-        if let Some(ref custom_cfg) = bootstrap.custom_config_dir
-            && !custom_cfg.as_os_str().is_empty()
-            && custom_cfg != &profile.default_config_dir
-        {
-            let relocated_path = custom_cfg.join("shell.json");
-            if relocated_path.is_file() {
-                let mut relocated = Self::load_shell_settings(&relocated_path);
-                if relocated.custom_config_dir.is_none() {
-                    relocated.custom_config_dir = Some(custom_cfg.clone());
-                }
-                if relocated.custom_data_dir.is_none() {
-                    relocated.custom_data_dir = bootstrap.custom_data_dir.clone();
-                }
-                if relocated.custom_session_file.is_none() {
-                    relocated.custom_session_file = bootstrap.custom_session_file.clone();
-                }
-                return relocated.normalized();
-            }
-        }
-        bootstrap
-    }
+    // --- Settings & Session Persistence ---
 
     pub fn save_shell_settings(&self) {
-        if let Ok(json) = self.shell_settings.to_json_pretty() {
-            let primary = self.profile.shell_settings_path();
-            persist_file_nonblocking(
-                primary.clone(),
-                json.clone(),
-                self.profile.is_sandboxed,
-            );
-            let bootstrap = self.profile.bootstrap_shell_settings_path();
-            if bootstrap != primary {
-                persist_file_nonblocking(bootstrap, json, self.profile.is_sandboxed);
+        self.settings.persist_shell_settings();
+    }
+
+    pub fn persist_session(&self) {
+        if let Some(json) = self.workspace.to_session_json() {
+            self.settings.persist_session_json(&json);
+        }
+    }
+
+    fn load_workspace_from_settings(
+        settings: &SettingsController,
+        fallback_geom: WindowGeometry,
+    ) -> Option<(
+        ShellWorkspace,
+        WorkspaceEffects<iced::window::Id, PluginRoute>,
+    )> {
+        let content = settings.read_session_json()?;
+        if let Ok((mut ws, fx)) =
+            ShellWorkspace::from_session_json(&content, iced::window::Id::unique)
+        {
+            if ws.len() == 1
+                && let Some(pid) = ws.primary_id()
+            {
+                let _ = ws.set_window_geometry(
+                    pid,
+                    WindowGeometry {
+                        width: fallback_geom.width,
+                        height: fallback_geom.height,
+                        sidebar_visible: ws
+                            .window(pid)
+                            .map(|w| w.geometry.sidebar_visible)
+                            .unwrap_or(true),
+                    },
+                );
             }
+            return Some((ws, fx));
+        }
+        // Backward-compatible fallback for single-tree session.json files
+        let tree: TabTree<PluginRoute> = serde_json::from_str(&content).ok()?;
+        Some(ShellWorkspace::from_single_tree(
+            iced::window::Id::unique(),
+            tree,
+            fallback_geom,
+        ))
+    }
+
+    // --- WindowWorkspace & Causal Reconciliation Funnel (`commit`) ---
+
+    fn default_window_geometry(&self) -> WindowGeometry {
+        WindowGeometry {
+            width: self.settings.window_width.max(480.0),
+            height: self.settings.window_height.max(360.0),
+            sidebar_visible: true,
         }
     }
 
-    fn sync_profile_path_drafts(&mut self) {
-        self.profile_config_dir_draft = self.profile.config_dir.to_string_lossy().to_string();
-        self.profile_data_dir_draft = self.profile.data_dir.to_string_lossy().to_string();
-        self.profile_session_file_draft = self
-            .profile
-            .session_file_path()
-            .to_string_lossy()
-            .to_string();
-    }
-
-    fn apply_profile_config_dir(&mut self, new_dir_opt: Option<PathBuf>) {
-        let prev_default_backup = self
-            .profile
-            .default_settings_backup_path()
-            .to_string_lossy()
-            .to_string();
-        self.shell_settings.custom_config_dir = new_dir_opt
-            .filter(|p| !p.as_os_str().is_empty() && p != &self.profile.default_config_dir);
-        self.profile.apply_shell_path_overrides(&self.shell_settings);
-        if self.settings_backup_path == prev_default_backup {
-            self.settings_backup_path = self
-                .profile
-                .default_settings_backup_path()
-                .to_string_lossy()
-                .to_string();
+    fn rekey_window_and_chrome(&mut self, old_id: iced::window::Id, new_id: iced::window::Id) {
+        if old_id == new_id {
+            return;
         }
-        self.sync_profile_path_drafts();
-        self.router.rebind_profile(&self.profile);
-        for pid in self.router.registered_ids() {
-            self.router.save_plugin_settings(pid, &self.profile);
+        self.workspace.rekey_window(old_id, new_id);
+        if let Some(ch) = self.chrome.remove(&old_id) {
+            self.chrome.insert(new_id, ch);
+        } else if let Some(win) = self.workspace.window(new_id) {
+            self.chrome
+                .insert(new_id, WindowChrome::for_tree(win.tab_tree()));
         }
-        self.save_shell_settings();
-        self.settings_backup_status = Some(SettingsStatus::Success(format!(
-            "Saved Config Directory: {}",
-            self.profile.config_dir.display()
-        )));
-    }
-
-    fn apply_profile_data_dir(&mut self, new_dir_opt: Option<PathBuf>) {
-        self.shell_settings.custom_data_dir = new_dir_opt
-            .filter(|p| !p.as_os_str().is_empty() && p != &self.profile.default_data_dir);
-        self.profile.apply_shell_path_overrides(&self.shell_settings);
-        self.sync_profile_path_drafts();
-        self.router.rebind_profile(&self.profile);
-        for pid in self.router.registered_ids() {
-            self.router.save_plugin_settings(pid, &self.profile);
-        }
-        self.save_shell_settings();
-        self.sync_and_save_session();
-        self.settings_backup_status = Some(SettingsStatus::Success(format!(
-            "Saved Data Directory: {}",
-            self.profile.data_dir.display()
-        )));
-    }
-
-    fn apply_profile_session_file(&mut self, new_file_opt: Option<PathBuf>) {
-        let default_sess = self.profile.default_session_file_path();
-        self.shell_settings.custom_session_file =
-            new_file_opt.filter(|p| !p.as_os_str().is_empty() && p != &default_sess);
-        self.profile.apply_shell_path_overrides(&self.shell_settings);
-        self.sync_profile_path_drafts();
-        self.save_shell_settings();
-        self.sync_and_save_session();
-        self.settings_backup_status = Some(SettingsStatus::Success(format!(
-            "Saved Session File: {}",
-            self.profile.session_file_path().display()
-        )));
-    }
-
-    fn recompile_shell_keybinds(&mut self) {
-        let mut merged = default_shell_keybinds();
-        for (k, v) in &self.shell_settings.shell_keybinds {
-            merged.insert(k.clone(), v.clone());
-        }
-        self.compiled_keybinds = CompiledKeybinds::compile(&merged);
-    }
-
-    fn load_session_from_file(path: &Path) -> Option<TabTree<PluginRoute>> {
-        let content = std::fs::read_to_string(path).ok()?;
-        let mut tree: TabTree<PluginRoute> = serde_json::from_str(&content).ok()?;
-        tree.session_path = Some(path.to_path_buf());
-        let next = tree.next_id_value();
-        tree.bump_next_id(next);
-        Some(tree)
     }
 
     pub fn ensure_main_window_opened(&mut self) -> Task<ShellMessage> {
-        if let Some(id) = self.main_window_id {
-            if !self.app_window_order.contains(&id) {
-                self.app_window_order.insert(0, id);
-            }
+        if self.primary_os_window_opened {
             return Task::none();
         }
-        let w = self.window_width.max(480.0);
-        let h = self.window_height.max(360.0);
+        let geom = self
+            .workspace
+            .primary_id()
+            .and_then(|id| self.workspace.window(id))
+            .map(|win| WindowGeometry {
+                width: win.geometry.width.max(480.0),
+                height: win.geometry.height.max(360.0),
+                sidebar_visible: win.geometry.sidebar_visible,
+            })
+            .unwrap_or_else(|| self.default_window_geometry());
         let (main_id, open_task) = iced::window::open(Self::window_settings(
-            &self.profile.app_id,
-            w,
-            h,
+            &self.settings.profile().app_id,
+            geom.width,
+            geom.height,
             iced::window::Position::Centered,
         ));
-        self.main_window_id = Some(main_id);
-        if !self.app_window_order.contains(&main_id) {
-            self.app_window_order.insert(0, main_id);
+        if let Some(old_primary) = self.workspace.primary_id() {
+            self.rekey_window_and_chrome(old_primary, main_id);
+        } else {
+            let mut tree = TabTree::new();
+            tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
+            let _ = self.workspace.open_window(main_id, tree, geom, true);
+            if let Some(win) = self.workspace.window(main_id) {
+                self.chrome
+                    .insert(main_id, WindowChrome::for_tree(win.tab_tree()));
+            }
         }
+        self.primary_os_window_opened = true;
         open_task.map(ShellMessage::MainWindowOpened)
     }
 
@@ -554,281 +785,657 @@ impl BrowserShell {
     }
 
     pub fn is_app_window(&self, window_id: iced::window::Id) -> bool {
-        self.main_window_id == Some(window_id) || self.app_windows.contains_key(&window_id)
-    }
-
-    pub fn max_next_tab_id(&self) -> u64 {
-        let mut next = self.tab_tree.next_id_value();
-        for w in self.app_windows.values() {
-            next = next.max(w.tab_tree.next_id_value());
-        }
-        next
-    }
-
-    pub fn sync_global_next_tab_id(&mut self) {
-        let next = self.max_next_tab_id();
-        self.tab_tree.bump_next_id(next);
-        for w in self.app_windows.values_mut() {
-            w.tab_tree.bump_next_id(next);
-        }
+        self.workspace.contains_window(window_id)
     }
 
     pub fn tab_tree_for_window(&self, window_id: iced::window::Id) -> Option<&TabTree<PluginRoute>> {
-        if self.main_window_id == Some(window_id) {
-            Some(&self.tab_tree)
-        } else {
-            self.app_windows.get(&window_id).map(|w| &w.tab_tree)
-        }
+        self.workspace.window(window_id).map(|w| w.tab_tree())
     }
 
     pub fn window_owning_tab(&self, id: TabId) -> Option<iced::window::Id> {
-        if self.tab_tree.nodes.contains_key(&id) {
-            return self.main_window_id;
-        }
-        self.app_windows
-            .iter()
-            .find_map(|(&wid, w)| w.tab_tree.nodes.contains_key(&id).then_some(wid))
+        self.workspace.window_containing_tab(id)
     }
 
     pub fn can_move_tab_to_new_window_any_window(&self, id: TabId) -> bool {
-        if self.tab_tree.nodes.contains_key(&id) {
-            return self.tab_tree.can_move_to_new_window(id);
-        }
-        self.app_windows
-            .values()
-            .find(|w| w.tab_tree.nodes.contains_key(&id))
-            .is_some_and(|w| w.tab_tree.can_move_to_new_window(id))
+        let Some(wid) = self.workspace.window_containing_tab(id) else {
+            return false;
+        };
+        self.workspace
+            .window(wid)
+            .is_some_and(|w| w.tab_tree().can_move_to_new_window(id))
     }
 
     pub fn window_geometry(
         &self,
         window_id: iced::window::Id,
     ) -> Option<(bool, f32, f32, Option<iced::Point>)> {
-        if Some(window_id) == self.main_window_id {
-            Some((
-                self.sidebar_visible,
-                self.window_width,
-                self.window_height,
-                self.window_position,
-            ))
-        } else {
-            self.app_windows.get(&window_id).map(|w| {
-                (
-                    w.sidebar_visible,
-                    w.window_width,
-                    w.window_height,
-                    w.window_position,
-                )
-            })
-        }
+        self.workspace.window(window_id).map(|w| {
+            let pos = self.chrome.get(&window_id).and_then(|c| c.screen_position);
+            (
+                w.geometry.sidebar_visible,
+                w.geometry.width,
+                w.geometry.height,
+                pos,
+            )
+        })
     }
 
     pub fn query_all_app_window_positions(&self) -> Task<ShellMessage> {
         let mut tasks = Vec::new();
-        if let Some(main_id) = self.main_window_id {
-            tasks.push(iced::window::position(main_id).map(move |position| {
+        for &wid in self.workspace.window_ids() {
+            tasks.push(iced::window::position(wid).map(move |position| {
                 ShellMessage::WindowPositionUpdated {
-                    window_id: main_id,
+                    window_id: wid,
                     position,
                 }
             }));
         }
-        for &wid in self.app_windows.keys() {
-            if Some(wid) != self.main_window_id {
-                tasks.push(iced::window::position(wid).map(move |position| {
-                    ShellMessage::WindowPositionUpdated {
-                        window_id: wid,
-                        position,
-                    }
-                }));
+        Task::batch(tasks)
+    }
+
+    /// Focuses `target_window_id` in O(1) via [`WindowWorkspace::focus_window`].
+    pub fn focus_app_window(&mut self, target_window_id: iced::window::Id) -> bool {
+        let fx = self.workspace.focus_window(target_window_id);
+        fx.focused_window.is_some()
+    }
+
+    pub fn sync_plugins_open_panels(&mut self) {
+        self.router.sync_open_panels(&self.dockable_panels);
+    }
+
+    pub fn has_any_open_private_window(&self) -> bool {
+        self.workspace.has_any_open_private_window()
+    }
+
+    pub fn has_any_live_private_context(&self) -> bool {
+        self.workspace.has_any_private_context()
+    }
+
+    fn sync_dockable_panel_pins(&mut self, all_private_closed: bool) -> Task<ShellMessage> {
+        let live_ids = self.workspace.all_live_tab_ids();
+        let private_ids = self.workspace.all_private_live_tab_ids();
+        let mut to_close: Vec<DockablePanelId> = Vec::new();
+        let mut cleared: Vec<DockablePanelId> = Vec::new();
+        for (id, st) in &mut self.dockable_panels {
+            if all_private_closed
+                && st.is_open
+                && (st.opened_in_private
+                    || st
+                        .pinned_tab_id
+                        .is_some_and(|p| private_ids.contains(&p) || !live_ids.contains(&p)))
+            {
+                to_close.push(id.clone());
+                continue;
+            }
+            let mut did_clear = st.clear_if_pinned_to_missing(&live_ids);
+            if all_private_closed && st.clear_if_pinned_to_private(&private_ids) {
+                did_clear = true;
+            }
+            if did_clear {
+                cleared.push(id.clone());
+            }
+        }
+        if to_close.is_empty() && cleared.is_empty() {
+            return Task::none();
+        }
+        let mut tasks = Vec::new();
+        for id in to_close {
+            tasks.push(self.close_dockable_panel(&id, true));
+        }
+        if !cleared.is_empty() {
+            self.sync_plugins_open_panels();
+            let ctx = self.make_plugin_update_ctx(self.workspace.focused_id());
+            for id in cleared {
+                let out = self.router.dispatch_event(
+                    &self.workspace,
+                    &id.plugin_id,
+                    ctx,
+                    &mut self.media_cache,
+                    PluginEvent::PanelPinChanged {
+                        panel_key: id.panel_key,
+                        pinned_tab_id: None,
+                    },
+                );
+                tasks.push(self.apply_plugin_outcome(Some(&id.plugin_id), out));
             }
         }
         Task::batch(tasks)
     }
 
-    /// Swaps `target_window_id` into primary active state (`self.tab_tree`), preserving global
-    /// closed-tab/window stacks and monotonic `TabId` allocation across all windows.
-    pub fn focus_app_window(&mut self, target_window_id: iced::window::Id) -> bool {
-        if self.main_window_id == Some(target_window_id) {
-            self.app_window_order.retain(|&id| id != target_window_id);
-            self.app_window_order.push(target_window_id);
-            return true;
-        }
-        let Some(mut target_state) = self.app_windows.remove(&target_window_id) else {
-            return false;
-        };
-        let next_id = self.max_next_tab_id();
-        let closed_tabs = std::mem::take(&mut self.tab_tree.closed_tabs);
-        let closed_windows = std::mem::take(&mut self.tab_tree.closed_windows);
-        let private_closed_tabs = std::mem::take(&mut self.tab_tree.private_closed_tabs);
-        let private_closed_windows = std::mem::take(&mut self.tab_tree.private_closed_windows);
-        let session_path = self
-            .tab_tree
-            .session_path
-            .clone()
-            .or_else(|| Some(self.profile.session_file_path()));
-
-        if let Some(old_main_id) = self.main_window_id {
-            let mut old_tree = std::mem::take(&mut self.tab_tree);
-            old_tree.bump_next_id(next_id);
-            let mut old_win = AppWindowState::new(old_main_id, old_tree);
-            old_win.sidebar_url_input = std::mem::take(&mut self.sidebar_url_input);
-            old_win.sidebar_visible = self.sidebar_visible;
-            old_win.is_search_open = self.is_search_open;
-            old_win.is_history_open = self.is_history_open;
-            old_win.context_menu_tab = self.context_menu_tab.take();
-            old_win.renaming_tab = self.renaming_tab.take();
-            old_win.renaming_title = std::mem::take(&mut self.renaming_title);
-            old_win.window_width = self.window_width;
-            old_win.window_height = self.window_height;
-            old_win.window_position = self.window_position;
-            self.app_windows.insert(old_main_id, old_win);
-        }
-
-        target_state.tab_tree.closed_tabs = closed_tabs;
-        target_state.tab_tree.closed_windows = closed_windows;
-        target_state.tab_tree.private_closed_tabs = private_closed_tabs;
-        target_state.tab_tree.private_closed_windows = private_closed_windows;
-        if !target_state.tab_tree.is_private_window {
-            target_state.tab_tree.session_path = session_path;
-        }
-        target_state.tab_tree.bump_next_id(next_id);
-
-        self.tab_tree = target_state.tab_tree;
-        self.sidebar_url_input = target_state.sidebar_url_input;
-        self.sidebar_visible = target_state.sidebar_visible;
-        self.is_search_open = target_state.is_search_open;
-        self.is_history_open = target_state.is_history_open;
-        self.context_menu_tab = target_state.context_menu_tab;
-        self.renaming_tab = target_state.renaming_tab;
-        self.renaming_title = target_state.renaming_title;
-        self.window_width = target_state.window_width;
-        self.window_height = target_state.window_height;
-        self.window_position = target_state.window_position;
-        self.main_window_id = Some(target_window_id);
-        self.app_window_order.retain(|&id| id != target_window_id);
-        self.app_window_order.push(target_window_id);
-        self.sync_plugins_open_tree();
-        true
+    /// Single causal reconciliation funnel for every [`WindowWorkspace`] mutation:
+    /// opens/closes OS windows, updates [`WindowChrome`] & `DockablePanel` pins, runs
+    /// [`ViewRouter::reconcile`], and persists `session.json` when `fx.session_dirty` is set.
+    pub(crate) fn commit(
+        &mut self,
+        fx: WorkspaceEffects<iced::window::Id, PluginRoute>,
+    ) -> Task<ShellMessage> {
+        self.commit_inner(fx, true, true)
     }
 
-    pub fn sync_plugins_open_tree(&mut self) {
-        let mut trees: Vec<&TabTree<PluginRoute>> = vec![&self.tab_tree];
-        for win in self.app_windows.values() {
-            trees.push(&win.tab_tree);
-        }
-        self.router.sync_open_trees(&trees);
-    }
+    fn commit_inner(
+        &mut self,
+        mut fx: WorkspaceEffects<iced::window::Id, PluginRoute>,
+        open_os_windows: bool,
+        emit_os_window_close: bool,
+    ) -> Task<ShellMessage> {
+        let mut tasks: Vec<Task<ShellMessage>> = Vec::new();
 
-    pub fn sync_and_save_session(&mut self) {
-        self.sync_global_next_tab_id();
-        self.sync_plugins_open_tree();
-        let sess_path = self.profile.session_file_path();
-        if !self.tab_tree.is_private_window {
-            self.tab_tree.session_path = Some(sess_path.clone());
-            let mut secondary = Vec::new();
-            for &win_id in &self.app_window_order {
-                if Some(win_id) != self.main_window_id
-                    && let Some(w) = self.app_windows.get(&win_id)
-                    && !w.tab_tree.is_private_window
-                {
-                    secondary.push(w.tab_tree.to_window_snapshot(
-                        w.window_width.round().max(320.0) as u32,
-                        w.window_height.round().max(240.0) as u32,
-                        w.sidebar_visible,
-                    ));
-                }
+        // 1. Open real OS windows for newly created workspace windows (rekeying placeholder IDs).
+        if !fx.opened_windows.is_empty() && open_os_windows {
+            let old_primary_before = self.workspace.primary_id();
+            let was_primary_opened = self.primary_os_window_opened;
+            let main_task = self.ensure_main_window_opened();
+            if !was_primary_opened
+                && let (Some(old_p), Some(new_p)) = (old_primary_before, self.workspace.primary_id())
+            {
+                fx.rekey_window(old_p, new_p);
             }
-            self.tab_tree.secondary_windows = secondary;
-            if let Ok(json) = self.tab_tree.serialize_session_pretty() {
-                persist_file_nonblocking(sess_path, json, self.profile.is_sandboxed);
+            tasks.push(main_task);
+
+            let pending_opens = fx.opened_windows.clone();
+            for (idx, (placeholder_wid, geom)) in pending_opens.into_iter().enumerate() {
+                if !was_primary_opened && idx == 0 && Some(placeholder_wid) == self.workspace.primary_id() {
+                    continue;
+                }
+                let w = geom.width.max(480.0);
+                let h = geom.height.max(360.0);
+                let (real_wid, open_task) = iced::window::open(Self::window_settings(
+                    &self.settings.profile().app_id,
+                    w,
+                    h,
+                    iced::window::Position::Default,
+                ));
+                self.rekey_window_and_chrome(placeholder_wid, real_wid);
+                fx.rekey_window(placeholder_wid, real_wid);
+                tasks.push(open_task.map(ShellMessage::AppWindowOpened));
+            }
+        }
+
+        // 2. Sync per-window WindowChrome for opened, closed, and tab-mutated windows.
+        for (wid, _) in &fx.opened_windows {
+            if let Some(win) = self.workspace.window(*wid) {
+                self.chrome
+                    .insert(*wid, WindowChrome::for_tree(win.tab_tree()));
+            }
+        }
+        for wid in &fx.closed_windows {
+            self.chrome.remove(wid);
+            if emit_os_window_close {
+                tasks.push(iced::window::close(*wid));
+            }
+        }
+        for (tid, _, _) in &fx.stashed_tabs {
+            self.search_states.remove(tid);
+            for ch in self.chrome.values_mut() {
+                ch.clear_tab_ephemeral(*tid);
+            }
+            if self.dragged_tab == Some(*tid) {
+                self.cancel_drag_state();
+            }
+        }
+        for tid in &fx.discarded_tabs {
+            self.search_states.remove(tid);
+            for ch in self.chrome.values_mut() {
+                ch.clear_tab_ephemeral(*tid);
+            }
+        }
+        for (wid, _, _, _) in &fx.activated_tabs {
+            if let Some(win) = self.workspace.window(*wid) {
+                self.chrome
+                    .entry(*wid)
+                    .or_default()
+                    .sync_url_from_tree(win.tab_tree());
+            }
+        }
+        if let Some(affected) = fx.affected_tab
+            && let Some(wid) = self.workspace.window_containing_tab(affected)
+            && let Some(win) = self.workspace.window(wid)
+            && win.active_tab_id() == Some(affected)
+            && win.active_tab().is_some_and(|n| n.kind.is_blank())
+        {
+            self.chrome
+                .entry(wid)
+                .or_default()
+                .sync_url_from_tree(win.tab_tree());
+        }
+
+        if let Some(blink_tid) = fx.matched_existing_tab {
+            self.tab_blink = Some(TabBlinkState {
+                tab_id: blink_tid,
+                start_time: std::time::Instant::now(),
+            });
+        }
+
+        // 3. Reconcile DockablePanel pins against live / private tabs.
+        tasks.push(self.sync_dockable_panel_pins(fx.all_private_closed));
+
+        // 4. Reconcile ViewRouter & PluginTabStores in causal order.
+        let plugin_outcomes = self.router.reconcile(
+            &self.workspace,
+            &fx,
+            self.current_modifiers,
+            &mut self.media_cache,
+            &self.settings,
+            self.settings.profile().is_standalone,
+        );
+        for (pid, pout) in plugin_outcomes {
+            tasks.push(self.apply_plugin_outcome(Some(&pid), pout));
+        }
+
+        // 5. Persist WorkspaceSession when dirty.
+        if fx.session_dirty {
+            self.persist_session();
+        }
+
+        Task::batch(tasks)
+    }
+
+    // --- DockablePanel Hosting ---
+
+    fn ensure_dockable_panel(&mut self, panel_id: &DockablePanelId) -> &mut DockablePanelState {
+        let prefs = self
+            .settings
+            .dockable_panels
+            .get(&panel_id.prefs_key())
+            .cloned()
+            .unwrap_or_default();
+        self.dockable_panels
+            .entry(panel_id.clone())
+            .or_insert_with(|| {
+                let mut st = DockablePanelState::new(prefs.width, prefs.height, 300.0, 200.0);
+                st.is_detached = prefs.detached;
+                st.always_on_top = prefs.always_on_top;
+                st.position = prefs.x.zip(prefs.y).map(|(x, y)| iced::Point::new(x, y));
+                st.detached_position = prefs
+                    .detached_x
+                    .zip(prefs.detached_y)
+                    .map(|(x, y)| iced::Point::new(x, y));
+                st
+            })
+    }
+
+    fn is_panel_private(&self, panel_id: &DockablePanelId) -> bool {
+        let private_tabs = self.workspace.all_private_live_tab_ids();
+        if let Some(st) = self.dockable_panels.get(panel_id) {
+            if st.opened_in_private {
+                return true;
+            }
+            if let Some(pinned) = st.pinned_tab_id {
+                return private_tabs.contains(&pinned);
+            }
+        }
+        self.workspace
+            .focused_window()
+            .is_some_and(|w| w.tab_tree().is_private_context(w.active_tab_id()))
+    }
+
+    fn persist_dockable_panel_prefs(&mut self, panel_id: &DockablePanelId) {
+        if self.is_panel_private(panel_id) {
+            return;
+        }
+        let Some(st) = self.dockable_panels.get(panel_id) else {
+            return;
+        };
+        let prefs = DockablePanelPrefs {
+            width: st.width,
+            height: st.height,
+            detached: st.is_detached,
+            always_on_top: st.always_on_top,
+            x: st.position.map(|p| p.x),
+            y: st.position.map(|p| p.y),
+            detached_x: st.detached_position.map(|p| p.x),
+            detached_y: st.detached_position.map(|p| p.y),
+        };
+        self.settings.save_panel_prefs(panel_id.prefs_key(), prefs);
+    }
+
+    fn find_detached_panel_by_window(
+        &self,
+        window_id: iced::window::Id,
+    ) -> Option<(&DockablePanelId, &DockablePanelState)> {
+        self.dockable_panels
+            .iter()
+            .find(|(_, st)| st.is_open && st.detached_window_id == Some(window_id))
+    }
+
+    fn sync_detached_panel_window(&mut self, panel_id: &DockablePanelId) -> Task<ShellMessage> {
+        let app_id_base = self.settings.profile().app_id.clone();
+        let Some(st) = self.dockable_panels.get_mut(panel_id) else {
+            return Task::none();
+        };
+        if st.is_open && st.is_detached {
+            if let Some(existing_wid) = st.detached_window_id {
+                return iced::window::gain_focus(existing_wid);
+            }
+            let w = st.effective_width();
+            let h = st.height.max(st.min_height).max(200.0);
+            let level = if st.always_on_top {
+                iced::window::Level::AlwaysOnTop
+            } else {
+                iced::window::Level::Normal
+            };
+            let position = st
+                .detached_position
+                .map(iced::window::Position::Specific)
+                .unwrap_or(iced::window::Position::Default);
+            #[allow(unused_variables)]
+            let app_id_full = format!("{app_id_base},panel-{}", panel_id.panel_key);
+            let (win_id, open_task) = iced::window::open(iced::window::Settings {
+                size: iced::Size::new(w, h),
+                min_size: Some(iced::Size::new(st.min_width.max(160.0), st.min_height.max(120.0))),
+                position,
+                level,
+                #[cfg(target_os = "linux")]
+                platform_specific: iced::window::settings::PlatformSpecific {
+                    application_id: app_id_full,
+                    override_redirect: false,
+                },
+                ..Default::default()
+            });
+            st.detached_window_id = Some(win_id);
+            open_task.map(ShellMessage::DetachedPanelWindowOpened)
+        } else if let Some(wid) = st.detached_window_id.take() {
+            iced::window::close(wid)
+        } else {
+            Task::none()
+        }
+    }
+
+    fn close_dockable_panel(
+        &mut self,
+        panel_id: &DockablePanelId,
+        notify_plugin: bool,
+    ) -> Task<ShellMessage> {
+        if self
+            .pending_panel_interaction
+            .as_ref()
+            .is_some_and(|(pid, _)| pid == panel_id)
+        {
+            self.pending_panel_interaction = None;
+        }
+        let active_tab = self.focused_tree().and_then(|t| t.active_tab_id);
+        let mut close_win_task = Task::none();
+        let target_tab;
+        let had_pin;
+        if let Some(st) = self.dockable_panels.get_mut(panel_id) {
+            if !st.is_open && st.detached_window_id.is_none() {
+                return Task::none();
+            }
+            target_tab = st.pinned_tab_id.or(active_tab);
+            had_pin = st.pinned_tab_id.take().is_some();
+            st.is_open = false;
+            st.opened_in_private = false;
+            st.end_pointer_interaction();
+            if let Some(wid) = st.detached_window_id.take() {
+                close_win_task = iced::window::close(wid);
             }
         } else {
-            let mut regular_win_ids = self.app_window_order.iter().copied().filter(|&wid| {
-                Some(wid) != self.main_window_id
-                    && self
-                        .app_windows
-                        .get(&wid)
-                        .is_some_and(|w| !w.tab_tree.is_private_window)
-            });
-            if let Some(first_reg_id) = regular_win_ids.next()
-                && let Some(first_reg) = self.app_windows.get(&first_reg_id)
-            {
-                let mut save_tree = first_reg.tab_tree.clone();
-                save_tree.session_path = Some(sess_path.clone());
-                save_tree.closed_tabs = self.tab_tree.closed_tabs.clone();
-                save_tree.closed_windows = self.tab_tree.closed_windows.clone();
-                let mut secondary = Vec::new();
-                for wid in regular_win_ids {
-                    if let Some(w) = self.app_windows.get(&wid) {
-                        secondary.push(w.tab_tree.to_window_snapshot(
-                            w.window_width.round().max(320.0) as u32,
-                            w.window_height.round().max(240.0) as u32,
-                            w.sidebar_visible,
-                        ));
-                    }
+            return Task::none();
+        }
+        self.sync_plugins_open_panels();
+
+        if notify_plugin {
+            let ctx = self.make_plugin_update_ctx(self.workspace.focused_id());
+            let mut tasks = vec![close_win_task];
+            if had_pin {
+                let pin_out = self.router.dispatch_event(
+                    &self.workspace,
+                    &panel_id.plugin_id,
+                    ctx,
+                    &mut self.media_cache,
+                    PluginEvent::PanelPinChanged {
+                        panel_key: panel_id.panel_key.clone(),
+                        pinned_tab_id: None,
+                    },
+                );
+                tasks.push(self.apply_plugin_outcome(Some(&panel_id.plugin_id), pin_out));
+            }
+            let out = self.router.dispatch_event(
+                &self.workspace,
+                &panel_id.plugin_id,
+                ctx,
+                &mut self.media_cache,
+                PluginEvent::PanelClosed {
+                    panel_key: panel_id.panel_key.clone(),
+                    target_tab,
+                },
+            );
+            tasks.push(self.apply_plugin_outcome(Some(&panel_id.plugin_id), out));
+            Task::batch(tasks)
+        } else {
+            close_win_task
+        }
+    }
+
+    fn current_context_is_private(&self, explicit_tab: Option<TabId>) -> bool {
+        if let Some(tid) = explicit_tab {
+            return self.workspace.all_private_live_tab_ids().contains(&tid);
+        }
+        self.workspace
+            .focused_window()
+            .is_some_and(|w| w.tab_tree().is_private_context(w.active_tab_id()))
+    }
+
+    fn handle_plugin_panel_action(
+        &mut self,
+        plugin_id: &str,
+        action: PluginPanelAction,
+    ) -> Task<ShellMessage> {
+        match action {
+            PluginPanelAction::Open {
+                panel_key,
+                pin_to_tab,
+            } => {
+                let id = DockablePanelId::new(plugin_id, panel_key);
+                let is_priv = self.current_context_is_private(pin_to_tab);
+                let st = self.ensure_dockable_panel(&id);
+                st.is_open = true;
+                st.is_collapsed = false;
+                st.opened_in_private = is_priv;
+                if pin_to_tab.is_some() {
+                    st.pinned_tab_id = pin_to_tab;
                 }
-                save_tree.secondary_windows = secondary;
-                if let Ok(json) = save_tree.serialize_session_pretty() {
-                    persist_file_nonblocking(sess_path, json, self.profile.is_sandboxed);
+                self.sync_plugins_open_panels();
+                self.sync_detached_panel_window(&id)
+            }
+            PluginPanelAction::Toggle { panel_key } => {
+                let id = DockablePanelId::new(plugin_id, panel_key);
+                let already_open = self.dockable_panels.get(&id).is_some_and(|s| s.is_open);
+                if already_open {
+                    self.close_dockable_panel(&id, true)
+                } else {
+                    let is_priv = self.current_context_is_private(None);
+                    let st = self.ensure_dockable_panel(&id);
+                    st.is_open = true;
+                    st.is_collapsed = false;
+                    st.opened_in_private = is_priv;
+                    self.sync_plugins_open_panels();
+                    self.sync_detached_panel_window(&id)
                 }
             }
+            PluginPanelAction::Close { panel_key } => {
+                let id = DockablePanelId::new(plugin_id, panel_key);
+                self.close_dockable_panel(&id, false)
+            }
+            PluginPanelAction::SetPin {
+                panel_key,
+                pinned_tab_id,
+            } => {
+                let id = DockablePanelId::new(plugin_id, panel_key);
+                let pin_priv = pinned_tab_id.map(|tid| self.current_context_is_private(Some(tid)));
+                let st = self.ensure_dockable_panel(&id);
+                st.pinned_tab_id = pinned_tab_id;
+                if let Some(is_priv) = pin_priv {
+                    st.opened_in_private = is_priv;
+                }
+                self.sync_plugins_open_panels();
+                Task::none()
+            }
+            PluginPanelAction::SetDetached {
+                panel_key,
+                detached,
+            } => {
+                let id = DockablePanelId::new(plugin_id, panel_key);
+                let st = self.ensure_dockable_panel(&id);
+                st.is_detached = detached;
+                st.end_pointer_interaction();
+                self.sync_plugins_open_panels();
+                self.persist_dockable_panel_prefs(&id);
+                self.sync_detached_panel_window(&id)
+            }
+            PluginPanelAction::ToggleDetach { panel_key } => {
+                let id = DockablePanelId::new(plugin_id, panel_key);
+                let st = self.ensure_dockable_panel(&id);
+                st.is_detached = !st.is_detached;
+                st.end_pointer_interaction();
+                self.sync_plugins_open_panels();
+                self.persist_dockable_panel_prefs(&id);
+                self.sync_detached_panel_window(&id)
+            }
         }
     }
 
-    pub fn has_any_open_private_window(&self) -> bool {
-        self.tab_tree.is_private_window
-            || self.app_windows.values().any(|w| w.tab_tree.is_private_window)
+    fn handle_dockable_panel_ui_action(
+        &mut self,
+        window_id: Option<iced::window::Id>,
+        panel_id: DockablePanelId,
+        action: DockablePanelAction,
+    ) -> Task<ShellMessage> {
+        match action {
+            DockablePanelAction::StartDrag => {
+                let st = self.ensure_dockable_panel(&panel_id);
+                st.resizing_origin = None;
+                self.pending_panel_interaction = Some((panel_id, false));
+                Task::none()
+            }
+            DockablePanelAction::StartResize => {
+                let st = self.ensure_dockable_panel(&panel_id);
+                st.dragging_offset = None;
+                self.pending_panel_interaction = Some((panel_id, true));
+                Task::none()
+            }
+            DockablePanelAction::TogglePin => {
+                let active_tab = window_id
+                    .and_then(|wid| self.workspace.window(wid))
+                    .or_else(|| self.workspace.focused_window())
+                    .and_then(|w| w.active_tab_id());
+                let active_is_priv = active_tab.is_some_and(|tid| self.current_context_is_private(Some(tid)));
+                let st = self.ensure_dockable_panel(&panel_id);
+                st.toggle_pin(active_tab);
+                let new_pin = st.pinned_tab_id;
+                if new_pin.is_some() {
+                    st.opened_in_private = active_is_priv;
+                }
+                self.sync_plugins_open_panels();
+                let ctx = self.make_plugin_update_ctx(self.workspace.focused_id());
+                let out = self.router.dispatch_event(
+                    &self.workspace,
+                    &panel_id.plugin_id,
+                    ctx,
+                    &mut self.media_cache,
+                    PluginEvent::PanelPinChanged {
+                        panel_key: panel_id.panel_key,
+                        pinned_tab_id: new_pin,
+                    },
+                );
+                self.apply_plugin_outcome(Some(&panel_id.plugin_id), out)
+            }
+            DockablePanelAction::ToggleCollapse => {
+                let st = self.ensure_dockable_panel(&panel_id);
+                st.is_collapsed = !st.is_collapsed;
+                st.end_pointer_interaction();
+                Task::none()
+            }
+            DockablePanelAction::ToggleAlwaysOnTop => {
+                let st = self.ensure_dockable_panel(&panel_id);
+                st.always_on_top = !st.always_on_top;
+                let always_on_top = st.always_on_top;
+                let det_wid = st.detached_window_id;
+                self.persist_dockable_panel_prefs(&panel_id);
+                if let Some(wid) = det_wid {
+                    let level = if always_on_top {
+                        iced::window::Level::AlwaysOnTop
+                    } else {
+                        iced::window::Level::Normal
+                    };
+                    return iced::window::set_level(wid, level);
+                }
+                Task::none()
+            }
+            DockablePanelAction::ToggleDetach => {
+                let st = self.ensure_dockable_panel(&panel_id);
+                st.is_detached = !st.is_detached;
+                st.end_pointer_interaction();
+                self.sync_plugins_open_panels();
+                self.persist_dockable_panel_prefs(&panel_id);
+                self.sync_detached_panel_window(&panel_id)
+            }
+            DockablePanelAction::Close => self.close_dockable_panel(&panel_id, true),
+        }
     }
 
-    pub fn has_any_live_private_context(&self) -> bool {
-        self.has_any_open_private_window()
-            || self.tab_tree.has_any_private_tabs()
-            || self
-                .app_windows
-                .values()
-                .any(|w| w.tab_tree.has_any_private_tabs())
-    }
+    fn handle_dockable_panel_cursor_moved(
+        &mut self,
+        window_id: iced::window::Id,
+        position: iced::Point,
+    ) -> Task<ShellMessage> {
+        let (win_w, win_h) = self
+            .workspace
+            .window(window_id)
+            .or_else(|| self.workspace.focused_window())
+            .map(|w| (w.geometry.width, w.geometry.height))
+            .unwrap_or((1280.0, 800.0));
 
-    fn notify_closed_tabs_pruned(&mut self) {
-        let mut retained = HashSet::new();
-        for entry in self
-            .tab_tree
-            .closed_tabs
+        if let Some((pending_id, is_resize)) = self.pending_panel_interaction.take() {
+            if let Some(st) = self.dockable_panels.get_mut(&pending_id) {
+                if is_resize {
+                    st.start_resize_at(position);
+                } else {
+                    st.start_drag_at(position, win_w, win_h);
+                }
+            }
+            return Task::none();
+        }
+
+        let active_id = self
+            .dockable_panels
             .iter()
-            .chain(self.tab_tree.private_closed_tabs.iter())
-        {
-            for node in &entry.subtree.nodes {
-                retained.insert(node.id);
+            .find_map(|(id, st)| st.is_interacting().then(|| id.clone()));
+        let Some(panel_id) = active_id else {
+            return Task::none();
+        };
+
+        let outcome = if let Some(st) = self.dockable_panels.get_mut(&panel_id) {
+            st.on_cursor_moved(position, win_w, win_h)
+        } else {
+            DockableDragOutcome::None
+        };
+
+        if matches!(outcome, DockableDragOutcome::AutoDetach) {
+            if let Some(st) = self.dockable_panels.get_mut(&panel_id) {
+                st.is_detached = true;
             }
+            self.sync_plugins_open_panels();
+            self.persist_dockable_panel_prefs(&panel_id);
+            return self.sync_detached_panel_window(&panel_id);
         }
-        for entry in self
-            .tab_tree
-            .closed_windows
-            .iter()
-            .chain(self.tab_tree.private_closed_windows.iter())
-        {
-            for &id in entry.window.nodes.keys() {
-                retained.insert(id);
-            }
-        }
-        self.router.on_closed_tabs_pruned(&retained);
+        Task::none()
     }
 
-    fn cleanup_private_state_if_needed(&mut self) {
-        if !self.has_any_open_private_window() {
-            self.tab_tree.clear_all_private_closed_history();
-            for w in self.app_windows.values_mut() {
-                w.tab_tree.clear_all_private_closed_history();
+    fn handle_dockable_panel_pointer_released(&mut self) {
+        self.pending_panel_interaction = None;
+        let mut interacted_ids = Vec::new();
+        for (id, st) in &mut self.dockable_panels {
+            if st.end_pointer_interaction() {
+                interacted_ids.push(id.clone());
             }
-            self.notify_closed_tabs_pruned();
         }
-        if !self.has_any_live_private_context() {
-            self.tab_tree.clear_all_private_closed_history();
-            self.notify_closed_tabs_pruned();
-            self.router.on_all_private_closed();
+        for id in interacted_ids {
+            self.persist_dockable_panel_prefs(&id);
         }
     }
+
+    // --- Theme & Window Titles ---
 
     pub fn active_plugin_for_tree<'a>(
         &'a self,
@@ -841,8 +1448,8 @@ impl BrowserShell {
                     None
                 } else if self.router.is_plugin_enabled(
                     &route.plugin_id,
-                    &self.shell_settings,
-                    self.profile.is_standalone,
+                    &self.settings,
+                    self.settings.profile().is_standalone,
                 ) {
                     Some(route.plugin_id.as_str())
                 } else {
@@ -854,8 +1461,8 @@ impl BrowserShell {
                 .homogeneous_container_plugin(
                     tab_tree,
                     active.id,
-                    &self.shell_settings,
-                    self.profile.is_standalone,
+                    &self.settings,
+                    self.settings.profile().is_standalone,
                 )
                 .map(|(pid, _)| pid),
             ShellTabKind::Blank => None,
@@ -863,85 +1470,101 @@ impl BrowserShell {
     }
 
     pub fn global_palette(&self) -> AppPalette {
-        resolve_palette(
-            &self.shell_settings.theme,
-            self.shell_settings.custom_colors.as_ref(),
-        )
+        self.settings.global_palette()
     }
 
     pub fn content_palette_for_plugin(&self, plugin_id: Option<&str>) -> AppPalette {
-        if let Some(pid) = plugin_id
-            && let Some(ov) = self.shell_settings.plugin_themes.get(pid)
-        {
-            return resolve_palette(&ov.theme, ov.custom_colors.as_ref());
-        }
-        self.global_palette()
+        self.settings.content_palette(plugin_id)
     }
 
     pub fn content_palette_for_tree(&self, tab_tree: &TabTree<PluginRoute>) -> AppPalette {
-        self.content_palette_for_plugin(self.active_plugin_for_tree(tab_tree))
+        self.settings
+            .content_palette(self.active_plugin_for_tree(tab_tree))
     }
 
     pub fn sidebar_palette_for_tree(&self, tab_tree: &TabTree<PluginRoute>) -> AppPalette {
-        if self.shell_settings.keep_sidebar_global_theme {
-            self.global_palette()
-        } else {
-            self.content_palette_for_tree(tab_tree)
-        }
+        self.settings
+            .sidebar_palette(self.active_plugin_for_tree(tab_tree))
     }
 
     pub fn theme(&self, window_id: iced::window::Id) -> iced::Theme {
-        if self.settings_window_id == Some(window_id) {
+        let app_name = &self.settings.profile().app_name;
+        if self.settings.is_window(window_id) {
             let pal = self.global_palette();
-            return palette_to_iced_theme(&self.profile.app_name, &pal);
+            return palette_to_iced_theme(app_name, &pal);
         }
-        if let Some(aux) = self.aux_windows.get(&window_id) {
-            let pal = self.content_palette_for_plugin(Some(&aux.plugin_id));
-            return palette_to_iced_theme(&self.profile.app_name, &pal);
+        if let Some((panel_id, _)) = self.find_detached_panel_by_window(window_id) {
+            let pal = self.content_palette_for_plugin(Some(&panel_id.plugin_id));
+            return palette_to_iced_theme(app_name, &pal);
         }
-        let pal = if let Some(win) = self.app_windows.get(&window_id) {
-            self.content_palette_for_tree(&win.tab_tree)
+        let pal = if let Some(win) = self
+            .workspace
+            .window(window_id)
+            .or_else(|| self.workspace.focused_window())
+        {
+            self.content_palette_for_tree(win.tab_tree())
         } else {
-            self.content_palette_for_tree(&self.tab_tree)
+            self.global_palette()
         };
-        palette_to_iced_theme(&self.profile.app_name, &pal)
+        palette_to_iced_theme(app_name, &pal)
     }
 
     pub fn window_title(&self, window_id: iced::window::Id) -> String {
-        if self.settings_window_id == Some(window_id) {
-            return format!("{} — Settings", self.profile.app_name);
+        let app_name = &self.settings.profile().app_name;
+        if self.settings.is_window(window_id) {
+            return format!("{app_name} — Settings");
         }
-        if let Some(aux) = self.aux_windows.get(&window_id) {
-            let sub = self.router.auxiliary_window_title(&aux.plugin_id, &aux.key);
-            return format!("{} — {}", self.profile.app_name, sub);
+        if let Some((panel_id, panel_state)) = self.find_detached_panel_by_window(window_id) {
+            let target_tab = panel_state
+                .pinned_tab_id
+                .or_else(|| self.focused_tree().and_then(|t| t.active_tab_id));
+            let pal = self.content_palette_for_plugin(Some(&panel_id.plugin_id));
+            if let Some(content) = self.router.view_plugin_panel(
+                &self.workspace,
+                &panel_id.plugin_id,
+                &panel_id.panel_key,
+                target_tab,
+                &self.media_cache,
+                iced::Size::new(panel_state.width, panel_state.height),
+                true,
+                pal,
+                &self.settings,
+                self.settings.profile().is_standalone,
+            ) {
+                return format!("{app_name} — {}", content.title);
+            }
+            return format!("{app_name} — {}", panel_id.panel_key);
         }
-        let tree = if let Some(win) = self.app_windows.get(&window_id) {
-            &win.tab_tree
-        } else {
-            &self.tab_tree
+        let Some(win) = self
+            .workspace
+            .window(window_id)
+            .or_else(|| self.workspace.focused_window())
+        else {
+            return app_name.clone();
         };
+        let tree = win.tab_tree();
         let prefix = if tree.is_private_window {
-            format!("{} [Private]", self.profile.app_name)
+            format!("{app_name} [Private]")
         } else {
-            self.profile.app_name.clone()
+            app_name.clone()
         };
         if let Some(tab) = tree.get_active_tab() {
             let t = tab.title.trim();
             if !t.is_empty() {
                 if tab.is_private && !tree.is_private_window {
-                    return format!("{} - 🕶️ {}", prefix, t);
+                    return format!("{prefix} - 🕶️ {t}");
                 }
-                return format!("{} - {}", prefix, t);
+                return format!("{prefix} - {t}");
             }
         }
         prefix
     }
 
     pub fn title(&self) -> String {
-        if let Some(id) = self.main_window_id {
+        if let Some(id) = self.workspace.focused_id() {
             self.window_title(id)
         } else {
-            self.profile.app_name.clone()
+            self.settings.profile().app_name.clone()
         }
     }
 
@@ -949,283 +1572,92 @@ impl BrowserShell {
         &self,
         current_window: Option<iced::window::Id>,
     ) -> PluginUpdateContext {
-        let is_priv = self.tab_tree.is_private_window
-            || self
-                .tab_tree
-                .get_active_tab()
-                .is_some_and(|t| t.is_private);
+        let win = current_window
+            .and_then(|wid| self.workspace.window(wid))
+            .or_else(|| self.workspace.focused_window());
+        let (active_tab, is_priv, w_size) = if let Some(w) = win {
+            let act = w.active_tab_id();
+            let priv_flag = w.tab_tree().is_private_context(act);
+            (
+                act,
+                priv_flag,
+                iced::Size::new(w.geometry.width, w.geometry.height),
+            )
+        } else {
+            (
+                None,
+                false,
+                iced::Size::new(
+                    self.settings.window_width.max(480.0),
+                    self.settings.window_height.max(360.0),
+                ),
+            )
+        };
         PluginUpdateContext {
-            active_tab: self.tab_tree.active_tab_id,
+            active_tab,
             is_private: is_priv,
-            current_window: current_window.or(self.main_window_id),
-            window_size: iced::Size::new(self.window_width, self.window_height),
+            current_window: current_window.or_else(|| self.workspace.focused_id()),
+            window_size: w_size,
             modifiers: self.current_modifiers,
         }
     }
 
     pub fn launch_or_record_external_url(&mut self, url: &str) {
-        let trimmed = url.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        if self.profile.is_sandboxed {
-            self.external_urls_launched.push(trimmed.to_string());
-            return;
-        }
-        let _ = launch_external_url(trimmed, self.shell_settings.fallback_browser_command.as_deref());
+        self.settings.launch_external_url(url);
     }
 
-    fn set_pending_reset(&mut self, pending: Option<PendingSettingsReset>) {
-        self.confirming_reset_all_settings =
-            matches!(pending, Some(PendingSettingsReset::AllSettings));
-        self.pending_settings_reset = pending;
-    }
+    // --- Settings Window & Bundle Delegation ---
 
     /// Opens or focuses the standalone singleton `SettingsWindow` (optional `section` selects the
     /// left-rail category) without creating or modifying any tab in any browser window.
     pub fn open_settings(&mut self, section: Option<&str>) -> Task<ShellMessage> {
-        if let Some(sec) = section.map(str::trim).filter(|s| !s.is_empty()) {
-            self.settings_window_section = sec.to_string();
-        }
-        self.set_pending_reset(None);
-        self.is_settings_window_open = true;
-
-        if let Some(existing_id) = self.settings_window_id {
-            return iced::window::gain_focus(existing_id);
-        }
-
-        let w = self
-            .shell_settings
-            .settings_window_width
-            .max(MIN_SETTINGS_WINDOW_WIDTH);
-        let h = self
-            .shell_settings
-            .settings_window_height
-            .max(MIN_SETTINGS_WINDOW_HEIGHT);
-        #[allow(unused_variables)]
-        let app_id_full = format!("{},settings", self.profile.app_id);
-        let (win_id, open_task) = iced::window::open(iced::window::Settings {
-            size: iced::Size::new(w, h),
-            min_size: Some(iced::Size::new(
-                MIN_SETTINGS_WINDOW_WIDTH,
-                MIN_SETTINGS_WINDOW_HEIGHT,
-            )),
-            position: iced::window::Position::Centered,
-            #[cfg(target_os = "linux")]
-            platform_specific: iced::window::settings::PlatformSpecific {
-                application_id: app_id_full,
-                override_redirect: false,
-            },
-            ..Default::default()
-        });
-        self.settings_window_id = Some(win_id);
-        open_task.map(ShellMessage::SettingsWindowOpened)
+        self.settings.open_window(section).map(ShellMessage::Settings)
     }
 
-    /// Closes the standalone singleton `SettingsWindow` if open, preserving `settings_window_section`
+    /// Closes the standalone singleton `SettingsWindow` if open, preserving `window_section`
     /// for the current session without adding any entry to closed-tab or closed-window history.
     pub fn close_settings_window(&mut self) -> Task<ShellMessage> {
-        self.is_settings_window_open = false;
-        self.set_pending_reset(None);
-        if let Some(wid) = self.settings_window_id.take() {
-            iced::window::close(wid)
-        } else {
-            Task::none()
-        }
+        self.settings.close_window().map(ShellMessage::Settings)
     }
 
     /// Opens or focuses an inline `SettingsTab` (`bough://settings[/<section>]`) inside the active
     /// browser window.
     pub fn open_settings_tab(&mut self, section: Option<&str>) -> Task<ShellMessage> {
+        let Some(wid) = self.workspace.focused_id() else {
+            return Task::none();
+        };
+        let active_id = self.workspace.window(wid).and_then(|w| w.active_tab_id());
         let target_route = PluginRoute::settings(section);
-        let nav_out = self.tab_tree.apply_nav_action(
-            self.tab_tree.active_tab_id,
+        let fx = self.exec_nav_in_window(
+            wid,
+            active_id,
             NavAction::FocusOrOpen {
-                route: target_route.clone(),
+                route: target_route,
                 title: "Settings".to_string(),
                 focus: true,
             },
-            |a, b| self.router.routes_match(a, b),
         );
-        if nav_out.was_existing && section.is_some() {
-            self.tab_tree.replace_tab_in_place(
-                nav_out.tab_id,
-                "Settings".to_string(),
-                ShellTabKind::View(target_route.clone()),
-            );
-        }
-        if let Some(uri) = target_route.canonical_uri() {
-            self.sidebar_url_input = uri;
-        }
-        self.sync_and_save_session();
-        Task::none()
-    }
-
-    fn cycle_settings_window_section(&mut self, forward: bool) {
-        let summaries = self
-            .router
-            .settings_summaries(&self.shell_settings, self.profile.is_standalone);
-        let sections = ordered_settings_sections(self.profile.is_standalone, &summaries);
-        if sections.is_empty() {
-            return;
-        }
-        let cur_idx = sections
-            .iter()
-            .position(|s| s == &self.settings_window_section)
-            .unwrap_or(0);
-        let next_idx = if forward {
-            (cur_idx + 1) % sections.len()
-        } else if cur_idx == 0 {
-            sections.len() - 1
-        } else {
-            cur_idx - 1
-        };
-        if let Some(sec) = sections.get(next_idx) {
-            self.settings_window_section = sec.clone();
-            self.set_pending_reset(None);
-        }
+        self.commit(fx)
     }
 
     /// Exports all Browser Shell and registered plugin settings as a versioned `SettingsBundle`
     /// JSON file at `path`, excluding session tabs, auth cookies, and archive databases.
     pub fn export_all_settings_to_path(&mut self, path: &Path) -> Task<ShellMessage> {
-        let plugins = self.router.export_all_plugin_settings();
-        let bundle = SettingsBundle::new(self.shell_settings.for_portable_export(), plugins);
-        if self.profile.is_sandboxed {
-            match bundle.save_to(path) {
-                Ok(()) => {
-                    self.settings_backup_status = Some(SettingsBackupStatus::Success(format!(
-                        "Exported all settings to {}",
-                        path.display()
-                    )));
-                }
-                Err(err) => {
-                    self.settings_backup_status = Some(SettingsBackupStatus::Error(err));
-                }
-            }
-            return Task::none();
-        }
-        let target = path.to_path_buf();
-        Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || bundle.save_to(&target).map(|()| target))
-                    .await
-                    .unwrap_or_else(|e| Err(format!("Background export failed: {e}")))
-            },
-            ShellMessage::SettingsExportCompleted,
-        )
-    }
-
-    fn apply_imported_settings_bundle(
-        &mut self,
-        path: &Path,
-        bundle: SettingsBundle,
-    ) -> Task<ShellMessage> {
-        let applied_count = match self
-            .router
-            .import_all_plugin_settings(&bundle.plugins, &self.profile)
-        {
-            Ok(n) => n,
-            Err(err) => {
-                self.settings_backup_status = Some(SettingsBackupStatus::Error(err));
-                return Task::none();
-            }
-        };
-        let prev_cfg = self.shell_settings.custom_config_dir.clone();
-        let prev_data = self.shell_settings.custom_data_dir.clone();
-        let prev_sess = self.shell_settings.custom_session_file.clone();
-        self.shell_settings = bundle.shell.normalized();
-        if self.shell_settings.custom_config_dir.is_none() {
-            self.shell_settings.custom_config_dir = prev_cfg;
-        }
-        if self.shell_settings.custom_data_dir.is_none() {
-            self.shell_settings.custom_data_dir = prev_data;
-        }
-        if self.shell_settings.custom_session_file.is_none() {
-            self.shell_settings.custom_session_file = prev_sess;
-        }
-        self.profile.apply_shell_path_overrides(&self.shell_settings);
-        self.router.rebind_profile(&self.profile);
-        self.sync_profile_path_drafts();
-        self.feed_newest_first = self.shell_settings.unified_feed_newest_first;
-        self.custom_color_drafts.clear();
-        self.keybind_drafts.clear();
-        self.fallback_browser_draft = self
-            .shell_settings
-            .fallback_browser_command
-            .clone()
-            .unwrap_or_default();
-        self.recompile_shell_keybinds();
-        self.router.recompile_plugin_keybinds(&self.shell_settings);
-        self.save_shell_settings();
-        self.set_pending_reset(None);
-        self.settings_backup_status = Some(SettingsBackupStatus::Success(format!(
-            "Imported Browser Shell settings and {} plugin profile(s) from {}",
-            applied_count,
-            path.display()
-        )));
-        self.activate_current_tab()
+        let p = path.to_path_buf();
+        self.apply_settings(move |s, r| s.export_to_path(&p, r))
     }
 
     /// Validates and imports a `SettingsBundle` JSON file from `path`, applying Browser Shell
     /// settings and all matching registered plugin settings live while ignoring unknown plugins.
     pub fn import_all_settings_from_path(&mut self, path: &Path) -> Task<ShellMessage> {
-        if self.profile.is_sandboxed {
-            let bundle = match SettingsBundle::load_from(path) {
-                Ok(b) => b,
-                Err(err) => {
-                    self.settings_backup_status = Some(SettingsBackupStatus::Error(err));
-                    return Task::none();
-                }
-            };
-            return self.apply_imported_settings_bundle(path, bundle);
-        }
-        let target = path.to_path_buf();
-        Task::perform(
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    SettingsBundle::load_from(&target).map(|b| Box::new((target, b)))
-                })
-                .await
-                .unwrap_or_else(|e| Err(format!("Background import failed: {e}")))
-            },
-            ShellMessage::SettingsImportCompleted,
-        )
+        let p = path.to_path_buf();
+        self.apply_settings(move |s, r| s.import_from_path(&p, r))
     }
 
     /// Resets all Browser Shell and registered plugin settings to factory defaults in memory and
     /// on disk without touching open tabs, auth cookies, or archive databases.
     pub fn reset_all_settings_to_default(&mut self) -> Task<ShellMessage> {
-        let prev_default_backup = self
-            .profile
-            .default_settings_backup_path()
-            .to_string_lossy()
-            .to_string();
-        self.shell_settings = ShellSettings::default();
-        self.profile.apply_shell_path_overrides(&self.shell_settings);
-        self.router.rebind_profile(&self.profile);
-        self.sync_profile_path_drafts();
-        if self.settings_backup_path == prev_default_backup {
-            self.settings_backup_path = self
-                .profile
-                .default_settings_backup_path()
-                .to_string_lossy()
-                .to_string();
-        }
-        self.feed_newest_first = self.shell_settings.unified_feed_newest_first;
-        self.custom_color_drafts.clear();
-        self.keybind_drafts.clear();
-        self.fallback_browser_draft.clear();
-        self.router.reset_all_plugin_settings(&self.profile);
-        self.recompile_shell_keybinds();
-        self.router.recompile_plugin_keybinds(&self.shell_settings);
-        self.save_shell_settings();
-        self.sync_and_save_session();
-        self.set_pending_reset(None);
-        self.settings_backup_status = Some(SettingsBackupStatus::Success(
-            "Reset all Browser Shell and plugin settings to factory defaults.".to_string(),
-        ));
-        self.activate_current_tab()
+        self.apply_settings(|s, r| s.reset_all(r))
     }
 
     /// Resets a single registered plugin's configuration, keybindings, and theme override to
@@ -1235,93 +1667,88 @@ impl BrowserShell {
         plugin_id: &str,
         plugin_name: &str,
     ) -> Task<ShellMessage> {
-        let _ = self.router.reset_plugin_settings(plugin_id, &self.profile);
-        self.shell_settings.plugin_keybinds.remove(plugin_id);
-        self.shell_settings.plugin_themes.remove(plugin_id);
-        let prefix = format!("plugin:{plugin_id}:");
-        self.custom_color_drafts
-            .retain(|k, _| !k.starts_with(&prefix));
-        self.keybind_drafts.retain(|k, _| !k.starts_with(&prefix));
-        self.router.recompile_plugin_keybinds(&self.shell_settings);
-        self.save_shell_settings();
-        self.set_pending_reset(None);
-        self.settings_backup_status = Some(SettingsBackupStatus::Success(format!(
-            "Reset {plugin_name} settings, keybindings, and theme override to factory defaults."
-        )));
-        self.activate_current_tab()
+        let pid = plugin_id.to_string();
+        let pname = plugin_name.to_string();
+        self.apply_settings(move |s, r| s.reset_plugin(&pid, &pname, r))
     }
 
     /// Resets all Browser Shell and plugin keyboard shortcuts to factory defaults.
     pub fn reset_all_keybindings_to_default(&mut self) {
-        self.shell_settings.shell_keybinds.clear();
-        self.shell_settings.plugin_keybinds.clear();
-        self.keybind_drafts.clear();
-        self.recompile_shell_keybinds();
-        self.router.recompile_plugin_keybinds(&self.shell_settings);
-        self.save_shell_settings();
-        self.set_pending_reset(None);
+        self.settings.reset_all_keybinds(&mut self.router);
     }
 
-    fn open_or_record_profile_folder(&mut self, folder: PathBuf) {
-        let _ = std::fs::create_dir_all(&folder);
-        if self.profile.is_sandboxed {
-            self.opened_profile_folders.push(folder.clone());
-            self.settings_backup_status = Some(SettingsBackupStatus::Success(format!(
-                "Opened folder {}",
-                folder.display()
-            )));
-            return;
+    fn apply_settings_outcome(&mut self, out: SettingsOutcome) -> Task<ShellMessage> {
+        let mut tasks = vec![out.task.map(ShellMessage::Settings)];
+        if let Some(wid) = out.close_window {
+            tasks.push(iced::window::close(wid));
         }
-        if open_local_folder(&folder) {
-            self.settings_backup_status = Some(SettingsBackupStatus::Success(format!(
-                "Opened folder {}",
-                folder.display()
-            )));
-        } else {
-            self.settings_backup_status = Some(SettingsBackupStatus::Error(format!(
-                "Failed to open folder {}",
-                folder.display()
-            )));
+        if let Some(sec) = out.select_tab_section
+            && let Some(wid) = self.workspace.focused_id()
+            && let Some(active_id) = self.workspace.window(wid).and_then(|w| {
+                let act = w.active_tab()?;
+                matches!(&act.kind, ShellTabKind::View(r) if r.is_settings()).then_some(act.id)
+            })
+        {
+            let new_route = PluginRoute::settings(Some(&sec));
+            if let Some(uri) = new_route.canonical_uri() {
+                self.chrome.entry(wid).or_default().sidebar_url_input = uri;
+            }
+            let fx = self.workspace.modify_tab(
+                wid,
+                TabModifyOp::UpdateRouteInPlace {
+                    tab_id: active_id,
+                    title: Some("Settings".to_string()),
+                    kind: ShellTabKind::View(new_route),
+                    record_history: true,
+                },
+            );
+            tasks.push(self.commit(fx));
         }
+        if out.clear_closed_history {
+            let fx = self.workspace.clear_all_closed_history_both_scopes();
+            tasks.push(self.commit(fx));
+        }
+        if let Some(persist_settings) = out.rebind_plugins {
+            let ctx = self.make_plugin_update_ctx(self.workspace.focused_id());
+            let outcomes = self.settings.rebind_plugins(
+                &self.workspace,
+                &mut self.router,
+                ctx,
+                &mut self.media_cache,
+                persist_settings,
+            );
+            for (pid, pout) in outcomes {
+                tasks.push(self.apply_plugin_outcome(Some(&pid), pout));
+            }
+        }
+        if out.save_session {
+            self.persist_session();
+        }
+        if out.activate_current_tab {
+            tasks.push(self.activate_current_tab());
+        }
+        Task::batch(tasks)
     }
+
+    // --- Spawning Windows, Applying Plugin Outcomes, & Unified Navigation (Phase 4) ---
 
     pub fn spawn_new_window_with_tree(
         &mut self,
-        mut tree: TabTree<PluginRoute>,
+        tree: TabTree<PluginRoute>,
         width: f32,
         height: f32,
         sidebar_visible: bool,
     ) -> (iced::window::Id, Task<ShellMessage>) {
-        let main_open_task = self.ensure_main_window_opened();
-        let next_id = self.max_next_tab_id();
-        tree.bump_next_id(next_id);
-
-        let w = width.max(480.0);
-        let h = height.max(360.0);
-        let (win_id, open_task) = iced::window::open(Self::window_settings(
-            &self.profile.app_id,
-            w,
-            h,
-            iced::window::Position::Default,
-        ));
-
-        let mut win_state = AppWindowState::new(win_id, tree);
-        win_state.sidebar_visible = sidebar_visible;
-        win_state.window_width = w;
-        win_state.window_height = h;
-        self.app_window_order.push(win_id);
-        self.app_windows.insert(win_id, win_state);
-        self.focus_app_window(win_id);
-        self.sync_and_save_session();
-        let act_task = self.activate_current_tab();
-        (
-            win_id,
-            Task::batch(vec![
-                main_open_task,
-                open_task.map(ShellMessage::AppWindowOpened),
-                act_task,
-            ]),
-        )
+        let placeholder_wid = iced::window::Id::unique();
+        let geom = WindowGeometry {
+            width: width.max(480.0),
+            height: height.max(360.0),
+            sidebar_visible,
+        };
+        let fx = self.workspace.open_window(placeholder_wid, tree, geom, true);
+        let task = self.commit(fx);
+        let real_wid = self.workspace.focused_id().unwrap_or(placeholder_wid);
+        (real_wid, task)
     }
 
     fn apply_plugin_outcome(
@@ -1334,11 +1761,11 @@ impl BrowserShell {
         if outcome.save_settings
             && let Some(pid) = source_plugin_id
         {
-            self.router.save_plugin_settings(pid, &self.profile);
+            self.settings.save_plugin_settings(pid, &self.router);
         }
 
         if let Some(st) = outcome.settings_status {
-            self.settings_backup_status = Some(st);
+            self.settings.set_status(Some(st));
         }
 
         if let Some(clip) = outcome.clipboard_write {
@@ -1346,113 +1773,62 @@ impl BrowserShell {
             tasks.push(iced::clipboard::write(clip).discard());
         }
 
-        for (tid, badge) in outcome.badge_updates {
-            if let Some(node) = self.tab_tree.nodes.get_mut(&tid) {
-                node.badge = badge;
-            } else {
-                for win in self.app_windows.values_mut() {
-                    if let Some(node) = win.tab_tree.nodes.get_mut(&tid) {
-                        node.badge = badge;
-                        break;
+        let has_ws_mutations = !outcome.badge_updates.is_empty()
+            || !outcome.title_updates.is_empty()
+            || !outcome.route_updates.is_empty()
+            || !outcome.nav_actions.is_empty();
+
+        if has_ws_mutations {
+            let mut plugin_fx = WorkspaceEffects::default();
+
+            for (tid, badge) in outcome.badge_updates {
+                plugin_fx.merge(
+                    self.workspace
+                        .modify_tab_by_id(tid, TabModifyOp::SetBadge { tab_id: tid, badge }),
+                );
+            }
+
+            for (tid, title) in outcome.title_updates {
+                plugin_fx.merge(
+                    self.workspace
+                        .modify_tab_by_id(tid, TabModifyOp::Rename { tab_id: tid, title }),
+                );
+            }
+
+            for upd in outcome.route_updates {
+                let new_title = upd.new_title.unwrap_or_else(|| upd.route.default_title());
+                let new_uri = upd.route.canonical_uri();
+                let new_kind = ShellTabKind::View(upd.route);
+                if let Some(wid) = self.workspace.window_containing_tab(upd.tab_id) {
+                    let is_active = self
+                        .workspace
+                        .window(wid)
+                        .is_some_and(|w| w.active_tab_id() == Some(upd.tab_id));
+                    plugin_fx.merge(self.workspace.modify_tab(
+                        wid,
+                        TabModifyOp::UpdateRouteInPlace {
+                            tab_id: upd.tab_id,
+                            title: Some(new_title),
+                            kind: new_kind,
+                            record_history: upd.record_history,
+                        },
+                    ));
+                    if is_active && let Some(uri) = new_uri {
+                        self.chrome.entry(wid).or_default().sidebar_url_input = uri;
                     }
                 }
             }
-        }
 
-        for (tid, title) in outcome.title_updates {
-            self.tab_tree.rename_tab(tid, title.clone());
-            for win in self.app_windows.values_mut() {
-                win.tab_tree.rename_tab(tid, title.clone());
+            for (src, nav) in outcome.nav_actions {
+                let target_wid = src
+                    .and_then(|tid| self.workspace.window_containing_tab(tid))
+                    .or_else(|| self.workspace.focused_id());
+                if let Some(wid) = target_wid {
+                    plugin_fx.merge(self.exec_nav_in_window(wid, src, nav));
+                }
             }
-        }
 
-        for upd in outcome.route_updates {
-            let new_title = upd
-                .new_title
-                .unwrap_or_else(|| upd.route.default_title());
-            let new_kind = ShellTabKind::View(upd.route.clone());
-            if self.tab_tree.nodes.contains_key(&upd.tab_id) {
-                if upd.record_history {
-                    self.tab_tree
-                        .navigate_tab_in_place(upd.tab_id, new_title, new_kind);
-                } else {
-                    self.tab_tree.set_tab_kind_without_history(
-                        upd.tab_id,
-                        Some(new_title),
-                        new_kind,
-                    );
-                }
-                if self.tab_tree.active_tab_id == Some(upd.tab_id)
-                    && let Some(uri) = upd.route.canonical_uri()
-                {
-                    self.sidebar_url_input = uri;
-                }
-            } else {
-                for win in self.app_windows.values_mut() {
-                    if win.tab_tree.nodes.contains_key(&upd.tab_id) {
-                        if upd.record_history {
-                            win.tab_tree
-                                .navigate_tab_in_place(upd.tab_id, new_title, new_kind);
-                        } else {
-                            win.tab_tree.set_tab_kind_without_history(
-                                upd.tab_id,
-                                Some(new_title),
-                                new_kind,
-                            );
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-
-        for (src, nav) in outcome.nav_actions {
-            let eff_src = src.or_else(|| {
-                self.tab_tree
-                    .active_tab_id
-                    .filter(|&id| self.tab_tree.is_replaceable_blank_tab(id))
-            });
-            let router_ref = &self.router;
-            let nav_out = self
-                .tab_tree
-                .apply_nav_action(eff_src, nav, |a, b| router_ref.routes_match(a, b));
-            self.sync_plugins_open_tree();
-            if let Some(node) = self.tab_tree.nodes.get(&nav_out.tab_id).cloned() {
-                let is_now_active = self.tab_tree.active_tab_id == Some(nav_out.tab_id);
-                if is_now_active
-                    && let Some(uri) = node.kind.canonical_uri()
-                {
-                    self.sidebar_url_input = uri;
-                }
-                let is_priv = self.tab_tree.is_private_window || node.is_private;
-                if let ShellTabKind::View(route) = &node.kind {
-                    if is_now_active {
-                        let act_out = self.router.on_tab_activated(
-                            nav_out.tab_id,
-                            route,
-                            is_priv,
-                            &self.shell_settings,
-                            self.profile.is_standalone,
-                        );
-                        tasks.push(self.apply_plugin_outcome(Some(&route.plugin_id), act_out));
-                    } else if !nav_out.was_existing {
-                        let bg_out = self.router.on_tab_opened_background(
-                            nav_out.tab_id,
-                            route,
-                            is_priv,
-                            &self.shell_settings,
-                            self.profile.is_standalone,
-                        );
-                        tasks.push(self.apply_plugin_outcome(Some(&route.plugin_id), bg_out));
-                    }
-                }
-            }
-            if nav_out.was_existing {
-                self.tab_blink = Some(TabBlinkState {
-                    tab_id: nav_out.tab_id,
-                    start_time: std::time::Instant::now(),
-                });
-            }
+            tasks.push(self.commit(plugin_fx));
         }
 
         for req in outcome.cross_url_actions {
@@ -1464,113 +1840,138 @@ impl BrowserShell {
         }
 
         for cmd in outcome.shell_commands {
-            let win = self.main_window_id;
+            let win = self.workspace.focused_id();
             tasks.push(self.execute_shell_command(win, cmd));
         }
 
         if let Some(pid) = source_plugin_id {
-            for aux_act in outcome.aux_window_actions {
-                tasks.push(self.handle_aux_window_action(pid, aux_act));
+            for panel_act in outcome.panel_actions {
+                tasks.push(self.handle_plugin_panel_action(pid, panel_act));
             }
         }
 
-        self.sync_and_save_session();
         Task::batch(tasks)
     }
 
-    fn handle_aux_window_action(
-        &mut self,
-        plugin_id: &str,
-        action: AuxWindowAction,
-    ) -> Task<ShellMessage> {
-        match action {
-            AuxWindowAction::Open(spec) => self.open_auxiliary_window(plugin_id, spec),
-            AuxWindowAction::Close(key) => {
-                let existing_id = self
-                    .aux_windows
-                    .iter()
-                    .find_map(|(&wid, a)| (a.plugin_id == plugin_id && a.key == key).then_some(wid));
-                if let Some(wid) = existing_id {
-                    self.aux_windows.remove(&wid);
-                    return iced::window::close(wid);
-                }
-                Task::none()
+    fn should_update_matched_in_place(nav: &NavAction<PluginRoute>) -> bool {
+        match nav {
+            NavAction::FocusOrOpen { route, .. } => {
+                route.is_settings() && route.settings_section().is_some()
             }
-            AuxWindowAction::SetAlwaysOnTop { key, always_on_top } => {
-                if let Some((&wid, aux)) = self
-                    .aux_windows
-                    .iter_mut()
-                    .find(|(_, a)| a.plugin_id == plugin_id && a.key == key)
-                {
-                    aux.always_on_top = always_on_top;
-                    let level = if always_on_top {
-                        iced::window::Level::AlwaysOnTop
-                    } else {
-                        iced::window::Level::Normal
-                    };
-                    return iced::window::set_level(wid, level);
+            _ => false,
+        }
+    }
+
+    fn with_nav_focus(nav: NavAction<PluginRoute>, focus: bool) -> NavAction<PluginRoute> {
+        match nav {
+            NavAction::FocusOrOpen { route, title, .. } => {
+                NavAction::FocusOrOpen { route, title, focus }
+            }
+            NavAction::OpenNew { route, title } | NavAction::ReplaceActive { route, title } => {
+                if focus {
+                    NavAction::FocusOrOpen {
+                        route,
+                        title,
+                        focus: true,
+                    }
+                } else {
+                    NavAction::OpenBackground { route, title }
                 }
-                Task::none()
+            }
+            NavAction::OpenBackground { route, title } => {
+                if focus {
+                    NavAction::FocusOrOpen {
+                        route,
+                        title,
+                        focus: true,
+                    }
+                } else {
+                    NavAction::OpenBackground { route, title }
+                }
             }
         }
     }
 
-    fn open_auxiliary_window(
+    /// Resolves `raw_url` through `ViewRouter::parse_url`, falling back to either external browser
+    /// launch (when `allow_os_default_fallback` is true or an explicit `fallback_browser_command`
+    /// is configured) or a safe in-tab `bough://unclaimed` route for CLI/IPC opens.
+    fn resolve_url_to_nav(
         &mut self,
-        plugin_id: &str,
-        spec: AuxiliaryWindowSpec,
-    ) -> Task<ShellMessage> {
-        if let Some(&existing_id) = self
-            .aux_windows
-            .iter()
-            .find_map(|(wid, a)| (a.plugin_id == plugin_id && a.key == spec.key).then_some(wid))
-        {
-            let mut tasks = vec![iced::window::gain_focus(existing_id)];
-            if let Some(fid) = spec.focus_widget_id {
-                tasks.push(operation::focus(Id::new(fid)));
-            }
-            return Task::batch(tasks);
+        raw_url: &str,
+        active_route: Option<&PluginRoute>,
+        is_private: bool,
+        allow_os_default_fallback: bool,
+    ) -> Option<(NavAction<PluginRoute>, Task<ShellMessage>)> {
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some((parsed_nav, fetch_task)) = self.router.parse_url(
+            trimmed,
+            active_route,
+            is_private,
+            &self.settings,
+            self.settings.profile().is_standalone,
+        ) {
+            return Some((parsed_nav, fetch_task.map(ShellMessage::Plugin)));
         }
 
-        #[allow(unused_variables)]
-        let app_id_full = if spec.application_id_suffix.is_empty() {
-            self.profile.app_id.clone()
+        let has_explicit_fallback = self
+            .settings
+            .fallback_browser_command
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        if allow_os_default_fallback || has_explicit_fallback {
+            self.launch_or_record_external_url(trimmed);
+            None
         } else {
-            format!("{},{}", self.profile.app_id, spec.application_id_suffix)
-        };
-        let w = spec.width.max(240.0);
-        let h = spec.height.max(180.0);
-        let level = if spec.always_on_top {
-            iced::window::Level::AlwaysOnTop
-        } else {
-            iced::window::Level::Normal
-        };
-        let (win_id, open_task) = iced::window::open(iced::window::Settings {
-            size: iced::Size::new(w, h),
-            position: iced::window::Position::Default,
-            level,
-            #[cfg(target_os = "linux")]
-            platform_specific: iced::window::settings::PlatformSpecific {
-                application_id: app_id_full,
-                override_redirect: false,
-            },
-            ..Default::default()
-        });
-        self.aux_windows.insert(
-            win_id,
-            ActiveAuxWindow {
-                plugin_id: plugin_id.to_string(),
-                key: spec.key,
-                width: w,
-                height: h,
-                always_on_top: spec.always_on_top,
-            },
-        );
-        let mut tasks = vec![open_task.map(ShellMessage::AuxWindowOpened)];
-        if let Some(fid) = spec.focus_widget_id {
-            tasks.push(operation::focus(Id::new(fid)));
+            let unclaimed_route = PluginRoute::unclaimed(trimmed);
+            let title = unclaimed_route.title.clone();
+            Some((
+                NavAction::FocusOrOpen {
+                    route: unclaimed_route,
+                    title,
+                    focus: true,
+                },
+                Task::none(),
+            ))
         }
-        Task::batch(tasks)
+    }
+
+    fn exec_nav_in_window(
+        &mut self,
+        wid: iced::window::Id,
+        source_tab: Option<TabId>,
+        nav: NavAction<PluginRoute>,
+    ) -> WorkspaceEffects<iced::window::Id, PluginRoute> {
+        let update_matched = Self::should_update_matched_in_place(&nav);
+        let router_ref = &self.router;
+        self.workspace.navigate_in_window(
+            wid,
+            source_tab,
+            nav,
+            |a, b| router_ref.routes_match(a, b),
+            update_matched,
+        )
+    }
+
+    fn exec_nav_workspace(
+        &mut self,
+        nav: NavAction<PluginRoute>,
+        is_private: bool,
+    ) -> WorkspaceEffects<iced::window::Id, PluginRoute> {
+        let update_matched = Self::should_update_matched_in_place(&nav);
+        let default_geom = self.default_window_geometry();
+        let router_ref = &self.router;
+        self.workspace.navigate_workspace(
+            nav,
+            is_private,
+            default_geom,
+            |a, b| router_ref.routes_match(a, b),
+            update_matched,
+            iced::window::Id::unique,
+        )
     }
 
     fn handle_cross_url_request(&mut self, req: CrossUrlRequest) -> Task<ShellMessage> {
@@ -1583,23 +1984,28 @@ impl BrowserShell {
             return Task::none();
         }
 
-        let source_tab = req.source_tab.or(self.tab_tree.active_tab_id);
-        let is_priv = self.tab_tree.is_private_context(source_tab);
-        let active_route = source_tab
-            .and_then(|tid| self.tab_tree.nodes.get(&tid))
-            .and_then(|n| match &n.kind {
-                ShellTabKind::View(r) => Some(r.clone()),
-                _ => None,
-            });
+        let target_wid = req
+            .source_tab
+            .and_then(|tid| self.workspace.window_containing_tab(tid))
+            .or_else(|| self.workspace.focused_id());
+        let Some(wid) = target_wid else {
+            return Task::none();
+        };
 
-        let Some((parsed_nav, fetch_task)) = self.router.parse_url(
-            trimmed,
-            active_route.as_ref(),
-            is_priv,
-            &self.shell_settings,
-            self.profile.is_standalone,
-        ) else {
-            self.launch_or_record_external_url(trimmed);
+        let (source_tab, is_priv, active_route) = if let Some(win) = self.workspace.window(wid) {
+            let src = req.source_tab.or_else(|| win.active_tab_id());
+            let priv_ctx = win.tab_tree().is_private_context(src);
+            let act_r = src
+                .and_then(|tid| win.tab_tree().nodes.get(&tid))
+                .and_then(|n| n.kind.as_view().cloned());
+            (src, priv_ctx, act_r)
+        } else {
+            return Task::none();
+        };
+
+        let Some((parsed_nav, fetch_task)) =
+            self.resolve_url_to_nav(trimmed, active_route.as_ref(), is_priv, true)
+        else {
             return Task::none();
         };
 
@@ -1612,14 +2018,11 @@ impl BrowserShell {
 
         let effective_nav = match req.mode {
             CrossUrlMode::OpenBackground => NavAction::FocusOrOpen {
-                route: route.clone(),
+                route,
                 title,
                 focus: false,
             },
-            CrossUrlMode::ReplaceActive => NavAction::ReplaceActive {
-                route: route.clone(),
-                title,
-            },
+            CrossUrlMode::ReplaceActive => NavAction::ReplaceActive { route, title },
             CrossUrlMode::OpenChild | CrossUrlMode::ForceExternal => match parsed_nav {
                 NavAction::FocusOrOpen { route, title, .. } => NavAction::FocusOrOpen {
                     route,
@@ -1630,317 +2033,209 @@ impl BrowserShell {
             },
         };
 
-        let router_ref = &self.router;
-        let nav_out = self
-            .tab_tree
-            .apply_nav_action(source_tab, effective_nav, |a, b| router_ref.routes_match(a, b));
-        if self.tab_tree.active_tab_id == Some(nav_out.tab_id)
-            && let Some(uri) = route.canonical_uri()
-        {
-            self.sidebar_url_input = uri;
-        }
-        if nav_out.was_existing && req.mode != CrossUrlMode::OpenBackground {
-            self.tab_blink = Some(TabBlinkState {
-                tab_id: nav_out.tab_id,
-                start_time: std::time::Instant::now(),
-            });
-        }
-        self.sync_plugins_open_tree();
-        let pid = route.plugin_id.clone();
-        let act_out = self.router.on_tab_activated(
-            nav_out.tab_id,
-            &route,
-            is_priv,
-            &self.shell_settings,
-            self.profile.is_standalone,
-        );
-        let act_task = self.apply_plugin_outcome(Some(&pid), act_out);
-        self.sync_and_save_session();
-        Task::batch(vec![act_task, fetch_task.map(ShellMessage::Plugin)])
+        let fx = self.exec_nav_in_window(wid, source_tab, effective_nav);
+        let commit_task = self.commit(fx);
+        Task::batch(vec![commit_task, fetch_task])
     }
 
     /// Handles external CLI or single-instance Unix socket IPC open requests.
+    /// Deduplicates `FocusOrOpen` URLs across all open windows in the matching privacy scope,
+    /// switches away from `PrivateWindow`s when opening regular URLs, and guards against
+    /// OS default-browser infinite recursion on unclaimed URLs.
     pub fn handle_external_open(&mut self, req: ExternalOpenRequest) -> Task<ShellMessage> {
         let mut tasks = Vec::new();
+        let mut fx = WorkspaceEffects::default();
+        let geom = self.default_window_geometry();
+        let focus = !req.background;
 
-        let def_w = self.shell_settings.window_width.max(480.0);
-        let def_h = self.shell_settings.window_height.max(360.0);
-
-        // 1. Resolve target window (never hijack an existing PrivateWindow unless creating one)
-        if req.private_window {
-            let mut tree = TabTree::new_private_window();
-            if req.urls.is_empty() {
-                tree.add_private_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
-            }
-            let (_wid, win_task) = self.spawn_new_window_with_tree(tree, def_w, def_h, true);
-            tasks.push(win_task);
-        } else if req.new_window {
-            let mut tree = TabTree::new();
-            if req.urls.is_empty() {
-                tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
-            }
-            let (_wid, win_task) = self.spawn_new_window_with_tree(tree, def_w, def_h, true);
-            tasks.push(win_task);
-        } else if self.tab_tree.is_private_window {
-            // Find the most recently focused non-private window, or spawn a fresh regular window
-            let last_regular = self.app_window_order.iter().rev().copied().find(|&wid| {
-                Some(wid) != self.main_window_id
-                    && self
-                        .app_windows
-                        .get(&wid)
-                        .is_some_and(|w| !w.tab_tree.is_private_window)
-            });
-            if let Some(reg_id) = last_regular {
-                self.focus_app_window(reg_id);
+        if req.private_window || req.new_window {
+            let mut tree = if req.private_window {
+                TabTree::new_private_window()
             } else {
-                let tree = TabTree::new();
-                let (_wid, win_task) = self.spawn_new_window_with_tree(tree, def_w, def_h, true);
-                tasks.push(win_task);
+                TabTree::new()
+            };
+            if req.urls.is_empty() {
+                if req.private_window || req.private_tab {
+                    tree.add_private_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
+                } else {
+                    tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
+                }
             }
-        }
-
-        if req.urls.is_empty() {
-            if req.private_tab && !req.private_window {
-                let id =
-                    self.tab_tree
-                        .add_private_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
-                self.tab_tree.select_tab(id);
+            let new_wid = iced::window::Id::unique();
+            fx.merge(self.workspace.open_window(new_wid, tree, geom, true));
+            let want_priv = req.private_window || req.private_tab;
+            for raw_url in &req.urls {
+                if let Some((parsed_nav, fetch_task)) =
+                    self.resolve_url_to_nav(raw_url, None, want_priv, false)
+                {
+                    let nav = Self::with_nav_focus(parsed_nav, focus);
+                    fx.merge(self.exec_nav_in_window(new_wid, None, nav));
+                    tasks.push(fetch_task);
+                }
             }
-            if !req.background
-                && let Some(wid) = self.main_window_id
-            {
+            let commit_task = self.commit(fx);
+            tasks.insert(0, commit_task);
+            if focus && let Some(wid) = self.workspace.focused_id() {
                 tasks.push(iced::window::gain_focus(wid));
             }
-            self.sync_and_save_session();
             return Task::batch(tasks);
         }
 
-        let want_private_tab = req.private_tab || self.tab_tree.is_private_window;
-        tasks.push(self.open_urls_in_active_window(&req.urls, want_private_tab, !req.background));
+        if req.urls.is_empty() {
+            if !req.private_tab
+                && self
+                    .workspace
+                    .focused_window()
+                    .is_some_and(|w| w.is_private_window())
+            {
+                if let Some(reg_wid) = self
+                    .workspace
+                    .window_ids()
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&wid| self.workspace.window(wid).is_some_and(|w| !w.is_private_window()))
+                {
+                    fx.merge(self.workspace.focus_window(reg_wid));
+                } else {
+                    let mut tree = TabTree::new();
+                    tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
+                    let new_wid = iced::window::Id::unique();
+                    fx.merge(self.workspace.open_window(new_wid, tree, geom, true));
+                }
+            } else if req.private_tab
+                && let Some(wid) = self.workspace.focused_id()
+            {
+                fx.merge(self.workspace.modify_tab(
+                    wid,
+                    TabModifyOp::AddBlankTab {
+                        parent_id: None,
+                        force_private: true,
+                        select: true,
+                    },
+                ));
+            }
+            let commit_task = self.commit(fx);
+            tasks.push(commit_task);
+            if focus && let Some(wid) = self.workspace.focused_id() {
+                tasks.push(iced::window::gain_focus(wid));
+            }
+            return Task::batch(tasks);
+        }
 
-        if !req.background
-            && let Some(wid) = self.main_window_id
-        {
+        let want_private = req.private_tab;
+        for raw_url in &req.urls {
+            if let Some((parsed_nav, fetch_task)) =
+                self.resolve_url_to_nav(raw_url, None, want_private, false)
+            {
+                let nav = Self::with_nav_focus(parsed_nav, focus);
+                fx.merge(self.exec_nav_workspace(nav, want_private));
+                tasks.push(fetch_task);
+            }
+        }
+        let commit_task = self.commit(fx);
+        tasks.insert(0, commit_task);
+        if focus && let Some(wid) = self.workspace.focused_id() {
             tasks.push(iced::window::gain_focus(wid));
         }
-        self.sync_and_save_session();
         Task::batch(tasks)
     }
 
-    fn open_urls_in_active_window(
+    fn open_external_urls_in_window(
         &mut self,
+        wid: iced::window::Id,
         urls: &[String],
-        want_private_tab: bool,
-        focus: bool,
-    ) -> Task<ShellMessage> {
-        let mut tasks = Vec::new();
-        for raw_url in urls {
-            let trimmed = raw_url.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Some((parsed_nav, fetch_task)) = self.router.parse_url(
-                trimmed,
-                None,
-                want_private_tab,
-                &self.shell_settings,
-                self.profile.is_standalone,
-            ) {
-                let (route, title) = match parsed_nav {
-                    NavAction::OpenNew { route, title }
-                    | NavAction::OpenBackground { route, title }
-                    | NavAction::FocusOrOpen { route, title, .. }
-                    | NavAction::ReplaceActive { route, title } => (route, title),
-                };
-                let tab_id = self.open_external_route_in_current_tree(
-                    title,
-                    route.clone(),
-                    want_private_tab,
-                    focus,
-                );
-                self.sync_plugins_open_tree();
-                let pid = route.plugin_id.clone();
-                let act_out = self.router.on_tab_activated(
-                    tab_id,
-                    &route,
-                    want_private_tab,
-                    &self.shell_settings,
-                    self.profile.is_standalone,
-                );
-                tasks.push(self.apply_plugin_outcome(Some(&pid), act_out));
-                tasks.push(fetch_task.map(ShellMessage::Plugin));
-            } else {
-                // Unclaimed URL from CLI/IPC:
-                // Only invoke external browser automatically if an explicit fallback browser binary
-                // is configured; otherwise open a safe `bough://unclaimed` tab to prevent OS
-                // default-browser spawn loops (`xdg-open -> bough -> xdg-open`).
-                let has_explicit_fallback = self
-                    .shell_settings
-                    .fallback_browser_command
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|s| !s.is_empty());
-                if has_explicit_fallback {
-                    self.launch_or_record_external_url(trimmed);
-                } else {
-                    let unclaimed_route = PluginRoute::unclaimed(trimmed);
-                    let title = unclaimed_route.title.clone();
-                    let _ = self.open_external_route_in_current_tree(
-                        title,
-                        unclaimed_route,
-                        want_private_tab,
-                        focus,
-                    );
-                }
-            }
-        }
-        self.sync_and_save_session();
-        Task::batch(tasks)
-    }
-
-    fn open_external_route_in_current_tree(
-        &mut self,
-        title: String,
-        route: PluginRoute,
         want_private: bool,
         focus: bool,
-    ) -> TabId {
-        // Replace single initial Blank tab if tree only has that Blank tab
-        if self.tab_tree.nodes.len() == 1
-            && let Some(active_id) = self.tab_tree.active_tab_id
-            && self.tab_tree.is_replaceable_blank_tab(active_id)
-            && self
-                .tab_tree
-                .nodes
-                .get(&active_id)
-                .is_some_and(|n| n.is_private == want_private || self.tab_tree.is_private_window)
-        {
-            self.tab_tree
-                .replace_tab_in_place(active_id, title, ShellTabKind::View(route.clone()));
-            if focus && let Some(uri) = route.canonical_uri() {
-                self.sidebar_url_input = uri;
+    ) -> Task<ShellMessage> {
+        let mut fx = WorkspaceEffects::default();
+        let mut tasks = Vec::new();
+        for raw_url in urls {
+            if let Some((parsed_nav, fetch_task)) =
+                self.resolve_url_to_nav(raw_url, None, want_private, false)
+            {
+                let nav = Self::with_nav_focus(parsed_nav, focus);
+                fx.merge(self.exec_nav_in_window(wid, None, nav));
+                tasks.push(fetch_task);
             }
-            return active_id;
         }
-
-        let prev_active = self.tab_tree.active_tab_id;
-        let id = if want_private {
-            self.tab_tree
-                .add_private_tab(None, title, ShellTabKind::View(route.clone()))
-        } else {
-            self.tab_tree
-                .add_tab(None, title, ShellTabKind::View(route.clone()))
-        };
-        if focus {
-            self.tab_tree.select_tab(id);
-            if let Some(uri) = route.canonical_uri() {
-                self.sidebar_url_input = uri;
-            }
-        } else if let Some(prev) = prev_active {
-            self.tab_tree.active_tab_id = Some(prev);
-        }
-        id
+        let commit_task = self.commit(fx);
+        tasks.insert(0, commit_task);
+        Task::batch(tasks)
     }
 
     pub fn activate_current_tab(&mut self) -> Task<ShellMessage> {
-        self.sync_plugins_open_tree();
-        let Some(active) = self.tab_tree.get_active_tab().cloned() else {
+        let Some(wid) = self.workspace.focused_id() else {
             return Task::none();
         };
-        if let Some(uri) = active.kind.canonical_uri() {
-            self.sidebar_url_input = uri;
-        } else {
-            self.sidebar_url_input.clear();
+        if let Some(win) = self.workspace.window(wid) {
+            self.chrome
+                .entry(wid)
+                .or_default()
+                .sync_url_from_tree(win.tab_tree());
         }
-        let is_priv = self.tab_tree.is_private_window || active.is_private;
-        match &active.kind {
-            ShellTabKind::View(route) => {
-                let pid = route.plugin_id.clone();
-                let out = self.router.on_tab_activated(
-                    active.id,
-                    route,
-                    is_priv,
-                    &self.shell_settings,
-                    self.profile.is_standalone,
-                );
-                self.apply_plugin_outcome(Some(&pid), out)
-            }
-            ShellTabKind::Container => {
-                let out = self.router.on_container_activated(
-                    &self.tab_tree,
-                    active.id,
-                    is_priv,
-                    &self.shell_settings,
-                    self.profile.is_standalone,
-                );
-                self.apply_plugin_outcome(None, out)
-            }
-            ShellTabKind::Blank => Task::none(),
+        let ctx = self.make_plugin_update_ctx(Some(wid));
+        let outcomes = self.router.activate_window_current_tab(
+            &self.workspace,
+            wid,
+            ctx,
+            &mut self.media_cache,
+            &self.settings,
+            self.settings.profile().is_standalone,
+        );
+        let mut tasks = Vec::new();
+        for (pid, out) in outcomes {
+            tasks.push(self.apply_plugin_outcome(Some(&pid), out));
         }
+        Task::batch(tasks)
     }
 
-    fn notify_active_container_if_needed(&mut self) -> Task<ShellMessage> {
-        self.sync_plugins_open_tree();
-        if let Some(active) = self.tab_tree.get_active_tab().cloned()
-            && matches!(active.kind, ShellTabKind::Container)
-        {
-            let is_priv = self.tab_tree.is_private_window || active.is_private;
-            let out = self.router.on_container_children_changed(
-                &self.tab_tree,
-                active.id,
-                is_priv,
-                &self.shell_settings,
-                self.profile.is_standalone,
-            );
-            return self.apply_plugin_outcome(None, out);
-        }
-        Task::none()
-    }
+    // --- Main Update Loop ---
 
     pub fn update(&mut self, message: ShellMessage) -> Task<ShellMessage> {
         match message {
             ShellMessage::ExternalOpen(req) => self.handle_external_open(req),
             ShellMessage::MainWindowOpened(id) => {
-                self.main_window_id = Some(id);
-                if !self.app_window_order.contains(&id) {
-                    self.app_window_order.insert(0, id);
+                if let Some(old_primary) = self.workspace.primary_id()
+                    && old_primary != id
+                    && !self.workspace.contains_window(id)
+                {
+                    self.rekey_window_and_chrome(old_primary, id);
                 }
+                self.primary_os_window_opened = true;
                 self.query_all_app_window_positions()
             }
             ShellMessage::AppWindowOpened(_) => self.query_all_app_window_positions(),
-            ShellMessage::SettingsWindowOpened(id) => {
-                self.settings_window_id = Some(id);
-                self.is_settings_window_open = true;
-                Task::none()
+            ShellMessage::DetachedPanelWindowOpened(wid) => {
+                iced::window::position(wid).map(move |position| {
+                    ShellMessage::WindowPositionUpdated {
+                        window_id: wid,
+                        position,
+                    }
+                })
             }
-            ShellMessage::AuxWindowOpened(_) => Task::none(),
             ShellMessage::WindowPositionUpdated {
                 window_id,
                 position,
             } => {
-                if let Some(aux) = self.aux_windows.get(&window_id).cloned()
-                    && let Some(pos) = position
+                if self.workspace.contains_window(window_id) && position.is_some() {
+                    self.chrome.entry(window_id).or_default().screen_position = position;
+                } else if let Some(pos) = position
+                    && let Some(panel_id) = self
+                        .find_detached_panel_by_window(window_id)
+                        .map(|(id, _)| id.clone())
                 {
-                    let out = self
-                        .router
-                        .on_auxiliary_window_moved(&aux.plugin_id, &aux.key, pos);
-                    return self.apply_plugin_outcome(Some(&aux.plugin_id), out);
-                }
-                if Some(window_id) == self.main_window_id {
-                    if position.is_some() {
-                        self.window_position = position;
+                    if let Some(st) = self.dockable_panels.get_mut(&panel_id) {
+                        st.detached_position = Some(pos);
                     }
-                } else if let Some(w) = self.app_windows.get_mut(&window_id)
-                    && position.is_some()
-                {
-                    w.window_position = position;
+                    self.persist_dockable_panel_prefs(&panel_id);
                 }
                 Task::none()
             }
             ShellMessage::WindowFocused(window_id) => {
                 if self.dragged_tab.is_none()
                     && self.is_app_window(window_id)
-                    && self.main_window_id != Some(window_id)
+                    && self.workspace.focused_id() != Some(window_id)
                 {
                     self.focus_app_window(window_id);
                 }
@@ -1951,135 +2246,97 @@ impl BrowserShell {
                 width,
                 height,
             } => {
-                if self.settings_window_id == Some(window_id) {
-                    self.shell_settings.settings_window_width =
-                        width.max(MIN_SETTINGS_WINDOW_WIDTH);
-                    self.shell_settings.settings_window_height =
-                        height.max(MIN_SETTINGS_WINDOW_HEIGHT);
-                    self.save_shell_settings();
+                if self.settings.on_window_resized(window_id, width, height) {
                     return Task::none();
                 }
-                if let Some(aux) = self.aux_windows.get_mut(&window_id) {
-                    aux.width = width;
-                    aux.height = height;
-                    let pid = aux.plugin_id.clone();
-                    let key = aux.key.clone();
-                    let out = self
-                        .router
-                        .on_auxiliary_window_resized(&pid, &key, width, height);
-                    return self.apply_plugin_outcome(Some(&pid), out);
-                }
-                if let Some(win) = self.app_windows.get_mut(&window_id) {
-                    win.window_width = width;
-                    win.window_height = height;
-                } else {
-                    self.window_width = width;
-                    self.window_height = height;
-                    let clamped_w = width.max(480.0);
-                    let clamped_h = height.max(360.0);
-                    if (self.shell_settings.window_width - clamped_w).abs() > 0.5
-                        || (self.shell_settings.window_height - clamped_h).abs() > 0.5
-                    {
-                        self.shell_settings.window_width = clamped_w;
-                        self.shell_settings.window_height = clamped_h;
-                        self.save_shell_settings();
+                if let Some(panel_id) = self
+                    .find_detached_panel_by_window(window_id)
+                    .map(|(id, _)| id.clone())
+                {
+                    if let Some(st) = self.dockable_panels.get_mut(&panel_id) {
+                        st.width = width.max(st.min_width);
+                        st.height = height.max(st.min_height);
                     }
-                    let sidebar_w = if self.sidebar_visible {
-                        self.shell_settings.sidebar_width
-                    } else {
-                        0.0
-                    };
-                    let content_w = (width - sidebar_w).max(320.0);
-                    let content_h = (height - 56.0).max(240.0);
-                    self.router.notify_window_resized(
-                        self.tab_tree.active_tab_id,
-                        content_w,
-                        content_h,
+                    self.persist_dockable_panel_prefs(&panel_id);
+                    return Task::none();
+                }
+                let resolved_wid = if self.workspace.contains_window(window_id) {
+                    Some(window_id)
+                } else {
+                    self.workspace.focused_id()
+                };
+                if let Some(wid) = resolved_wid {
+                    let is_focused = self.workspace.focused_id() == Some(wid);
+                    let (active_tab, sb_vis) = self
+                        .workspace
+                        .window(wid)
+                        .map(|w| (w.active_tab_id(), w.geometry.sidebar_visible))
+                        .unwrap_or((None, true));
+                    let fx = self.workspace.set_window_geometry(
+                        wid,
+                        WindowGeometry {
+                            width,
+                            height,
+                            sidebar_visible: sb_vis,
+                        },
                     );
+                    if fx.session_dirty {
+                        self.persist_session();
+                    }
+                    if is_focused {
+                        self.settings.save_window_size(width, height);
+                        let sidebar_w = if sb_vis {
+                            self.settings.sidebar_width
+                        } else {
+                            0.0
+                        };
+                        let content_w = (width - sidebar_w).max(320.0);
+                        let content_h = (height - 56.0).max(240.0);
+                        let ctx = self.make_plugin_update_ctx(Some(wid));
+                        let outcomes = self.router.notify_window_resized(
+                            &self.workspace,
+                            active_tab,
+                            content_w,
+                            content_h,
+                            ctx,
+                            &mut self.media_cache,
+                        );
+                        let mut tasks = Vec::new();
+                        for (pid, out) in outcomes {
+                            tasks.push(self.apply_plugin_outcome(Some(&pid), out));
+                        }
+                        return Task::batch(tasks);
+                    }
                 }
                 Task::none()
             }
             ShellMessage::WindowCloseRequested(window_id) => {
-                if self.settings_window_id == Some(window_id) {
+                if self.settings.is_window(window_id) {
                     return self.close_settings_window();
                 }
-                if let Some(aux) = self.aux_windows.remove(&window_id) {
-                    let out = self
-                        .router
-                        .on_auxiliary_window_close_requested(&aux.plugin_id, &aux.key);
-                    let plug_task = self.apply_plugin_outcome(Some(&aux.plugin_id), out);
-                    return Task::batch(vec![plug_task, iced::window::close(window_id)]);
+                if let Some(panel_id) = self
+                    .find_detached_panel_by_window(window_id)
+                    .map(|(id, _)| id.clone())
+                {
+                    return self.close_dockable_panel(&panel_id, true);
                 }
-                self.close_browser_window_requested(window_id)
+                self.close_browser_window_by_id(window_id, true)
             }
             ShellMessage::WindowClosed(window_id) => {
-                if self.settings_window_id == Some(window_id) {
-                    self.settings_window_id = None;
-                    self.is_settings_window_open = false;
-                    self.set_pending_reset(None);
+                if self.settings.on_window_closed(window_id) {
                     return Task::none();
                 }
-                if let Some(aux) = self.aux_windows.remove(&window_id) {
-                    let out = self
-                        .router
-                        .on_auxiliary_window_close_requested(&aux.plugin_id, &aux.key);
-                    return self.apply_plugin_outcome(Some(&aux.plugin_id), out);
-                }
-                if let Some(win) = self.app_windows.remove(&window_id) {
-                    self.app_window_order.retain(|&id| id != window_id);
-                    for (&tid, node) in &win.tab_tree.nodes {
-                        let is_priv = win.tab_tree.is_private_window || node.is_private;
-                        if let ShellTabKind::View(r) = &node.kind {
-                            self.router.on_tab_stashed(tid, &r.plugin_id, is_priv);
-                        }
-                        self.search_states.remove(&tid);
+                if let Some(panel_id) = self
+                    .find_detached_panel_by_window(window_id)
+                    .map(|(id, _)| id.clone())
+                {
+                    if let Some(st) = self.dockable_panels.get_mut(&panel_id) {
+                        st.detached_window_id = None;
                     }
-                    let snap = win.tab_tree.to_window_snapshot(
-                        win.window_width.round().max(320.0) as u32,
-                        win.window_height.round().max(240.0) as u32,
-                        win.sidebar_visible,
-                    );
-                    self.tab_tree.push_closed_window(snap);
-                    self.notify_closed_tabs_pruned();
-                    self.cleanup_private_state_if_needed();
-                    self.sync_and_save_session();
-                    return Task::none();
+                    return self.close_dockable_panel(&panel_id, true);
                 }
-                if self.main_window_id == Some(window_id) {
-                    let next_win_id = self
-                        .app_window_order
-                        .iter()
-                        .copied()
-                        .find(|&id| Some(id) != self.main_window_id && self.app_windows.contains_key(&id));
-                    if let Some(next_id) = next_win_id {
-                        self.focus_app_window(next_id);
-                        if let Some(closed_old) = self.app_windows.remove(&window_id) {
-                            for (&tid, node) in &closed_old.tab_tree.nodes {
-                                let is_priv =
-                                    closed_old.tab_tree.is_private_window || node.is_private;
-                                if let ShellTabKind::View(r) = &node.kind {
-                                    self.router.on_tab_stashed(tid, &r.plugin_id, is_priv);
-                                }
-                            }
-                            let snap = closed_old.tab_tree.to_window_snapshot(
-                                closed_old.window_width.round().max(320.0) as u32,
-                                closed_old.window_height.round().max(240.0) as u32,
-                                closed_old.sidebar_visible,
-                            );
-                            self.tab_tree.push_closed_window(snap);
-                        }
-                        self.app_window_order.retain(|&id| id != window_id);
-                        self.notify_closed_tabs_pruned();
-                        self.cleanup_private_state_if_needed();
-                        self.sync_and_save_session();
-                        return Task::none();
-                    }
-                    self.main_window_id = None;
-                    self.app_window_order.retain(|&id| id != window_id);
-                    let close_settings_task = self.close_settings_window();
-                    self.cleanup_private_state_if_needed();
-                    self.sync_and_save_session();
-                    return Task::batch(vec![close_settings_task, iced::exit()]);
+                if self.workspace.contains_window(window_id) {
+                    return self.close_browser_window_by_id(window_id, false);
                 }
                 Task::none()
             }
@@ -2105,12 +2362,14 @@ impl BrowserShell {
                 }
                 if let ShellMessage::Sidebar(SidebarMessage::Drop) = *inner_msg {
                     let target_win = self.drop_target_window.unwrap_or(window_id);
-                    if self.is_app_window(target_win) && self.main_window_id != Some(target_win) {
+                    if self.is_app_window(target_win)
+                        && self.workspace.focused_id() != Some(target_win)
+                    {
                         self.focus_app_window(target_win);
                     }
                     return self.update(*inner_msg);
                 }
-                if self.is_app_window(window_id) && self.main_window_id != Some(window_id) {
+                if self.is_app_window(window_id) && self.workspace.focused_id() != Some(window_id) {
                     self.focus_app_window(window_id);
                 }
                 self.update(*inner_msg)
@@ -2131,25 +2390,61 @@ impl BrowserShell {
                 }
                 Task::none()
             }
+            ShellMessage::DockablePanel {
+                window_id,
+                panel_id,
+                action,
+            } => self.handle_dockable_panel_ui_action(window_id, panel_id, action),
+            ShellMessage::DockablePanelCursorMoved {
+                window_id,
+                position,
+            } => self.handle_dockable_panel_cursor_moved(window_id, position),
+            ShellMessage::DockablePanelPointerReleased => {
+                self.handle_dockable_panel_pointer_released();
+                Task::none()
+            }
             ShellMessage::FileDropped(window_id, path) => {
-                if let Some(aux) = self.aux_windows.get(&window_id).cloned() {
-                    let out = self.router.on_file_dropped(
-                        &aux.plugin_id,
-                        window_id,
-                        self.tab_tree.active_tab_id,
-                        path,
+                if let Some((panel_id, panel_st)) = self
+                    .find_detached_panel_by_window(window_id)
+                    .map(|(id, st)| (id.clone(), st.clone()))
+                {
+                    let target_tab = panel_st
+                        .pinned_tab_id
+                        .or_else(|| self.focused_tree().and_then(|t| t.active_tab_id));
+                    let ctx = self.make_plugin_update_ctx(Some(window_id));
+                    let out = self.router.dispatch_event(
+                        &self.workspace,
+                        &panel_id.plugin_id,
+                        ctx,
+                        &mut self.media_cache,
+                        PluginEvent::FileDropped {
+                            window_id,
+                            active_tab: target_tab,
+                            path,
+                        },
                     );
-                    return self.apply_plugin_outcome(Some(&aux.plugin_id), out);
+                    return self.apply_plugin_outcome(Some(&panel_id.plugin_id), out);
                 }
-                if self.is_app_window(window_id) && self.main_window_id != Some(window_id) {
+                if self.is_app_window(window_id) && self.workspace.focused_id() != Some(window_id) {
                     self.focus_app_window(window_id);
                 }
-                if let Some(pid) = self.active_plugin_for_tree(&self.tab_tree).map(str::to_string) {
-                    let out = self.router.on_file_dropped(
+                let active_tab = self.focused_tree().and_then(|t| t.active_tab_id);
+                let active_pid = self
+                    .focused_tree()
+                    .and_then(|t| self.active_plugin_for_tree(t))
+                    .map(str::to_string);
+                if let Some(pid) = active_pid {
+                    let ctx = self.make_plugin_update_ctx(Some(window_id));
+                    let out = self.router.dispatch_event(
+                        &self.workspace,
                         &pid,
-                        window_id,
-                        self.tab_tree.active_tab_id,
-                        path,
+                        ctx,
+                        &mut self.media_cache,
+                        PluginEvent::FileDropped {
+                            window_id,
+                            active_tab,
+                            path,
+                        },
                     );
                     return self.apply_plugin_outcome(Some(&pid), out);
                 }
@@ -2157,72 +2452,22 @@ impl BrowserShell {
             }
             ShellMessage::Plugin(rmsg) => {
                 let pid = rmsg.plugin_id.clone();
-                let ctx = self.make_plugin_update_ctx(self.main_window_id);
-                let out = self.router.update_plugin(ctx, rmsg);
+                let ctx = self.make_plugin_update_ctx(self.workspace.focused_id());
+                let out =
+                    self.router
+                        .update_plugin(&self.workspace, ctx, &mut self.media_cache, rmsg);
                 self.apply_plugin_outcome(Some(&pid), out)
             }
-            ShellMessage::SettingsUi(smsg) => self.handle_settings_ui_message(smsg, false),
-            ShellMessage::SettingsWindowUi(smsg) => self.handle_settings_ui_message(smsg, true),
-            ShellMessage::ExportSettingsFilePicked(opt_path) => {
-                if let Some(path) = opt_path {
-                    self.settings_backup_path = path.to_string_lossy().to_string();
-                    return self.export_all_settings_to_path(&path);
-                }
-                Task::none()
+            ShellMessage::Settings(ev) => {
+                let out = self.settings.handle(ev, &mut self.router);
+                self.apply_settings_outcome(out)
             }
-            ShellMessage::ImportSettingsFilePicked(opt_path) => {
-                if let Some(path) = opt_path {
-                    self.settings_backup_path = path.to_string_lossy().to_string();
-                    return self.import_all_settings_from_path(&path);
-                }
-                Task::none()
-            }
-            ShellMessage::ProfileConfigDirPicked(opt_path) => {
-                if let Some(path) = opt_path {
-                    self.apply_profile_config_dir(Some(path));
-                }
-                Task::none()
-            }
-            ShellMessage::ProfileDataDirPicked(opt_path) => {
-                if let Some(path) = opt_path {
-                    self.apply_profile_data_dir(Some(path));
-                }
-                Task::none()
-            }
-            ShellMessage::ProfileSessionFilePicked(opt_path) => {
-                if let Some(path) = opt_path {
-                    self.apply_profile_session_file(Some(path));
-                }
-                Task::none()
-            }
-            ShellMessage::SettingsExportCompleted(res) => {
-                match res {
-                    Ok(path) => {
-                        self.settings_backup_status = Some(SettingsBackupStatus::Success(format!(
-                            "Exported all settings to {}",
-                            path.display()
-                        )));
-                    }
-                    Err(err) => {
-                        self.settings_backup_status = Some(SettingsBackupStatus::Error(err));
-                    }
-                }
-                Task::none()
-            }
-            ShellMessage::SettingsImportCompleted(res) => match res {
-                Ok(boxed) => {
-                    let (path, bundle) = *boxed;
-                    self.apply_imported_settings_bundle(&path, bundle)
-                }
-                Err(err) => {
-                    self.settings_backup_status = Some(SettingsBackupStatus::Error(err));
-                    Task::none()
-                }
-            },
             ShellMessage::DefaultView(dmsg) => self.handle_default_view_message(dmsg),
             ShellMessage::SearchBar(smsg) => self.handle_search_bar_message(smsg),
             ShellMessage::Sidebar(smsg) => self.handle_sidebar_message(smsg),
-            ShellMessage::ShellCmd(cmd) => self.execute_shell_command(self.main_window_id, cmd),
+            ShellMessage::ShellCmd(cmd) => {
+                self.execute_shell_command(self.workspace.focused_id(), cmd)
+            }
             ShellMessage::KeyPressed {
                 window_id,
                 input,
@@ -2240,8 +2485,8 @@ impl BrowserShell {
             }
             ShellMessage::SidebarResized(x) => {
                 if self.is_resizing_sidebar {
-                    self.shell_settings.sidebar_width =
-                        x.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
+                    self.settings
+                        .set_sidebar_width(x.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH), false);
                 }
                 Task::none()
             }
@@ -2252,8 +2497,7 @@ impl BrowserShell {
             }
             ShellMessage::SidebarWidthReset => {
                 self.is_resizing_sidebar = false;
-                self.shell_settings.sidebar_width = 250.0;
-                self.save_shell_settings();
+                self.settings.reset_sidebar_width();
                 Task::none()
             }
             ShellMessage::TabBlinkTick => {
@@ -2267,632 +2511,119 @@ impl BrowserShell {
         }
     }
 
-    fn close_browser_window_requested(&mut self, window_id: iced::window::Id) -> Task<ShellMessage> {
-        if let Some(win) = self.app_windows.remove(&window_id) {
-            self.app_window_order.retain(|&id| id != window_id);
-            for (&tid, node) in &win.tab_tree.nodes {
-                let is_priv = win.tab_tree.is_private_window || node.is_private;
-                if let ShellTabKind::View(r) = &node.kind {
-                    self.router.on_tab_stashed(tid, &r.plugin_id, is_priv);
-                }
-                self.search_states.remove(&tid);
-            }
-            let snap = win.tab_tree.to_window_snapshot(
-                win.window_width.round().max(320.0) as u32,
-                win.window_height.round().max(240.0) as u32,
-                win.sidebar_visible,
-            );
-            self.tab_tree.push_closed_window(snap);
-            self.notify_closed_tabs_pruned();
-            self.cleanup_private_state_if_needed();
-            self.sync_and_save_session();
-            return iced::window::close(window_id);
-        }
-
-        if Some(window_id) == self.main_window_id {
-            let next_win_id = self
-                .app_window_order
-                .iter()
-                .copied()
-                .find(|&id| Some(id) != self.main_window_id && self.app_windows.contains_key(&id));
-            if let Some(next_id) = next_win_id {
-                self.focus_app_window(next_id);
-                if let Some(closed_old) = self.app_windows.remove(&window_id) {
-                    for (&tid, node) in &closed_old.tab_tree.nodes {
-                        let is_priv = closed_old.tab_tree.is_private_window || node.is_private;
-                        if let ShellTabKind::View(r) = &node.kind {
-                            self.router.on_tab_stashed(tid, &r.plugin_id, is_priv);
-                        }
-                    }
-                    let snap = closed_old.tab_tree.to_window_snapshot(
-                        closed_old.window_width.round().max(320.0) as u32,
-                        closed_old.window_height.round().max(240.0) as u32,
-                        closed_old.sidebar_visible,
-                    );
-                    self.tab_tree.push_closed_window(snap);
-                }
-                self.app_window_order.retain(|&id| id != window_id);
-                self.notify_closed_tabs_pruned();
-                self.cleanup_private_state_if_needed();
-                self.sync_and_save_session();
-                return iced::window::close(window_id);
-            }
-            let close_settings_task = self.close_settings_window();
-            self.cleanup_private_state_if_needed();
-            self.sync_and_save_session();
-            return Task::batch(vec![close_settings_task, iced::exit()]);
-        }
-        iced::window::close(window_id)
-    }
-
-    fn handle_settings_ui_message(
+    fn close_browser_window_by_id(
         &mut self,
-        msg: ShellSettingsMessage,
-        from_settings_window: bool,
+        window_id: iced::window::Id,
+        emit_os_close: bool,
     ) -> Task<ShellMessage> {
-        match msg {
-            ShellSettingsMessage::SelectSection(sec) => {
-                self.set_pending_reset(None);
-                if from_settings_window {
-                    self.settings_window_section = sec;
-                    return Task::none();
-                }
-                if let Some(active_id) = self.tab_tree.active_tab_id
-                    && let Some(node) = self.tab_tree.nodes.get(&active_id)
-                    && matches!(&node.kind, ShellTabKind::View(r) if r.is_settings())
-                {
-                    let new_route = PluginRoute::settings(Some(&sec));
-                    if let Some(uri) = new_route.canonical_uri() {
-                        self.sidebar_url_input = uri;
-                    }
-                    self.tab_tree.replace_tab_in_place(
-                        active_id,
-                        "Settings".to_string(),
-                        ShellTabKind::View(new_route),
-                    );
-                    self.sync_and_save_session();
-                }
-                Task::none()
+        if self.workspace.len() <= 1 && self.workspace.contains_window(window_id) {
+            let close_settings_task = self.close_settings_window();
+            let mut close_panel_tasks = Vec::new();
+            let detached_ids: Vec<iced::window::Id> = self
+                .dockable_panels
+                .values_mut()
+                .filter_map(|st| st.detached_window_id.take())
+                .collect();
+            for wid in detached_ids {
+                close_panel_tasks.push(iced::window::close(wid));
             }
-            ShellSettingsMessage::CloseSettingsWindow => self.close_settings_window(),
-            ShellSettingsMessage::DismissSettingsStatus => {
-                self.settings_backup_status = None;
-                Task::none()
+            let mut fx = WorkspaceEffects::default();
+            if self
+                .workspace
+                .window(window_id)
+                .is_some_and(|w| w.is_private_window())
+            {
+                fx.merge(self.workspace.close_window(window_id));
             }
-            ShellSettingsMessage::SetGlobalTheme(theme_id) => {
-                if theme_id.eq_ignore_ascii_case("custom")
-                    && self.shell_settings.custom_colors.is_none()
-                {
-                    let cur = self.global_palette();
-                    self.shell_settings.custom_colors = Some(CustomColors::from_palette(&cur));
-                }
-                self.custom_color_drafts
-                    .retain(|k, _| !k.starts_with("global:"));
-                self.shell_settings.theme = theme_id;
-                self.save_shell_settings();
-                Task::none()
-            }
-            ShellSettingsMessage::LoadPresetIntoGlobalCustom(preset_id) => {
-                if let Some(preset) = ThemePreset::from_id(&preset_id) {
-                    self.shell_settings.custom_colors = Some(preset.colors());
-                    self.shell_settings.theme = "custom".to_string();
-                    self.custom_color_drafts
-                        .retain(|k, _| !k.starts_with("global:"));
-                    self.save_shell_settings();
-                }
-                Task::none()
-            }
-            ShellSettingsMessage::SetCustomColorField { field, value } => {
-                self.custom_color_drafts
-                    .insert(format!("global:{field}"), value.clone());
-                if let Some(norm) = CustomColors::normalize_hex_color(&value) {
-                    let mut colors = self
-                        .shell_settings
-                        .custom_colors
-                        .clone()
-                        .unwrap_or_else(|| self.shell_settings.global_colors());
-                    if colors.set_field(&field, norm) {
-                        self.shell_settings.custom_colors = Some(colors);
-                        self.shell_settings.theme = "custom".to_string();
-                        self.save_shell_settings();
-                    }
-                }
-                Task::none()
-            }
-            ShellSettingsMessage::ToggleKeepSidebarGlobal(val) => {
-                self.shell_settings.keep_sidebar_global_theme = val;
-                self.save_shell_settings();
-                Task::none()
-            }
-            ShellSettingsMessage::SetPluginThemeOverride { plugin_id, theme } => {
-                let prefix = format!("plugin:{plugin_id}:");
-                self.custom_color_drafts
-                    .retain(|k, _| !k.starts_with(&prefix));
-                if let Some(t) = theme {
-                    let existing_custom = self
-                        .shell_settings
-                        .plugin_themes
-                        .get(&plugin_id)
-                        .and_then(|o| o.custom_colors.clone());
-                    let custom_colors = if t.eq_ignore_ascii_case("custom") {
-                        Some(existing_custom.unwrap_or_else(|| {
-                            let prev_pal = self.content_palette_for_plugin(Some(&plugin_id));
-                            CustomColors::from_palette(&prev_pal)
-                        }))
-                    } else {
-                        existing_custom
-                    };
-                    self.shell_settings.plugin_themes.insert(
-                        plugin_id,
-                        bough_core::PluginThemeOverride {
-                            theme: t,
-                            custom_colors,
-                        },
-                    );
-                } else {
-                    self.shell_settings.plugin_themes.remove(&plugin_id);
-                }
-                self.save_shell_settings();
-                Task::none()
-            }
-            ShellSettingsMessage::LoadPresetIntoPluginCustom {
-                plugin_id,
-                preset_id,
-            } => {
-                if let Some(preset) = ThemePreset::from_id(&preset_id) {
-                    let prefix = format!("plugin:{plugin_id}:");
-                    self.custom_color_drafts
-                        .retain(|k, _| !k.starts_with(&prefix));
-                    self.shell_settings.plugin_themes.insert(
-                        plugin_id,
-                        bough_core::PluginThemeOverride {
-                            theme: "custom".to_string(),
-                            custom_colors: Some(preset.colors()),
-                        },
-                    );
-                    self.save_shell_settings();
-                }
-                Task::none()
-            }
-            ShellSettingsMessage::SetPluginCustomColorField {
-                plugin_id,
-                field,
-                value,
-            } => {
-                self.custom_color_drafts
-                    .insert(format!("plugin:{plugin_id}:{field}"), value.clone());
-                if let Some(norm) = CustomColors::normalize_hex_color(&value) {
-                    let mut colors = self
-                        .shell_settings
-                        .plugin_themes
-                        .get(&plugin_id)
-                        .and_then(|o| o.custom_colors.clone())
-                        .unwrap_or_else(|| {
-                            let prev_pal = self.content_palette_for_plugin(Some(&plugin_id));
-                            CustomColors::from_palette(&prev_pal)
-                        });
-                    if colors.set_field(&field, norm) {
-                        self.shell_settings.plugin_themes.insert(
-                            plugin_id,
-                            bough_core::PluginThemeOverride {
-                                theme: "custom".to_string(),
-                                custom_colors: Some(colors),
-                            },
-                        );
-                        self.save_shell_settings();
-                    }
-                }
-                Task::none()
-            }
-            ShellSettingsMessage::FilterKeybindsChanged(q) => {
-                self.keybind_filter_query = q;
-                Task::none()
-            }
-            ShellSettingsMessage::SetShellKeybind {
-                action_name,
-                raw_csv,
-            } => {
-                let draft_key = format!("shell:{action_name}");
-                self.keybind_drafts
-                    .insert(draft_key.clone(), raw_csv.clone());
-                if let Ok(parsed) = parse_shell_chord_csv(&raw_csv) {
-                    assign_shell_keybind_exclusive(
-                        &mut self.shell_settings.shell_keybinds,
-                        &action_name,
-                        parsed,
-                    );
-                    self.keybind_drafts
-                        .retain(|k, _| k == &draft_key || !k.starts_with("shell:"));
-                    self.recompile_shell_keybinds();
-                    self.save_shell_settings();
-                }
-                Task::none()
-            }
-            ShellSettingsMessage::ResetShellKeybind(action_name) => {
-                self.shell_settings.shell_keybinds.remove(&action_name);
-                self.keybind_drafts.remove(&format!("shell:{action_name}"));
-                self.recompile_shell_keybinds();
-                self.save_shell_settings();
-                Task::none()
-            }
-            ShellSettingsMessage::ResetAllShellKeybinds => {
-                self.shell_settings.shell_keybinds.clear();
-                self.keybind_drafts.retain(|k, _| !k.starts_with("shell:"));
-                self.recompile_shell_keybinds();
-                self.save_shell_settings();
-                Task::none()
-            }
-            ShellSettingsMessage::SetPluginKeybind {
-                plugin_id,
-                action_id,
-                raw_csv,
-            } => {
-                let draft_key = format!("plugin:{plugin_id}:{action_id}");
-                let prefix = format!("plugin:{plugin_id}:");
-                self.keybind_drafts
-                    .insert(draft_key.clone(), raw_csv.clone());
-                if let Ok(parsed) = parse_plugin_sequence_csv(&raw_csv) {
-                    let specs = self.router.plugin_keybind_specs(&plugin_id);
-                    assign_plugin_keybind_exclusive(
-                        self.shell_settings
-                            .plugin_keybinds
-                            .entry(plugin_id)
-                            .or_default(),
-                        &specs,
-                        &action_id,
-                        parsed,
-                    );
-                    self.keybind_drafts
-                        .retain(|k, _| k == &draft_key || !k.starts_with(&prefix));
-                    self.router.recompile_plugin_keybinds(&self.shell_settings);
-                    self.save_shell_settings();
-                }
-                Task::none()
-            }
-            ShellSettingsMessage::ResetPluginKeybind {
-                plugin_id,
-                action_id,
-            } => {
-                if let Some(m) = self.shell_settings.plugin_keybinds.get_mut(&plugin_id) {
-                    m.remove(&action_id);
-                    if m.is_empty() {
-                        self.shell_settings.plugin_keybinds.remove(&plugin_id);
-                    }
-                }
-                self.keybind_drafts
-                    .remove(&format!("plugin:{plugin_id}:{action_id}"));
-                self.router.recompile_plugin_keybinds(&self.shell_settings);
-                self.save_shell_settings();
-                Task::none()
-            }
-            ShellSettingsMessage::ResetAllPluginKeybinds(plugin_id) => {
-                self.shell_settings.plugin_keybinds.remove(&plugin_id);
-                let prefix = format!("plugin:{plugin_id}:");
-                self.keybind_drafts.retain(|k, _| !k.starts_with(&prefix));
-                self.router.recompile_plugin_keybinds(&self.shell_settings);
-                self.save_shell_settings();
-                Task::none()
-            }
-            ShellSettingsMessage::RequestResetAllKeybindings => {
-                self.set_pending_reset(Some(PendingSettingsReset::AllKeybindings));
-                Task::none()
-            }
-            ShellSettingsMessage::SetFallbackBrowser(val) => {
-                self.fallback_browser_draft = val.clone();
-                let trimmed = val.trim();
-                self.shell_settings.fallback_browser_command = if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed.to_string())
-                };
-                self.save_shell_settings();
-                Task::none()
-            }
-            ShellSettingsMessage::ClearClosedHistory => {
-                self.tab_tree.clear_all_closed_history();
-                self.tab_tree.clear_all_private_closed_history();
-                self.notify_closed_tabs_pruned();
-                self.sync_and_save_session();
-                Task::none()
-            }
-            ShellSettingsMessage::TogglePluginEnabled { plugin_id, enabled } => {
-                self.shell_settings.set_plugin_enabled(&plugin_id, enabled);
-                self.save_shell_settings();
-                if enabled {
-                    return self.activate_current_tab();
-                }
-                Task::none()
-            }
-            ShellSettingsMessage::MovePluginPriority { plugin_id, up } => {
-                let reg_ids = self.router.registered_ids();
-                let mut order = self.shell_settings.effective_plugin_order(&reg_ids);
-                if let Some(idx) = order.iter().position(|id| id == &plugin_id) {
-                    if up && idx > 0 {
-                        order.swap(idx, idx - 1);
-                    } else if !up && idx + 1 < order.len() {
-                        order.swap(idx, idx + 1);
-                    }
-                    self.shell_settings.plugin_order = order;
-                    self.save_shell_settings();
-                }
-                Task::none()
-            }
-            ShellSettingsMessage::BackupPathChanged(val) => {
-                self.settings_backup_path = val;
-                Task::none()
-            }
-            ShellSettingsMessage::BrowseExportSettingsFile => {
-                let raw = self.settings_backup_path.trim();
-                let default_path = if raw.is_empty() {
-                    self.profile.default_settings_backup_path()
-                } else {
-                    PathBuf::from(raw)
-                };
-                if self.profile.is_sandboxed {
-                    self.settings_backup_path = default_path.to_string_lossy().to_string();
-                    return self.export_all_settings_to_path(&default_path);
-                }
-                Task::perform(
-                    pick_save_settings_file(default_path),
-                    ShellMessage::ExportSettingsFilePicked,
-                )
-            }
-            ShellSettingsMessage::BrowseImportSettingsFile => {
-                let raw = self.settings_backup_path.trim();
-                let default_path = if raw.is_empty() {
-                    self.profile.default_settings_backup_path()
-                } else {
-                    PathBuf::from(raw)
-                };
-                if self.profile.is_sandboxed {
-                    return self.import_all_settings_from_path(&default_path);
-                }
-                Task::perform(
-                    pick_open_settings_file(default_path),
-                    ShellMessage::ImportSettingsFilePicked,
-                )
-            }
-            ShellSettingsMessage::ExportAllSettings => {
-                let raw = self.settings_backup_path.trim();
-                let target = if raw.is_empty() {
-                    let def = self.profile.default_settings_backup_path();
-                    self.settings_backup_path = def.to_string_lossy().to_string();
-                    def
-                } else {
-                    PathBuf::from(raw)
-                };
-                self.export_all_settings_to_path(&target)
-            }
-            ShellSettingsMessage::ImportAllSettings => {
-                let raw = self.settings_backup_path.trim();
-                let target = if raw.is_empty() {
-                    let def = self.profile.default_settings_backup_path();
-                    self.settings_backup_path = def.to_string_lossy().to_string();
-                    def
-                } else {
-                    PathBuf::from(raw)
-                };
-                self.import_all_settings_from_path(&target)
-            }
-            ShellSettingsMessage::ProfileConfigDirChanged(val) => {
-                self.profile_config_dir_draft = val;
-                Task::none()
-            }
-            ShellSettingsMessage::SaveProfileConfigDir => {
-                let raw = self.profile_config_dir_draft.trim().to_string();
-                if raw.is_empty() {
-                    self.settings_backup_status = Some(SettingsStatus::Error(
-                        "Config Directory cannot be empty (use Reset to restore default)."
-                            .to_string(),
-                    ));
-                } else {
-                    self.apply_profile_config_dir(Some(PathBuf::from(raw)));
-                }
-                Task::none()
-            }
-            ShellSettingsMessage::BrowseProfileConfigDir => {
-                let raw = self.profile_config_dir_draft.trim();
-                let start = if raw.is_empty() {
-                    self.profile.config_dir.clone()
-                } else {
-                    PathBuf::from(raw)
-                };
-                if self.profile.is_sandboxed {
-                    self.apply_profile_config_dir(Some(start));
-                    return Task::none();
-                }
-                Task::perform(
-                    pick_directory("Select Config Directory", start),
-                    ShellMessage::ProfileConfigDirPicked,
-                )
-            }
-            ShellSettingsMessage::OpenProfileConfigFolder => {
-                let dir = self.profile.config_dir.clone();
-                self.open_or_record_profile_folder(dir);
-                Task::none()
-            }
-            ShellSettingsMessage::ResetProfileConfigDir => {
-                self.apply_profile_config_dir(None);
-                Task::none()
-            }
-            ShellSettingsMessage::ProfileDataDirChanged(val) => {
-                self.profile_data_dir_draft = val;
-                Task::none()
-            }
-            ShellSettingsMessage::SaveProfileDataDir => {
-                let raw = self.profile_data_dir_draft.trim().to_string();
-                if raw.is_empty() {
-                    self.settings_backup_status = Some(SettingsStatus::Error(
-                        "Data Directory cannot be empty (use Reset to restore default)."
-                            .to_string(),
-                    ));
-                } else {
-                    self.apply_profile_data_dir(Some(PathBuf::from(raw)));
-                }
-                Task::none()
-            }
-            ShellSettingsMessage::BrowseProfileDataDir => {
-                let raw = self.profile_data_dir_draft.trim();
-                let start = if raw.is_empty() {
-                    self.profile.data_dir.clone()
-                } else {
-                    PathBuf::from(raw)
-                };
-                if self.profile.is_sandboxed {
-                    self.apply_profile_data_dir(Some(start));
-                    return Task::none();
-                }
-                Task::perform(
-                    pick_directory("Select Data Directory", start),
-                    ShellMessage::ProfileDataDirPicked,
-                )
-            }
-            ShellSettingsMessage::OpenProfileDataFolder => {
-                let dir = self.profile.data_dir.clone();
-                self.open_or_record_profile_folder(dir);
-                Task::none()
-            }
-            ShellSettingsMessage::ResetProfileDataDir => {
-                self.apply_profile_data_dir(None);
-                Task::none()
-            }
-            ShellSettingsMessage::ProfileSessionFileChanged(val) => {
-                self.profile_session_file_draft = val;
-                Task::none()
-            }
-            ShellSettingsMessage::SaveProfileSessionFile => {
-                let raw = self.profile_session_file_draft.trim().to_string();
-                if raw.is_empty() {
-                    self.settings_backup_status = Some(SettingsStatus::Error(
-                        "Session File cannot be empty (use Reset to restore default).".to_string(),
-                    ));
-                } else {
-                    self.apply_profile_session_file(Some(PathBuf::from(raw)));
-                }
-                Task::none()
-            }
-            ShellSettingsMessage::BrowseProfileSessionFile => {
-                let raw = self.profile_session_file_draft.trim();
-                let start = if raw.is_empty() {
-                    self.profile.session_file_path()
-                } else {
-                    PathBuf::from(raw)
-                };
-                if self.profile.is_sandboxed {
-                    self.apply_profile_session_file(Some(start));
-                    return Task::none();
-                }
-                Task::perform(
-                    pick_save_file("Select Session File", start, "JSON Files", &["json"]),
-                    ShellMessage::ProfileSessionFilePicked,
-                )
-            }
-            ShellSettingsMessage::OpenProfileSessionFolder => {
-                let dir = self
-                    .profile
-                    .session_file_path()
-                    .parent()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| self.profile.data_dir.clone());
-                self.open_or_record_profile_folder(dir);
-                Task::none()
-            }
-            ShellSettingsMessage::ResetProfileSessionFile => {
-                self.apply_profile_session_file(None);
-                Task::none()
-            }
-            ShellSettingsMessage::RequestResetPluginSettings {
-                plugin_id,
-                plugin_name,
-            } => {
-                self.set_pending_reset(Some(PendingSettingsReset::PluginSettings {
-                    plugin_id,
-                    plugin_name,
-                }));
-                Task::none()
-            }
-            ShellSettingsMessage::RequestResetAllSettings => {
-                self.set_pending_reset(Some(PendingSettingsReset::AllSettings));
-                Task::none()
-            }
-            ShellSettingsMessage::CancelResetAllSettings
-            | ShellSettingsMessage::CancelPendingReset => {
-                self.set_pending_reset(None);
-                Task::none()
-            }
-            ShellSettingsMessage::ConfirmResetAllSettings => self.reset_all_settings_to_default(),
-            ShellSettingsMessage::ConfirmPendingReset => match self.pending_settings_reset.clone() {
-                Some(PendingSettingsReset::AllSettings) => self.reset_all_settings_to_default(),
-                Some(PendingSettingsReset::PluginSettings {
-                    plugin_id,
-                    plugin_name,
-                }) => self.reset_plugin_settings_to_default(&plugin_id, &plugin_name),
-                Some(PendingSettingsReset::AllKeybindings) => {
-                    self.reset_all_keybindings_to_default();
-                    self.settings_backup_status = Some(SettingsStatus::Success(
-                        "Reset all Browser Shell and plugin keyboard shortcuts to factory defaults."
-                            .to_string(),
-                    ));
-                    Task::none()
-                }
-                None => Task::none(),
-            },
+            fx.merge(self.workspace.purge_all_private_state());
+            let commit_task = self.commit_inner(fx, false, false);
+            self.persist_session();
+            let mut tasks = vec![close_settings_task, commit_task, iced::exit()];
+            tasks.extend(close_panel_tasks);
+            return Task::batch(tasks);
+        }
+
+        if self.workspace.contains_window(window_id) {
+            let fx = self.workspace.close_window(window_id);
+            return self.commit_inner(fx, false, emit_os_close);
+        }
+
+        if emit_os_close {
+            iced::window::close(window_id)
+        } else {
+            Task::none()
         }
     }
 
     fn handle_default_view_message(&mut self, dmsg: DefaultViewMessage) -> Task<ShellMessage> {
         match dmsg {
             DefaultViewMessage::FocusChild(cid) => {
-                self.tab_tree.select_tab(cid);
-                self.sync_and_save_session();
-                self.activate_current_tab()
+                if let Some(wid) = self.workspace.focused_id() {
+                    let fx = self.workspace.modify_tab(wid, TabModifyOp::Select(cid));
+                    return self.commit(fx);
+                }
+                Task::none()
             }
             DefaultViewMessage::CloseChild(cid) => self.close_tab_by_id(cid),
             DefaultViewMessage::OpenNewChildTab => {
-                let parent = self.tab_tree.active_tab_id;
-                self.sidebar_visible = true;
-                if self.tab_tree.is_private_context(parent) {
-                    self.tab_tree
-                        .add_private_tab(parent, "New Tab".to_string(), ShellTabKind::Blank);
-                } else {
-                    self.tab_tree
-                        .add_tab(parent, "New Tab".to_string(), ShellTabKind::Blank);
+                if let Some(wid) = self.workspace.focused_id() {
+                    let parent = self.workspace.window(wid).and_then(|w| w.active_tab_id());
+                    let mut fx = self.workspace.ensure_sidebar_visible(wid);
+                    fx.merge(self.workspace.modify_tab(
+                        wid,
+                        TabModifyOp::AddBlankTab {
+                            parent_id: parent,
+                            force_private: false,
+                            select: true,
+                        },
+                    ));
+                    self.chrome.entry(wid).or_default().sidebar_url_input.clear();
+                    let commit_task = self.commit(fx);
+                    return Task::batch(vec![
+                        commit_task,
+                        operation::focus(Id::new(SIDEBAR_URL_INPUT_ID)),
+                    ]);
                 }
-                self.sidebar_url_input.clear();
-                self.sync_and_save_session();
-                operation::focus(Id::new(SIDEBAR_URL_INPUT_ID))
+                Task::none()
             }
             DefaultViewMessage::FocusUrlBar => {
-                self.sidebar_visible = true;
+                if let Some(wid) = self.workspace.focused_id() {
+                    let fx = self.workspace.ensure_sidebar_visible(wid);
+                    let commit_task = self.commit(fx);
+                    return Task::batch(vec![
+                        commit_task,
+                        operation::focus(Id::new(SIDEBAR_URL_INPUT_ID)),
+                    ]);
+                }
                 operation::focus(Id::new(SIDEBAR_URL_INPUT_ID))
             }
             DefaultViewMessage::SetContainerMode(cid, mode) => {
-                self.tab_tree.set_container_view_mode(cid, mode);
-                self.sync_and_save_session();
-                if matches!(
-                    mode,
-                    ContainerViewMode::Auto
-                        | ContainerViewMode::PluginMerged
-                        | ContainerViewMode::UnifiedFeed
-                ) {
-                    return self.activate_current_tab();
+                if let Some(wid) = self.workspace.focused_id() {
+                    let fx = self.workspace.modify_tab(
+                        wid,
+                        TabModifyOp::SetContainerViewMode { tab_id: cid, mode },
+                    );
+                    return self.commit(fx);
                 }
                 Task::none()
             }
             DefaultViewMessage::ToggleFeedSortOrder => {
-                self.feed_newest_first = !self.feed_newest_first;
-                self.shell_settings.unified_feed_newest_first = self.feed_newest_first;
-                self.save_shell_settings();
+                let _ = self.settings.toggle_feed_sort_order();
                 Task::none()
             }
             DefaultViewMessage::OpenFeedItem {
                 source_tab_id,
                 target_url,
             } => {
-                if self.tab_tree.nodes.contains_key(&source_tab_id) && target_url.is_empty() {
-                    self.tab_tree.select_tab(source_tab_id);
-                    self.sync_and_save_session();
-                    return self.activate_current_tab();
+                if target_url.is_empty()
+                    && let Some(wid) = self.workspace.window_containing_tab(source_tab_id)
+                {
+                    let mut fx = self.workspace.focus_window(wid);
+                    fx.merge(
+                        self.workspace
+                            .modify_tab(wid, TabModifyOp::Select(source_tab_id)),
+                    );
+                    return self.commit(fx);
                 }
                 self.handle_cross_url_request(CrossUrlRequest {
                     source_tab: Some(source_tab_id),
@@ -2901,9 +2632,8 @@ impl BrowserShell {
                 })
             }
             DefaultViewMessage::EnablePlugin(pid) => {
-                self.shell_settings.set_plugin_enabled(&pid, true);
-                self.save_shell_settings();
-                self.activate_current_tab()
+                let out = self.settings.set_plugin_enabled(&pid, true);
+                self.apply_settings_outcome(out)
             }
             DefaultViewMessage::OpenSettingsSection(sec) => self.open_settings(Some(&sec)),
             DefaultViewMessage::OpenExplicitFallbackBrowser(url) => {
@@ -2914,19 +2644,35 @@ impl BrowserShell {
     }
 
     fn handle_search_bar_message(&mut self, smsg: SearchBarMessage) -> Task<ShellMessage> {
-        let Some(active_id) = self.tab_tree.active_tab_id else {
+        let Some(active_id) = self.focused_tree().and_then(|t| t.active_tab_id) else {
             return Task::none();
         };
-        let Some(pid) = self.active_plugin_for_tree(&self.tab_tree).map(str::to_string) else {
-            if matches!(smsg, SearchBarMessage::Close) {
-                self.is_search_open = false;
+        let active_pid = self
+            .focused_tree()
+            .and_then(|t| self.active_plugin_for_tree(t))
+            .map(str::to_string);
+        let Some(pid) = active_pid else {
+            if matches!(smsg, SearchBarMessage::Close)
+                && let Some(wid) = self.workspace.focused_id()
+            {
+                self.chrome.entry(wid).or_default().is_search_open = false;
             }
             return Task::none();
         };
+        let ctx = self.make_plugin_update_ctx(self.workspace.focused_id());
         match smsg {
             SearchBarMessage::QueryChanged(q) => {
                 self.search_states.entry(active_id).or_default().query = q.clone();
-                let out = self.router.on_search_query_changed(&pid, active_id, &q);
+                let out = self.router.dispatch_event(
+                    &self.workspace,
+                    &pid,
+                    ctx,
+                    &mut self.media_cache,
+                    PluginEvent::SearchQueryChanged {
+                        tab_id: active_id,
+                        query: q,
+                    },
+                );
                 self.apply_plugin_outcome(Some(&pid), out)
             }
             SearchBarMessage::Next => {
@@ -2935,7 +2681,17 @@ impl BrowserShell {
                     .get(&active_id)
                     .map(|s| s.query.clone())
                     .unwrap_or_default();
-                let out = self.router.on_search_step(&pid, active_id, true, &q);
+                let out = self.router.dispatch_event(
+                    &self.workspace,
+                    &pid,
+                    ctx,
+                    &mut self.media_cache,
+                    PluginEvent::SearchStep {
+                        tab_id: active_id,
+                        forward: true,
+                        query: q,
+                    },
+                );
                 self.apply_plugin_outcome(Some(&pid), out)
             }
             SearchBarMessage::Submit => {
@@ -2944,7 +2700,17 @@ impl BrowserShell {
                     .get(&active_id)
                     .map(|s| s.query.clone())
                     .unwrap_or_default();
-                let out = self.router.on_search_step(&pid, active_id, true, &q);
+                let out = self.router.dispatch_event(
+                    &self.workspace,
+                    &pid,
+                    ctx,
+                    &mut self.media_cache,
+                    PluginEvent::SearchStep {
+                        tab_id: active_id,
+                        forward: true,
+                        query: q,
+                    },
+                );
                 let step_task = self.apply_plugin_outcome(Some(&pid), out);
                 let unfocus_task = iced::advanced::widget::operate(
                     iced::advanced::widget::operation::focusable::unfocus(),
@@ -2957,24 +2723,49 @@ impl BrowserShell {
                     .get(&active_id)
                     .map(|s| s.query.clone())
                     .unwrap_or_default();
-                let out = self.router.on_search_step(&pid, active_id, false, &q);
+                let out = self.router.dispatch_event(
+                    &self.workspace,
+                    &pid,
+                    ctx,
+                    &mut self.media_cache,
+                    PluginEvent::SearchStep {
+                        tab_id: active_id,
+                        forward: false,
+                        query: q,
+                    },
+                );
                 self.apply_plugin_outcome(Some(&pid), out)
             }
             SearchBarMessage::ToggleHighlight => {
                 let entry = self.search_states.entry(active_id).or_default();
                 entry.highlight_enabled = !entry.highlight_enabled;
                 let enabled = entry.highlight_enabled;
-                let out = self
-                    .router
-                    .on_search_toggle_highlight(&pid, active_id, enabled);
+                let out = self.router.dispatch_event(
+                    &self.workspace,
+                    &pid,
+                    ctx,
+                    &mut self.media_cache,
+                    PluginEvent::SearchToggleHighlight {
+                        tab_id: active_id,
+                        enabled,
+                    },
+                );
                 self.apply_plugin_outcome(Some(&pid), out)
             }
             SearchBarMessage::Close => {
-                self.is_search_open = false;
+                if let Some(wid) = self.workspace.focused_id() {
+                    self.chrome.entry(wid).or_default().is_search_open = false;
+                }
                 if let Some(entry) = self.search_states.get_mut(&active_id) {
                     entry.highlight_enabled = false;
                 }
-                let out = self.router.on_search_closed(&pid, active_id);
+                let out = self.router.dispatch_event(
+                    &self.workspace,
+                    &pid,
+                    ctx,
+                    &mut self.media_cache,
+                    PluginEvent::SearchClosed { tab_id: active_id },
+                );
                 self.apply_plugin_outcome(Some(&pid), out)
             }
         }
@@ -2987,13 +2778,23 @@ impl BrowserShell {
     ) -> Task<ShellMessage> {
         if let Some(wid) = window_id
             && self.is_app_window(wid)
-            && self.main_window_id != Some(wid)
+            && self.workspace.focused_id() != Some(wid)
         {
             self.focus_app_window(wid);
         }
-        if let Some(pid) = self.active_plugin_for_tree(&self.tab_tree).map(str::to_string) {
+        let active_pid = self
+            .focused_tree()
+            .and_then(|t| self.active_plugin_for_tree(t))
+            .map(str::to_string);
+        if let Some(pid) = active_pid {
             let ctx = self.make_plugin_update_ctx(window_id);
-            if let Some(out) = self.router.on_mouse_nav(&pid, forward, ctx) {
+            if let Some(out) = self.router.dispatch_input(
+                &self.workspace,
+                &pid,
+                ctx,
+                &mut self.media_cache,
+                PluginInputEvent::MouseNav { forward },
+            ) {
                 return self.apply_plugin_outcome(Some(&pid), out);
             }
         }
@@ -3024,33 +2825,36 @@ impl BrowserShell {
             self.current_modifiers |= iced::keyboard::Modifiers::LOGO;
         }
 
-        // 0. If focused in the standalone SettingsWindow, handle SettingsWindow-scoped shortcuts
-        // without dispatching to background browser tabs or plugins.
+        // 0. Standalone SettingsWindow shortcuts
         if let Some(wid) = window_id
-            && self.settings_window_id == Some(wid)
+            && let Some(task) =
+                self.settings
+                    .on_window_key(wid, &input, is_input_focused, &self.router)
         {
             self.key_seq_state.clear();
-            let is_w = matches!(&input.key, DomainKey::Character(s) if s.eq_ignore_ascii_case("w"))
-                || input.code == DomainKeyCode::KeyW;
-            if (input.ctrl || input.command) && !input.alt && !input.shift && is_w {
-                return self.close_settings_window();
-            }
-            if input.ctrl && !input.alt && !input.command {
-                match input.key {
-                    DomainKey::Named(DomainNamedKey::Tab) => {
-                        self.cycle_settings_window_section(!input.shift);
-                        return Task::none();
-                    }
-                    DomainKey::Named(DomainNamedKey::PageDown) if !input.shift => {
-                        self.cycle_settings_window_section(true);
-                        return Task::none();
-                    }
-                    DomainKey::Named(DomainNamedKey::PageUp) if !input.shift => {
-                        self.cycle_settings_window_section(false);
-                        return Task::none();
-                    }
-                    _ => {}
-                }
+            return task.map(ShellMessage::Settings);
+        }
+
+        // 1. Detached DockablePanel window shortcuts
+        if let Some(wid) = window_id
+            && let Some(panel_id) = self
+                .find_detached_panel_by_window(wid)
+                .map(|(id, _)| id.clone())
+        {
+            let ctx = self.make_plugin_update_ctx(Some(wid));
+            if let Some(out) = self.router.dispatch_input(
+                &self.workspace,
+                &panel_id.plugin_id,
+                ctx,
+                &mut self.media_cache,
+                PluginInputEvent::RawKeyPress {
+                    input: input.clone(),
+                    is_input_focused,
+                },
+            ) {
+                self.settings.clear_key_sequence();
+                self.key_seq_state.clear();
+                return self.apply_plugin_outcome(Some(&panel_id.plugin_id), out);
             }
             if matches!(input.key, DomainKey::Named(DomainNamedKey::Escape))
                 && !input.ctrl
@@ -3058,88 +2862,136 @@ impl BrowserShell {
                 && !input.shift
                 && !input.command
             {
-                if self.pending_settings_reset.is_some() || self.confirming_reset_all_settings {
-                    self.set_pending_reset(None);
-                    return Task::none();
-                }
+                self.settings.clear_key_sequence();
+                self.key_seq_state.clear();
                 if is_input_focused {
                     return iced::advanced::widget::operate(
                         iced::advanced::widget::operation::focusable::unfocus(),
                     );
                 }
-                return self.close_settings_window();
+                return self.close_dockable_panel(&panel_id, true);
             }
-            return Task::none();
-        }
-
-        // 1. If focused in an AuxiliaryWindow (e.g. detached Quick Reply), dispatch to its plugin first.
-        if let Some(wid) = window_id
-            && let Some(aux) = self.aux_windows.get(&wid).cloned()
-        {
-            let ctx = self.make_plugin_update_ctx(Some(wid));
-            if let Some(out) =
-                self.router
-                    .on_raw_key_press(&aux.plugin_id, &input, is_input_focused, ctx)
-            {
-                self.key_seq_state.clear();
-                return self.apply_plugin_outcome(Some(&aux.plugin_id), out);
-            }
-            if matches!(input.key, DomainKey::Named(DomainNamedKey::Escape)) {
-                return self.update(ShellMessage::WindowCloseRequested(wid));
+            if let Some(compiled) = self.router.compiled_keybinds_for(&panel_id.plugin_id) {
+                match compiled.match_input(
+                    &panel_id.plugin_id,
+                    &input,
+                    is_input_focused,
+                    &mut self.key_seq_state,
+                ) {
+                    SequenceMatchOutcome::Matched(action_id) => {
+                        let out = self.router.dispatch_event(
+                            &self.workspace,
+                            &panel_id.plugin_id,
+                            ctx,
+                            &mut self.media_cache,
+                            PluginEvent::KeybindAction(action_id),
+                        );
+                        return self.apply_plugin_outcome(Some(&panel_id.plugin_id), out);
+                    }
+                    SequenceMatchOutcome::PendingPrefix | SequenceMatchOutcome::None => {}
+                }
             }
             return Task::none();
         }
 
         if let Some(wid) = window_id
             && self.is_app_window(wid)
-            && self.main_window_id != Some(wid)
+            && self.workspace.focused_id() != Some(wid)
         {
             self.focus_app_window(wid);
         }
 
         let ctx = self.make_plugin_update_ctx(window_id);
 
-        // 2. Active plugin (and other enabled plugins with active modal/pinned overlays) raw key hook.
-        let active_pid = self.active_plugin_for_tree(&self.tab_tree).map(str::to_string);
+        // 2. Active plugin & open-panel plugins raw key hooks
+        let active_pid = self
+            .focused_tree()
+            .and_then(|t| self.active_plugin_for_tree(t))
+            .map(str::to_string);
         if let Some(ref pid) = active_pid
-            && let Some(out) = self
-                .router
-                .on_raw_key_press(pid, &input, is_input_focused, ctx)
+            && let Some(out) = self.router.dispatch_input(
+                &self.workspace,
+                pid,
+                ctx,
+                &mut self.media_cache,
+                PluginInputEvent::RawKeyPress {
+                    input: input.clone(),
+                    is_input_focused,
+                },
+            )
         {
+            self.settings.clear_key_sequence();
             self.key_seq_state.clear();
             return self.apply_plugin_outcome(Some(pid), out);
         }
+        let focused_active_tab = self.focused_tree().and_then(|t| t.active_tab_id);
         for reg_pid in self.router.registered_ids() {
             if active_pid.as_deref() == Some(reg_pid) {
                 continue;
             }
             if !self.router.is_plugin_enabled(
                 reg_pid,
-                &self.shell_settings,
-                self.profile.is_standalone,
+                &self.settings,
+                self.settings.profile().is_standalone,
             ) {
                 continue;
             }
-            if let Some(out) = self
-                .router
-                .on_raw_key_press(reg_pid, &input, is_input_focused, ctx)
-            {
+            let has_open_panel_in_focused_window = self.dockable_panels.iter().any(|(id, st)| {
+                id.plugin_id == reg_pid
+                    && st.is_open
+                    && !st.is_detached
+                    && self.router.is_plugin_panel_active(
+                        &self.workspace,
+                        reg_pid,
+                        &id.panel_key,
+                        st.pinned_tab_id.or(focused_active_tab),
+                        &self.media_cache,
+                        &self.settings,
+                        self.settings.profile().is_standalone,
+                    )
+            });
+            if !has_open_panel_in_focused_window {
+                continue;
+            }
+            if let Some(out) = self.router.dispatch_input(
+                &self.workspace,
+                reg_pid,
+                ctx,
+                &mut self.media_cache,
+                PluginInputEvent::RawKeyPress {
+                    input: input.clone(),
+                    is_input_focused,
+                },
+            ) {
+                self.settings.clear_key_sequence();
                 self.key_seq_state.clear();
                 return self.apply_plugin_outcome(Some(reg_pid), out);
             }
         }
 
-        // 3. BrowserShell shortcuts (`ShellCommand`).
-        if let Some(cmd) = parse_action_with_compiled(&input, is_input_focused, &self.compiled_keybinds)
-        {
-            if cmd == ShellCommand::CloseOverlay {
-                return self.execute_close_overlay(window_id, is_input_focused);
+        // 3. BrowserShell shortcuts (`ShellCommand`, supporting single-stroke & multi-stroke sequences)
+        let (had_shell_prefix, shell_match) =
+            self.settings.match_shell_input(&input, is_input_focused);
+        match shell_match {
+            SequenceMatchOutcome::Matched(cmd) => {
+                if cmd == ShellCommand::CloseOverlay {
+                    if had_shell_prefix {
+                        self.key_seq_state.clear();
+                        return Task::none();
+                    }
+                    return self.execute_close_overlay(window_id, is_input_focused);
+                }
+                self.key_seq_state.clear();
+                return self.execute_shell_command(window_id, cmd);
             }
-            self.key_seq_state.clear();
-            return self.execute_shell_command(window_id, cmd);
+            SequenceMatchOutcome::PendingPrefix => {
+                self.key_seq_state.clear();
+                return Task::none();
+            }
+            SequenceMatchOutcome::None => {}
         }
 
-        // 4. Scoped plugin keybinds (supports single-key & multi-key sequences like `g g`).
+        // 4. Scoped plugin keybinds (supports single-key & multi-key sequences)
         if let Some(ref pid) = active_pid
             && let Some(compiled) = self.router.compiled_keybinds_for(pid)
         {
@@ -3150,10 +3002,68 @@ impl BrowserShell {
                 &mut self.key_seq_state,
             ) {
                 SequenceMatchOutcome::Matched(action_id) => {
-                    let out = self.router.on_keybind_action(pid, &action_id, ctx);
+                    let out = self.router.dispatch_event(
+                        &self.workspace,
+                        pid,
+                        ctx,
+                        &mut self.media_cache,
+                        PluginEvent::KeybindAction(action_id),
+                    );
                     return self.apply_plugin_outcome(Some(pid), out);
                 }
-                SequenceMatchOutcome::PendingPrefix | SequenceMatchOutcome::None => {}
+                SequenceMatchOutcome::PendingPrefix => return Task::none(),
+                SequenceMatchOutcome::None => {}
+            }
+        }
+        let open_panel_pids: Vec<String> = self
+            .router
+            .registered_ids()
+            .into_iter()
+            .filter(|reg_pid| {
+                active_pid.as_deref() != Some(*reg_pid)
+                    && self.router.is_plugin_enabled(
+                        reg_pid,
+                        &self.settings,
+                        self.settings.profile().is_standalone,
+                    )
+                    && self.dockable_panels.iter().any(|(id, st)| {
+                        id.plugin_id == *reg_pid
+                            && st.is_open
+                            && !st.is_detached
+                            && self.router.is_plugin_panel_active(
+                                &self.workspace,
+                                reg_pid,
+                                &id.panel_key,
+                                st.pinned_tab_id.or(focused_active_tab),
+                                &self.media_cache,
+                                &self.settings,
+                                self.settings.profile().is_standalone,
+                            )
+                    })
+            })
+            .map(str::to_string)
+            .collect();
+        for reg_pid in open_panel_pids {
+            if let Some(compiled) = self.router.compiled_keybinds_for(&reg_pid) {
+                match compiled.match_input(
+                    &reg_pid,
+                    &input,
+                    is_input_focused,
+                    &mut self.key_seq_state,
+                ) {
+                    SequenceMatchOutcome::Matched(action_id) => {
+                        let out = self.router.dispatch_event(
+                            &self.workspace,
+                            &reg_pid,
+                            ctx,
+                            &mut self.media_cache,
+                            PluginEvent::KeybindAction(action_id),
+                        );
+                        return self.apply_plugin_outcome(Some(&reg_pid), out);
+                    }
+                    SequenceMatchOutcome::PendingPrefix => return Task::none(),
+                    SequenceMatchOutcome::None => {}
+                }
             }
         }
 
@@ -3161,93 +3071,45 @@ impl BrowserShell {
     }
 
     pub fn navigate_back(&mut self) -> Task<ShellMessage> {
-        let Some(active_id) = self.tab_tree.active_tab_id else {
+        let Some(wid) = self.workspace.focused_id() else {
             return Task::none();
         };
-        if self.tab_tree.go_back(active_id).is_some() {
-            self.sync_and_save_session();
-            return self.activate_current_tab();
-        }
-        Task::none()
+        let Some(active_id) = self.workspace.window(wid).and_then(|w| w.active_tab_id()) else {
+            return Task::none();
+        };
+        let fx = self.workspace.modify_tab(
+            wid,
+            TabModifyOp::StepHistory {
+                tab_id: active_id,
+                direction: HistoryDirection::Back,
+            },
+        );
+        self.commit(fx)
     }
 
     pub fn navigate_forward(&mut self) -> Task<ShellMessage> {
-        let Some(active_id) = self.tab_tree.active_tab_id else {
+        let Some(wid) = self.workspace.focused_id() else {
             return Task::none();
         };
-        if self.tab_tree.go_forward(active_id).is_some() {
-            self.sync_and_save_session();
-            return self.activate_current_tab();
-        }
-        Task::none()
+        let Some(active_id) = self.workspace.window(wid).and_then(|w| w.active_tab_id()) else {
+            return Task::none();
+        };
+        let fx = self.workspace.modify_tab(
+            wid,
+            TabModifyOp::StepHistory {
+                tab_id: active_id,
+                direction: HistoryDirection::Forward,
+            },
+        );
+        self.commit(fx)
     }
 
     pub fn close_tab_by_id(&mut self, id: TabId) -> Task<ShellMessage> {
-        if self.renaming_tab == Some(id) {
-            self.renaming_tab = None;
-            self.renaming_title.clear();
-        }
         if self.dragged_tab == Some(id) {
             self.cancel_drag_state();
         }
-        let prev_active = self.tab_tree.active_tab_id;
-        if let Some(subtree) = self.tab_tree.extract_subtree(id) {
-            let is_priv_subtree = subtree.is_private() || self.tab_tree.is_private_window;
-            for node in &subtree.nodes {
-                if let ShellTabKind::View(r) = &node.kind {
-                    self.router
-                        .on_tab_stashed(node.id, &r.plugin_id, is_priv_subtree || node.is_private);
-                }
-                self.search_states.remove(&node.id);
-            }
-            self.tab_tree.push_closed_tab(subtree);
-            self.notify_closed_tabs_pruned();
-        }
-
-        if self.tab_tree.nodes.is_empty() && !self.app_windows.is_empty() {
-            return self.close_current_window_if_empty();
-        }
-        if self.tab_tree.nodes.is_empty() && self.app_windows.is_empty() {
-            if self.tab_tree.is_private_window {
-                self.tab_tree
-                    .add_private_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
-            } else {
-                self.tab_tree
-                    .add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
-            }
-        }
-        self.cleanup_private_state_if_needed();
-        self.sync_and_save_session();
-        let mut tasks = vec![self.notify_active_container_if_needed()];
-        if self.tab_tree.active_tab_id != prev_active && self.tab_tree.active_tab_id.is_some() {
-            tasks.push(self.activate_current_tab());
-        }
-        Task::batch(tasks)
-    }
-
-    fn close_current_window_if_empty(&mut self) -> Task<ShellMessage> {
-        if !self.tab_tree.nodes.is_empty() || self.app_windows.is_empty() {
-            return Task::none();
-        }
-        let closing_id = self.main_window_id;
-        let next_win_id = self
-            .app_window_order
-            .iter()
-            .copied()
-            .find(|wid| Some(*wid) != closing_id && self.app_windows.contains_key(wid))
-            .or_else(|| self.app_windows.keys().next().copied());
-
-        if let Some(next_id) = next_win_id {
-            self.focus_app_window(next_id);
-            if let Some(cid) = closing_id {
-                self.app_windows.remove(&cid);
-                self.app_window_order.retain(|&w| w != cid);
-                self.cleanup_private_state_if_needed();
-                self.sync_and_save_session();
-                return iced::window::close(cid);
-            }
-        }
-        Task::none()
+        let fx = self.workspace.close_tab(id);
+        self.commit(fx)
     }
 
     fn execute_close_overlay(
@@ -3255,7 +3117,8 @@ impl BrowserShell {
         current_window: Option<iced::window::Id>,
         is_input_focused: bool,
     ) -> Task<ShellMessage> {
-        if !self.key_seq_state.pending.is_empty() {
+        if self.settings.has_pending_key_sequence() || !self.key_seq_state.pending.is_empty() {
+            self.settings.clear_key_sequence();
             self.key_seq_state.clear();
             return Task::none();
         }
@@ -3263,30 +3126,99 @@ impl BrowserShell {
             self.cancel_drag_state();
             return Task::none();
         }
-        if self.renaming_tab.is_some() {
-            self.renaming_tab = None;
-            self.renaming_title.clear();
+        if self.pending_panel_interaction.is_some()
+            || self
+                .dockable_panels
+                .values()
+                .any(DockablePanelState::is_interacting)
+        {
+            self.handle_dockable_panel_pointer_released();
             return Task::none();
         }
-        if self.context_menu_tab.is_some() {
-            self.context_menu_tab = None;
+        let target_wid = current_window.or_else(|| self.workspace.focused_id());
+        if let Some(wid) = target_wid
+            && let Some(ch) = self.chrome.get_mut(&wid)
+        {
+            if ch.renaming_tab.is_some() {
+                ch.renaming_tab = None;
+                ch.renaming_title.clear();
+                return Task::none();
+            }
+            if ch.context_menu_tab.is_some() {
+                ch.context_menu_tab = None;
+                return Task::none();
+            }
+            if ch.is_history_open {
+                ch.is_history_open = false;
+                return Task::none();
+            }
+            if ch.is_search_open {
+                return self.handle_search_bar_message(SearchBarMessage::Close);
+            }
+        }
+        if self.settings.cancel_pending_reset() {
             return Task::none();
         }
-        if self.is_history_open {
-            self.is_history_open = false;
-            return Task::none();
+
+        // If an input inside a docked panel or page is focused, unfocus it first unless plugin consumes Escape;
+        // otherwise close any visible docked DockablePanel on this window before background plugin overlays.
+        let ctx = self.make_plugin_update_ctx(target_wid);
+        let active_tab = target_wid
+            .and_then(|wid| self.workspace.window(wid))
+            .or_else(|| self.workspace.focused_window())
+            .and_then(|w| w.active_tab_id());
+        if !is_input_focused
+            && let Some(cur_wid) = current_window
+            && let Some(det_panel_id) = self
+                .dockable_panels
+                .iter()
+                .find_map(|(id, st)| (st.detached_window_id == Some(cur_wid)).then(|| id.clone()))
+        {
+            return self.close_dockable_panel(&det_panel_id, true);
         }
-        if self.is_search_open {
-            return self.handle_search_bar_message(SearchBarMessage::Close);
+        let visible_docked_panel = if !is_input_focused {
+            let is_focused_win = target_wid == self.workspace.focused_id();
+            let mut candidates: Vec<DockablePanelId> = self
+                .dockable_panels
+                .iter()
+                .filter(|(id, st)| {
+                    if !st.is_open || st.is_detached || !is_focused_win {
+                        return false;
+                    }
+                    let panel_target = st.pinned_tab_id.or(active_tab);
+                    self.router.is_plugin_panel_active(
+                        &self.workspace,
+                        &id.plugin_id,
+                        &id.panel_key,
+                        panel_target,
+                        &self.media_cache,
+                        &self.settings,
+                        self.settings.profile().is_standalone,
+                    )
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            candidates.sort_by(|a, b| (&a.plugin_id, &a.panel_key).cmp(&(&b.plugin_id, &b.panel_key)));
+            candidates.pop()
+        } else {
+            None
+        };
+        if let Some(panel_id) = visible_docked_panel {
+            return self.close_dockable_panel(&panel_id, true);
         }
-        if self.pending_settings_reset.is_some() || self.confirming_reset_all_settings {
-            self.set_pending_reset(None);
-            return Task::none();
-        }
-        let ctx = self.make_plugin_update_ctx(current_window);
-        let active_pid = self.active_plugin_for_tree(&self.tab_tree).map(str::to_string);
+
+        let active_pid = self
+            .focused_tree()
+            .and_then(|t| self.active_plugin_for_tree(t))
+            .map(str::to_string);
         if let Some(ref pid) = active_pid
-            && let Some(out) = self.router.on_close_overlay(pid, is_input_focused, ctx)
+            && let Some(out) = self.router.dispatch_input(
+                &self.workspace,
+                pid,
+                ctx,
+                &mut self.media_cache,
+                PluginInputEvent::CloseOverlay { is_input_focused },
+            )
         {
             return self.apply_plugin_outcome(Some(pid), out);
         }
@@ -3296,18 +3228,22 @@ impl BrowserShell {
             }
             if !self.router.is_plugin_enabled(
                 reg_pid,
-                &self.shell_settings,
-                self.profile.is_standalone,
+                &self.settings,
+                self.settings.profile().is_standalone,
             ) {
                 continue;
             }
-            if let Some(out) = self.router.on_close_overlay(reg_pid, is_input_focused, ctx) {
+            if let Some(out) = self.router.dispatch_input(
+                &self.workspace,
+                reg_pid,
+                ctx,
+                &mut self.media_cache,
+                PluginInputEvent::CloseOverlay { is_input_focused },
+            ) {
                 return self.apply_plugin_outcome(Some(reg_pid), out);
             }
         }
-        iced::advanced::widget::operate(
-            iced::advanced::widget::operation::focusable::unfocus(),
-        )
+        iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
     }
 
     pub fn execute_shell_command(
@@ -3319,225 +3255,231 @@ impl BrowserShell {
             ShellCommand::CloseOverlay => self.execute_close_overlay(current_window, false),
             ShellCommand::OpenSettings => self.open_settings(None),
             ShellCommand::NewTab => {
-                self.sidebar_visible = true;
-                let parent = self.tab_tree.active_tab_id;
-                if self.tab_tree.is_private_window {
-                    let id = self.tab_tree.add_private_tab(
-                        parent,
-                        "New Tab".to_string(),
-                        ShellTabKind::Blank,
-                    );
-                    self.tab_tree.select_tab(id);
-                } else {
-                    let id =
-                        self.tab_tree
-                            .add_tab(parent, "New Tab".to_string(), ShellTabKind::Blank);
-                    self.tab_tree.select_tab(id);
+                if let Some(wid) = self.workspace.focused_id() {
+                    let parent = self.workspace.window(wid).and_then(|w| w.active_tab_id());
+                    let mut fx = self.workspace.ensure_sidebar_visible(wid);
+                    fx.merge(self.workspace.modify_tab(
+                        wid,
+                        TabModifyOp::AddBlankTab {
+                            parent_id: parent,
+                            force_private: false,
+                            select: true,
+                        },
+                    ));
+                    self.chrome.entry(wid).or_default().sidebar_url_input.clear();
+                    let commit_task = self.commit(fx);
+                    return Task::batch(vec![
+                        commit_task,
+                        operation::focus(Id::new(SIDEBAR_URL_INPUT_ID)),
+                    ]);
                 }
-                self.sidebar_url_input.clear();
-                self.sync_and_save_session();
-                operation::focus(Id::new(SIDEBAR_URL_INPUT_ID))
+                Task::none()
             }
             ShellCommand::NewContainer => {
-                self.sidebar_visible = true;
-                let parent = self.tab_tree.active_tab_id;
-                let id = self.tab_tree.add_container(parent, "Container".to_string());
-                self.tab_tree.select_tab(id);
-                self.renaming_tab = Some(id);
-                self.renaming_title = "Container".to_string();
-                self.sync_and_save_session();
-                operation::focus(Id::new(TAB_RENAME_INPUT_ID))
+                if let Some(wid) = self.workspace.focused_id() {
+                    let parent = self.workspace.window(wid).and_then(|w| w.active_tab_id());
+                    let mut fx = self.workspace.ensure_sidebar_visible(wid);
+                    let add_fx = self.workspace.modify_tab(
+                        wid,
+                        TabModifyOp::AddContainer {
+                            parent_id: parent,
+                            title: "Container".to_string(),
+                            select: true,
+                        },
+                    );
+                    if let Some(cid) = add_fx.affected_tab {
+                        let ch = self.chrome.entry(wid).or_default();
+                        ch.renaming_tab = Some(cid);
+                        ch.renaming_title = "Container".to_string();
+                    }
+                    fx.merge(add_fx);
+                    let commit_task = self.commit(fx);
+                    return Task::batch(vec![
+                        commit_task,
+                        operation::focus(Id::new(TAB_RENAME_INPUT_ID)),
+                    ]);
+                }
+                Task::none()
             }
             ShellCommand::NewPrivateTab => {
-                self.sidebar_visible = true;
-                let parent = self.tab_tree.active_tab_id;
-                let id = self.tab_tree.add_private_tab(
-                    parent,
-                    "New Tab".to_string(),
-                    ShellTabKind::Blank,
-                );
-                self.tab_tree.select_tab(id);
-                self.sidebar_url_input.clear();
-                self.sync_and_save_session();
-                operation::focus(Id::new(SIDEBAR_URL_INPUT_ID))
+                if let Some(wid) = self.workspace.focused_id() {
+                    let parent = self.workspace.window(wid).and_then(|w| w.active_tab_id());
+                    let mut fx = self.workspace.ensure_sidebar_visible(wid);
+                    fx.merge(self.workspace.modify_tab(
+                        wid,
+                        TabModifyOp::AddBlankTab {
+                            parent_id: parent,
+                            force_private: true,
+                            select: true,
+                        },
+                    ));
+                    self.chrome.entry(wid).or_default().sidebar_url_input.clear();
+                    let commit_task = self.commit(fx);
+                    return Task::batch(vec![
+                        commit_task,
+                        operation::focus(Id::new(SIDEBAR_URL_INPUT_ID)),
+                    ]);
+                }
+                Task::none()
             }
             ShellCommand::NewWindow => {
+                let (w, h) = self
+                    .workspace
+                    .focused_window()
+                    .map(|win| (win.geometry.width, win.geometry.height))
+                    .unwrap_or((self.settings.window_width, self.settings.window_height));
                 let mut tree = TabTree::new();
+                tree.bump_next_id(self.workspace.next_tab_id());
                 tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
-                let (_id, task) =
-                    self.spawn_new_window_with_tree(tree, self.window_width, self.window_height, true);
+                let (_id, task) = self.spawn_new_window_with_tree(tree, w, h, true);
                 Task::batch(vec![task, operation::focus(Id::new(SIDEBAR_URL_INPUT_ID))])
             }
             ShellCommand::NewPrivateWindow => {
+                let (w, h) = self
+                    .workspace
+                    .focused_window()
+                    .map(|win| (win.geometry.width, win.geometry.height))
+                    .unwrap_or((self.settings.window_width, self.settings.window_height));
                 let mut tree = TabTree::new_private_window();
+                tree.bump_next_id(self.workspace.next_tab_id());
                 tree.add_private_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
-                let (_id, task) =
-                    self.spawn_new_window_with_tree(tree, self.window_width, self.window_height, true);
+                let (_id, task) = self.spawn_new_window_with_tree(tree, w, h, true);
                 Task::batch(vec![task, operation::focus(Id::new(SIDEBAR_URL_INPUT_ID))])
             }
             ShellCommand::MoveTabToNewWindow => {
-                if let Some(active_id) = self.tab_tree.active_tab_id {
+                if let Some(active_id) = self.focused_tree().and_then(|t| t.active_tab_id) {
                     return self.move_tab_subtree_to_new_window(active_id);
                 }
                 Task::none()
             }
             ShellCommand::CloseActiveTab => {
-                if let Some(active_id) = self.tab_tree.active_tab_id {
+                if let Some(active_id) = self.focused_tree().and_then(|t| t.active_tab_id) {
                     return self.close_tab_by_id(active_id);
                 }
                 Task::none()
             }
             ShellCommand::ReopenClosedTab => {
-                let is_priv = self.tab_tree.is_private_context(None);
-                let entry_opt = if is_priv {
-                    self.tab_tree.pop_private_closed_tab()
-                } else {
-                    self.tab_tree.pop_closed_tab()
-                };
-                if let Some(entry) = entry_opt {
-                    return self.restore_closed_tab_entry(entry);
+                if let Some(wid) = self.workspace.focused_id() {
+                    let fx = self.workspace.reopen_closed_tab(wid, None);
+                    return self.commit(fx);
                 }
                 Task::none()
             }
             ShellCommand::ReopenClosedWindow => {
-                let is_priv = self.tab_tree.is_private_context(None);
-                let entry_opt = if is_priv {
-                    self.tab_tree.pop_private_closed_window()
-                } else {
-                    self.tab_tree.pop_closed_window()
-                };
-                if let Some(entry) = entry_opt {
-                    return self.restore_closed_window_entry(entry);
-                }
-                Task::none()
+                let fx = self.workspace.reopen_closed_window(
+                    self.workspace.focused_id(),
+                    None,
+                    iced::window::Id::unique,
+                );
+                self.commit(fx)
             }
             ShellCommand::ClearClosedHistory => {
-                if self.tab_tree.is_private_context(None) {
-                    self.tab_tree.clear_all_private_closed_history();
-                } else {
-                    self.tab_tree.clear_all_closed_history();
-                }
-                self.notify_closed_tabs_pruned();
-                self.sync_and_save_session();
-                Task::none()
+                let fx = self
+                    .workspace
+                    .prune_closed_history(self.workspace.focused_id(), HistoryPruneOp::ClearAll);
+                self.commit(fx)
             }
             ShellCommand::SelectNextTab => {
-                self.tab_tree.select_next();
-                self.sync_and_save_session();
-                self.activate_current_tab()
+                let (_, task) = self.modify_focused_tab(TabModifyOp::Step(TabStep::NextVisible));
+                task
             }
             ShellCommand::SelectPrevTab => {
-                self.tab_tree.select_prev();
-                self.sync_and_save_session();
-                self.activate_current_tab()
+                let (_, task) = self.modify_focused_tab(TabModifyOp::Step(TabStep::PrevVisible));
+                task
             }
             ShellCommand::SwitchParentTab => {
-                if self.tab_tree.select_parent() {
-                    self.sync_and_save_session();
-                    return self.activate_current_tab();
-                }
-                Task::none()
+                let (_, task) = self.modify_focused_tab(TabModifyOp::Step(TabStep::Parent));
+                task
             }
             ShellCommand::SwitchChildTab => {
-                if self.tab_tree.select_child() {
-                    self.sync_and_save_session();
-                    return self.activate_current_tab();
-                }
-                Task::none()
+                let (_, task) = self.modify_focused_tab(TabModifyOp::Step(TabStep::FirstChild));
+                task
             }
             ShellCommand::SwitchPrevSiblingTab => {
-                if self.tab_tree.select_prev_sibling() {
-                    self.sync_and_save_session();
-                    return self.activate_current_tab();
-                }
-                Task::none()
+                let (_, task) = self.modify_focused_tab(TabModifyOp::Step(TabStep::PrevSibling));
+                task
             }
             ShellCommand::SwitchNextSiblingTab => {
-                if self.tab_tree.select_next_sibling() {
-                    self.sync_and_save_session();
-                    return self.activate_current_tab();
-                }
-                Task::none()
+                let (_, task) = self.modify_focused_tab(TabModifyOp::Step(TabStep::NextSibling));
+                task
             }
             ShellCommand::MoveTabUp => {
-                if let Some(id) = self.tab_tree.active_tab_id {
-                    self.tab_tree.move_up(id);
-                    self.sync_and_save_session();
+                if let Some(id) = self.focused_tree().and_then(|t| t.active_tab_id) {
+                    let (_, task) =
+                        self.modify_focused_tab(TabModifyOp::Arrange(TreeArrange::MoveUp(id)));
+                    return task;
                 }
                 Task::none()
             }
             ShellCommand::MoveTabDown => {
-                if let Some(id) = self.tab_tree.active_tab_id {
-                    self.tab_tree.move_down(id);
-                    self.sync_and_save_session();
+                if let Some(id) = self.focused_tree().and_then(|t| t.active_tab_id) {
+                    let (_, task) =
+                        self.modify_focused_tab(TabModifyOp::Arrange(TreeArrange::MoveDown(id)));
+                    return task;
                 }
                 Task::none()
             }
             ShellCommand::IncreaseIndent => {
-                if let Some(id) = self.tab_tree.active_tab_id {
-                    self.tab_tree.increase_indent(id);
-                    self.sync_and_save_session();
-                    return self.notify_active_container_if_needed();
+                if let Some(id) = self.focused_tree().and_then(|t| t.active_tab_id) {
+                    let (_, task) = self
+                        .modify_focused_tab(TabModifyOp::Arrange(TreeArrange::IncreaseIndent(id)));
+                    return task;
                 }
                 Task::none()
             }
             ShellCommand::DecreaseIndent => {
-                if let Some(id) = self.tab_tree.active_tab_id {
-                    self.tab_tree.decrease_indent(id);
-                    self.sync_and_save_session();
-                    return self.notify_active_container_if_needed();
+                if let Some(id) = self.focused_tree().and_then(|t| t.active_tab_id) {
+                    let (_, task) = self
+                        .modify_focused_tab(TabModifyOp::Arrange(TreeArrange::DecreaseIndent(id)));
+                    return task;
                 }
                 Task::none()
             }
             ShellCommand::CollapseActiveTab => {
-                if let Some(id) = self.tab_tree.active_tab_id {
-                    if let Some(node) = self.tab_tree.nodes.get(&id)
-                        && !node.children.is_empty()
-                        && !node.is_collapsed
-                    {
-                        self.tab_tree.set_collapsed(id, true);
-                        self.sync_and_save_session();
-                    } else if self.tab_tree.select_parent() {
-                        self.sync_and_save_session();
-                        return self.activate_current_tab();
-                    }
-                }
-                Task::none()
+                let (_, task) = self.modify_focused_tab(TabModifyOp::CollapseOrSelectParent);
+                task
             }
             ShellCommand::ExpandActiveTab => {
-                if let Some(id) = self.tab_tree.active_tab_id
-                    && let Some(node) = self.tab_tree.nodes.get(&id)
-                    && !node.children.is_empty()
-                {
-                    if node.is_collapsed {
-                        self.tab_tree.set_collapsed(id, false);
-                        self.sync_and_save_session();
-                    } else if self.tab_tree.select_child() {
-                        self.sync_and_save_session();
-                        return self.activate_current_tab();
-                    }
-                }
-                Task::none()
+                let (_, task) = self.modify_focused_tab(TabModifyOp::ExpandOrSelectChild);
+                task
             }
             ShellCommand::ToggleSidebar => {
-                self.sidebar_visible = !self.sidebar_visible;
-                self.sync_and_save_session();
+                if let Some(wid) = self.workspace.focused_id() {
+                    let fx = self.workspace.toggle_sidebar(wid);
+                    return self.commit(fx);
+                }
                 Task::none()
             }
             ShellCommand::FocusUrlInput => {
-                self.sidebar_visible = true;
+                if let Some(wid) = self.workspace.focused_id() {
+                    let fx = self.workspace.ensure_sidebar_visible(wid);
+                    let commit_task = self.commit(fx);
+                    return Task::batch(vec![
+                        commit_task,
+                        operation::focus(Id::new(SIDEBAR_URL_INPUT_ID)),
+                    ]);
+                }
                 operation::focus(Id::new(SIDEBAR_URL_INPUT_ID))
             }
             ShellCommand::OpenSearch => {
-                self.is_search_open = true;
+                if let Some(wid) = self.workspace.focused_id() {
+                    self.chrome.entry(wid).or_default().is_search_open = true;
+                }
                 operation::focus(Id::new(BOTTOM_SEARCH_INPUT_ID))
             }
             ShellCommand::FindNext => self.handle_search_bar_message(SearchBarMessage::Next),
             ShellCommand::FindPrev => self.handle_search_bar_message(SearchBarMessage::Prev),
             ShellCommand::RenameActiveTab => {
-                if let Some(tab) = self.tab_tree.get_active_tab() {
-                    self.renaming_tab = Some(tab.id);
-                    self.renaming_title = tab.title.clone();
+                if let Some(wid) = self.workspace.focused_id()
+                    && let Some((tid, title)) = self
+                        .workspace
+                        .window(wid)
+                        .and_then(|w| w.active_tab())
+                        .map(|t| (t.id, t.title.clone()))
+                {
+                    let ch = self.chrome.entry(wid).or_default();
+                    ch.renaming_tab = Some(tid);
+                    ch.renaming_title = title;
                     return operation::focus(Id::new(TAB_RENAME_INPUT_ID));
                 }
                 Task::none()
@@ -3547,112 +3489,14 @@ impl BrowserShell {
         }
     }
 
-    fn restore_closed_tab_entry(
-        &mut self,
-        entry: bough_core::ClosedTabEntry<PluginRoute>,
-    ) -> Task<ShellMessage> {
-        let is_priv_win = self.tab_tree.is_private_window;
-        let nodes_info: Vec<(TabId, Option<PluginRoute>, bool)> = entry
-            .subtree
-            .nodes
-            .iter()
-            .map(|n| {
-                let r = match &n.kind {
-                    ShellTabKind::View(r) => Some(r.clone()),
-                    _ => None,
-                };
-                (n.id, r, is_priv_win || n.is_private)
-            })
-            .collect();
-
-        let _ = self.tab_tree.restore_closed_tab_entry(entry);
-        let mut tasks = Vec::new();
-        for (tid, r_opt, is_priv) in nodes_info {
-            if let Some(r) = r_opt {
-                let pid = r.plugin_id.clone();
-                let out = self.router.on_tab_restored(tid, &r, is_priv);
-                tasks.push(self.apply_plugin_outcome(Some(&pid), out));
-            }
-        }
-        self.sync_and_save_session();
-        tasks.push(self.activate_current_tab());
-        Task::batch(tasks)
-    }
-
-    fn restore_closed_window_entry(
-        &mut self,
-        entry: bough_core::ClosedWindowEntry<PluginRoute>,
-    ) -> Task<ShellMessage> {
-        let w = (entry.window.width as f32).max(480.0);
-        let h = (entry.window.height as f32).max(360.0);
-        let sb = entry.window.sidebar_visible;
-        let is_priv_win = entry.window.is_private_window;
-        let nodes_info: Vec<(TabId, Option<PluginRoute>, bool)> = entry
-            .window
-            .nodes
-            .iter()
-            .map(|(&tid, n)| {
-                let r = match &n.kind {
-                    ShellTabKind::View(r) => Some(r.clone()),
-                    _ => None,
-                };
-                (tid, r, is_priv_win || n.is_private)
-            })
-            .collect();
-
-        let next_id = self.max_next_tab_id();
-        let tree = TabTree::from_window_snapshot(entry.window, next_id);
-        let (_win_id, open_task) = self.spawn_new_window_with_tree(tree, w, h, sb);
-        let mut tasks = vec![open_task];
-        for (tid, r_opt, is_priv) in nodes_info {
-            if let Some(r) = r_opt {
-                let pid = r.plugin_id.clone();
-                let out = self.router.on_tab_restored(tid, &r, is_priv);
-                tasks.push(self.apply_plugin_outcome(Some(&pid), out));
-            }
-        }
-        Task::batch(tasks)
-    }
-
     pub fn move_tab_subtree_to_new_window(&mut self, id: TabId) -> Task<ShellMessage> {
-        if !self.can_move_tab_to_new_window_any_window(id) {
+        let fx = self
+            .workspace
+            .tear_off_subtree(id, iced::window::Id::unique);
+        if fx.opened_windows.is_empty() {
             return Task::none();
         }
-        let mut src_is_private_win = false;
-        let subtree_opt = if self.tab_tree.nodes.contains_key(&id) {
-            src_is_private_win = self.tab_tree.is_private_window;
-            self.tab_tree.extract_subtree(id)
-        } else {
-            let src_wid = self
-                .app_windows
-                .iter()
-                .find_map(|(&wid, w)| w.tab_tree.nodes.contains_key(&id).then_some(wid));
-            src_wid
-                .and_then(|wid| self.app_windows.get_mut(&wid))
-                .and_then(|w| {
-                    src_is_private_win = w.tab_tree.is_private_window;
-                    w.tab_tree.extract_subtree(id)
-                })
-        };
-        let Some(subtree) = subtree_opt else {
-            return Task::none();
-        };
-        let make_private_win = src_is_private_win || subtree.is_private();
-        let next_id = self.max_next_tab_id();
-        let mut new_tree = if make_private_win {
-            TabTree::new_private_window()
-        } else {
-            TabTree::new()
-        };
-        new_tree.bump_next_id(next_id);
-        new_tree.insert_subtree(subtree, None, None);
-        new_tree.select_tab(id);
-
-        let w = self.window_width;
-        let h = self.window_height;
-        let sb = self.sidebar_visible;
-        let (_win_id, open_task) = self.spawn_new_window_with_tree(new_tree, w, h, sb);
-        open_task
+        self.commit(fx)
     }
 
     fn handle_sidebar_message(
@@ -3663,111 +3507,70 @@ impl BrowserShell {
             SidebarMessage::NavigateBack => self.navigate_back(),
             SidebarMessage::NavigateForward => self.navigate_forward(),
             SidebarMessage::TabSelected(id) => {
-                self.context_menu_tab = None;
-                self.tab_tree.select_tab(id);
-                self.sync_and_save_session();
-                self.activate_current_tab()
+                if let Some(wid) = self.workspace.focused_id() {
+                    self.chrome.entry(wid).or_default().context_menu_tab = None;
+                    let fx = self.workspace.modify_tab(wid, TabModifyOp::Select(id));
+                    return self.commit(fx);
+                }
+                Task::none()
             }
             SidebarMessage::CloseTab(id) => {
-                self.context_menu_tab = None;
+                if let Some(wid) = self.workspace.focused_id() {
+                    self.chrome.entry(wid).or_default().context_menu_tab = None;
+                }
                 self.close_tab_by_id(id)
             }
             SidebarMessage::UrlInputChanged(val) => {
-                self.sidebar_url_input = val;
+                if let Some(wid) = self.workspace.focused_id() {
+                    self.chrome.entry(wid).or_default().sidebar_url_input = val;
+                }
                 Task::none()
             }
             SidebarMessage::UrlSubmitted => {
                 let unfocus_task = iced::advanced::widget::operate(
                     iced::advanced::widget::operation::focusable::unfocus(),
                 );
-                let raw = self.sidebar_url_input.trim().to_string();
+                let Some(wid) = self.workspace.focused_id() else {
+                    return unfocus_task;
+                };
+                let raw = self
+                    .chrome
+                    .get(&wid)
+                    .map(|c| c.sidebar_url_input.trim().to_string())
+                    .unwrap_or_default();
                 if raw.is_empty() {
                     return unfocus_task;
                 }
-                let parent_id = self.tab_tree.active_tab_id;
-                let is_priv = self.tab_tree.is_private_context(parent_id);
-                let active_route = parent_id
-                    .and_then(|tid| self.tab_tree.nodes.get(&tid))
-                    .and_then(|n| match &n.kind {
-                        ShellTabKind::View(r) => Some(r.clone()),
-                        _ => None,
-                    });
-
-                let Some((nav, fetch_task)) = self.router.parse_url(
-                    &raw,
-                    active_route.as_ref(),
-                    is_priv,
-                    &self.shell_settings,
-                    self.profile.is_standalone,
-                ) else {
-                    self.launch_or_record_external_url(&raw);
+                let Some((parent_id, is_priv, active_route)) =
+                    self.workspace.window(wid).map(|win| {
+                        let pid = win.active_tab_id();
+                        let priv_ctx = win.tab_tree().is_private_context(pid);
+                        let act_r = win.active_tab().and_then(|n| n.kind.as_view().cloned());
+                        (pid, priv_ctx, act_r)
+                    })
+                else {
                     return unfocus_task;
                 };
 
-                self.sidebar_url_input.clear();
-                let active_is_blank = parent_id
-                    .is_some_and(|tid| self.tab_tree.is_replaceable_blank_tab(tid));
-
-                let (route, title) = match &nav {
-                    NavAction::OpenNew { route, title }
-                    | NavAction::OpenBackground { route, title }
-                    | NavAction::FocusOrOpen { route, title, .. }
-                    | NavAction::ReplaceActive { route, title } => (route.clone(), title.clone()),
+                let Some((nav, fetch_task)) =
+                    self.resolve_url_to_nav(&raw, active_route.as_ref(), is_priv, true)
+                else {
+                    return unfocus_task;
                 };
 
-                let router_ref = &self.router;
-                let (target_tab_id, was_existing) = if active_is_blank
-                    && let Some(active_id) = parent_id
-                    && !matches!(nav, NavAction::FocusOrOpen { .. })
+                self.chrome.entry(wid).or_default().sidebar_url_input.clear();
+                let fx = self.exec_nav_in_window(wid, parent_id, nav);
+                let had_activation = !fx.activated_tabs.is_empty();
+                let commit_task = self.commit(fx);
+                if !had_activation
+                    && let Some(win) = self.workspace.window(wid)
                 {
-                    let tid = self.tab_tree.open_or_replace_blank(
-                        Some(active_id),
-                        title,
-                        ShellTabKind::View(route.clone()),
-                    );
-                    (tid, false)
-                } else {
-                    let out = self
-                        .tab_tree
-                        .apply_nav_action(parent_id, nav, |a, b| router_ref.routes_match(a, b));
-                    if out.was_existing
-                        && route.is_settings()
-                        && route.settings_section().is_some()
-                    {
-                        self.tab_tree.replace_tab_in_place(
-                            out.tab_id,
-                            title,
-                            ShellTabKind::View(route.clone()),
-                        );
-                    }
-                    (out.tab_id, out.was_existing)
-                };
-
-                if let Some(uri) = route.canonical_uri() {
-                    self.sidebar_url_input = uri;
+                    self.chrome
+                        .entry(wid)
+                        .or_default()
+                        .sync_url_from_tree(win.tab_tree());
                 }
-                if was_existing {
-                    self.tab_blink = Some(TabBlinkState {
-                        tab_id: target_tab_id,
-                        start_time: std::time::Instant::now(),
-                    });
-                }
-                self.sync_plugins_open_tree();
-                let pid = route.plugin_id.clone();
-                let act_out = self.router.on_tab_activated(
-                    target_tab_id,
-                    &route,
-                    is_priv,
-                    &self.shell_settings,
-                    self.profile.is_standalone,
-                );
-                let act_task = self.apply_plugin_outcome(Some(&pid), act_out);
-                self.sync_and_save_session();
-                Task::batch(vec![
-                    act_task,
-                    fetch_task.map(ShellMessage::Plugin),
-                    unfocus_task,
-                ])
+                Task::batch(vec![commit_task, fetch_task, unfocus_task])
             }
             SidebarMessage::HeaderAction(RouterHeaderAction::OpenSettings) => {
                 self.open_settings(None)
@@ -3776,117 +3579,122 @@ impl BrowserShell {
                 plugin_id,
                 action_id,
             }) => {
-                let ctx = self.make_plugin_update_ctx(self.main_window_id);
-                let out = self
-                    .router
-                    .on_plugin_header_action(&plugin_id, &action_id, ctx);
+                let ctx = self.make_plugin_update_ctx(self.workspace.focused_id());
+                let out = self.router.dispatch_event(
+                    &self.workspace,
+                    &plugin_id,
+                    ctx,
+                    &mut self.media_cache,
+                    PluginEvent::HeaderAction(action_id),
+                );
                 self.apply_plugin_outcome(Some(&plugin_id), out)
             }
             SidebarMessage::ToggleHistory => {
-                self.is_history_open = !self.is_history_open;
+                if let Some(wid) = self.workspace.focused_id() {
+                    let ch = self.chrome.entry(wid).or_default();
+                    ch.is_history_open = !ch.is_history_open;
+                }
                 Task::none()
             }
             SidebarMessage::NewPrivateTab(parent_opt) => {
-                self.context_menu_tab = None;
-                let parent_id = parent_opt.or(self.tab_tree.active_tab_id);
-                let id = self.tab_tree.add_private_tab(
-                    parent_id,
-                    "New Tab".to_string(),
-                    ShellTabKind::Blank,
-                );
-                self.tab_tree.select_tab(id);
-                self.sidebar_visible = true;
-                self.sidebar_url_input.clear();
-                self.sync_and_save_session();
-                operation::focus(Id::new(SIDEBAR_URL_INPUT_ID))
+                if let Some(wid) = self.workspace.focused_id() {
+                    let parent_id = parent_opt
+                        .or_else(|| self.workspace.window(wid).and_then(|w| w.active_tab_id()));
+                    let ch = self.chrome.entry(wid).or_default();
+                    ch.context_menu_tab = None;
+                    ch.sidebar_url_input.clear();
+                    let mut fx = self.workspace.ensure_sidebar_visible(wid);
+                    fx.merge(self.workspace.modify_tab(
+                        wid,
+                        TabModifyOp::AddBlankTab {
+                            parent_id,
+                            force_private: true,
+                            select: true,
+                        },
+                    ));
+                    let commit_task = self.commit(fx);
+                    return Task::batch(vec![
+                        commit_task,
+                        operation::focus(Id::new(SIDEBAR_URL_INPUT_ID)),
+                    ]);
+                }
+                Task::none()
             }
             SidebarMessage::NewPrivateWindow => {
-                self.context_menu_tab = None;
-                self.execute_shell_command(self.main_window_id, ShellCommand::NewPrivateWindow)
+                if let Some(wid) = self.workspace.focused_id() {
+                    self.chrome.entry(wid).or_default().context_menu_tab = None;
+                }
+                self.execute_shell_command(
+                    self.workspace.focused_id(),
+                    ShellCommand::NewPrivateWindow,
+                )
             }
             SidebarMessage::ReopenClosedTab(idx) => {
-                let entry_opt = if self.tab_tree.is_private_context(None) {
-                    self.tab_tree.remove_private_closed_tab_at(idx)
-                } else {
-                    self.tab_tree.remove_closed_tab_at(idx)
-                };
-                if let Some(entry) = entry_opt {
-                    return self.restore_closed_tab_entry(entry);
+                if let Some(wid) = self.workspace.focused_id() {
+                    let fx = self.workspace.reopen_closed_tab(wid, Some(idx));
+                    return self.commit(fx);
                 }
                 Task::none()
             }
             SidebarMessage::DeleteClosedTab(idx) => {
-                if self.tab_tree.is_private_context(None) {
-                    self.tab_tree.remove_private_closed_tab_at(idx);
-                } else {
-                    self.tab_tree.remove_closed_tab_at(idx);
-                }
-                self.notify_closed_tabs_pruned();
-                self.sync_and_save_session();
-                Task::none()
+                let fx = self.workspace.prune_closed_history(
+                    self.workspace.focused_id(),
+                    HistoryPruneOp::DeleteClosedTab(idx),
+                );
+                self.commit(fx)
             }
             SidebarMessage::ClearClosedTabs => {
-                if self.tab_tree.is_private_context(None) {
-                    self.tab_tree.clear_private_closed_tabs();
-                } else {
-                    self.tab_tree.clear_closed_tabs();
-                }
-                self.notify_closed_tabs_pruned();
-                self.sync_and_save_session();
-                Task::none()
+                let fx = self.workspace.prune_closed_history(
+                    self.workspace.focused_id(),
+                    HistoryPruneOp::ClearClosedTabs,
+                );
+                self.commit(fx)
             }
             SidebarMessage::ReopenClosedWindow(idx) => {
-                let entry_opt = if self.tab_tree.is_private_context(None) {
-                    self.tab_tree.remove_private_closed_window_at(idx)
-                } else {
-                    self.tab_tree.remove_closed_window_at(idx)
-                };
-                if let Some(entry) = entry_opt {
-                    return self.restore_closed_window_entry(entry);
-                }
-                Task::none()
+                let fx = self.workspace.reopen_closed_window(
+                    self.workspace.focused_id(),
+                    Some(idx),
+                    iced::window::Id::unique,
+                );
+                self.commit(fx)
             }
             SidebarMessage::DeleteClosedWindow(idx) => {
-                if self.tab_tree.is_private_context(None) {
-                    self.tab_tree.remove_private_closed_window_at(idx);
-                } else {
-                    self.tab_tree.remove_closed_window_at(idx);
-                }
-                self.notify_closed_tabs_pruned();
-                self.sync_and_save_session();
-                Task::none()
+                let fx = self.workspace.prune_closed_history(
+                    self.workspace.focused_id(),
+                    HistoryPruneOp::DeleteClosedWindow(idx),
+                );
+                self.commit(fx)
             }
             SidebarMessage::ClearClosedWindows => {
-                if self.tab_tree.is_private_context(None) {
-                    self.tab_tree.clear_private_closed_windows();
-                } else {
-                    self.tab_tree.clear_closed_windows();
-                }
-                self.notify_closed_tabs_pruned();
-                self.sync_and_save_session();
-                Task::none()
+                let fx = self.workspace.prune_closed_history(
+                    self.workspace.focused_id(),
+                    HistoryPruneOp::ClearClosedWindows,
+                );
+                self.commit(fx)
             }
             SidebarMessage::ClearAllHistory => {
-                if self.tab_tree.is_private_context(None) {
-                    self.tab_tree.clear_all_private_closed_history();
-                } else {
-                    self.tab_tree.clear_all_closed_history();
-                }
-                self.notify_closed_tabs_pruned();
-                self.sync_and_save_session();
-                Task::none()
+                let fx = self
+                    .workspace
+                    .prune_closed_history(self.workspace.focused_id(), HistoryPruneOp::ClearAll);
+                self.commit(fx)
             }
             SidebarMessage::MoveTabToNewWindow(id) => {
-                self.context_menu_tab = None;
+                if let Some(wid) = self.workspace.focused_id() {
+                    self.chrome.entry(wid).or_default().context_menu_tab = None;
+                }
                 self.cancel_drag_state();
                 self.move_tab_subtree_to_new_window(id)
             }
             SidebarMessage::TabPressed(id) => {
-                self.context_menu_tab = None;
+                if let Some(wid) = self.workspace.focused_id() {
+                    self.chrome.entry(wid).or_default().context_menu_tab = None;
+                }
                 self.pending_drag_tab = Some(id);
                 self.pending_drag_origin = None;
                 self.dragged_tab = None;
-                self.dragged_source_window = self.window_owning_tab(id).or(self.main_window_id);
+                self.dragged_source_window = self
+                    .window_owning_tab(id)
+                    .or_else(|| self.workspace.focused_id());
                 self.drop_target = None;
                 self.drop_target_window = None;
                 self.drag_outside_sidebar = false;
@@ -3896,7 +3704,9 @@ impl BrowserShell {
                 self.pending_drag_tab = None;
                 self.pending_drag_origin = None;
                 self.dragged_tab = Some(id);
-                self.dragged_source_window = self.window_owning_tab(id).or(self.main_window_id);
+                self.dragged_source_window = self
+                    .window_owning_tab(id)
+                    .or_else(|| self.workspace.focused_id());
                 self.drop_target = None;
                 self.drop_target_window = None;
                 self.drag_outside_sidebar = false;
@@ -3907,7 +3717,7 @@ impl BrowserShell {
                     && (target.position == DropPosition::RootEnd || dragged_id != target.target_id)
                 {
                     self.drop_target = Some(target);
-                    self.drop_target_window = self.main_window_id;
+                    self.drop_target_window = self.workspace.focused_id();
                     self.drag_outside_sidebar = false;
                 }
                 Task::none()
@@ -3922,69 +3732,104 @@ impl BrowserShell {
                 Task::none()
             }
             SidebarMessage::TabContextMenu(id) => {
-                self.context_menu_tab = if self.context_menu_tab == Some(id) {
-                    None
-                } else {
-                    Some(id)
-                };
+                if let Some(wid) = self.workspace.focused_id() {
+                    let ch = self.chrome.entry(wid).or_default();
+                    ch.context_menu_tab = if ch.context_menu_tab == Some(id) {
+                        None
+                    } else {
+                        Some(id)
+                    };
+                }
                 Task::none()
             }
             SidebarMessage::CloseContextMenu => {
-                self.context_menu_tab = None;
+                if let Some(wid) = self.workspace.focused_id() {
+                    self.chrome.entry(wid).or_default().context_menu_tab = None;
+                }
                 Task::none()
             }
             SidebarMessage::StartRename(id) => {
-                self.context_menu_tab = None;
-                if let Some(node) = self.tab_tree.nodes.get(&id) {
-                    self.renaming_tab = Some(id);
-                    self.renaming_title = node.title.clone();
-                    return operation::focus(Id::new(TAB_RENAME_INPUT_ID));
+                if let Some(wid) = self.workspace.focused_id() {
+                    self.chrome.entry(wid).or_default().context_menu_tab = None;
+                    if let Some(title) = self
+                        .workspace
+                        .window(wid)
+                        .and_then(|w| w.tab_tree().nodes.get(&id))
+                        .map(|n| n.title.clone())
+                    {
+                        let ch = self.chrome.entry(wid).or_default();
+                        ch.renaming_tab = Some(id);
+                        ch.renaming_title = title;
+                        return operation::focus(Id::new(TAB_RENAME_INPUT_ID));
+                    }
                 }
                 Task::none()
             }
             SidebarMessage::RenameInputChanged(val) => {
-                self.renaming_title = val;
+                if let Some(wid) = self.workspace.focused_id() {
+                    self.chrome.entry(wid).or_default().renaming_title = val;
+                }
                 Task::none()
             }
             SidebarMessage::RenameSubmitted => {
-                if let Some(id) = self.renaming_tab.take() {
-                    let trimmed = self.renaming_title.trim().to_string();
-                    if !trimmed.is_empty() {
-                        self.tab_tree.rename_tab(id, trimmed);
-                        self.sync_and_save_session();
-                    }
-                    self.renaming_title.clear();
+                if let Some(wid) = self.workspace.focused_id()
+                    && let Some((id, trimmed)) = self.chrome.get_mut(&wid).and_then(|ch| {
+                        let id = ch.renaming_tab.take()?;
+                        let t = ch.renaming_title.trim().to_string();
+                        ch.renaming_title.clear();
+                        (!t.is_empty()).then_some((id, t))
+                    })
+                {
+                    let fx = self.workspace.modify_tab(
+                        wid,
+                        TabModifyOp::Rename {
+                            tab_id: id,
+                            title: trimmed,
+                        },
+                    );
+                    return self.commit(fx);
                 }
                 Task::none()
             }
             SidebarMessage::CancelRename => {
-                self.renaming_tab = None;
-                self.renaming_title.clear();
+                if let Some(wid) = self.workspace.focused_id() {
+                    let ch = self.chrome.entry(wid).or_default();
+                    ch.renaming_tab = None;
+                    ch.renaming_title.clear();
+                }
                 Task::none()
             }
             SidebarMessage::MoveTabUp(id) => {
-                self.context_menu_tab = None;
-                self.tab_tree.move_up(id);
-                self.sync_and_save_session();
-                Task::none()
+                if let Some(wid) = self.workspace.focused_id() {
+                    self.chrome.entry(wid).or_default().context_menu_tab = None;
+                }
+                let (_, task) =
+                    self.modify_focused_tab(TabModifyOp::Arrange(TreeArrange::MoveUp(id)));
+                task
             }
             SidebarMessage::MoveTabDown(id) => {
-                self.context_menu_tab = None;
-                self.tab_tree.move_down(id);
-                self.sync_and_save_session();
-                Task::none()
+                if let Some(wid) = self.workspace.focused_id() {
+                    self.chrome.entry(wid).or_default().context_menu_tab = None;
+                }
+                let (_, task) =
+                    self.modify_focused_tab(TabModifyOp::Arrange(TreeArrange::MoveDown(id)));
+                task
             }
             SidebarMessage::IncreaseIndent(id) => {
-                self.context_menu_tab = None;
-                self.tab_tree.increase_indent(id);
-                self.sync_and_save_session();
-                self.notify_active_container_if_needed()
+                if let Some(wid) = self.workspace.focused_id() {
+                    self.chrome.entry(wid).or_default().context_menu_tab = None;
+                }
+                let (_, task) =
+                    self.modify_focused_tab(TabModifyOp::Arrange(TreeArrange::IncreaseIndent(id)));
+                task
             }
             SidebarMessage::DecreaseIndent(id) => {
-                self.context_menu_tab = None;
-                self.tab_tree.decrease_indent(id);
-                self.sync_and_save_session();
-                self.notify_active_container_if_needed()
+                if let Some(wid) = self.workspace.focused_id() {
+                    self.chrome.entry(wid).or_default().context_menu_tab = None;
+                }
+                let (_, task) =
+                    self.modify_focused_tab(TabModifyOp::Arrange(TreeArrange::DecreaseIndent(id)));
+                task
             }
         }
     }
@@ -4029,14 +3874,14 @@ impl BrowserShell {
         if let Some(dragged_id) = self.dragged_tab
             && self.is_app_window(window_id)
         {
-            let configured_w = if self.shell_settings.sidebar_width < 100.0 {
+            let configured_w = if self.settings.sidebar_width < 100.0 {
                 250.0
             } else {
-                self.shell_settings.sidebar_width
+                self.settings.sidebar_width
             };
             let (sidebar_vis, win_w, win_h, src_win_pos) = self
                 .window_geometry(window_id)
-                .unwrap_or((true, self.window_width, self.window_height, None));
+                .unwrap_or((true, 1280.0, 800.0, None));
             let sidebar_w = if sidebar_vis { configured_w } else { 0.0 };
             let in_window = position.x >= 0.0
                 && position.y >= 0.0
@@ -4054,23 +3899,10 @@ impl BrowserShell {
             if resolved_sidebar.is_none()
                 && let Some(src_pos) = src_win_pos
             {
-                let mut candidate_windows = Vec::new();
-                if let Some(main_id) = self.main_window_id
-                    && main_id != window_id
-                {
-                    candidate_windows.push(main_id);
-                }
-                for &wid in &self.app_window_order {
-                    if wid != window_id && !candidate_windows.contains(&wid) {
-                        candidate_windows.push(wid);
+                for &other_id in self.workspace.window_ids() {
+                    if other_id == window_id {
+                        continue;
                     }
-                }
-                for &wid in self.app_windows.keys() {
-                    if wid != window_id && !candidate_windows.contains(&wid) {
-                        candidate_windows.push(wid);
-                    }
-                }
-                for other_id in candidate_windows {
                     if let Some((other_vis, other_w, other_h, Some(other_pos))) =
                         self.window_geometry(other_id)
                     {
@@ -4134,7 +3966,7 @@ impl BrowserShell {
         {
             if let Some(src_win) = dragged_src_win
                 && self.is_app_window(src_win)
-                && self.main_window_id != Some(src_win)
+                && self.workspace.focused_id() != Some(src_win)
             {
                 self.focus_app_window(src_win);
             }
@@ -4151,70 +3983,21 @@ impl BrowserShell {
             } else {
                 self.window_owning_tab(drop_target.target_id)
                     .or(drop_target_win)
+            }
+            .or_else(|| self.workspace.focused_id());
+
+            let Some(target_wid) = target_win_id else {
+                return Task::none();
             };
-            if let Some(target_win) = target_win_id
-                && self.is_app_window(target_win)
-                && self.main_window_id != Some(target_win)
-            {
-                self.focus_app_window(target_win);
-            }
 
-            if self.tab_tree.nodes.contains_key(&dragged_id) {
-                match drop_target.position {
-                    DropPosition::Before => {
-                        self.tab_tree.drop_before(dragged_id, drop_target.target_id);
-                    }
-                    DropPosition::Into => {
-                        self.tab_tree.drop_into(dragged_id, drop_target.target_id);
-                    }
-                    DropPosition::After => {
-                        self.tab_tree.drop_after(dragged_id, drop_target.target_id);
-                    }
-                    DropPosition::RootEnd => {
-                        self.tab_tree.move_to_root_end(dragged_id);
-                    }
-                }
-                self.sync_and_save_session();
-                return self.notify_active_container_if_needed();
-            }
-
-            let source_win_id = self
-                .app_windows
-                .iter()
-                .find_map(|(&wid, w)| w.tab_tree.nodes.contains_key(&dragged_id).then_some(wid));
-            if let Some(src_wid) = source_win_id
-                && let Some(src_win) = self.app_windows.get_mut(&src_wid)
-                && let Some(subtree) = src_win.tab_tree.extract_subtree(dragged_id)
-            {
-                let src_empty = src_win.tab_tree.nodes.is_empty();
-                self.tab_tree.insert_subtree(subtree, None, None);
-                match drop_target.position {
-                    DropPosition::Before => {
-                        self.tab_tree.drop_before(dragged_id, drop_target.target_id);
-                    }
-                    DropPosition::Into => {
-                        self.tab_tree.drop_into(dragged_id, drop_target.target_id);
-                    }
-                    DropPosition::After => {
-                        self.tab_tree.drop_after(dragged_id, drop_target.target_id);
-                    }
-                    DropPosition::RootEnd => {
-                        self.tab_tree.move_to_root_end(dragged_id);
-                    }
-                }
-                self.tab_tree.select_tab(dragged_id);
-                let mut tasks = Vec::new();
-                if src_empty {
-                    self.app_windows.remove(&src_wid);
-                    self.app_window_order.retain(|&w| w != src_wid);
-                    self.cleanup_private_state_if_needed();
-                    tasks.push(iced::window::close(src_wid));
-                }
-                self.sync_and_save_session();
-                tasks.push(self.activate_current_tab());
-                return Task::batch(tasks);
-            }
-            return Task::none();
+            let pos = match drop_target.position {
+                DropPosition::Before => SubtreeDropPos::Before(drop_target.target_id),
+                DropPosition::Into => SubtreeDropPos::Into(drop_target.target_id),
+                DropPosition::After => SubtreeDropPos::After(drop_target.target_id),
+                DropPosition::RootEnd => SubtreeDropPos::RootEnd,
+            };
+            let fx = self.workspace.move_subtree(dragged_id, target_wid, pos);
+            return self.commit(fx);
         }
 
         if outside_sidebar {
@@ -4223,137 +4006,84 @@ impl BrowserShell {
         Task::none()
     }
 
+    // --- Rendering (`view`, `view_window`, `view_settings_window`, `subscription`) ---
+
     pub fn view(&self) -> Element<'_, ShellMessage> {
-        let content_pal = self.content_palette_for_tree(&self.tab_tree);
-        let sidebar_pal = self.sidebar_palette_for_tree(&self.tab_tree);
-        self.render_window_chrome(
-            self.main_window_id,
-            &self.tab_tree,
-            &self.tab_tree,
-            &self.sidebar_url_input,
-            self.sidebar_visible,
-            self.is_search_open,
-            self.is_history_open,
-            self.context_menu_tab,
-            self.renaming_tab,
-            &self.renaming_title,
-            iced::Size::new(self.window_width, self.window_height),
-            sidebar_pal,
-            content_pal,
-        )
+        let wid = self.workspace.focused_id();
+        let Some(win) = self.workspace.focused_window() else {
+            return Space::new()
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .boxed();
+        };
+        let content_pal = self.content_palette_for_tree(win.tab_tree());
+        let sidebar_pal = self.sidebar_palette_for_tree(win.tab_tree());
+        self.render_window_chrome(wid, win, sidebar_pal, content_pal)
     }
 
     pub fn view_settings_window(&self) -> Element<'_, ShellMessage> {
-        let p = self.global_palette();
-        let sec = self.settings_window_section.as_str();
-        let surface_size = iced::Size::new(
-            self.shell_settings
-                .settings_window_width
-                .max(MIN_SETTINGS_WINDOW_WIDTH),
-            self.shell_settings
-                .settings_window_height
-                .max(MIN_SETTINGS_WINDOW_HEIGHT),
-        );
-        let detail_size = settings_detail_pane_size(surface_size);
-        let summaries = self
-            .router
-            .settings_summaries(&self.shell_settings, self.profile.is_standalone);
-        let collisions = self.router.keybind_collisions(
-            &self.compiled_keybinds,
-            &self.shell_settings,
-            self.profile.is_standalone,
-        );
-        let active_plugin = self.router.active_plugin_for_settings_section(
-            sec,
-            &self.shell_settings,
-            self.profile.is_standalone,
-        );
-        let custom_body = self
-            .router
-            .view_plugin_settings_section(
-                sec,
-                detail_size,
-                p,
-                &self.shell_settings,
-                self.profile.is_standalone,
-            )
-            .map(|el| capture_focused_keyboard(el.map(ShellMessage::Plugin).boxed()));
-        let backup_ui = SettingsBackupUiState {
-            backup_path: &self.settings_backup_path,
-            status: self.settings_backup_status.as_ref(),
-            confirming_reset_all: self.confirming_reset_all_settings,
-            is_standalone_window: true,
-        };
-        let settings_ctx = SettingsViewContext {
-            active_section: sec,
-            surface_size,
-            is_standalone: self.profile.is_standalone,
-            active_plugin,
-            pending_reset: self.pending_settings_reset.as_ref(),
-            settings_status: self.settings_backup_status.as_ref(),
-            profile: &self.profile,
-            shell_settings: &self.shell_settings,
-            config_dir_draft: &self.profile_config_dir_draft,
-            data_dir_draft: &self.profile_data_dir_draft,
-            session_file_draft: &self.profile_session_file_draft,
-            keybind_filter: &self.keybind_filter_query,
-            custom_color_drafts: &self.custom_color_drafts,
-            keybind_drafts: &self.keybind_drafts,
-            fallback_browser_draft: &self.fallback_browser_draft,
-            backup_ui,
-            plugins: &summaries,
-            collisions: &collisions,
-        };
-        view_settings_tab(
-            settings_ctx,
-            custom_body,
-            ShellMessage::SettingsWindowUi,
-            &p,
+        self.settings.view(
+            SettingsSurface::Window,
+            &self.router,
+            ShellMessage::Settings,
+            ShellMessage::Plugin,
         )
     }
 
     pub fn view_window(&self, window_id: iced::window::Id) -> Element<'_, ShellMessage> {
-        if self.settings_window_id == Some(window_id) {
+        if self.settings.is_window(window_id) {
             return self.view_settings_window();
         }
-        if let Some(aux) = self.aux_windows.get(&window_id) {
-            let pal = self.content_palette_for_plugin(Some(&aux.plugin_id));
-            let body = self
-                .router
-                .view_auxiliary_window(
-                    &aux.plugin_id,
-                    &aux.key,
-                    window_id,
-                    iced::Size::new(aux.width, aux.height),
-                    pal,
-                )
-                .map(ShellMessage::Plugin)
+        if let Some((panel_id, panel_state)) = self.find_detached_panel_by_window(window_id) {
+            let pal = self.content_palette_for_plugin(Some(&panel_id.plugin_id));
+            let target_tab = panel_state
+                .pinned_tab_id
+                .or_else(|| self.focused_tree().and_then(|t| t.active_tab_id));
+            if let Some(content) = self.router.view_plugin_panel(
+                &self.workspace,
+                &panel_id.plugin_id,
+                &panel_id.panel_key,
+                target_tab,
+                &self.media_cache,
+                iced::Size::new(panel_state.width, panel_state.height),
+                true,
+                pal,
+                &self.settings,
+                self.settings.profile().is_standalone,
+            ) {
+                let mapped_content = content.map(ShellMessage::Plugin);
+                let pid_owned = panel_id.clone();
+                let allow_pin = target_tab.is_some() || panel_state.pinned_tab_id.is_some();
+                let rendered = view_detached_panel(
+                    panel_state,
+                    mapped_content,
+                    allow_pin,
+                    move |action| ShellMessage::DockablePanel {
+                        window_id: Some(window_id),
+                        panel_id: pid_owned.clone(),
+                        action,
+                    },
+                    &pal,
+                );
+                return capture_focused_keyboard(rendered);
+            }
+            return Space::new()
+                .width(Length::Fill)
+                .height(Length::Fill)
                 .boxed();
-            return capture_focused_keyboard(body);
         }
-        if let Some(win) = self.app_windows.get(&window_id) {
-            let content_pal = self.content_palette_for_tree(&win.tab_tree);
-            let sidebar_pal = self.sidebar_palette_for_tree(&win.tab_tree);
-            return self
-                .render_window_chrome(
-                    Some(window_id),
-                    &win.tab_tree,
-                    &self.tab_tree,
-                    &win.sidebar_url_input,
-                    win.sidebar_visible,
-                    win.is_search_open,
-                    win.is_history_open,
-                    win.context_menu_tab,
-                    win.renaming_tab,
-                    &win.renaming_title,
-                    iced::Size::new(win.window_width, win.window_height),
-                    sidebar_pal,
-                    content_pal,
-                )
+        if let Some(win) = self.workspace.window(window_id) {
+            let content_pal = self.content_palette_for_tree(win.tab_tree());
+            let sidebar_pal = self.sidebar_palette_for_tree(win.tab_tree());
+            let el = self.render_window_chrome(Some(window_id), win, sidebar_pal, content_pal);
+            if self.workspace.focused_id() == Some(window_id) {
+                return el;
+            }
+            return el
                 .map(move |msg| ShellMessage::WindowScoped(window_id, Box::new(msg)))
                 .boxed();
         }
-        if self.main_window_id.is_some() && Some(window_id) != self.main_window_id {
+        if self.primary_os_window_opened {
             return Space::new()
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -4362,43 +4092,44 @@ impl BrowserShell {
         self.view()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn render_window_chrome<'a>(
         &'a self,
         window_id: Option<iced::window::Id>,
-        tab_tree: &'a TabTree<PluginRoute>,
-        history_tree: &'a TabTree<PluginRoute>,
-        url_input: &'a str,
-        sidebar_visible: bool,
-        is_search_open: bool,
-        is_history_open: bool,
-        context_menu_tab: Option<TabId>,
-        renaming_tab: Option<TabId>,
-        renaming_title: &'a str,
-        window_size: iced::Size,
+        win: &'a WorkspaceWindow<PluginRoute>,
         sidebar_palette: AppPalette,
         content_palette: AppPalette,
     ) -> Element<'a, ShellMessage> {
+        let tab_tree = win.tab_tree();
+        let window_size = iced::Size::new(win.geometry.width, win.geometry.height);
+        let sidebar_visible = win.geometry.sidebar_visible;
+        let chrome = window_id.and_then(|wid| self.chrome.get(&wid));
+        let url_input = chrome.map(|c| c.sidebar_url_input.as_str()).unwrap_or("");
+        let context_menu_tab = chrome.and_then(|c| c.context_menu_tab);
+        let renaming_tab = chrome.and_then(|c| c.renaming_tab);
+        let renaming_title = chrome.map(|c| c.renaming_title.as_str()).unwrap_or("");
+        let is_history_open = chrome.is_some_and(|c| c.is_history_open);
+        let is_search_open = chrome.is_some_and(|c| c.is_search_open);
+
         let p = content_palette;
         let sb_p = sidebar_palette;
         let sidebar_width = self
-            .shell_settings
+            .settings
             .sidebar_width
             .clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH);
 
-        let is_settings_active = self.is_settings_window_open
-            || tab_tree
-                .get_active_tab()
-                .is_some_and(|t| matches!(&t.kind, ShellTabKind::View(r) if r.is_settings()));
+        let active_route = tab_tree.get_active_tab().and_then(|t| t.kind.as_view());
+        let is_settings_active =
+            self.settings.is_window_open() || active_route.is_some_and(PluginRoute::is_settings);
 
         let sidebar_elem = if sidebar_visible {
             let header_buttons = self.router.header_buttons(
-                &self.shell_settings,
-                self.profile.is_standalone,
+                active_route,
+                &self.settings,
+                self.settings.profile().is_standalone,
                 is_settings_active,
             );
             let drop_target = if self.drop_target_window == window_id
-                || (window_id == self.main_window_id && self.drop_target_window.is_none())
+                || (window_id == self.workspace.focused_id() && self.drop_target_window.is_none())
             {
                 self.drop_target
             } else {
@@ -4406,9 +4137,9 @@ impl BrowserShell {
             };
             let params = SidebarViewParams {
                 tab_tree,
-                history_tree,
+                closed_history: self.workspace.closed_history(window_id),
                 url_input,
-                url_placeholder: &self.profile.url_placeholder,
+                url_placeholder: &self.settings.profile().url_placeholder,
                 header_buttons,
                 dragged_tab: self.dragged_tab,
                 drop_target,
@@ -4449,7 +4180,7 @@ impl BrowserShell {
                 };
                 match &active_tab.kind {
                     ShellTabKind::Blank => {
-                        view_blank_tab(is_priv, &self.profile.url_placeholder, &p)
+                        view_blank_tab(is_priv, &self.settings.profile().url_placeholder, &p)
                             .map(ShellMessage::DefaultView)
                             .boxed()
                     }
@@ -4468,65 +4199,18 @@ impl BrowserShell {
                                 (window_size.width - vis_sb).max(320.0),
                                 window_size.height.max(320.0),
                             );
-                            let detail_size = settings_detail_pane_size(surface_size);
-                            let summaries = self
-                                .router
-                                .settings_summaries(&self.shell_settings, self.profile.is_standalone);
-                            let collisions = self.router.keybind_collisions(
-                                &self.compiled_keybinds,
-                                &self.shell_settings,
-                                self.profile.is_standalone,
-                            );
-                            let active_plugin = self.router.active_plugin_for_settings_section(
-                                sec,
-                                &self.shell_settings,
-                                self.profile.is_standalone,
-                            );
-                            let custom_body = self
-                                .router
-                                .view_plugin_settings_section(
-                                    sec,
-                                    detail_size,
-                                    p,
-                                    &self.shell_settings,
-                                    self.profile.is_standalone,
-                                )
-                                .map(|el| capture_focused_keyboard(el.map(ShellMessage::Plugin).boxed()));
-                            let backup_ui = SettingsBackupUiState {
-                                backup_path: &self.settings_backup_path,
-                                status: self.settings_backup_status.as_ref(),
-                                confirming_reset_all: self.confirming_reset_all_settings,
-                                is_standalone_window: false,
-                            };
-                            let settings_ctx = SettingsViewContext {
-                                active_section: sec,
-                                surface_size,
-                                is_standalone: self.profile.is_standalone,
-                                active_plugin,
-                                pending_reset: self.pending_settings_reset.as_ref(),
-                                settings_status: self.settings_backup_status.as_ref(),
-                                profile: &self.profile,
-                                shell_settings: &self.shell_settings,
-                                config_dir_draft: &self.profile_config_dir_draft,
-                                data_dir_draft: &self.profile_data_dir_draft,
-                                session_file_draft: &self.profile_session_file_draft,
-                                keybind_filter: &self.keybind_filter_query,
-                                custom_color_drafts: &self.custom_color_drafts,
-                                keybind_drafts: &self.keybind_drafts,
-                                fallback_browser_draft: &self.fallback_browser_draft,
-                                backup_ui,
-                                plugins: &summaries,
-                                collisions: &collisions,
-                            };
-                            view_settings_tab(
-                                settings_ctx,
-                                custom_body,
-                                ShellMessage::SettingsUi,
-                                &p,
+                            self.settings.view(
+                                SettingsSurface::Tab {
+                                    section: sec,
+                                    surface_size,
+                                },
+                                &self.router,
+                                ShellMessage::Settings,
+                                ShellMessage::Plugin,
                             )
                         } else if let Some(unclaimed_url) = route.unclaimed_url() {
                             let has_fb = self
-                                .shell_settings
+                                .settings
                                 .fallback_browser_command
                                 .as_deref()
                                 .map(str::trim)
@@ -4534,15 +4218,15 @@ impl BrowserShell {
                             view_unclaimed_url_tab(
                                 unclaimed_url,
                                 has_fb,
-                                self.profile.is_standalone,
+                                self.settings.profile().is_standalone,
                                 &p,
                             )
                             .map(ShellMessage::DefaultView)
                             .boxed()
                         } else if !self.router.is_plugin_enabled(
                             &route.plugin_id,
-                            &self.shell_settings,
-                            self.profile.is_standalone,
+                            &self.settings,
+                            self.settings.profile().is_standalone,
                         ) {
                             let pname = self
                                 .router
@@ -4553,16 +4237,26 @@ impl BrowserShell {
                                 .boxed()
                         } else {
                             self.router
-                                .view_route(active_tab.id, route, view_ctx)
+                                .view_route(
+                                    &self.workspace,
+                                    active_tab.id,
+                                    route,
+                                    &self.media_cache,
+                                    view_ctx,
+                                )
                                 .map(ShellMessage::Plugin)
                                 .boxed()
                         }
                     }
                 }
             } else {
-                view_blank_tab(tab_tree.is_private_window, &self.profile.url_placeholder, &p)
-                    .map(ShellMessage::DefaultView)
-                    .boxed()
+                view_blank_tab(
+                    tab_tree.is_private_window,
+                    &self.settings.profile().url_placeholder,
+                    &p,
+                )
+                .map(ShellMessage::DefaultView)
+                .boxed()
             };
 
         let active_pane = capture_focused_keyboard(active_pane_inner);
@@ -4577,7 +4271,13 @@ impl BrowserShell {
                     let q = st.map(|s| s.query.as_str()).unwrap_or("");
                     let hl = st.map(|s| s.highlight_enabled).unwrap_or(true);
                     let status = if let Some(pid) = self.active_plugin_for_tree(tab_tree) {
-                        self.router.search_status(pid, active_id, q)
+                        self.router.search_status(
+                            &self.workspace,
+                            pid,
+                            active_id,
+                            q,
+                            &self.media_cache,
+                        )
                     } else {
                         Default::default()
                     };
@@ -4636,15 +4336,48 @@ impl BrowserShell {
             .boxed();
 
         let mut layers = vec![base];
-        for ov in self.router.view_overlays(
-            window_id,
-            tab_tree.active_tab_id,
-            window_size,
-            p,
-            &self.shell_settings,
-            self.profile.is_standalone,
-        ) {
-            layers.push(capture_focused_keyboard(ov.map(ShellMessage::Plugin).boxed()));
+        let is_focused_win = window_id == self.workspace.focused_id();
+        let active_tab_id = tab_tree.active_tab_id;
+        let mut candidate_panels: Vec<&DockablePanelId> = self
+            .dockable_panels
+            .iter()
+            .filter(|(_, st)| st.is_open && !st.is_detached && is_focused_win)
+            .map(|(id, _)| id)
+            .collect();
+        candidate_panels.sort_by(|a, b| (&a.plugin_id, &a.panel_key).cmp(&(&b.plugin_id, &b.panel_key)));
+
+        for panel_id in candidate_panels {
+            if let Some(panel_state) = self.dockable_panels.get(panel_id) {
+                let target_tab = panel_state.pinned_tab_id.or(active_tab_id);
+                let panel_pal = self.content_palette_for_plugin(Some(&panel_id.plugin_id));
+                if let Some(content) = self.router.view_plugin_panel(
+                    &self.workspace,
+                    &panel_id.plugin_id,
+                    &panel_id.panel_key,
+                    target_tab,
+                    &self.media_cache,
+                    window_size,
+                    false,
+                    panel_pal,
+                    &self.settings,
+                    self.settings.profile().is_standalone,
+                ) {
+                    let mapped_content = content.map(ShellMessage::Plugin);
+                    let pid_owned = panel_id.clone();
+                    let allow_pin = target_tab.is_some() || panel_state.pinned_tab_id.is_some();
+                    layers.push(view_docked_panel(
+                        panel_state,
+                        mapped_content,
+                        allow_pin,
+                        move |action| ShellMessage::DockablePanel {
+                            window_id,
+                            panel_id: pid_owned.clone(),
+                            action,
+                        },
+                        &panel_pal,
+                    ));
+                }
+            }
         }
 
         iced::widget::Stack::with_children(layers)
@@ -4664,15 +4397,17 @@ impl BrowserShell {
         let hom = self.router.homogeneous_container_plugin(
             tab_tree,
             container_id,
-            &self.shell_settings,
-            self.profile.is_standalone,
+            &self.settings,
+            self.settings.profile().is_standalone,
         );
         let can_plugin_merge = hom.is_some();
         let (mut feed_items, unprojected_count) = self.router.collect_feed_items(
+            &self.workspace,
             tab_tree,
             container_id,
-            &self.shell_settings,
-            self.profile.is_standalone,
+            &self.media_cache,
+            &self.settings,
+            self.settings.profile().is_standalone,
         );
         let has_feed_items = !feed_items.is_empty();
 
@@ -4707,9 +4442,14 @@ impl BrowserShell {
         match active_mode {
             ContainerViewMode::PluginMerged => {
                 if let Some((pid, descendants)) = hom
-                    && let Some(custom_el) = self
-                        .router
-                        .view_custom_container(pid, container_id, &descendants, view_ctx)
+                    && let Some(custom_el) = self.router.view_custom_container(
+                        &self.workspace,
+                        pid,
+                        container_id,
+                        &descendants,
+                        &self.media_cache,
+                        view_ctx,
+                    )
                 {
                     return column![
                         mode_bar.map(ShellMessage::DefaultView).boxed(),
@@ -4724,7 +4464,8 @@ impl BrowserShell {
                     .boxed()
             }
             ContainerViewMode::UnifiedFeed => {
-                sort_feed_items_chronologically(&mut feed_items, self.feed_newest_first);
+                let newest_first = self.settings.unified_feed_newest_first;
+                sort_feed_items_chronologically(&mut feed_items, newest_first);
                 let folder_title = tab_tree
                     .nodes
                     .get(&container_id)
@@ -4733,8 +4474,9 @@ impl BrowserShell {
                 view_container_unified_feed(
                     &folder_title,
                     &feed_items,
-                    self.feed_newest_first,
+                    newest_first,
                     Some(mode_bar),
+                    &self.media_cache,
                     &p,
                 )
                 .map(ShellMessage::DefaultView)
@@ -4853,19 +4595,44 @@ impl BrowserShell {
             }));
         }
 
-        let mut all_trees: Vec<&TabTree<PluginRoute>> = vec![&self.tab_tree];
-        for w in self.app_windows.values() {
-            all_trees.push(&w.tab_tree);
+        if self.pending_panel_interaction.is_some()
+            || self
+                .dockable_panels
+                .values()
+                .any(DockablePanelState::is_interacting)
+        {
+            subs.push(iced::event::listen_with(|event, _status, window_id| {
+                match event {
+                    iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+                        Some(ShellMessage::DockablePanelCursorMoved {
+                            window_id,
+                            position,
+                        })
+                    }
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                        iced::mouse::Button::Left,
+                    )) => Some(ShellMessage::DockablePanelPointerReleased),
+                    _ => None,
+                }
+            }));
         }
+
+        let active_tab = self.focused_tree().and_then(|t| t.active_tab_id);
         subs.push(
             self.router
-                .subscription(&all_trees, &self.shell_settings, self.profile.is_standalone)
+                .subscription(
+                    &self.workspace,
+                    active_tab,
+                    &self.media_cache,
+                    &self.settings,
+                    self.settings.profile().is_standalone,
+                )
                 .map(ShellMessage::Plugin),
         );
 
-        if self.profile.ipc_enabled {
+        if self.settings.profile().ipc_enabled {
             subs.push(
-                ipc_listener_subscription(self.profile.runtime_socket_path.clone())
+                ipc_listener_subscription(self.settings.profile().runtime_socket_path.clone())
                     .map(ShellMessage::ExternalOpen),
             );
         }

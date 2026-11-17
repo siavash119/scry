@@ -5,7 +5,7 @@ use iced::widget::{column, container, image, mouse_area, row, scrollable, text};
 use iced::{Alignment, ContentFit, Element, Length};
 
 use crate::gui::app::state::CatalogSort;
-use crate::gui::components::toolbar::{toolbar_button, toolbar_toggle_button, Toolbar};
+use bough_iced::{PageLayout, Toolbar, toolbar_button, toolbar_toggle_button};
 use crate::gui::components::ViewContext;
 use crate::model::api::catalog::CatalogThread;
 
@@ -46,9 +46,8 @@ impl CatalogView {
         let palette = ctx.palette;
         let p = *palette;
         let font_scale = ctx.font_scale;
-        let storage_dir = ctx.storage_dir;
         let search_filter = &ctx.tab_state.search_filter;
-        let active_sort = ctx.tab_state.catalog_sort;
+        let active_sort = ctx.tab_state.catalog_sort();
         let is_refreshing = ctx.is_refreshing;
         let focused_idx = ctx.tab_state.focused_idx;
         let highlight_matches = ctx.highlight_matches;
@@ -90,7 +89,6 @@ impl CatalogView {
             .view();
 
         // 3. Build Card Grid
-        let store = crate::model::archive_store::ArchiveStore::new(storage_dir);
         let clean_board = crate::model::archive_store::ArchiveStore::clean_board(board_code);
         let mut cards: Vec<Element<'a, CatalogMessage>> = Vec::with_capacity(threads.len());
 
@@ -101,25 +99,41 @@ impl CatalogView {
             // Thumbnail resolution: {storage}/{board}/{year-month}/index/thumbnails/{tim}s.jpg (primary)
             // with fallback to {storage}/{board}/{year-month}/{thread_no}/thumbnails/{tim}s.jpg
             let ym = crate::model::archive_store::ArchiveStore::year_month_from_timestamp(thread.time);
-            let board_thumb_dir = store.board_index_thumbnails_dir(&clean_board, &ym);
-            let thread_thumb_dir = store.thread_thumbnails_dir(&clean_board, thread.time, thread.no);
-
-            let thumb_path = thread.tim.and_then(|tim| {
+            let thumb_key = thread.tim.and_then(|tim| {
                 let fname = format!("{}s.jpg", tim);
-                let p1 = board_thumb_dir.join(&fname);
-                if crate::model::archive_store::ArchiveStore::is_real_media_file(&p1) {
-                    Some(p1)
-                } else {
-                    let p2 = thread_thumb_dir.join(&fname);
-                    if crate::model::archive_store::ArchiveStore::is_real_media_file(&p2) {
-                        Some(p2)
+                if let Some(store) = ctx.archive {
+                    let p1 = store.board_index_thumbnails_dir(&clean_board, &ym).join(&fname);
+                    if store.is_valid_media(&p1) {
+                        Some(bough_core::MediaKey::Disk(p1))
                     } else {
-                        None
+                        let p2 = store
+                            .thread_thumbnails_dir(&clean_board, thread.time, thread.no)
+                            .join(&fname);
+                        store
+                            .is_valid_media(&p2)
+                            .then_some(bough_core::MediaKey::Disk(p2))
+                    }
+                } else {
+                    let k1 = crate::model::api::ChanClient::private_board_thumbnail_filename_key(
+                        &clean_board,
+                        &ym,
+                        &fname,
+                    );
+                    if ctx.client.has_valid_private_media(&k1) {
+                        Some(k1)
+                    } else {
+                        let k2 =
+                            crate::model::api::ChanClient::private_thread_thumbnail_filename_key(
+                                &clean_board,
+                                thread.no,
+                                &fname,
+                            );
+                        ctx.client.has_valid_private_media(&k2).then_some(k2)
                     }
                 }
             });
 
-            let media_element: Element<'a, CatalogMessage> = if let Some(ref path) = thumb_path {
+            let media_element: Element<'a, CatalogMessage> = if let Some(ref key) = thumb_key {
                     let (tw, th) = crate::gui::media::calculate_thumbnail_size(
                         thread.tn_w,
                         thread.tn_h,
@@ -128,7 +142,7 @@ impl CatalogView {
                         150.0,
                     );
                     container(
-                        image(crate::gui::media::cached_image_handle(path))
+                        image(ctx.media.resolve_handle(key))
                             .width(tw)
                             .height(th)
                             .content_fit(ContentFit::Contain),
@@ -287,7 +301,7 @@ impl CatalogView {
                 .boxed()
         };
 
-        crate::gui::components::page_layout::PageLayout::view(
+        PageLayout::view(
             toolbar,
             body_content,
             palette,

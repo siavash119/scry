@@ -1,488 +1,22 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::model::api::catalog::CatalogThread;
 use crate::model::api::index::{IndexPage, PageThread};
 use crate::model::api::post::{Post, QuoteTarget};
-use crate::model::api::posting::{
-    DeletePostRequest, PostSubmissionOutcome, PostSubmissionRequest,
-};
-use crate::model::api::{CaptchaChallenge, Thread};
+use crate::model::api::posting::{DeletePostRequest, PostSubmissionOutcome};
+use crate::model::api::Thread;
 use crate::model::db::ArchivedThreadRecord;
+pub use crate::model::draft::{DeleteConfirmationState, PostDraft};
 use crate::model::filter::FilterRule;
+pub use crate::model::screenshot_filename::{
+    DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE, DEFAULT_SCREENSHOT_TARGET_FULL_STREAM,
+    DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS, DEFAULT_SCREENSHOT_TARGET_SINGLE_POST,
+    DEFAULT_SCREENSHOT_THREAD_TEMPLATE, ScreenshotFilenameConfig, ScreenshotPlan,
+    ScreenshotScope, sanitize_filename_slug,
+};
+pub use crate::model::settings::CommentContent;
 use crate::model::tab::{ChanRoute, TabKind};
-
-/// Base minimum horizontal width (in logical pixels at `1.0x` font scale) required to keep
-/// post body text side-by-side to the right of an inline-expanded image.
-pub const MIN_SIDE_BY_SIDE_TEXT_WIDTH: f32 = 300.0;
-
-/// Effective minimum horizontal width required to keep post body text side-by-side next to an
-/// expanded image, scaled upward when `font_scale > 1.0`.
-pub fn min_side_by_side_text_width(font_scale: f32) -> f32 {
-    MIN_SIDE_BY_SIDE_TEXT_WIDTH * font_scale.clamp(0.5, 3.0).max(1.0)
-}
-
-/// Computes the exact aspect-fitted `(width, height)` for an expanded image of natural size
-/// `(orig_w, orig_h)` inside `(max_w, max_h)` without upscaling past `1.0x`.
-pub fn compute_fitted_expanded_image_dims(
-    orig_w: u32,
-    orig_h: u32,
-    max_w: f32,
-    max_h: f32,
-) -> (f32, f32) {
-    let wf = orig_w.max(1) as f32;
-    let hf = orig_h.max(1) as f32;
-    let eff_max_w = max_w.max(1.0);
-    let eff_max_h = max_h.max(1.0);
-    let scale = (eff_max_w / wf).min(eff_max_h / hf).clamp(0.0, 1.0);
-    ((wf * scale).round().max(1.0), (hf * scale).round().max(1.0))
-}
-
-/// Returns `true` if an inline-expanded image of width `expanded_media_w` inside a post card of
-/// maximum inner width `max_card_inner_w` leaves less than `min_side_by_side_text_width(font_scale)`
-/// (or `extra_min_text_w`) for the right-hand text column and must push text underneath the image.
-pub fn should_push_down_expanded_media(
-    max_card_inner_w: f32,
-    expanded_media_w: f32,
-    col_gap: f32,
-    font_scale: f32,
-    extra_min_text_w: f32,
-) -> bool {
-    let min_text_w = min_side_by_side_text_width(font_scale).max(extra_min_text_w);
-    let available_text_w = max_card_inner_w - expanded_media_w - col_gap;
-    available_text_w < min_text_w
-}
-
-/// Per-tab draft state for the Quick Reply / New Thread composer.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct PostDraft {
-    pub is_open: bool,
-    pub is_collapsed: bool,
-    pub preview_mode: bool,
-    pub show_subject: bool,
-    pub name: String,
-    pub options: String,
-    pub subject: String,
-    pub comment: String,
-    pub file_path: Option<PathBuf>,
-    pub clipboard_image_png: Option<Vec<u8>>,
-    pub spoiler: bool,
-    pub randomize_filename: bool,
-    pub captcha_challenge: Option<CaptchaChallenge>,
-    pub captcha_loaded_at: Option<std::time::Instant>,
-    pub captcha_focused: bool,
-    pub active_captcha_task_idx: usize,
-    pub focused_captcha_item_idx: usize,
-    pub captcha_slider_offset: f32,
-    pub captcha_response: String,
-    pub captcha_task_selections: Vec<Option<usize>>,
-    pub is_loading_captcha: bool,
-    pub is_submitting: bool,
-    pub status_error: Option<String>,
-    pub status_info: Option<String>,
-}
-
-impl PostDraft {
-    pub const CAPTCHA_RELOAD_COOLDOWN_SECS: u64 = 30;
-
-    /// Clears the draft fields after a successful post or thread submission while preserving user name.
-    pub fn clear_after_submit(&mut self) {
-        self.is_open = false;
-        self.is_collapsed = false;
-        self.preview_mode = false;
-        self.options.clear();
-        self.subject.clear();
-        self.comment.clear();
-        self.file_path = None;
-        self.clipboard_image_png = None;
-        self.spoiler = false;
-        self.captcha_challenge = None;
-        self.captcha_loaded_at = None;
-        self.captcha_focused = false;
-        self.active_captcha_task_idx = 0;
-        self.focused_captcha_item_idx = 0;
-        self.captcha_slider_offset = 0.0;
-        self.captcha_response.clear();
-        self.captcha_task_selections.clear();
-        self.is_loading_captcha = false;
-        self.is_submitting = false;
-        self.status_error = None;
-        self.status_info = None;
-    }
-
-    /// Returns the remaining seconds on the 30-second CAPTCHA reload cooldown, or `0` if ready to reload.
-    pub fn captcha_reload_cooldown_remaining(&self, now: std::time::Instant) -> u64 {
-        let Some(loaded_at) = self.captcha_loaded_at else {
-            return 0;
-        };
-        if self.captcha_challenge.is_none() || self.is_captcha_expired(now) {
-            return 0;
-        }
-        let elapsed = now.saturating_duration_since(loaded_at).as_secs();
-        Self::CAPTCHA_RELOAD_COOLDOWN_SECS.saturating_sub(elapsed)
-    }
-
-    /// Returns the remaining TTL in seconds for the currently loaded CAPTCHA challenge, if any.
-    pub fn captcha_ttl_remaining(&self, now: std::time::Instant) -> Option<u64> {
-        let ch = self.captcha_challenge.as_ref()?;
-        if ch.is_noop() || ch.ttl == 0 {
-            return None;
-        }
-        let loaded_at = self.captcha_loaded_at?;
-        let elapsed = now.saturating_duration_since(loaded_at).as_secs();
-        Some(ch.ttl.saturating_sub(elapsed))
-    }
-
-    /// Returns `true` if a CAPTCHA challenge was loaded and its `ttl` has elapsed.
-    pub fn is_captcha_expired(&self, now: std::time::Instant) -> bool {
-        self.captcha_ttl_remaining(now) == Some(0)
-    }
-
-    /// Returns `true` if a valid CAPTCHA challenge is present and all required tasks/inputs are filled.
-    pub fn is_captcha_complete(&self) -> bool {
-        let Some(ch) = &self.captcha_challenge else {
-            return false;
-        };
-        if ch.is_noop() {
-            return true;
-        }
-        if !ch.tasks.is_empty() {
-            self.captcha_task_selections.len() >= ch.tasks.len()
-                && self
-                    .captcha_task_selections
-                    .iter()
-                    .take(ch.tasks.len())
-                    .all(|s| s.is_some())
-        } else {
-            !self.captcha_response.trim().is_empty()
-        }
-    }
-
-    /// Selects a candidate image (`item_idx`) in task `task_idx` of a 2026 multi-task 4chan captcha,
-    /// updates `self.captcha_response` to the concatenated 0-based selected indices,
-    /// and advances `active_captcha_task_idx` to the next task in the step-by-step wizard.
-    pub fn select_captcha_task_item(&mut self, task_idx: usize, item_idx: usize) {
-        let task_count = self
-            .captcha_challenge
-            .as_ref()
-            .map(|ch| ch.tasks.len())
-            .unwrap_or(0);
-        if task_count > 0 && self.captcha_task_selections.len() < task_count {
-            self.captcha_task_selections.resize(task_count, None);
-        }
-        if let Some(slot) = self.captcha_task_selections.get_mut(task_idx) {
-            *slot = Some(item_idx);
-        }
-        let mut solution = String::new();
-        for idx in self.captcha_task_selections.iter().flatten() {
-            solution.push_str(&idx.to_string());
-        }
-        self.captcha_response = solution;
-
-        // Advance wizard to the next unanswered task (or next task if not at end)
-        if task_count > 0 {
-            if let Some(next_unanswered) = ((task_idx + 1)..task_count)
-                .chain(0..task_idx)
-                .find(|&i| self.captcha_task_selections.get(i).copied().flatten().is_none())
-            {
-                self.active_captcha_task_idx = next_unanswered;
-            } else if task_idx + 1 < task_count {
-                self.active_captcha_task_idx = task_idx + 1;
-            } else {
-                self.active_captcha_task_idx = task_idx;
-            }
-            self.focused_captcha_item_idx = self
-                .captcha_task_selections
-                .get(self.active_captcha_task_idx)
-                .copied()
-                .flatten()
-                .unwrap_or(0);
-        }
-    }
-
-    /// Steps backward to the previous task in a multi-task CAPTCHA wizard.
-    pub fn prev_captcha_task(&mut self) {
-        self.active_captcha_task_idx = self.active_captcha_task_idx.saturating_sub(1);
-        self.focused_captcha_item_idx = self
-            .captcha_task_selections
-            .get(self.active_captcha_task_idx)
-            .copied()
-            .flatten()
-            .unwrap_or(0);
-    }
-
-    /// Steps forward to the next task in a multi-task CAPTCHA wizard.
-    pub fn next_captcha_task(&mut self) {
-        let max_idx = self
-            .captcha_challenge
-            .as_ref()
-            .map(|ch| ch.tasks.len().saturating_sub(1))
-            .unwrap_or(0);
-        self.active_captcha_task_idx = (self.active_captcha_task_idx + 1).min(max_idx);
-        self.focused_captcha_item_idx = self
-            .captcha_task_selections
-            .get(self.active_captcha_task_idx)
-            .copied()
-            .flatten()
-            .unwrap_or(0);
-    }
-
-    /// Moves the candidate grid focus or legacy slider offset in the active CAPTCHA challenge.
-    /// Returns `true` if the challenge handled the movement.
-    pub fn move_captcha_focus(&mut self, dx: isize, dy: isize) -> bool {
-        let Some(ref ch) = self.captcha_challenge else {
-            return false;
-        };
-        if !ch.tasks.is_empty() {
-            let task_idx = self
-                .active_captcha_task_idx
-                .min(ch.tasks.len().saturating_sub(1));
-            let count = ch
-                .tasks
-                .get(task_idx)
-                .map(|t| t.items_png.len())
-                .unwrap_or(0);
-            if count > 0 {
-                let cols = if count <= 4 { 2isize } else { 3isize };
-                let cur = self.focused_captcha_item_idx.min(count - 1) as isize;
-                let next = (cur + dx + dy * cols).clamp(0, count as isize - 1) as usize;
-                self.focused_captcha_item_idx = next;
-            }
-            true
-        } else {
-            let max_slide = (ch.bg_width.saturating_sub(ch.img_width) as f32).max(50.0);
-            self.captcha_slider_offset =
-                (self.captcha_slider_offset + (dx as f32) * 5.0).clamp(0.0, max_slide);
-            true
-        }
-    }
-
-    /// Selects the currently focused candidate image in the active multi-task CAPTCHA wizard step.
-    /// Returns `Some((task_idx, item_idx))` if a candidate was selected.
-    pub fn activate_focused_captcha_item(&mut self) -> Option<(usize, usize)> {
-        let ch = self.captcha_challenge.as_ref()?;
-        if ch.tasks.is_empty() {
-            return None;
-        }
-        let task_idx = self
-            .active_captcha_task_idx
-            .min(ch.tasks.len().saturating_sub(1));
-        let count = ch
-            .tasks
-            .get(task_idx)
-            .map(|t| t.items_png.len())
-            .unwrap_or(0);
-        if count == 0 {
-            return None;
-        }
-        let item_idx = self.focused_captcha_item_idx.min(count - 1);
-        self.select_captcha_task_item(task_idx, item_idx);
-        Some((task_idx, item_idx))
-    }
-
-    /// Selects candidate `digit_1_to_9 - 1` in the active multi-task CAPTCHA wizard step.
-    /// Returns `Some((task_idx, item_idx))` if `digit_1_to_9` is within the task's candidate count.
-    pub fn select_captcha_digit(&mut self, digit_1_to_9: usize) -> Option<(usize, usize)> {
-        if !(1..=9).contains(&digit_1_to_9) {
-            return None;
-        }
-        let ch = self.captcha_challenge.as_ref()?;
-        if ch.tasks.is_empty() {
-            return None;
-        }
-        let task_idx = self
-            .active_captcha_task_idx
-            .min(ch.tasks.len().saturating_sub(1));
-        let count = ch
-            .tasks
-            .get(task_idx)
-            .map(|t| t.items_png.len())
-            .unwrap_or(0);
-        let item_idx = digit_1_to_9 - 1;
-        if item_idx >= count {
-            return None;
-        }
-        self.select_captcha_task_item(task_idx, item_idx);
-        Some((task_idx, item_idx))
-    }
-
-    /// Toggles the `"sage"` option token inside `self.options`.
-    pub fn toggle_sage(&mut self) {
-        let tokens: Vec<&str> = self.options.split_whitespace().collect();
-        if tokens.iter().any(|w| w.eq_ignore_ascii_case("sage")) {
-            let filtered: Vec<&str> = tokens
-                .into_iter()
-                .filter(|w| !w.eq_ignore_ascii_case("sage"))
-                .collect();
-            self.options = filtered.join(" ");
-        } else if self.options.trim().is_empty() {
-            self.options = "sage".to_string();
-        } else {
-            self.options = format!("{} sage", self.options.trim());
-        }
-    }
-
-    /// Validates the 30-second CAPTCHA reload cooldown and transitions the draft into `is_loading_captcha = true`.
-    /// Returns `Err(remaining_secs)` and sets `status_info` if a valid non-expired challenge is still in cooldown.
-    pub fn begin_captcha_load(&mut self, now: std::time::Instant) -> Result<(), u64> {
-        let cooldown_rem = if self.captcha_challenge.is_some() && !self.is_captcha_expired(now) {
-            self.captcha_reload_cooldown_remaining(now)
-        } else {
-            0
-        };
-        if cooldown_rem > 0 {
-            self.status_info = Some(format!(
-                "⏳ Wait {}s before reloading CAPTCHA (continuing current challenge).",
-                cooldown_rem
-            ));
-            return Err(cooldown_rem);
-        }
-        self.is_loading_captcha = true;
-        self.status_error = None;
-        Ok(())
-    }
-
-    /// Applies a loaded `CaptchaChallenge` or fetch error to the draft.
-    /// Returns `Ok(None)` when a playable challenge was loaded, `Ok(Some(wait_secs))` when a server cooldown
-    /// was returned (`wait_secs > 0` indicates an automatic retry timer should be scheduled), or `Err(err)` on network/parse error.
-    pub fn apply_captcha_loaded(
-        &mut self,
-        result: Result<CaptchaChallenge, String>,
-        has_ticket: bool,
-        now: std::time::Instant,
-    ) -> Result<Option<u64>, String> {
-        match result {
-            Ok(challenge) => {
-                if let Some(cd_msg) = challenge.cooldown_msg.clone() {
-                    let wait_secs = challenge.cooldown_secs;
-                    let ticket_note = if has_ticket {
-                        "ticket saved"
-                    } else {
-                        "no ticket"
-                    };
-                    self.is_loading_captcha = false;
-                    self.captcha_challenge = None;
-                    self.captcha_loaded_at = None;
-                    if wait_secs > 0 {
-                        self.status_error = Some(format!(
-                            "⏳ {} (waiting {}s — {}, auto-retrying...)",
-                            cd_msg, wait_secs, ticket_note
-                        ));
-                    } else {
-                        self.status_error = Some(format!(
-                            "⏳ {} ({} — wait ~60s and click Load CAPTCHA, or verify email)",
-                            cd_msg, ticket_note
-                        ));
-                    }
-                    return Ok(Some(wait_secs));
-                }
-                self.is_loading_captcha = false;
-                self.status_error = None;
-                self.status_info = None;
-                self.captcha_task_selections = vec![None; challenge.tasks.len()];
-                self.captcha_challenge = Some(challenge);
-                self.captcha_loaded_at = Some(now);
-                self.active_captcha_task_idx = 0;
-                self.focused_captcha_item_idx = 0;
-                self.captcha_response.clear();
-                self.captcha_slider_offset = 0.0;
-                Ok(None)
-            }
-            Err(err) => {
-                self.is_loading_captcha = false;
-                self.status_error = Some(format!("Captcha: {}", err));
-                Err(err)
-            }
-        }
-    }
-
-    /// Validates draft fields for a reply (`thread_no_opt = Some(no)`) or new thread (`thread_no_opt = None`),
-    /// builds a `PostSubmissionRequest`, and marks `self.is_submitting = true`.
-    /// Populates `self.status_error` and returns `None` when validation fails or a submission is already in flight.
-    pub fn prepare_submission(
-        &mut self,
-        board_code: &str,
-        thread_no_opt: Option<u64>,
-        password: &str,
-    ) -> Option<(PostSubmissionRequest, String, String)> {
-        if self.is_submitting {
-            return None;
-        }
-        let is_new_thread = thread_no_opt.is_none();
-        let resto = thread_no_opt.unwrap_or(0);
-        if self.comment.trim().is_empty()
-            && self.file_path.is_none()
-            && self.clipboard_image_png.is_none()
-        {
-            self.status_error = Some("Please enter a comment or attach a file.".to_string());
-            return None;
-        }
-        if is_new_thread && self.file_path.is_none() && self.clipboard_image_png.is_none() {
-            self.status_error = Some("New threads require a file attachment.".to_string());
-            return None;
-        }
-        let challenge_id = self
-            .captcha_challenge
-            .as_ref()
-            .map(|c| c.challenge.clone())
-            .unwrap_or_default();
-        let subject_val = if is_new_thread || self.show_subject {
-            self.subject.clone()
-        } else {
-            String::new()
-        };
-        let req = PostSubmissionRequest {
-            board: board_code.trim_matches('/').to_string(),
-            resto,
-            name: self.name.clone(),
-            options: self.options.clone(),
-            subject: subject_val.clone(),
-            comment: self.comment.clone(),
-            password: password.to_string(),
-            spoiler: self.spoiler,
-            randomize_filename: self.randomize_filename,
-            file_path: self.file_path.clone(),
-            clipboard_image_png: self.clipboard_image_png.clone(),
-            captcha_challenge: challenge_id,
-            captcha_response: self.captcha_response.clone(),
-        };
-        let comment_val = self.comment.clone();
-        self.is_submitting = true;
-        self.status_error = None;
-        self.status_info = None;
-        Some((req, subject_val, comment_val))
-    }
-
-    /// Formats the sidebar tab title for a newly created thread from its subject, comment preview, or thread number.
-    pub fn format_submitted_thread_title(
-        board: &str,
-        thread_no: u64,
-        subject: &str,
-        comment: &str,
-    ) -> String {
-        let clean_sub = subject.trim();
-        if !clean_sub.is_empty() {
-            format!("/{}/ - {}", board, clean_sub)
-        } else if !comment.trim().is_empty() {
-            let preview: String = comment.trim().chars().take(36).collect();
-            format!("/{}/ - {}", board, preview)
-        } else {
-            format!("/{}/ - #{}", board, thread_no)
-        }
-    }
-}
-
-/// Per-tab inline post deletion confirmation state (`mode=usrdel`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DeleteConfirmationState {
-    pub post_no: u64,
-    pub board_code: String,
-    pub has_file: bool,
-    pub password: String,
-    pub is_deleting: bool,
-    pub error: Option<String>,
-}
 
 /// View mode for thread and merged container post streams.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -502,323 +36,6 @@ impl ThreadViewMode {
             ThreadViewMode::Gallery => "gallery",
             ThreadViewMode::SelectedOnly => "selected",
         }
-    }
-}
-
-/// Capture scope for a `PostScreenshot`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScreenshotScope {
-    /// Captures all marked posts in `selected_posts`, or falls back to the single focused post.
-    SelectedOrFocused,
-    /// Captures all visible posts in the active `Thread` or `Container` stream.
-    EntireThread,
-}
-
-pub const DEFAULT_SCREENSHOT_THREAD_TEMPLATE: &str = "{%Y%m%d%H%M%S}-{board}-{thread}-{target}";
-pub const DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE: &str =
-    "{%Y%m%d%H%M%S}-container-{title}-{target}";
-pub const DEFAULT_SCREENSHOT_TARGET_SINGLE_POST: &str = "p{post}";
-pub const DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS: &str = "selected-{first}-{last}";
-pub const DEFAULT_SCREENSHOT_TARGET_FULL_STREAM: &str = "{mode}";
-
-fn default_screenshot_thread_template() -> String {
-    DEFAULT_SCREENSHOT_THREAD_TEMPLATE.to_string()
-}
-
-fn default_screenshot_container_template() -> String {
-    DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE.to_string()
-}
-
-fn default_screenshot_target_single_post() -> String {
-    DEFAULT_SCREENSHOT_TARGET_SINGLE_POST.to_string()
-}
-
-fn default_screenshot_target_selected_posts() -> String {
-    DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS.to_string()
-}
-
-fn default_screenshot_target_full_stream() -> String {
-    DEFAULT_SCREENSHOT_TARGET_FULL_STREAM.to_string()
-}
-
-/// User-configurable filename templates for `PostScreenshot` files, consisting of two base
-/// templates (`thread_template` and `container_template`) and three `{target}` sub-templates
-/// (`target_single_post`, `target_selected_posts`, and `target_full_stream`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScreenshotFilenameConfig {
-    #[serde(default = "default_screenshot_thread_template")]
-    pub thread_template: String,
-    #[serde(default = "default_screenshot_container_template")]
-    pub container_template: String,
-    #[serde(default = "default_screenshot_target_single_post")]
-    pub target_single_post: String,
-    #[serde(default = "default_screenshot_target_selected_posts")]
-    pub target_selected_posts: String,
-    #[serde(default = "default_screenshot_target_full_stream")]
-    pub target_full_stream: String,
-}
-
-impl Default for ScreenshotFilenameConfig {
-    fn default() -> Self {
-        Self {
-            thread_template: default_screenshot_thread_template(),
-            container_template: default_screenshot_container_template(),
-            target_single_post: default_screenshot_target_single_post(),
-            target_selected_posts: default_screenshot_target_selected_posts(),
-            target_full_stream: default_screenshot_target_full_stream(),
-        }
-    }
-}
-
-impl ScreenshotFilenameConfig {
-    /// Normalizes any empty/whitespace-only template fields back to their defaults.
-    pub fn normalize(&mut self) {
-        if self.thread_template.trim().is_empty() {
-            self.thread_template = default_screenshot_thread_template();
-        } else {
-            self.thread_template = self.thread_template.trim().to_string();
-        }
-        if self.container_template.trim().is_empty() {
-            self.container_template = default_screenshot_container_template();
-        } else {
-            self.container_template = self.container_template.trim().to_string();
-        }
-        if self.target_single_post.trim().is_empty() {
-            self.target_single_post = default_screenshot_target_single_post();
-        } else {
-            self.target_single_post = self.target_single_post.trim().to_string();
-        }
-        if self.target_selected_posts.trim().is_empty() {
-            self.target_selected_posts = default_screenshot_target_selected_posts();
-        } else {
-            self.target_selected_posts = self.target_selected_posts.trim().to_string();
-        }
-        if self.target_full_stream.trim().is_empty() {
-            self.target_full_stream = default_screenshot_target_full_stream();
-        } else {
-            self.target_full_stream = self.target_full_stream.trim().to_string();
-        }
-    }
-
-    pub fn effective_thread_template(&self) -> &str {
-        let t = self.thread_template.trim();
-        if t.is_empty() {
-            DEFAULT_SCREENSHOT_THREAD_TEMPLATE
-        } else {
-            t
-        }
-    }
-
-    pub fn effective_container_template(&self) -> &str {
-        let t = self.container_template.trim();
-        if t.is_empty() {
-            DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE
-        } else {
-            t
-        }
-    }
-
-    pub fn effective_target_single_post(&self) -> &str {
-        let t = self.target_single_post.trim();
-        if t.is_empty() {
-            DEFAULT_SCREENSHOT_TARGET_SINGLE_POST
-        } else {
-            t
-        }
-    }
-
-    pub fn effective_target_selected_posts(&self) -> &str {
-        let t = self.target_selected_posts.trim();
-        if t.is_empty() {
-            DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS
-        } else {
-            t
-        }
-    }
-
-    pub fn effective_target_full_stream(&self) -> &str {
-        let t = self.target_full_stream.trim();
-        if t.is_empty() {
-            DEFAULT_SCREENSHOT_TARGET_FULL_STREAM
-        } else {
-            t
-        }
-    }
-
-    /// Formats a screenshot filename using the current local system time (`chrono::Local::now()`).
-    pub fn format_filename(
-        &self,
-        single_thread: Option<&(String, u64)>,
-        tab_title: &str,
-        scope: ScreenshotScope,
-        post_nos: &[u64],
-        view_mode: ThreadViewMode,
-    ) -> String {
-        self.format_filename_with_timestamp(
-            single_thread,
-            tab_title,
-            scope,
-            post_nos,
-            view_mode,
-            &chrono::Local::now(),
-        )
-    }
-
-    /// Formats a screenshot filename using the provided `chrono::DateTime` via `chrono`'s `strftime` engine.
-    pub fn format_filename_with_timestamp<Tz: chrono::TimeZone>(
-        &self,
-        single_thread: Option<&(String, u64)>,
-        tab_title: &str,
-        scope: ScreenshotScope,
-        post_nos: &[u64],
-        view_mode: ThreadViewMode,
-        now: &chrono::DateTime<Tz>,
-    ) -> String
-    where
-        Tz::Offset: std::fmt::Display,
-    {
-        let clean_board = single_thread
-            .map(|(b, _)| crate::model::archive_store::ArchiveStore::clean_board(b))
-            .unwrap_or_else(|| "container".to_string());
-        let title_slug = sanitize_filename_slug(tab_title);
-        let thread_str = single_thread
-            .map(|(_, t)| t.to_string())
-            .unwrap_or_else(|| title_slug.clone());
-        let first_no = post_nos.first().copied().unwrap_or(0);
-        let last_no = post_nos.last().copied().unwrap_or(0);
-        let count_str = post_nos.len().to_string();
-        let first_str = first_no.to_string();
-        let last_str = last_no.to_string();
-        let post_str = if post_nos.len() <= 1 {
-            first_str.clone()
-        } else {
-            format!("{}-{}", first_no, last_no)
-        };
-        let mode_str = view_mode.slug();
-
-        let target_tmpl = match scope {
-            ScreenshotScope::EntireThread => self.effective_target_full_stream(),
-            ScreenshotScope::SelectedOrFocused => {
-                if single_thread.is_some() && post_nos.len() == 1 {
-                    self.effective_target_single_post()
-                } else {
-                    self.effective_target_selected_posts()
-                }
-            }
-        };
-
-        let expand_tokens = |template: &str, target_expansion: Option<&str>| -> String {
-            let mut out = String::with_capacity(template.len() + 32);
-            let mut rest = template;
-            while let Some(open_idx) = rest.find('{') {
-                out.push_str(&rest[..open_idx]);
-                let after_open = &rest[open_idx + 1..];
-                if let Some(close_idx) = after_open.find('}') {
-                    let token = &after_open[..close_idx];
-                    if token.starts_with('%') {
-                        let mut formatted = String::new();
-                        if std::fmt::Write::write_fmt(
-                            &mut formatted,
-                            format_args!("{}", now.format(token)),
-                        )
-                        .is_ok()
-                        {
-                            out.push_str(&formatted);
-                        } else {
-                            out.push_str(token);
-                        }
-                    } else {
-                        match token {
-                            "board" => out.push_str(&clean_board),
-                            "thread" => out.push_str(&thread_str),
-                            "title" => out.push_str(&title_slug),
-                            "post" => out.push_str(&post_str),
-                            "first" | "first_post" => out.push_str(&first_str),
-                            "last" | "last_post" => out.push_str(&last_str),
-                            "count" => out.push_str(&count_str),
-                            "mode" => out.push_str(mode_str),
-                            "target" => {
-                                if let Some(t_val) = target_expansion {
-                                    out.push_str(t_val);
-                                }
-                            }
-                            _ => {
-                                out.push('{');
-                                out.push_str(token);
-                                out.push('}');
-                            }
-                        }
-                    }
-                    rest = &after_open[close_idx + 1..];
-                } else {
-                    out.push('{');
-                    out.push_str(after_open);
-                    rest = "";
-                }
-            }
-            out.push_str(rest);
-            out
-        };
-
-        let expanded_target = expand_tokens(target_tmpl, None);
-        let base_tmpl = if single_thread.is_some() {
-            self.effective_thread_template()
-        } else {
-            self.effective_container_template()
-        };
-        let raw_name = expand_tokens(base_tmpl, Some(&expanded_target));
-        let sanitized: String = raw_name
-            .chars()
-            .map(|c| {
-                if matches!(c, '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-                    || c.is_control()
-                {
-                    '-'
-                } else {
-                    c
-                }
-            })
-            .collect();
-        let trimmed = sanitized.trim().trim_matches('.');
-        let stem = if trimmed.is_empty() {
-            "screenshot".to_string()
-        } else {
-            trimmed.to_string()
-        };
-        if stem.to_ascii_lowercase().ends_with(".png") {
-            stem
-        } else {
-            format!("{}.png", stem)
-        }
-    }
-}
-
-/// Resolved plan for rendering and saving a `PostScreenshot`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScreenshotPlan {
-    pub post_nos: Vec<u64>,
-    pub single_thread: Option<(String, u64)>,
-    pub filename: String,
-    pub view_mode: ThreadViewMode,
-}
-
-pub fn sanitize_filename_slug(raw: &str) -> String {
-    let mut slug = String::new();
-    let mut prev_hyphen = false;
-    for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-            prev_hyphen = false;
-        } else if !prev_hyphen && !slug.is_empty() {
-            slug.push('-');
-            prev_hyphen = true;
-        }
-    }
-    let trimmed = slug.trim_matches('-');
-    if trimmed.is_empty() {
-        "container".to_string()
-    } else {
-        trimmed.chars().take(32).collect()
     }
 }
 
@@ -1000,23 +217,6 @@ pub struct ContainerUnreadProgress {
     pub max_seen_per_thread: HashMap<(String, u64), u64>,
 }
 
-/// Abstraction over a read-only comment buffer hydrated from cleaned plain text.
-/// Implemented for `()` and `String` in the pure domain layer, and for
-/// the rich text editor buffer in the GUI layer.
-pub trait CommentContent {
-    fn from_plain_text(text: &str) -> Self;
-}
-
-impl CommentContent for () {
-    fn from_plain_text(_text: &str) -> Self {}
-}
-
-impl CommentContent for String {
-    fn from_plain_text(text: &str) -> Self {
-        text.to_string()
-    }
-}
-
 /// Uniform borrowed view of a post and its board/thread origin inside a `PostStream`
 /// (`Thread` or `Container`).
 #[derive(Debug, Clone, Copy)]
@@ -1186,18 +386,6 @@ pub struct StreamIndexData {
     pub post_index_by_no: HashMap<u64, usize>,
 }
 
-/// Exact laid-out pixel height and width cache for rendered post cards in a `TabSession`, keyed by `post_no`
-/// and invalidated when layout geometry (`viewport_width`, `font_scale`, `is_container`,
-/// `post_card_width_mode`, `post_card_max_width`, `expanded_media`, `nested_quotes`, or `delete_confirm`) changes.
-#[derive(Debug, Clone, Default)]
-pub struct MeasuredPostLayoutCache {
-    pub geometry_key: (u32, u32, bool, u64),
-    pub card_heights: HashMap<u64, f32>,
-    pub card_widths: HashMap<u64, f32>,
-    pub card_y_offsets: HashMap<u64, f32>,
-    pub total_content_height: f32,
-}
-
 /// Cached visible post indices and `(You)` reply indices for a `TabSession` stream.
 #[derive(Debug, Clone, Default)]
 pub struct StreamVisibilityCache {
@@ -1315,26 +503,89 @@ pub fn compute_virtual_stream_plan(
     }
 }
 
-/// Per-tab session state owning loaded data (`Thread`, `IndexPage`, `CatalogThread`s,
-/// `MergedPostItem`s, `ArchivedThreadRecord`s), focus & scroll state, recursive quote
-/// nesting (`nested_quotes`), inline media expansion (`expanded_media`), and `JumpList`.
-///
-/// Parameterized over `C` (the GUI comment editor buffer type, defaulting to `()` in pure domain tests).
+/// Route-specific loaded thread data and periodic auto-update state.
 #[derive(Debug, Clone)]
-pub struct TabSession<C = ()> {
-    pub thread_data: Option<Thread>,
-    pub board_data: Option<IndexPage>,
-    pub catalog_data: Option<Vec<CatalogThread>>,
-    pub catalog_sort: CatalogSort,
-    pub merged_posts: Vec<MergedPostItem>,
+pub struct ThreadSession {
+    pub thread: Option<Thread>,
+    pub is_dead: bool,
+    pub auto_update_override: Option<bool>,
+    pub last_refresh_at: std::time::Instant,
+    pub is_auto_updating: bool,
+    pub pending_target_post: Option<u64>,
+}
+
+impl Default for ThreadSession {
+    fn default() -> Self {
+        Self {
+            thread: None,
+            is_dead: false,
+            auto_update_override: None,
+            last_refresh_at: std::time::Instant::now(),
+            is_auto_updating: false,
+            pending_target_post: None,
+        }
+    }
+}
+
+/// Route-specific loaded board index page.
+#[derive(Debug, Clone, Default)]
+pub struct BoardSession {
+    pub page: Option<IndexPage>,
+}
+
+/// Route-specific loaded catalog threads and active sort order.
+#[derive(Debug, Clone, Default)]
+pub struct CatalogSession {
+    pub threads: Option<Vec<CatalogThread>>,
+    pub sort: CatalogSort,
+}
+
+/// Route-specific archive browser records, board filter dropdown, and scan status.
+#[derive(Debug, Clone, Default)]
+pub struct ArchiveSession {
+    pub threads: Option<Vec<ArchivedThreadRecord>>,
+    pub boards: Vec<String>,
+    pub full_media_only: bool,
+    pub board_picker_open: bool,
+    pub board_picker_idx: usize,
+    pub is_scanning: bool,
+    pub scan_status_message: Option<String>,
+}
+
+/// Route-specific merged chronological container stream and tracked child thread IDs.
+#[derive(Debug, Clone, Default)]
+pub struct ContainerMergedSession {
+    pub posts: Vec<MergedPostItem>,
+    pub thread_ids: Vec<u64>,
+}
+
+/// Mutually exclusive route-typed payload owned by a [`TabSession`].
+#[derive(Debug, Clone, Default)]
+pub enum RouteSession {
+    #[default]
+    Empty,
+    Thread(ThreadSession),
+    Board(BoardSession),
+    Catalog(CatalogSession),
+    Archive(ArchiveSession),
+    ContainerMerged(ContainerMergedSession),
+}
+
+/// Toolkit-free per-tab domain session owning a route-typed [`RouteSession`], sibling [`PostDraft`],
+/// focus & scroll metrics, recursive quote nesting (`nested_quotes`), inline media expansion
+/// (`expanded_media`), and [`JumpList`].
+#[derive(Debug, Clone)]
+pub struct TabSession {
+    pub route: RouteSession,
+    pub draft: PostDraft,
+    pub delete_confirm: Option<DeleteConfirmationState>,
     pub search_filter: String,
     pub view_mode: ThreadViewMode,
     pub expanded_media: Vec<NestedReplyPath>,
     pub expanded_comments: Vec<u64>,
     pub nested_quotes: Vec<(NestedReplyPath, u64)>,
-    pub comment_contents: HashMap<NestedReplyPath, C>,
-    pub pending_target_post: Option<u64>,
     pub focused_idx: usize,
+    pub focused_nested_path: Option<NestedReplyPath>,
     pub unread_count: usize,
     pub scroll_y: f32,
     pub viewport_y: f32,
@@ -1343,67 +594,36 @@ pub struct TabSession<C = ()> {
     pub content_height: f32,
     pub in_page_search_query: String,
     pub in_page_search_highlight: bool,
-    pub is_dead: bool,
-    pub merged_container_thread_ids: Vec<u64>,
-    pub archive_threads: Option<Vec<ArchivedThreadRecord>>,
-    pub archive_boards: Vec<String>,
-    pub archive_full_media_only: bool,
-    pub archive_board_picker_open: bool,
-    pub archive_board_picker_idx: usize,
-    pub is_scanning: bool,
-    pub scan_status_message: Option<String>,
     pub pending_scroll_target: Option<u64>,
     pub pending_scroll_realign: Option<NavTarget>,
     pub suppress_next_scroll_focus_clamp: bool,
     pub pending_media_check_path: Option<NestedReplyPath>,
     pub pending_expand_check_path: Option<NestedReplyPath>,
     pub pending_collapse_check_path: Option<NestedReplyPath>,
-    pub focused_nested_path: Option<NestedReplyPath>,
     pub jump_list: JumpList,
-    pub draft: PostDraft,
-    pub draft_comment_content: Option<C>,
-    pub delete_confirm: Option<DeleteConfirmationState>,
     pub you_posts: HashMap<u64, String>,
     pub you_posts_loaded: bool,
     pub unread_you_count: usize,
-    pub auto_update_override: Option<bool>,
-    pub last_refresh_at: std::time::Instant,
-    pub is_auto_updating: bool,
     pub selected_posts: std::collections::BTreeSet<u64>,
     pub screenshot_status: Option<String>,
     pub screenshot_status_set_at: Option<std::time::Instant>,
     pub stream_index_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamIndexData>>>>,
-    pub measured_layout_cache: std::sync::Arc<std::sync::RwLock<MeasuredPostLayoutCache>>,
-    pub visibility_cache: std::sync::Arc<std::sync::RwLock<Option< std::sync::Arc<StreamVisibilityCache>>>>,
+    pub visibility_cache: std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<StreamVisibilityCache>>>>,
 }
 
-impl<C> Default for TabSession<C> {
+impl Default for TabSession {
     fn default() -> Self {
         Self {
-            thread_data: None,
-            board_data: None,
-            catalog_data: None,
-            catalog_sort: CatalogSort::BumpOrder,
-            merged_posts: Vec::new(),
+            route: RouteSession::Empty,
+            draft: PostDraft::default(),
+            delete_confirm: None,
             search_filter: String::new(),
             view_mode: ThreadViewMode::All,
             expanded_media: Vec::new(),
             expanded_comments: Vec::new(),
             nested_quotes: Vec::new(),
-            comment_contents: HashMap::new(),
-            pending_target_post: None,
-            pending_scroll_target: None,
-            pending_scroll_realign: None,
-            suppress_next_scroll_focus_clamp: false,
-            pending_media_check_path: None,
-            pending_expand_check_path: None,
-            pending_collapse_check_path: None,
-            focused_nested_path: None,
-            jump_list: JumpList::default(),
-            archive_full_media_only: false,
-            archive_board_picker_open: false,
-            archive_board_picker_idx: 0,
             focused_idx: 0,
+            focused_nested_path: None,
             unread_count: 0,
             scroll_y: 0.0,
             viewport_y: 48.0,
@@ -1412,34 +632,289 @@ impl<C> Default for TabSession<C> {
             content_height: 1000.0,
             in_page_search_query: String::new(),
             in_page_search_highlight: false,
-            is_dead: false,
-            merged_container_thread_ids: Vec::new(),
-            archive_threads: None,
-            archive_boards: Vec::new(),
-            is_scanning: false,
-            scan_status_message: None,
-            draft: PostDraft::default(),
-            draft_comment_content: None,
-            delete_confirm: None,
+            pending_scroll_target: None,
+            pending_scroll_realign: None,
+            suppress_next_scroll_focus_clamp: false,
+            pending_media_check_path: None,
+            pending_expand_check_path: None,
+            pending_collapse_check_path: None,
+            jump_list: JumpList::default(),
             you_posts: HashMap::new(),
             you_posts_loaded: false,
             unread_you_count: 0,
-            auto_update_override: None,
-            last_refresh_at: std::time::Instant::now(),
-            is_auto_updating: false,
             selected_posts: std::collections::BTreeSet::new(),
             screenshot_status: None,
             screenshot_status_set_at: None,
             stream_index_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
-            measured_layout_cache: std::sync::Arc::new(std::sync::RwLock::new(
-                MeasuredPostLayoutCache::default(),
-            )),
             visibility_cache: std::sync::Arc::new(std::sync::RwLock::new(None)),
         }
     }
 }
 
-impl<C: CommentContent> TabSession<C> {
+impl TabSession {
+    pub fn with_thread(thread: Thread) -> Self {
+        Self {
+            route: RouteSession::Thread(ThreadSession {
+                thread: Some(thread),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    pub fn with_board(page: IndexPage) -> Self {
+        Self {
+            route: RouteSession::Board(BoardSession { page: Some(page) }),
+            ..Default::default()
+        }
+    }
+
+    pub fn with_catalog(threads: Vec<CatalogThread>) -> Self {
+        Self {
+            route: RouteSession::Catalog(CatalogSession {
+                threads: Some(threads),
+                sort: CatalogSort::BumpOrder,
+            }),
+            ..Default::default()
+        }
+    }
+
+    pub fn with_archive(threads: Vec<ArchivedThreadRecord>) -> Self {
+        Self {
+            route: RouteSession::Archive(ArchiveSession {
+                threads: Some(threads),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    pub fn with_merged(posts: Vec<MergedPostItem>) -> Self {
+        Self {
+            route: RouteSession::ContainerMerged(ContainerMergedSession {
+                posts,
+                thread_ids: Vec::new(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    pub fn thread_session(&self) -> Option<&ThreadSession> {
+        match &self.route {
+            RouteSession::Thread(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn thread_session_mut(&mut self) -> &mut ThreadSession {
+        if !matches!(self.route, RouteSession::Thread(_)) {
+            self.route = RouteSession::Thread(ThreadSession::default());
+        }
+        match &mut self.route {
+            RouteSession::Thread(s) => s,
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn thread_data(&self) -> Option<&Thread> {
+        self.thread_session().and_then(|s| s.thread.as_ref())
+    }
+
+    pub fn thread_data_mut(&mut self) -> Option<&mut Thread> {
+        match &mut self.route {
+            RouteSession::Thread(s) => s.thread.as_mut(),
+            _ => None,
+        }
+    }
+
+    pub fn set_thread_data(&mut self, thread: Option<Thread>) {
+        self.thread_session_mut().thread = thread;
+    }
+
+    pub fn pending_target_post(&self) -> Option<u64> {
+        self.thread_session().and_then(|s| s.pending_target_post)
+    }
+
+    pub fn set_pending_target_post(&mut self, post_no: Option<u64>) {
+        self.thread_session_mut().pending_target_post = post_no;
+    }
+
+    pub fn take_pending_target_post(&mut self) -> Option<u64> {
+        match &mut self.route {
+            RouteSession::Thread(s) => s.pending_target_post.take(),
+            _ => None,
+        }
+    }
+
+    pub fn auto_update_override(&self) -> Option<bool> {
+        self.thread_session().and_then(|s| s.auto_update_override)
+    }
+
+    pub fn set_auto_update_override(&mut self, val: Option<bool>) {
+        self.thread_session_mut().auto_update_override = val;
+    }
+
+    pub fn is_auto_updating(&self) -> bool {
+        self.thread_session().is_some_and(|s| s.is_auto_updating)
+    }
+
+    pub fn set_is_auto_updating(&mut self, val: bool) {
+        self.thread_session_mut().is_auto_updating = val;
+    }
+
+    pub fn mark_dead(&mut self) {
+        self.thread_session_mut().is_dead = true;
+    }
+
+    pub fn board_session(&self) -> Option<&BoardSession> {
+        match &self.route {
+            RouteSession::Board(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn board_session_mut(&mut self) -> &mut BoardSession {
+        if !matches!(self.route, RouteSession::Board(_)) {
+            self.route = RouteSession::Board(BoardSession::default());
+        }
+        match &mut self.route {
+            RouteSession::Board(s) => s,
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn board_data(&self) -> Option<&IndexPage> {
+        self.board_session().and_then(|s| s.page.as_ref())
+    }
+
+    pub fn set_board_data(&mut self, page: Option<IndexPage>) {
+        self.board_session_mut().page = page;
+    }
+
+    pub fn catalog_session(&self) -> Option<&CatalogSession> {
+        match &self.route {
+            RouteSession::Catalog(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn catalog_session_mut(&mut self) -> &mut CatalogSession {
+        if !matches!(self.route, RouteSession::Catalog(_)) {
+            self.route = RouteSession::Catalog(CatalogSession::default());
+        }
+        match &mut self.route {
+            RouteSession::Catalog(s) => s,
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn catalog_data(&self) -> Option<&[CatalogThread]> {
+        self.catalog_session().and_then(|s| s.threads.as_deref())
+    }
+
+    pub fn set_catalog_data(&mut self, threads: Option<Vec<CatalogThread>>) {
+        self.catalog_session_mut().threads = threads;
+    }
+
+    pub fn catalog_sort(&self) -> CatalogSort {
+        self.catalog_session().map(|s| s.sort).unwrap_or_default()
+    }
+
+    pub fn set_catalog_sort(&mut self, sort: CatalogSort) {
+        self.catalog_session_mut().sort = sort;
+    }
+
+    pub fn archive_session(&self) -> Option<&ArchiveSession> {
+        match &self.route {
+            RouteSession::Archive(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn archive_session_mut(&mut self) -> &mut ArchiveSession {
+        if !matches!(self.route, RouteSession::Archive(_)) {
+            self.route = RouteSession::Archive(ArchiveSession::default());
+        }
+        match &mut self.route {
+            RouteSession::Archive(s) => s,
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn archive_threads(&self) -> Option<&[ArchivedThreadRecord]> {
+        self.archive_session().and_then(|s| s.threads.as_deref())
+    }
+
+    pub fn set_archive_threads(&mut self, threads: Option<Vec<ArchivedThreadRecord>>) {
+        self.archive_session_mut().threads = threads;
+    }
+
+    pub fn archive_boards(&self) -> &[String] {
+        self.archive_session()
+            .map(|s| s.boards.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub fn archive_full_media_only(&self) -> bool {
+        self.archive_session().is_some_and(|s| s.full_media_only)
+    }
+
+    pub fn archive_board_picker_open(&self) -> bool {
+        self.archive_session().is_some_and(|s| s.board_picker_open)
+    }
+
+    pub fn archive_board_picker_idx(&self) -> usize {
+        self.archive_session().map(|s| s.board_picker_idx).unwrap_or(0)
+    }
+
+    pub fn is_scanning(&self) -> bool {
+        self.archive_session().is_some_and(|s| s.is_scanning)
+    }
+
+    pub fn scan_status_message(&self) -> Option<&str> {
+        self.archive_session()
+            .and_then(|s| s.scan_status_message.as_deref())
+    }
+
+    pub fn merged_session(&self) -> Option<&ContainerMergedSession> {
+        match &self.route {
+            RouteSession::ContainerMerged(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn merged_session_mut(&mut self) -> &mut ContainerMergedSession {
+        if !matches!(self.route, RouteSession::ContainerMerged(_)) {
+            self.route = RouteSession::ContainerMerged(ContainerMergedSession::default());
+        }
+        match &mut self.route {
+            RouteSession::ContainerMerged(s) => s,
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn merged_posts(&self) -> &[MergedPostItem] {
+        self.merged_session()
+            .map(|s| s.posts.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub fn set_merged_posts(&mut self, posts: Vec<MergedPostItem>) {
+        self.merged_session_mut().posts = posts;
+    }
+
+    pub fn merged_container_thread_ids(&self) -> &[u64] {
+        self.merged_session()
+            .map(|s| s.thread_ids.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub fn clear_merged_container_thread_ids(&mut self) {
+        if let RouteSession::ContainerMerged(s) = &mut self.route {
+            s.thread_ids.clear();
+        }
+    }
+
     /// Returns a unified `PostStream` view when `tab_kind` is `TabKind::Thread` or `TabKind::Container`.
     pub fn post_stream<'a>(&'a self, tab_kind: &'a TabKind) -> Option<PostStream<'a>> {
         match tab_kind {
@@ -1447,13 +922,15 @@ impl<C: CommentContent> TabSession<C> {
                 board_code,
                 thread_no,
                 ..
-            }) => self.thread_data.as_ref().map(|thread| PostStream::SingleThread {
+            }) => self.thread_data().map(|thread| PostStream::SingleThread {
                 board_code,
                 thread_no: *thread_no,
                 thread,
             }),
-            TabKind::Container => (!self.merged_posts.is_empty())
-                .then_some(PostStream::MergedContainer(&self.merged_posts)),
+            TabKind::Container => {
+                let posts = self.merged_posts();
+                (!posts.is_empty()).then_some(PostStream::MergedContainer(posts))
+            }
             _ => None,
         }
     }
@@ -1461,17 +938,16 @@ impl<C: CommentContent> TabSession<C> {
     /// Returns a unified `PostStream` view using `default_board` when `thread_data` is loaded,
     /// or `merged_posts` when a container stream is loaded.
     pub fn post_stream_with_board<'a>(&'a self, default_board: &'a str) -> Option<PostStream<'a>> {
-        if let Some(ref thread) = self.thread_data {
+        if let Some(thread) = self.thread_data() {
             let thread_no = thread.op().map(|p| p.no).unwrap_or(0);
             Some(PostStream::SingleThread {
                 board_code: default_board,
                 thread_no,
                 thread,
             })
-        } else if !self.merged_posts.is_empty() {
-            Some(PostStream::MergedContainer(&self.merged_posts))
         } else {
-            None
+            let posts = self.merged_posts();
+            (!posts.is_empty()).then_some(PostStream::MergedContainer(posts))
         }
     }
 
@@ -1509,27 +985,29 @@ impl<C: CommentContent> TabSession<C> {
 
     /// Returns true if this tab has been marked dead (404 Not Found), archived, or closed.
     pub fn is_dead(&self) -> bool {
-        self.is_dead || self.thread_data.as_ref().map(|t| t.is_dead()).unwrap_or(false)
+        self.thread_session()
+            .is_some_and(|s| s.is_dead || s.thread.as_ref().is_some_and(Thread::is_dead))
     }
 
     /// Returns `true` if periodic auto-updating is enabled for this thread tab.
     pub fn is_auto_update_enabled(&self, global_default: bool) -> bool {
-        !self.is_dead() && self.auto_update_override.unwrap_or(global_default)
+        !self.is_dead() && self.auto_update_override().unwrap_or(global_default)
     }
 
     /// Toggles per-thread auto-updating (`u` or toolbar button) and resets the refresh timer when enabling.
     pub fn toggle_auto_update(&mut self, global_default: bool) -> bool {
-        let next = !self.auto_update_override.unwrap_or(global_default);
-        self.auto_update_override = Some(next);
+        let ts = self.thread_session_mut();
+        let next = !ts.auto_update_override.unwrap_or(global_default);
+        ts.auto_update_override = Some(next);
         if next {
-            self.last_refresh_at = std::time::Instant::now();
+            ts.last_refresh_at = std::time::Instant::now();
         }
         next
     }
 
     /// Resets this thread's auto-update timer to `Instant::now()`.
     pub fn reset_refresh_timer(&mut self) {
-        self.last_refresh_at = std::time::Instant::now();
+        self.thread_session_mut().last_refresh_at = std::time::Instant::now();
     }
 
     /// Returns the remaining seconds until the next auto-update for this thread.
@@ -1538,7 +1016,10 @@ impl<C: CommentContent> TabSession<C> {
         interval_secs: u64,
         now: std::time::Instant,
     ) -> u64 {
-        let elapsed = now.saturating_duration_since(self.last_refresh_at).as_secs();
+        let Some(ts) = self.thread_session() else {
+            return interval_secs;
+        };
+        let elapsed = now.saturating_duration_since(ts.last_refresh_at).as_secs();
         interval_secs.saturating_sub(elapsed)
     }
 
@@ -1549,15 +1030,18 @@ impl<C: CommentContent> TabSession<C> {
         interval_secs: u64,
         now: std::time::Instant,
     ) -> bool {
+        let Some(ts) = self.thread_session() else {
+            return false;
+        };
         self.is_auto_update_enabled(global_default)
-            && !self.is_auto_updating
-            && now.saturating_duration_since(self.last_refresh_at)
+            && !ts.is_auto_updating
+            && now.saturating_duration_since(ts.last_refresh_at)
                 >= std::time::Duration::from_secs(interval_secs)
     }
 
     /// Recalculates remaining unread count based on current scroll position and focused post.
     pub fn update_unread_count(&mut self) -> usize {
-        let total_posts = match &self.thread_data {
+        let total_posts = match self.thread_data() {
             Some(t) => t.posts.len(),
             None => return self.unread_count,
         };
@@ -1688,59 +1172,6 @@ impl<C: CommentContent> TabSession<C> {
         post.clean_com()
     }
 
-    /// Computes a lightweight geometry key for `measured_layout_cache` invalidation.
-    pub fn layout_geometry_key(&self, is_container: bool, font_scale: f32) -> (u32, u32, bool, u64) {
-        self.layout_geometry_key_with_card_width(
-            self.viewport_width,
-            self.viewport_height,
-            is_container,
-            font_scale,
-            crate::model::settings::PostCardWidthMode::Tight,
-            crate::model::settings::DEFAULT_POST_CARD_MAX_WIDTH,
-        )
-    }
-
-    /// Computes a lightweight geometry key for `measured_layout_cache` invalidation, including
-    /// the live `viewport_width`, `viewport_height` (when media is expanded), `width_mode`, and `max_card_width`.
-    pub fn layout_geometry_key_with_card_width(
-        &self,
-        viewport_width: f32,
-        viewport_height: f32,
-        is_container: bool,
-        font_scale: f32,
-        width_mode: crate::model::settings::PostCardWidthMode,
-        max_card_width: f32,
-    ) -> (u32, u32, bool, u64) {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        self.expanded_media.hash(&mut hasher);
-        if !self.expanded_media.is_empty() {
-            (viewport_height.round() as u32).hash(&mut hasher);
-        }
-        self.nested_quotes.hash(&mut hasher);
-        width_mode.hash(&mut hasher);
-        (max_card_width.round() as u32).hash(&mut hasher);
-        self.you_posts.len().hash(&mut hasher);
-        let mut you_xor = 0u64;
-        for &no in self.you_posts.keys() {
-            you_xor ^= no.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        }
-        you_xor.hash(&mut hasher);
-        self.in_page_search_highlight.hash(&mut hasher);
-        if self.in_page_search_highlight {
-            self.in_page_search_query.hash(&mut hasher);
-        }
-        if let Some(ref d) = self.delete_confirm {
-            d.post_no.hash(&mut hasher);
-        }
-        (
-            viewport_width.round() as u32,
-            (font_scale.clamp(0.5, 3.0) * 1000.0).round() as u32,
-            is_container,
-            hasher.finish(),
-        )
-    }
-
     /// Returns a cached `StreamVisibilityCache` for the active `Thread` or `Container` stream,
     /// rebuilding only when the stream fingerprint, view mode, search filter, selected posts,
     /// `(You)` posts, or filter rules change.
@@ -1839,181 +1270,14 @@ impl<C: CommentContent> TabSession<C> {
         built
     }
 
-    /// Estimates the rendered pixel height of a single post card in `Thread` or `Container` streams,
-    /// returning the exact laid-out pixel height from `measured_layout_cache` when available, or
-    /// calculating the exact `PostCard` geometry (`16.0`px outer padding, header height, `2.0`px
-    /// file info spacing, `6.0`px body spacing, exact thumbnail/expanded media size, `4.0`px
-    /// `right_col` spacing, backlinks row wrapping, and comment line wrapping).
-    pub fn estimate_stream_post_height(
-        &self,
-        item: &StreamPostRef<'_>,
-        is_container: bool,
-        stream_index: &StreamIndexData,
-        font_scale: f32,
-    ) -> f32 {
-        let post = item.post;
-        let vp_key = self.viewport_width.round() as u32;
-        let fs_key = (font_scale.clamp(0.5, 3.0) * 1000.0).round() as u32;
-        if let Ok(guard) = self.measured_layout_cache.read()
-            && guard.geometry_key.0 == vp_key
-            && guard.geometry_key.1 == fs_key
-            && guard.geometry_key.2 == is_container
-            && let Some(&measured_h) = guard.card_heights.get(&post.no)
-        {
-            return measured_h;
-        }
-
-        let scale = font_scale.clamp(0.5, 3.0);
-        let s_body = (13.0 * scale).round();
-        let line_h = s_body * 1.3;
-        let mut header_line_h = line_h.max(11.0 * 1.3 + 2.0);
-        if post.is_op() || post.is_sticky() || post.is_deleted() {
-            header_line_h = header_line_h.max(11.0 * 1.3 + 4.0);
-        } else if self.is_you_post(post.no) || self.quotes_you_post(post) {
-            header_line_h = header_line_h.max(10.0 * 1.3 + 4.0);
-        }
-        let mut top_header_col_h = header_line_h;
-        let mut media_h = 0.0f32;
-        let mut media_w = 0.0f32;
-        let mut should_push_down = false;
-
-        let card_inner_w = (self.viewport_width - 40.0).max(200.0);
-        let available_w = card_inner_w;
-        let available_h = (self.viewport_height - 140.0).max(200.0);
-
-        if post.has_file() {
-            top_header_col_h += 2.0 + (11.0f32 * 1.3);
-            let is_expanded = self
-                .expanded_media
-                .iter()
-                .any(|p| p.len() == 1 && p[0] == post.no);
-            if is_expanded && !post.is_video() {
-                match (post.w, post.h) {
-                    (Some(w), Some(h)) if w > 0 && h > 0 => {
-                        let (mw, mh) =
-                            compute_fitted_expanded_image_dims(w, h, available_w, available_h);
-                        media_w = mw;
-                        media_h = mh;
-                        should_push_down =
-                            should_push_down_expanded_media(card_inner_w, media_w, 8.0, scale, 0.0);
-                    }
-                    _ => {
-                        media_w = available_w;
-                        media_h = available_h.max(100.0);
-                        should_push_down = true;
-                    }
-                }
-            } else {
-                let thumb_size = if is_container { 175.0 } else { 200.0 };
-                let (tw, th) = match (post.tn_w, post.tn_h) {
-                    (Some(w), Some(h)) if w > 0 && h > 0 => (w as f32, h as f32),
-                    _ => match (post.w, post.h) {
-                        (Some(w), Some(h)) if w > 0 && h > 0 => (w as f32, h as f32),
-                        _ => (125.0, 125.0),
-                    },
-                };
-                if tw >= th {
-                    media_w = thumb_size;
-                    media_h = (thumb_size * (th / tw)).round().max(35.0);
-                } else {
-                    media_w = (thumb_size * (tw / th)).round().max(35.0);
-                    media_h = thumb_size;
-                }
-                if post.is_video() {
-                    media_h += 4.0 + (11.0f32 * 1.3 + 4.0);
-                }
-            }
-        }
-
-        let text_area_w = if post.has_file() && !should_push_down {
-            (card_inner_w - media_w - 8.0).max(200.0)
-        } else {
-            card_inner_w
-        };
-        let char_w = (7.2 * scale).max(4.0);
-        let chars_per_line = (text_area_w / char_w).max(20.0);
-
-        let mut right_col_h = 0.0f32;
-        let mut right_col_items = 0usize;
-        if post.sub.as_ref().is_some_and(|s| !s.is_empty()) {
-            let s_sub = (15.0 * scale).round();
-            right_col_h += s_sub * 1.3;
-            right_col_items += 1;
-        }
-        if let Some(replies) = stream_index.replies_map.get(&post.no)
-            && !replies.is_empty()
-        {
-            let rows = (((replies.len() as f32 * 74.0) + 46.0) / text_area_w)
-                .ceil()
-                .max(1.0);
-            let pill_h = 11.0f32 * 1.3 + 2.0;
-            right_col_h += rows * pill_h + (rows - 1.0).max(0.0) * 4.0;
-            right_col_items += 1;
-        }
-        if let Some(clean) = stream_index.clean_comments.get(&post.no)
-            && !clean.is_empty()
-        {
-            let mut total_lines = 0usize;
-            for line in clean.lines() {
-                let l_chars = line.len();
-                if l_chars == 0 {
-                    total_lines += 1;
-                } else {
-                    total_lines += ((l_chars as f32) / chars_per_line).ceil() as usize;
-                }
-            }
-            right_col_h += (total_lines.max(1) as f32) * line_h;
-            right_col_items += 1;
-        }
-        if right_col_items > 1 {
-            right_col_h += ((right_col_items - 1) as f32) * 4.0;
-        }
-
-        let body_row_h = if post.has_file() {
-            if should_push_down {
-                if right_col_items > 0 {
-                    media_h + 6.0 + right_col_h
-                } else {
-                    media_h
-                }
-            } else {
-                media_h.max(right_col_h)
-            }
-        } else {
-            right_col_h
-        };
-
-        let body_col_h = top_header_col_h + 6.0 + body_row_h;
-        let outer_padding_v = 16.0;
-
-        let nested_count = self
-            .nested_quotes
-            .iter()
-            .filter(|(p, _)| p.first() == Some(&post.no))
-            .count();
-        let nested_h = if nested_count > 0 {
-            12.0 + (nested_count as f32) * 115.0 * scale
-        } else {
-            0.0
-        };
-
-        (outer_padding_v + body_col_h + nested_h).max(36.0)
-    }
-
     /// Keeps `PostFocus` (`self.focused_idx`) clamped inside the active scroll viewport
-    /// (`[scroll_y, scroll_y + viewport_height]`) across `Thread`, `Container`, `Board`, and `Archive` views.
-    ///
-    /// - While the currently focused card (including tall posts spanning the screen) remains
-    ///   substantially visible in the viewport, `focused_idx` is left unchanged (`false`).
-    /// - When scrolling down pushes the focused card off the top edge (`old_center < vp_center`),
-    ///   `focused_idx` clamps to the **topmost** substantially visible card in the viewport.
-    /// - When scrolling up pushes the focused card off the bottom edge (`old_center >= vp_center`),
-    ///   `focused_idx` clamps to the **bottommost** substantially visible card in the viewport.
-    pub fn clamp_focus_to_viewport(
+    /// (`[scroll_y, scroll_y + viewport_height]`) across `Thread`, `Container`, `Board`, and `Archive` views,
+    /// delegating stream card height estimation to `estimate_fn`.
+    pub fn clamp_focus_to_viewport_with_estimator(
         &mut self,
         tab_kind: &TabKind,
         filters: &[FilterRule],
-        font_scale: f32,
+        estimate_fn: impl Fn(&Self, &StreamPostRef<'_>, bool, &StreamIndexData) -> f32,
     ) -> bool {
         let mut raw_bounds: Vec<(usize, f32, f32)> = Vec::new();
         let mut raw_total_h = 0.0f32;
@@ -2026,7 +1290,8 @@ impl<C: CommentContent> TabSession<C> {
             };
             let vis = self.stream_visibility(default_board, filters);
             if self.view_mode == ThreadViewMode::Gallery {
-                let cols = (((self.viewport_width - 32.0).max(200.0) / 202.0).floor() as usize).max(1);
+                let cols =
+                    (((self.viewport_width - 32.0).max(200.0) / 202.0).floor() as usize).max(1);
                 for (vis_i, &orig_idx) in vis.visible_indices.iter().enumerate() {
                     let row_idx = vis_i / cols;
                     let top = 16.0 + (row_idx as f32) * 232.0;
@@ -2042,7 +1307,7 @@ impl<C: CommentContent> TabSession<C> {
                     let Some(item) = stream.get(orig_idx) else {
                         continue;
                     };
-                    let h = self.estimate_stream_post_height(&item, is_container, &stream_index, font_scale);
+                    let h = estimate_fn(self, &item, is_container, &stream_index);
                     let top = cursor;
                     let bottom = cursor + h;
                     raw_bounds.push((item.index, top, bottom));
@@ -2053,10 +1318,11 @@ impl<C: CommentContent> TabSession<C> {
         } else {
             match tab_kind {
                 TabKind::View(ChanRoute::Board { board_code, .. }) => {
-                    if let Some(ref index) = self.board_data {
+                    if let Some(index) = self.board_data() {
                         let mut cursor = 16.0f32;
                         for (idx, thread) in index.threads.iter().enumerate() {
-                            if !is_thread_visible(thread, board_code, &self.search_filter, filters) {
+                            if !is_thread_visible(thread, board_code, &self.search_filter, filters)
+                            {
                                 continue;
                             }
                             let h = 220.0 + (thread.replies().len() as f32) * 115.0;
@@ -2069,7 +1335,7 @@ impl<C: CommentContent> TabSession<C> {
                     }
                 }
                 TabKind::View(ChanRoute::Archive { .. }) => {
-                    if let Some(ref records) = self.archive_threads {
+                    if let Some(records) = self.archive_threads() {
                         let mut cursor = 12.0f32;
                         for (idx, record) in records.iter().enumerate() {
                             if !self.is_archive_record_visible_in_view(record) {
@@ -2190,7 +1456,6 @@ impl<C: CommentContent> TabSession<C> {
         {
             self.focused_idx = new_idx;
             self.focused_nested_path = None;
-            self.ensure_comment_content_at(new_idx);
             true
         } else {
             false
@@ -2228,7 +1493,7 @@ impl<C: CommentContent> TabSession<C> {
             self.unread_you_count = 0;
             return 0;
         }
-        let Some(thread) = &self.thread_data else {
+        let Some(thread) = self.thread_data() else {
             self.unread_you_count = 0;
             return 0;
         };
@@ -2346,21 +1611,28 @@ impl<C: CommentContent> TabSession<C> {
         match result {
             Ok(()) => {
                 self.delete_confirm = None;
-                if let Some(ref mut thread) = self.thread_data
-                    && let Some(post) = thread.posts.iter_mut().find(|p| p.no == post_no)
-                {
-                    if image_only {
-                        post.filedeleted = Some(1);
-                    } else {
-                        post.deleted = Some(1);
+                match &mut self.route {
+                    RouteSession::Thread(ts) => {
+                        if let Some(ref mut thread) = ts.thread
+                            && let Some(post) = thread.posts.iter_mut().find(|p| p.no == post_no)
+                        {
+                            if image_only {
+                                post.filedeleted = Some(1);
+                            } else {
+                                post.deleted = Some(1);
+                            }
+                        }
                     }
-                }
-                if let Some(item) = self.merged_posts.iter_mut().find(|i| i.post.no == post_no) {
-                    if image_only {
-                        item.post.filedeleted = Some(1);
-                    } else {
-                        item.post.deleted = Some(1);
+                    RouteSession::ContainerMerged(ms) => {
+                        if let Some(item) = ms.posts.iter_mut().find(|i| i.post.no == post_no) {
+                            if image_only {
+                                item.post.filedeleted = Some(1);
+                            } else {
+                                item.post.deleted = Some(1);
+                            }
+                        }
                     }
+                    _ => {}
                 }
                 true
             }
@@ -2374,7 +1646,7 @@ impl<C: CommentContent> TabSession<C> {
         }
     }
 
-    /// Applies the result of a post/thread submission to `you_posts`, `draft`, and comment buffers.
+    /// Applies the result of a post/thread submission to `you_posts` and `draft`.
     pub fn apply_submission_outcome(
         &mut self,
         result: Result<&PostSubmissionOutcome, String>,
@@ -2386,11 +1658,9 @@ impl<C: CommentContent> TabSession<C> {
                 if outcome.post_no > 0 {
                     self.you_posts
                         .insert(outcome.post_no, password.to_string());
-                    self.rebuild_comment_contents();
                 }
                 self.draft.clear_after_submit();
                 self.draft.is_open = is_pinned;
-                self.draft_comment_content = Some(C::from_plain_text(&self.draft.comment));
                 self.draft.status_info = if outcome.post_no > 0 {
                     Some(format!("✓ Posted #{}!", outcome.post_no))
                 } else {
@@ -2404,7 +1674,7 @@ impl<C: CommentContent> TabSession<C> {
         }
     }
 
-    /// Updates `you_posts`, clears `delete_confirm` if `post_no` was unmarked, and rebuilds comment buffers and unread `(You)` counts.
+    /// Updates `you_posts`, clears `delete_confirm` if `post_no` was unmarked, and recalculates unread `(You)` counts.
     pub fn apply_you_post_toggle(&mut self, post_no: u64, is_you: bool, password: &str) {
         if is_you {
             self.you_posts.insert(post_no, password.to_string());
@@ -2419,7 +1689,6 @@ impl<C: CommentContent> TabSession<C> {
                 self.delete_confirm = None;
             }
         }
-        self.rebuild_comment_contents();
         self.recalculate_unread_you_count();
     }
 
@@ -2428,7 +1697,7 @@ impl<C: CommentContent> TabSession<C> {
         is_archive_record_visible_with_options(
             record,
             &self.search_filter,
-            self.archive_full_media_only,
+            self.archive_full_media_only(),
         )
     }
 
@@ -2438,16 +1707,14 @@ impl<C: CommentContent> TabSession<C> {
         }
         match tab_kind {
             TabKind::View(ChanRoute::Board { .. }) => self
-                .board_data
-                .as_ref()
+                .board_data()
                 .map(|index| index.threads.len())
                 .unwrap_or(0),
             TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 self.visible_catalog_threads(board_code, filters).len()
             }
             TabKind::View(ChanRoute::Archive { .. }) => self
-                .archive_threads
-                .as_ref()
+                .archive_threads()
                 .map(|records| records.len())
                 .unwrap_or(0),
             _ => 0,
@@ -2467,16 +1734,14 @@ impl<C: CommentContent> TabSession<C> {
         }
         match tab_kind {
             TabKind::View(ChanRoute::Board { board_code, .. }) => self
-                .board_data
-                .as_ref()
+                .board_data()
                 .and_then(|index| index.threads.get(idx))
                 .is_some_and(|t| is_thread_visible(t, board_code, &self.search_filter, filters)),
             TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
                 idx < self.visible_catalog_threads(board_code, filters).len()
             }
             TabKind::View(ChanRoute::Archive { .. }) => self
-                .archive_threads
-                .as_ref()
+                .archive_threads()
                 .and_then(|records| records.get(idx))
                 .is_some_and(|r| self.is_archive_record_visible_in_view(r)),
             _ => false,
@@ -2494,8 +1759,7 @@ impl<C: CommentContent> TabSession<C> {
         }
         match tab_kind {
             TabKind::View(ChanRoute::Board { .. }) => self
-                .board_data
-                .as_ref()
+                .board_data()
                 .and_then(|index| index.threads.get(idx))
                 .and_then(|t| t.op())
                 .map(|op| op.no),
@@ -2504,8 +1768,7 @@ impl<C: CommentContent> TabSession<C> {
                 .get(idx)
                 .map(|t| t.no),
             TabKind::View(ChanRoute::Archive { .. }) => self
-                .archive_threads
-                .as_ref()
+                .archive_threads()
                 .and_then(|records| records.get(idx))
                 .map(|r| r.thread_no),
             _ => None,
@@ -2565,7 +1828,7 @@ impl<C: CommentContent> TabSession<C> {
         }
         match tab_kind {
             TabKind::View(ChanRoute::Board { board_code, .. }) => {
-                let index = self.board_data.as_ref()?;
+                let index = self.board_data()?;
                 index.threads.iter().find_map(|t| {
                     let op_no = t.op().map(|o| o.no).unwrap_or(post_no);
                     t.posts
@@ -2575,7 +1838,7 @@ impl<C: CommentContent> TabSession<C> {
                 })
             }
             TabKind::View(ChanRoute::Archive { .. }) => {
-                let records = self.archive_threads.as_ref()?;
+                let records = self.archive_threads()?;
                 let record = records.iter().find(|r| r.thread_no == post_no)?;
                 Some((record.to_op_post(), record.thread_no, record.board.clone()))
             }
@@ -2635,7 +1898,7 @@ impl<C: CommentContent> TabSession<C> {
         }
         match tab_kind {
             TabKind::View(ChanRoute::Board { board_code, .. }) => {
-                let index = self.board_data.as_ref()?;
+                let index = self.board_data()?;
                 let thread = index
                     .threads
                     .get(self.focused_idx)
@@ -2671,9 +1934,10 @@ impl<C: CommentContent> TabSession<C> {
                 Some((post, ct.no, board_code.clone()))
             }
             TabKind::View(ChanRoute::Archive { .. }) => {
-                let records = self.archive_threads.as_ref()?;
+                let records = self.archive_threads()?;
+                let full_only = self.archive_full_media_only();
                 let is_vis = |r: &ArchivedThreadRecord| {
-                    (!self.archive_full_media_only || r.is_fully_archived)
+                    (!full_only || r.is_fully_archived)
                         && is_archive_record_visible(r, &self.search_filter)
                 };
                 let record = records
@@ -2771,7 +2035,7 @@ impl<C: CommentContent> TabSession<C> {
     /// Returns the list of board options in the Archive board picker (`"All"` followed by `archive_boards`).
     pub fn archive_board_picker_options(&self) -> Vec<String> {
         let mut options = vec!["All".to_string()];
-        for b in &self.archive_boards {
+        for b in self.archive_boards() {
             options.push(b.clone());
         }
         options
@@ -2779,10 +2043,12 @@ impl<C: CommentContent> TabSession<C> {
 
     /// Toggles the Archive board picker dropdown and aligns `archive_board_picker_idx` with `current_board`.
     pub fn toggle_archive_board_picker(&mut self, current_board: Option<&str>) {
-        self.archive_board_picker_open = !self.archive_board_picker_open;
-        if self.archive_board_picker_open {
-            let options = self.archive_board_picker_options();
-            self.archive_board_picker_idx = current_board
+        let next_open = !self.archive_board_picker_open();
+        let options = self.archive_board_picker_options();
+        let s = self.archive_session_mut();
+        s.board_picker_open = next_open;
+        if next_open {
+            s.board_picker_idx = current_board
                 .and_then(|b| options.iter().position(|opt| opt == b))
                 .unwrap_or(0);
         }
@@ -2792,7 +2058,7 @@ impl<C: CommentContent> TabSession<C> {
     pub fn selected_archive_board_choice(&self) -> Option<String> {
         let options = self.archive_board_picker_options();
         let choice = options
-            .get(self.archive_board_picker_idx)
+            .get(self.archive_board_picker_idx())
             .cloned()
             .unwrap_or_else(|| "All".to_string());
         if choice == "All" {
@@ -2810,7 +2076,7 @@ impl<C: CommentContent> TabSession<C> {
     ) -> Option<(String, u64, String)> {
         match tab_kind {
             TabKind::View(ChanRoute::Board { board_code, .. }) => {
-                let index = self.board_data.as_ref()?;
+                let index = self.board_data()?;
                 let thread = index
                     .threads
                     .get(self.focused_idx)
@@ -2847,9 +2113,10 @@ impl<C: CommentContent> TabSession<C> {
                 Some((board_code.clone(), ct.no, subject))
             }
             TabKind::View(ChanRoute::Archive { .. }) => {
-                let records = self.archive_threads.as_ref()?;
+                let records = self.archive_threads()?;
+                let full_only = self.archive_full_media_only();
                 let is_vis = |r: &ArchivedThreadRecord| {
-                    (!self.archive_full_media_only || r.is_fully_archived)
+                    (!full_only || r.is_fully_archived)
                         && is_archive_record_visible(r, &self.search_filter)
                 };
                 let record = records
@@ -2879,9 +2146,13 @@ impl<C: CommentContent> TabSession<C> {
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> SelectionAction {
-        if matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. })) && self.archive_board_picker_open {
+        if matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. }))
+            && self.archive_board_picker_open()
+        {
             let choice = self.selected_archive_board_choice();
-            self.archive_board_picker_open = false;
+            if let RouteSession::Archive(s) = &mut self.route {
+                s.board_picker_open = false;
+            }
             return SelectionAction::SelectArchiveBoard(choice);
         }
 
@@ -2952,8 +2223,10 @@ impl<C: CommentContent> TabSession<C> {
             self.delete_confirm = None;
             return true;
         }
-        if self.archive_board_picker_open {
-            self.archive_board_picker_open = false;
+        if let RouteSession::Archive(s) = &mut self.route
+            && s.board_picker_open
+        {
+            s.board_picker_open = false;
             return true;
         }
         false
@@ -2967,7 +2240,9 @@ impl<C: CommentContent> TabSession<C> {
         filters: &[FilterRule],
         was_search_open: bool,
     ) {
-        self.archive_board_picker_open = false;
+        if let RouteSession::Archive(s) = &mut self.route {
+            s.board_picker_open = false;
+        }
         self.in_page_search_highlight = false;
         self.screenshot_status = None;
         if was_search_open {
@@ -3151,26 +2426,6 @@ impl<C: CommentContent> TabSession<C> {
         })
     }
 
-    /// Creates a lightweight snapshot of this `TabSession` with an empty `comment_contents` map
-    /// of type `C2`, suitable for sending across threads or re-hydrating offscreen.
-    pub fn snapshot_with_empty_comments<C2: CommentContent>(&self) -> TabSession<C2> {
-        TabSession {
-            view_mode: self.view_mode,
-            thread_data: self.thread_data.clone(),
-            merged_posts: self.merged_posts.clone(),
-            expanded_media: self.expanded_media.clone(),
-            expanded_comments: self.expanded_comments.clone(),
-            nested_quotes: self.nested_quotes.clone(),
-            you_posts: self.you_posts.clone(),
-            selected_posts: self.selected_posts.clone(),
-            search_filter: self.search_filter.clone(),
-            viewport_width: self.viewport_width,
-            viewport_height: self.viewport_height,
-            focused_nested_path: None,
-            ..Default::default()
-        }
-    }
-
     /// Constructs a `TabSession`, `TabKind::Thread`, and resolved `ScreenshotPlan` from CLI screenshot arguments.
     pub fn from_cli_screenshot_request(
         board: &str,
@@ -3227,7 +2482,7 @@ impl<C: CommentContent> TabSession<C> {
             }
         }
 
-        session.thread_data = Some(thread);
+        session.set_thread_data(Some(thread));
 
         let scope = if !posts.is_empty() {
             for &no in posts {
@@ -3278,22 +2533,21 @@ impl<C: CommentContent> TabSession<C> {
             return self.annotate_clean_com(clean);
         }
         if let Some(clean) = self
-            .thread_data
-            .as_ref()
+            .thread_data()
             .and_then(|t| t.find_post(post_no))
             .and_then(|p| p.clean_com())
         {
             return self.annotate_clean_com(clean);
         }
         if let Some(clean) = self
-            .merged_posts
+            .merged_posts()
             .iter()
             .find(|i| i.post.no == post_no)
             .and_then(|i| i.post.clean_com())
         {
             return self.annotate_clean_com(clean);
         }
-        if let Some(clean) = self.board_data.as_ref().and_then(|index| {
+        if let Some(clean) = self.board_data().and_then(|index| {
             index.threads.iter().find_map(|t| {
                 t.posts
                     .iter()
@@ -3303,7 +2557,7 @@ impl<C: CommentContent> TabSession<C> {
         }) {
             return self.annotate_clean_com(clean);
         }
-        if let Some(clean) = self.catalog_data.as_ref().and_then(|catalog| {
+        if let Some(clean) = self.catalog_data().and_then(|catalog| {
             catalog
                 .iter()
                 .find(|t| t.no == post_no)
@@ -3312,7 +2566,7 @@ impl<C: CommentContent> TabSession<C> {
         }) {
             return clean;
         }
-        if let Some(clean) = self.archive_threads.as_ref().and_then(|threads| {
+        if let Some(clean) = self.archive_threads().and_then(|threads| {
             threads
                 .iter()
                 .find(|t| t.thread_no == post_no)
@@ -3360,7 +2614,7 @@ impl<C: CommentContent> TabSession<C> {
                 }
             }
         }
-        if let Some(index) = &self.board_data {
+        if let Some(index) = self.board_data() {
             for thread in &index.threads {
                 if let Some(op) = thread.op()
                     && let Some(clean) = op.clean_com()
@@ -3374,7 +2628,7 @@ impl<C: CommentContent> TabSession<C> {
                 }
             }
         }
-        if let Some(catalog) = &self.catalog_data {
+        if let Some(catalog) = self.catalog_data() {
             let total = catalog.len();
             let (start, end) = if total <= 80 {
                 (0, total)
@@ -3389,7 +2643,7 @@ impl<C: CommentContent> TabSession<C> {
                 }
             }
         }
-        if let Some(records) = &self.archive_threads {
+        if let Some(records) = self.archive_threads() {
             let total = records.len();
             let (start, end) = if total <= 150 {
                 (0, total)
@@ -3410,8 +2664,12 @@ impl<C: CommentContent> TabSession<C> {
         out
     }
 
-    /// Collects `(path, annotated_comment)` pairs in a window around `idx` that are not yet in `comment_contents`.
-    pub fn collect_comment_texts_around_index(&self, idx: usize) -> Vec<(NestedReplyPath, String)> {
+    /// Collects `(path, annotated_comment)` pairs in a window around `idx` where `has_key` returns `false`.
+    pub fn collect_comment_texts_around_index(
+        &self,
+        idx: usize,
+        mut has_key: impl FnMut(&NestedReplyPath) -> bool,
+    ) -> Vec<(NestedReplyPath, String)> {
         let mut out = Vec::new();
         if let Some(stream) = self.post_stream_with_board("") {
             let idx_cache = self.stream_index();
@@ -3421,7 +2679,7 @@ impl<C: CommentContent> TabSession<C> {
             for i in s..e {
                 if let Some(item) = stream.get(i) {
                     let key = vec![item.post.no];
-                    if !self.comment_contents.contains_key(&key)
+                    if !has_key(&key)
                         && let Some(clean) = idx_cache
                             .clean_comments
                             .get(&item.post.no)
@@ -3433,12 +2691,12 @@ impl<C: CommentContent> TabSession<C> {
                 }
             }
         }
-        if let Some(index) = &self.board_data
+        if let Some(index) = self.board_data()
             && let Some(thread) = index.threads.get(idx)
         {
             if let Some(op) = thread.op() {
                 let key = vec![op.no];
-                if !self.comment_contents.contains_key(&key)
+                if !has_key(&key)
                     && let Some(clean) = op.clean_com()
                 {
                     out.push((key, self.annotate_clean_com(clean)));
@@ -3446,30 +2704,30 @@ impl<C: CommentContent> TabSession<C> {
             }
             for reply in thread.replies() {
                 let key = vec![reply.no];
-                if !self.comment_contents.contains_key(&key)
+                if !has_key(&key)
                     && let Some(clean) = reply.clean_com()
                 {
                     out.push((key, self.annotate_clean_com(clean)));
                 }
             }
         }
-        if let Some(catalog) = &self.catalog_data
+        if let Some(catalog) = self.catalog_data()
             && let Some(thread) = catalog.get(idx)
         {
             let key = vec![thread.no];
-            if !self.comment_contents.contains_key(&key)
+            if !has_key(&key)
                 && let Some(ref com) = thread.com
             {
                 out.push((key, crate::model::api::clean_html_comment(com)));
             }
         }
-        if let Some(records) = &self.archive_threads {
+        if let Some(records) = self.archive_threads() {
             let total = records.len();
             let s = idx.saturating_sub(32);
             let e = (idx + 32).min(total);
             for record in &records[s..e] {
                 let key = vec![record.thread_no];
-                if !self.comment_contents.contains_key(&key)
+                if !has_key(&key)
                     && let Some(ref com) = record.comment
                 {
                     out.push((key, crate::model::api::clean_html_comment(com)));
@@ -3479,8 +2737,11 @@ impl<C: CommentContent> TabSession<C> {
         out
     }
 
-    /// Collects `(path, annotated_comment)` pairs around the active scroll viewport ratio that are not yet in `comment_contents`.
-    pub fn collect_comment_texts_for_scroll(&self) -> Vec<(NestedReplyPath, String)> {
+    /// Collects `(path, annotated_comment)` pairs around the active scroll viewport ratio where `has_key` returns `false`.
+    pub fn collect_comment_texts_for_scroll(
+        &self,
+        mut has_key: impl FnMut(&NestedReplyPath) -> bool,
+    ) -> Vec<(NestedReplyPath, String)> {
         if self.content_height <= 0.0 {
             return Vec::new();
         }
@@ -3497,7 +2758,7 @@ impl<C: CommentContent> TabSession<C> {
                 for i in s..e {
                     if let Some(item) = stream.get(i) {
                         let key = vec![item.post.no];
-                        if !self.comment_contents.contains_key(&key)
+                        if !has_key(&key)
                             && let Some(clean) = idx_cache
                                 .clean_comments
                                 .get(&item.post.no)
@@ -3510,7 +2771,7 @@ impl<C: CommentContent> TabSession<C> {
                 }
             }
         }
-        if let Some(records) = &self.archive_threads {
+        if let Some(records) = self.archive_threads() {
             let total = records.len();
             if total > 150 {
                 let center = ((total as f32) * ratio) as usize;
@@ -3518,7 +2779,7 @@ impl<C: CommentContent> TabSession<C> {
                 let e = (center + 20).min(total);
                 for record in &records[s..e] {
                     let key = vec![record.thread_no];
-                    if !self.comment_contents.contains_key(&key)
+                    if !has_key(&key)
                         && let Some(ref com) = record.comment
                     {
                         out.push((key, crate::model::api::clean_html_comment(com)));
@@ -3542,7 +2803,7 @@ impl<C: CommentContent> TabSession<C> {
                 .and_then(|stream| stream.position_by_no(top_no))
             {
                 self.focused_idx = idx;
-            } else if let Some(index) = &self.board_data {
+            } else if let Some(index) = self.board_data() {
                 if let Some((idx, is_reply, op_no)) =
                     index.threads.iter().enumerate().find_map(|(i, t)| {
                         let op_no = t.op()?.no;
@@ -3562,7 +2823,7 @@ impl<C: CommentContent> TabSession<C> {
                         self.focused_nested_path = None;
                     }
                 }
-            } else if let Some(threads) = &self.archive_threads
+            } else if let Some(threads) = self.archive_threads()
                 && let Some(idx) = threads
                     .iter()
                     .position(|t| t.thread_no == post_no || t.thread_no == top_no)
@@ -3570,9 +2831,12 @@ impl<C: CommentContent> TabSession<C> {
                 self.focused_idx = idx;
             }
         }
-        if self.thread_data.is_some()
-            || !self.merged_posts.is_empty()
-            || matches!(tab_kind, Some(TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container))
+        if self.thread_data().is_some()
+            || !self.merged_posts().is_empty()
+            || matches!(
+                tab_kind,
+                Some(TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container)
+            )
         {
             if path.len() > 1 {
                 self.focused_nested_path = Some(path.clone());
@@ -3580,9 +2844,6 @@ impl<C: CommentContent> TabSession<C> {
                 self.focused_nested_path = None;
             }
         }
-        self.ensure_comment_for_nested_path(path.clone(), post_no);
-        self.ensure_comment_content_for_post_no(post_no);
-        self.ensure_comment_content_at(self.focused_idx);
     }
 
     /// Returns `true` if the OP post comment for `post_no` has been expanded beyond the default max height.
@@ -3599,7 +2860,6 @@ impl<C: CommentContent> TabSession<C> {
         } else {
             self.expanded_comments.push(post_no);
             self.pending_expand_check_path = Some(vec![post_no]);
-            self.ensure_comment_content_for_post_no(post_no);
             true
         }
     }
@@ -3611,7 +2871,10 @@ impl<C: CommentContent> TabSession<C> {
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> Option<u64> {
-        if !matches!(tab_kind, TabKind::View(ChanRoute::Board { .. }) | TabKind::View(ChanRoute::Archive { .. })) {
+        if !matches!(
+            tab_kind,
+            TabKind::View(ChanRoute::Board { .. }) | TabKind::View(ChanRoute::Archive { .. })
+        ) {
             return None;
         }
         let (post, _, _) = self.focused_post_with_context(tab_kind, filters)?;
@@ -3632,7 +2895,7 @@ impl<C: CommentContent> TabSession<C> {
     ) -> bool {
         let visible_ids: Vec<u64> = match tab_kind {
             TabKind::View(ChanRoute::Board { board_code, .. }) => {
-                let Some(index) = &self.board_data else {
+                let Some(index) = self.board_data() else {
                     return false;
                 };
                 index
@@ -3645,13 +2908,14 @@ impl<C: CommentContent> TabSession<C> {
                     .collect()
             }
             TabKind::View(ChanRoute::Archive { .. }) => {
-                let Some(records) = &self.archive_threads else {
+                let Some(records) = self.archive_threads() else {
                     return false;
                 };
+                let full_only = self.archive_full_media_only();
                 records
                     .iter()
                     .filter(|r| {
-                        (!self.archive_full_media_only || r.is_fully_archived)
+                        (!full_only || r.is_fully_archived)
                             && is_archive_record_visible(r, &self.search_filter)
                             && r.comment.as_ref().is_some_and(|c| !c.trim().is_empty())
                     })
@@ -3688,13 +2952,12 @@ impl<C: CommentContent> TabSession<C> {
             if let Some(no) = focus_no {
                 self.pending_expand_check_path = Some(vec![no]);
             }
-            self.ensure_comment_contents();
             true
         }
     }
 
     /// Toggles a local quote `(path, quoted_no)` in `nested_quotes`.
-    /// When unnesting, prunes all descendant `nested_quotes`, `expanded_media`, and `comment_contents`
+    /// When unnesting, prunes all descendant `nested_quotes` and `expanded_media`
     /// rooted at `[path.., quoted_no]`. Returns `true` if newly nested, `false` if unnested.
     pub fn toggle_quote_at_path(&mut self, path: NestedReplyPath, quoted_no: u64) -> bool {
         let pair = (path.clone(), quoted_no);
@@ -3704,7 +2967,6 @@ impl<C: CommentContent> TabSession<C> {
             self.nested_quotes
                 .retain(|(p, q)| !p.starts_with(&prefix) && !(p == &pair.0 && q == &pair.1));
             self.expanded_media.retain(|p| !p.starts_with(&prefix));
-            self.comment_contents.retain(|p, _| !p.starts_with(&prefix));
             if self
                 .focused_nested_path
                 .as_ref()
@@ -3715,10 +2977,7 @@ impl<C: CommentContent> TabSession<C> {
             self.pending_collapse_check_path = Some(path);
             false
         } else {
-            let mut child_path = path.clone();
-            child_path.push(quoted_no);
             self.nested_quotes.push(pair);
-            self.ensure_comment_for_nested_path(child_path, quoted_no);
             self.pending_expand_check_path = Some(path);
             true
         }
@@ -3739,8 +2998,8 @@ impl<C: CommentContent> TabSession<C> {
         let Some((post, thread_no, board_code)) = self.post_with_context_by_no(tab_kind, post_no)
         else {
             if !require_visible_if_root
-                && self.thread_data.is_none()
-                && self.merged_posts.is_empty()
+                && self.thread_data().is_none()
+                && self.merged_posts().is_empty()
             {
                 if self.expanded_media.contains(&path) {
                     self.expanded_media.retain(|no| no != &path);
@@ -3835,7 +3094,7 @@ impl<C: CommentContent> TabSession<C> {
         }
         match tab_kind {
             TabKind::View(ChanRoute::Archive { .. }) => {
-                let Some(ref threads) = self.archive_threads else {
+                let Some(threads) = self.archive_threads() else {
                     return Vec::new();
                 };
                 let candidates: Vec<(Post, u64, String)> = threads
@@ -3952,7 +3211,6 @@ impl<C: CommentContent> TabSession<C> {
         }
         self.focused_idx = idx;
         self.focused_nested_path = None;
-        self.ensure_comment_content_at(idx);
         Some(idx)
     }
 
@@ -3962,7 +3220,7 @@ impl<C: CommentContent> TabSession<C> {
         board_code: &str,
         filters: &[FilterRule],
     ) -> Vec<&'a CatalogThread> {
-        let mut list: Vec<&'a CatalogThread> = if let Some(threads) = &self.catalog_data {
+        let mut list: Vec<&'a CatalogThread> = if let Some(threads) = self.catalog_data() {
             threads
                 .iter()
                 .filter(|t| is_catalog_thread_visible(t, board_code, &self.search_filter, filters))
@@ -3971,7 +3229,7 @@ impl<C: CommentContent> TabSession<C> {
             Vec::new()
         };
 
-        match self.catalog_sort {
+        match self.catalog_sort() {
             CatalogSort::BumpOrder => {}
             CatalogSort::Date => {
                 list.sort_by_key(|a| std::cmp::Reverse(a.time));
@@ -4026,7 +3284,7 @@ impl<C: CommentContent> TabSession<C> {
                 })
                 .map(|item| item.index)
                 .collect()
-        } else if let Some(index) = &self.board_data {
+        } else if let Some(index) = self.board_data() {
             (0..index.threads.len())
                 .filter(|&i| {
                     let thread = &index.threads[i];
@@ -4049,7 +3307,7 @@ impl<C: CommentContent> TabSession<C> {
                     })
                 })
                 .collect()
-        } else if let Some(archives) = &self.archive_threads {
+        } else if let Some(archives) = self.archive_threads() {
             (0..archives.len())
                 .filter(|&i| {
                     let r = &archives[i];
@@ -4064,7 +3322,7 @@ impl<C: CommentContent> TabSession<C> {
                         || re.is_match(&r.board)
                 })
                 .collect()
-        } else if self.catalog_data.is_some() {
+        } else if self.catalog_data().is_some() {
             let visible = self.visible_catalog_threads(board_code, filters);
             (0..visible.len())
                 .filter(|&i| {
@@ -4086,63 +3344,19 @@ impl<C: CommentContent> TabSession<C> {
         }
     }
 
-    /// Hydrates `comment_contents` for the target card and surrounding window of `nav`.
-    pub fn hydrate_nav_target(&mut self, tab_kind: &TabKind, nav: &NavTarget) {
-        match nav {
-            NavTarget::None => {}
-            NavTarget::SnapStart => {
-                self.ensure_comment_content_at(0);
-            }
-            NavTarget::SnapEnd => {
-                self.ensure_comment_content_at(self.focused_idx);
-            }
-            NavTarget::FocusCard {
-                item_no,
-                nested_path,
-                ..
-            }
-            | NavTarget::AlignCard {
-                item_no,
-                nested_path,
-                ..
-            }
-            | NavTarget::AlignPostBody {
-                item_no,
-                nested_path,
-                ..
-            } => {
-                if matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. })) {
-                    self.ensure_comment_content_for_post_no(*item_no);
-                } else {
-                    self.ensure_comment_content_at(self.focused_idx);
-                    self.ensure_comment_content_for_post_no(*item_no);
-                }
-                if let Some(path) = nested_path {
-                    let target_no = path.last().copied().unwrap_or(*item_no);
-                    self.ensure_comment_for_nested_path(path.clone(), target_no);
-                    self.ensure_comment_content_for_post_no(target_no);
-                }
-            }
-        }
-    }
-
     /// Advances focus to the next visible item in the active `PostStream` or `Catalog` (`j`).
     pub fn navigate_next(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
-        let nav = self.navigate_next_inner(tab_kind, filters);
-        self.hydrate_nav_target(tab_kind, &nav);
-        nav
-    }
-
-    fn navigate_next_inner(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
-        if self.archive_board_picker_open {
-            let total = 1 + self.archive_boards.len();
-            self.archive_board_picker_idx = (self.archive_board_picker_idx + 1) % total;
+        if self.archive_board_picker_open() {
+            let total = 1 + self.archive_boards().len();
+            let s = self.archive_session_mut();
+            s.board_picker_idx = (s.board_picker_idx + 1) % total;
             return NavTarget::None;
         }
         let total_items = self.stream_item_len(tab_kind, filters);
         if total_items == 0 {
             return if matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }))
-                || (matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. })) && self.archive_threads.is_some())
+                || (matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. }))
+                    && self.archive_threads().is_some())
             {
                 self.scroll_y = self.content_height.max(1_000_000.0);
                 NavTarget::SnapEnd
@@ -4151,7 +3365,10 @@ impl<C: CommentContent> TabSession<C> {
             };
         }
         let cur_i = self.focused_idx.min(total_items - 1);
-        let next_idx = if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container) {
+        let next_idx = if matches!(
+            tab_kind,
+            TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
+        ) {
             let default_board = match tab_kind {
                 TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
                 _ => "",
@@ -4175,7 +3392,10 @@ impl<C: CommentContent> TabSession<C> {
         };
         if let Some(idx) = next_idx {
             self.focused_idx = idx;
-            if !matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })) {
+            if !matches!(
+                tab_kind,
+                TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })
+            ) {
                 self.focused_nested_path = None;
             }
             if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. })) {
@@ -4205,16 +3425,11 @@ impl<C: CommentContent> TabSession<C> {
 
     /// Moves focus to the previous visible item in the active `PostStream` or `Catalog` (`k`).
     pub fn navigate_prev(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
-        let nav = self.navigate_prev_inner(tab_kind, filters);
-        self.hydrate_nav_target(tab_kind, &nav);
-        nav
-    }
-
-    fn navigate_prev_inner(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
-        if self.archive_board_picker_open {
-            let total = 1 + self.archive_boards.len();
-            self.archive_board_picker_idx = self
-                .archive_board_picker_idx
+        if self.archive_board_picker_open() {
+            let total = 1 + self.archive_boards().len();
+            let s = self.archive_session_mut();
+            s.board_picker_idx = s
+                .board_picker_idx
                 .checked_sub(1)
                 .unwrap_or(total.saturating_sub(1));
             return NavTarget::None;
@@ -4226,14 +3441,18 @@ impl<C: CommentContent> TabSession<C> {
                 | TabKind::View(ChanRoute::Board { .. })
                 | TabKind::View(ChanRoute::Catalog { .. })
                 | TabKind::View(ChanRoute::Archive { .. })
-        ) || (matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. })) && self.archive_threads.is_none())
+        ) || (matches!(tab_kind, TabKind::View(ChanRoute::Archive { .. }))
+            && self.archive_threads().is_none())
         {
             return NavTarget::None;
         }
         let total_items = self.stream_item_len(tab_kind, filters);
         let bound = self.focused_idx.min(total_items);
         let prev_idx = if total_items > 0 && self.focused_idx > 0 {
-            if matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container) {
+            if matches!(
+                tab_kind,
+                TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
+            ) {
                 let default_board = match tab_kind {
                     TabKind::View(ChanRoute::Thread { board_code, .. }) => board_code.as_str(),
                     _ => "",
@@ -4250,7 +3469,10 @@ impl<C: CommentContent> TabSession<C> {
         };
         if let Some(idx) = prev_idx {
             self.focused_idx = idx;
-            if !matches!(tab_kind, TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })) {
+            if !matches!(
+                tab_kind,
+                TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })
+            ) {
                 self.focused_nested_path = None;
             }
             if let Some(item_no) = self.stream_item_id_at(idx, tab_kind, filters) {
@@ -4268,12 +3490,6 @@ impl<C: CommentContent> TabSession<C> {
 
     /// Jumps focus to the first visible item and snaps to the top of the view (`g`).
     pub fn navigate_top(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
-        let nav = self.navigate_top_inner(tab_kind, filters);
-        self.hydrate_nav_target(tab_kind, &nav);
-        nav
-    }
-
-    fn navigate_top_inner(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
         self.scroll_y = 0.0;
         if !matches!(
             tab_kind,
@@ -4292,7 +3508,9 @@ impl<C: CommentContent> TabSession<C> {
             self.focused_idx = first_idx;
         } else if matches!(
             tab_kind,
-            TabKind::Container | TabKind::View(ChanRoute::Catalog { .. }) | TabKind::View(ChanRoute::Archive { .. })
+            TabKind::Container
+                | TabKind::View(ChanRoute::Catalog { .. })
+                | TabKind::View(ChanRoute::Archive { .. })
         ) {
             self.focused_idx = 0;
         }
@@ -4301,12 +3519,6 @@ impl<C: CommentContent> TabSession<C> {
 
     /// Jumps focus to the last visible item and snaps to the bottom of the view (`G`).
     pub fn navigate_bottom(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
-        let nav = self.navigate_bottom_inner(tab_kind, filters);
-        self.hydrate_nav_target(tab_kind, &nav);
-        nav
-    }
-
-    fn navigate_bottom_inner(&mut self, tab_kind: &TabKind, filters: &[FilterRule]) -> NavTarget {
         match tab_kind {
             TabKind::View(ChanRoute::Thread { .. }) => {
                 if self.post_stream(tab_kind).is_none() {
@@ -4323,15 +3535,15 @@ impl<C: CommentContent> TabSession<C> {
             TabKind::Container => {
                 if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
                     self.focused_idx = idx;
-                } else if !self.merged_posts.is_empty() {
-                    self.focused_idx = self.merged_posts.len() - 1;
+                } else if !self.merged_posts().is_empty() {
+                    self.focused_idx = self.merged_posts().len() - 1;
                 }
                 self.scroll_y = self.content_height.max(1_000_000.0);
                 NavTarget::SnapEnd
             }
             TabKind::View(ChanRoute::Board { .. }) => {
                 self.focused_nested_path = None;
-                if self.board_data.is_none() {
+                if self.board_data().is_none() {
                     return NavTarget::None;
                 }
                 if let Some(idx) = self.last_visible_stream_idx(tab_kind, filters) {
@@ -4348,12 +3560,14 @@ impl<C: CommentContent> TabSession<C> {
                 NavTarget::SnapEnd
             }
             TabKind::View(ChanRoute::Archive { .. }) => {
-                if let Some(threads) = &self.archive_threads
-                    && !threads.is_empty()
+                if let Some(len) = self
+                    .archive_threads()
+                    .filter(|t| !t.is_empty())
+                    .map(|t| t.len())
                 {
                     self.focused_idx = self
                         .last_visible_stream_idx(tab_kind, filters)
-                        .unwrap_or(threads.len() - 1);
+                        .unwrap_or(len - 1);
                 }
                 self.scroll_y = self.content_height.max(1_000_000.0);
                 NavTarget::SnapEnd
@@ -4384,7 +3598,9 @@ impl<C: CommentContent> TabSession<C> {
         };
         let nested_path = if matches!(
             tab_kind,
-            TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container | TabKind::View(ChanRoute::Board { .. })
+            TabKind::View(ChanRoute::Thread { .. })
+                | TabKind::Container
+                | TabKind::View(ChanRoute::Board { .. })
         ) {
             self.focused_nested_path.clone()
         } else {
@@ -4439,8 +3655,6 @@ impl<C: CommentContent> TabSession<C> {
             self.nested_quotes.retain(|(p, _)| p.first() != Some(&post_no));
             self.expanded_media
                 .retain(|p| p == &vec![post_no] || p.first() != Some(&post_no));
-            self.comment_contents
-                .retain(|p, _| p == &vec![post_no] || p.first() != Some(&post_no));
             self.focused_nested_path = None;
             self.pending_collapse_check_path = Some(vec![post_no]);
             false
@@ -4448,7 +3662,6 @@ impl<C: CommentContent> TabSession<C> {
             let added = !targets.is_empty();
             for target_no in targets {
                 self.nested_quotes.push((vec![post_no], target_no));
-                self.ensure_comment_for_nested_path(vec![post_no, target_no], target_no);
             }
             if added {
                 self.pending_expand_check_path = Some(vec![post_no]);
@@ -4482,8 +3695,6 @@ impl<C: CommentContent> TabSession<C> {
                 .retain(|(p, _)| !p.starts_with(&target_path));
             self.expanded_media
                 .retain(|p| !p.starts_with(&target_path) || p == &target_path);
-            self.comment_contents
-                .retain(|p, _| !p.starts_with(&target_path) || p == &target_path);
             if self
                 .focused_nested_path
                 .as_ref()
@@ -4496,10 +3707,7 @@ impl<C: CommentContent> TabSession<C> {
         } else if let Some(targets) = targets {
             let added = !targets.is_empty();
             for target_item in targets {
-                let mut child_path = target_path.clone();
-                child_path.push(target_item);
                 self.nested_quotes.push((target_path.clone(), target_item));
-                self.ensure_comment_for_nested_path(child_path, target_item);
             }
             if added {
                 self.pending_expand_check_path = Some(target_path);
@@ -4523,8 +3731,7 @@ impl<C: CommentContent> TabSession<C> {
             )
         } else if let TabKind::View(ChanRoute::Board { .. }) = tab_kind {
             let Some(thread) = self
-                .board_data
-                .as_ref()
+                .board_data()
                 .and_then(|b| b.threads.get(self.focused_idx))
             else {
                 return NavTarget::None;
@@ -4579,33 +3786,22 @@ impl<C: CommentContent> TabSession<C> {
         };
 
         self.focused_nested_path = target_path.clone();
-        let scroll_nested_path = if target_path.is_none() && matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
-            Some(vec![root_post_no])
-        } else {
-            target_path
-        };
-        let nav = NavTarget::FocusCard {
+        let scroll_nested_path =
+            if target_path.is_none() && matches!(tab_kind, TabKind::View(ChanRoute::Board { .. }))
+            {
+                Some(vec![root_post_no])
+            } else {
+                target_path
+            };
+        NavTarget::FocusCard {
             item_no: root_post_no,
             nested_path: scroll_nested_path,
             is_down: is_forward,
-        };
-        self.hydrate_nav_target(tab_kind, &nav);
-        nav
+        }
     }
 
     /// Steps focus to the next (`n`) or previous (`N`) in-page search match across all 5 `TabKind` views.
     pub fn step_search_match(
-        &mut self,
-        tab_kind: &TabKind,
-        filters: &[FilterRule],
-        is_forward: bool,
-    ) -> NavTarget {
-        let nav = self.step_search_match_inner(tab_kind, filters, is_forward);
-        self.hydrate_nav_target(tab_kind, &nav);
-        nav
-    }
-
-    fn step_search_match_inner(
         &mut self,
         tab_kind: &TabKind,
         filters: &[FilterRule],
@@ -4673,7 +3869,10 @@ impl<C: CommentContent> TabSession<C> {
         if self.you_posts.is_empty() {
             return Vec::new();
         }
-        if !matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container) {
+        if !matches!(
+            tab_kind,
+            TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
+        ) {
             return Vec::new();
         }
         let default_board = match tab_kind {
@@ -4734,13 +3933,11 @@ impl<C: CommentContent> TabSession<C> {
         }
         self.focused_idx = target_idx;
         self.focused_nested_path = None;
-        let nav = NavTarget::AlignCard {
+        NavTarget::AlignCard {
             item_no,
             nested_path: None,
             align_top: true,
-        };
-        self.hydrate_nav_target(tab_kind, &nav);
-        nav
+        }
     }
 
     /// Jumps focus to the first unread post in the active thread (`total_posts - unread_count`),
@@ -4751,30 +3948,34 @@ impl<C: CommentContent> TabSession<C> {
         tab_kind: &TabKind,
         filters: &[FilterRule],
     ) -> NavTarget {
-        if let TabKind::View(ChanRoute::Thread { board_code, .. }) = tab_kind
-            && let Some(thread) = &self.thread_data
-        {
-            let total_posts = thread.posts.len();
-            if total_posts == 0 || self.unread_count == 0 {
-                return NavTarget::None;
-            }
-            let first_unread_idx = total_posts.saturating_sub(self.unread_count);
-            let target_idx = (first_unread_idx..total_posts)
-                .find(|&i| self.is_post_visible_in_tab(&thread.posts[i], board_code, filters))
-                .or_else(|| {
-                    (0..total_posts).rfind(|&i| {
-                        self.is_post_visible_in_tab(&thread.posts[i], board_code, filters)
-                    })
-                });
-            let Some(idx) = target_idx else {
+        if let TabKind::View(ChanRoute::Thread { board_code, .. }) = tab_kind {
+            let resolved = self.thread_data().and_then(|thread| {
+                let total_posts = thread.posts.len();
+                if total_posts == 0 || self.unread_count == 0 {
+                    return None;
+                }
+                let first_unread_idx = total_posts.saturating_sub(self.unread_count);
+                let idx = (first_unread_idx..total_posts)
+                    .find(|&i| self.is_post_visible_in_tab(&thread.posts[i], board_code, filters))
+                    .or_else(|| {
+                        (0..total_posts).rfind(|&i| {
+                            self.is_post_visible_in_tab(&thread.posts[i], board_code, filters)
+                        })
+                    })?;
+                let item_no = thread.posts[idx].no;
+                let orig_no = thread
+                    .posts
+                    .get(self.focused_idx)
+                    .map(|p| p.no)
+                    .filter(|&no| no != item_no);
+                Some((idx, item_no, orig_no, total_posts, first_unread_idx))
+            });
+            let Some((idx, item_no, orig_no, total_posts, first_unread_idx)) = resolved else {
                 return NavTarget::None;
             };
-            let item_no = thread.posts[idx].no;
-            if let Some(orig_post) = thread.posts.get(self.focused_idx)
-                && orig_post.no != item_no
-            {
+            if let Some(orig) = orig_no {
                 self.jump_list.record_jump(JumpPosition {
-                    post_no: orig_post.no,
+                    post_no: orig,
                     nested_path: self.focused_nested_path.clone(),
                 });
             }
@@ -4785,13 +3986,11 @@ impl<C: CommentContent> TabSession<C> {
                 self.unread_count = self.unread_count.min(remaining);
                 self.recalculate_unread_you_count();
             }
-            let nav = NavTarget::AlignCard {
+            return NavTarget::AlignCard {
                 item_no,
                 nested_path: None,
                 align_top: true,
             };
-            self.hydrate_nav_target(tab_kind, &nav);
-            return nav;
         }
         NavTarget::None
     }
@@ -4830,13 +4029,11 @@ impl<C: CommentContent> TabSession<C> {
         {
             self.focused_idx = idx;
             self.focused_nested_path = pos.nested_path.clone();
-            let nav = NavTarget::AlignCard {
+            return NavTarget::AlignCard {
                 item_no: pos.post_no,
                 nested_path: pos.nested_path,
                 align_top: true,
             };
-            self.hydrate_nav_target(tab_kind, &nav);
-            return nav;
         }
         NavTarget::None
     }
@@ -4850,21 +4047,26 @@ impl<C: CommentContent> TabSession<C> {
         is_active_tab: bool,
         node_unread: usize,
     ) -> (bool, usize, Option<u64>, bool) {
-        self.last_refresh_at = std::time::Instant::now();
-        self.is_auto_updating = false;
         let is_dead = remote_thread.is_dead();
-        if is_dead {
-            self.is_dead = true;
-        }
-        let prev_opt = self.thread_data.as_ref().map(|t| t.posts.len());
+        let (prev_opt, pending_target) = {
+            let ts = self.thread_session_mut();
+            ts.last_refresh_at = std::time::Instant::now();
+            ts.is_auto_updating = false;
+            if is_dead {
+                ts.is_dead = true;
+            }
+            (
+                ts.thread.as_ref().map(|t| t.posts.len()),
+                ts.pending_target_post.take(),
+            )
+        };
         let new_total = remote_thread.posts.len();
 
-        if let Some(target_post) = self.pending_target_post.take()
+        if let Some(target_post) = pending_target
             && let Some(idx) = remote_thread.posts.iter().position(|p| p.no == target_post)
         {
             self.focused_idx = idx;
-            self.thread_data = Some(remote_thread);
-            self.ensure_comment_contents();
+            self.set_thread_data(Some(remote_thread));
             return (is_dead, self.unread_count, Some(target_post), false);
         }
 
@@ -4895,9 +4097,8 @@ impl<C: CommentContent> TabSession<C> {
         if is_initial_load {
             self.scroll_y = 0.0;
         }
-        self.thread_data = Some(remote_thread);
+        self.set_thread_data(Some(remote_thread));
         self.recalculate_unread_you_count();
-        self.ensure_comment_contents();
 
         (is_dead, self.unread_count, None, is_initial_load)
     }
@@ -4923,7 +4124,8 @@ impl<C: CommentContent> TabSession<C> {
 
     /// Computes per-child-thread read progress from the container's `merged_posts` and scroll/focus metrics.
     pub fn compute_container_unread_progress(&self) -> Option<ContainerUnreadProgress> {
-        let total_posts = self.merged_posts.len();
+        let merged_posts = self.merged_posts();
+        let total_posts = merged_posts.len();
         if total_posts == 0 {
             return None;
         }
@@ -4952,14 +4154,14 @@ impl<C: CommentContent> TabSession<C> {
 
         let mut remaining_in_container: HashMap<(String, u64), usize> = HashMap::new();
         if max_reached + 1 < total_posts {
-            for item in &self.merged_posts[(max_reached + 1)..] {
+            for item in &merged_posts[(max_reached + 1)..] {
                 let key = (item.board_code.clone(), item.thread_no);
                 *remaining_in_container.entry(key).or_insert(0) += 1;
             }
         }
 
         let mut max_seen_per_thread: HashMap<(String, u64), u64> = HashMap::new();
-        for item in &self.merged_posts[..=max_reached] {
+        for item in &merged_posts[..=max_reached] {
             let key = (item.board_code.clone(), item.thread_no);
             let entry = max_seen_per_thread.entry(key).or_insert(item.post.no);
             if item.post.no > *entry {
@@ -4986,83 +4188,20 @@ impl<C: CommentContent> TabSession<C> {
             if self.unread_count == 0 && child_node_unread > 0 {
                 self.unread_count = child_node_unread;
             }
-            if let Some(thread) = &self.thread_data {
-                if let Some(pos) = thread.posts.iter().position(|p| p.no == max_post_no) {
-                    let total = thread.posts.len();
-                    let remaining = total.saturating_sub(pos + 1);
-                    self.unread_count = self.unread_count.min(remaining);
-                }
-            } else {
+            if let Some(pos) = self
+                .thread_data()
+                .and_then(|t| t.posts.iter().position(|p| p.no == max_post_no))
+            {
+                let total = self.thread_data().map_or(0, |t| t.posts.len());
+                let remaining = total.saturating_sub(pos + 1);
+                self.unread_count = self.unread_count.min(remaining);
+            } else if self.thread_data().is_none() {
                 self.unread_count = self.unread_count.min(container_remaining);
             }
         } else if container_at_bottom {
             self.unread_count = 0;
         }
         self.unread_count
-    }
-
-    /// Clears and re-hydrates the initial window of comment buffers.
-    pub fn rebuild_comment_contents(&mut self) {
-        self.comment_contents.clear();
-        self.ensure_comment_contents();
-    }
-
-    /// Hydrates a single nested reply comment buffer at `child_path` for `quoted_no`.
-    pub fn ensure_comment_for_nested_path(&mut self, child_path: NestedReplyPath, quoted_no: u64) {
-        if !self.comment_contents.contains_key(&child_path) {
-            let text = self.clean_comment_for_post(None, quoted_no);
-            if !text.is_empty() {
-                self.comment_contents
-                    .insert(child_path, C::from_plain_text(&text));
-            }
-        }
-    }
-
-    /// Hydrates the initial window of comment buffers for the active tab.
-    pub fn ensure_comment_contents(&mut self) {
-        for (path, text) in self.collect_initial_comment_texts() {
-            self.comment_contents
-                .entry(path)
-                .or_insert_with(|| C::from_plain_text(&text));
-        }
-    }
-
-    /// Hydrates comment buffers on-demand in a window around `idx`.
-    pub fn ensure_comment_content_at(&mut self, idx: usize) {
-        for (path, text) in self.collect_comment_texts_around_index(idx) {
-            self.comment_contents
-                .insert(path, C::from_plain_text(&text));
-        }
-    }
-
-    /// Hydrates comment buffers on-demand around the active scroll viewport offset.
-    /// Returns `true` if any new comment entries were inserted.
-    pub fn ensure_comment_contents_for_scroll(&mut self) -> bool {
-        let items = self.collect_comment_texts_for_scroll();
-        let inserted = !items.is_empty();
-        for (path, text) in items {
-            self.comment_contents
-                .insert(path, C::from_plain_text(&text));
-        }
-        inserted
-    }
-
-    /// Hydrates the comment buffer on-demand for a specific `post_no`.
-    pub fn ensure_comment_content_for_post_no(&mut self, post_no: u64) {
-        self.ensure_comment_for_nested_path(vec![post_no], post_no);
-    }
-
-    /// Hydrates comment buffers for an arbitrary slice of post numbers and all active nested quotes.
-    pub fn ensure_comment_contents_for_posts(&mut self, post_nos: &[u64]) {
-        for &no in post_nos {
-            self.ensure_comment_content_for_post_no(no);
-        }
-        let nested: Vec<(NestedReplyPath, u64)> = self.nested_quotes.clone();
-        for (parent_path, quoted_no) in nested {
-            let mut child_path = parent_path;
-            child_path.push(quoted_no);
-            self.ensure_comment_for_nested_path(child_path, quoted_no);
-        }
     }
 }
 
@@ -5290,36 +4429,31 @@ mod tests {
 
     #[test]
     fn test_tab_session_quote_nesting_and_pruning() {
-        let mut session: TabSession<()> = TabSession::default();
-        session.comment_contents.insert(vec![100], ());
-        session.comment_contents.insert(vec![100, 101], ());
-        session.comment_contents.insert(vec![100, 101, 102], ());
+        let mut session = TabSession::default();
         session.expanded_media.push(vec![100, 101, 102]);
 
         assert!(session.toggle_quote_at_path(vec![100], 101));
         assert!(session.toggle_quote_at_path(vec![100, 101], 102));
         assert_eq!(session.nested_quotes.len(), 2);
 
-        // Unnesting [100] -> 101 must prune descendant nested_quotes, expanded_media, and comment_contents
+        // Unnesting [100] -> 101 must prune descendant nested_quotes and expanded_media
         assert!(!session.toggle_quote_at_path(vec![100], 101));
         assert!(session.nested_quotes.is_empty());
         assert!(session.expanded_media.is_empty());
-        assert!(session.comment_contents.contains_key(&vec![100]));
-        assert!(!session.comment_contents.contains_key(&vec![100, 101]));
-        assert!(!session.comment_contents.contains_key(&vec![100, 101, 102]));
     }
 
     #[test]
     fn test_tab_session_media_toggle_and_all_inline_expand() {
-        let mut session: TabSession<()> = TabSession {
-            thread_data: Some(sample_thread()),
-            ..Default::default()
-        };
+        let mut session = TabSession::with_thread(sample_thread());
         let kind = TabKind::thread("g".to_string(), 100, "OP".to_string(), "4chan".to_string());
 
         // Image post expands then collapses
         match session.toggle_media_at_path(&kind, vec![100], &[], true) {
-            MediaToggleOutcome::ExpandedImage { post, thread_no, board_code } => {
+            MediaToggleOutcome::ExpandedImage {
+                post,
+                thread_no,
+                board_code,
+            } => {
                 assert_eq!(post.no, 100);
                 assert_eq!(thread_no, 100);
                 assert_eq!(board_code, "g");
@@ -5354,8 +4488,11 @@ mod tests {
 
     #[test]
     fn test_tab_session_view_mode_jump_and_copy_resolution() {
-        let mut session: TabSession<()> = TabSession {
-            thread_data: Some(sample_thread()),
+        let mut session = TabSession {
+            route: RouteSession::Thread(ThreadSession {
+                thread: Some(sample_thread()),
+                ..Default::default()
+            }),
             focused_idx: 1, // Text-only post 101
             ..Default::default()
         };
@@ -5380,8 +4517,11 @@ mod tests {
 
     #[test]
     fn test_tab_session_navigation_nesting_and_search_stepping() {
-        let mut session: TabSession<()> = TabSession {
-            thread_data: Some(sample_thread()),
+        let mut session = TabSession {
+            route: RouteSession::Thread(ThreadSession {
+                thread: Some(sample_thread()),
+                ..Default::default()
+            }),
             unread_count: 3,
             ..Default::default()
         };
@@ -5465,13 +4605,18 @@ mod tests {
 
     #[test]
     fn test_container_unread_progress_and_child_reconciliation() {
-        let merged = TabSession::<()>::build_merged_posts(vec![
-            ("g".to_string(), 100, sample_thread()),
-        ]);
+        let merged = TabSession::build_merged_posts(vec![(
+            "g".to_string(),
+            100,
+            sample_thread(),
+        )]);
         assert_eq!(merged.len(), 4);
 
-        let container_session: TabSession<()> = TabSession {
-            merged_posts: merged,
+        let container_session = TabSession {
+            route: RouteSession::ContainerMerged(ContainerMergedSession {
+                posts: merged,
+                thread_ids: Vec::new(),
+            }),
             focused_idx: 1, // Reached up to post 101 (index 1), leaving 102 and 103 unread in container
             ..Default::default()
         };
@@ -5479,11 +4624,22 @@ mod tests {
             .compute_container_unread_progress()
             .expect("progress should exist");
         assert!(!progress.is_at_bottom);
-        assert_eq!(progress.max_seen_per_thread.get(&("g".to_string(), 100)), Some(&101));
-        assert_eq!(progress.remaining_in_container.get(&("g".to_string(), 100)), Some(&2));
+        assert_eq!(
+            progress.max_seen_per_thread.get(&("g".to_string(), 100)),
+            Some(&101)
+        );
+        assert_eq!(
+            progress
+                .remaining_in_container
+                .get(&("g".to_string(), 100)),
+            Some(&2)
+        );
 
-        let mut child_session: TabSession<()> = TabSession {
-            thread_data: Some(sample_thread()),
+        let mut child_session = TabSession {
+            route: RouteSession::Thread(ThreadSession {
+                thread: Some(sample_thread()),
+                ..Default::default()
+            }),
             unread_count: 3,
             ..Default::default()
         };
@@ -5497,8 +4653,11 @@ mod tests {
         let mut thread = sample_thread();
         // Make post 102 a .webm video
         thread.posts[2].ext = Some(".webm".to_string());
-        let mut session: TabSession<()> = TabSession {
-            thread_data: Some(thread),
+        let mut session = TabSession {
+            route: RouteSession::Thread(ThreadSession {
+                thread: Some(thread),
+                ..Default::default()
+            }),
             focused_idx: 1,
             focused_nested_path: Some(vec![101, 102]),
             ..Default::default()
@@ -5517,8 +4676,11 @@ mod tests {
 
     #[test]
     fn test_pending_frame_request_and_comment_hydration_windows() {
-        let mut session: TabSession<()> = TabSession {
-            thread_data: Some(sample_thread()),
+        let mut session = TabSession {
+            route: RouteSession::Thread(ThreadSession {
+                thread: Some(sample_thread()),
+                ..Default::default()
+            }),
             pending_scroll_target: Some(100),
             pending_media_check_path: Some(vec![102]),
             pending_collapse_check_path: Some(vec![101]),
@@ -5545,16 +4707,25 @@ mod tests {
 
     #[test]
     fn test_post_selection_and_screenshot_request_resolution() {
-        let mut session: TabSession<()> = TabSession {
-            thread_data: Some(sample_thread()),
+        let mut session = TabSession {
+            route: RouteSession::Thread(ThreadSession {
+                thread: Some(sample_thread()),
+                ..Default::default()
+            }),
             focused_idx: 1, // Post #101
             ..Default::default()
         };
-        let thread_kind = TabKind::thread("g".to_string(), 100, "OP".to_string(), "4chan".to_string());
+        let thread_kind =
+            TabKind::thread("g".to_string(), 100, "OP".to_string(), "4chan".to_string());
 
         // 1. Focused post fallback when selected_posts is empty
         let plan_focused = session
-            .resolve_screenshot_request(&thread_kind, "/g/ - OP", &[], ScreenshotScope::SelectedOrFocused)
+            .resolve_screenshot_request(
+                &thread_kind,
+                "/g/ - OP",
+                &[],
+                ScreenshotScope::SelectedOrFocused,
+            )
             .expect("should resolve focused post screenshot plan");
         assert_eq!(plan_focused.post_nos, vec![101]);
         assert_eq!(plan_focused.single_thread, Some(("g".to_string(), 100)));
@@ -5568,12 +4739,20 @@ mod tests {
 
         // 2. Multi-post selection preserves visible stream order even if marked out-of-order
         assert!(session.toggle_post_selection(103));
-        assert_eq!(session.toggle_focused_post_selection(&thread_kind, &[]), Some((101, true)));
+        assert_eq!(
+            session.toggle_focused_post_selection(&thread_kind, &[]),
+            Some((101, true))
+        );
         assert!(session.is_post_selected(101));
         assert!(session.is_post_selected(103));
 
         let plan_selected = session
-            .resolve_screenshot_request(&thread_kind, "/g/ - OP", &[], ScreenshotScope::SelectedOrFocused)
+            .resolve_screenshot_request(
+                &thread_kind,
+                "/g/ - OP",
+                &[],
+                ScreenshotScope::SelectedOrFocused,
+            )
             .expect("should resolve multi-post screenshot plan");
         assert_eq!(plan_selected.post_nos, vec![101, 103]);
         assert_eq!(plan_selected.single_thread, Some(("g".to_string(), 100)));
@@ -5587,13 +4766,23 @@ mod tests {
 
         // 3. Entire thread in All mode and ImagesOnly mode
         let plan_all_thread = session
-            .resolve_screenshot_request(&thread_kind, "/g/ - OP", &[], ScreenshotScope::EntireThread)
+            .resolve_screenshot_request(
+                &thread_kind,
+                "/g/ - OP",
+                &[],
+                ScreenshotScope::EntireThread,
+            )
             .expect("should resolve entire thread screenshot plan in All mode");
         assert!(plan_all_thread.filename.ends_with("-g-100-all.png"));
 
         session.view_mode = ThreadViewMode::ImagesOnly;
         let plan_images_thread = session
-            .resolve_screenshot_request(&thread_kind, "/g/ - OP", &[], ScreenshotScope::EntireThread)
+            .resolve_screenshot_request(
+                &thread_kind,
+                "/g/ - OP",
+                &[],
+                ScreenshotScope::EntireThread,
+            )
             .expect("should resolve entire thread screenshot plan");
         assert_eq!(plan_images_thread.post_nos, vec![100, 102, 103]);
         assert!(plan_images_thread.filename.ends_with("-g-100-images.png"));
@@ -5606,12 +4795,15 @@ mod tests {
                 p.resto = 1100;
             }
         }
-        let merged = TabSession::<()>::build_merged_posts(vec![
+        let merged = TabSession::build_merged_posts(vec![
             ("g".to_string(), 100, sample_thread()),
             ("v".to_string(), 1100, t2),
         ]);
-        let container_session: TabSession<()> = TabSession {
-            merged_posts: merged,
+        let container_session = TabSession {
+            route: RouteSession::ContainerMerged(ContainerMergedSession {
+                posts: merged,
+                thread_ids: Vec::new(),
+            }),
             view_mode: ThreadViewMode::Gallery,
             ..Default::default()
         };
@@ -5625,7 +4817,9 @@ mod tests {
             .expect("should resolve container screenshot plan");
         assert_eq!(container_plan.single_thread, None);
         assert!(
-            container_plan.filename.ends_with("-container-tech-vidya-gallery.png"),
+            container_plan
+                .filename
+                .ends_with("-container-tech-vidya-gallery.png"),
             "Got '{}'",
             container_plan.filename
         );
@@ -5638,7 +4832,6 @@ mod tests {
             target_selected_posts: "range-{first}-to-{last}-({count})".to_string(),
             target_full_stream: "full-{mode}".to_string(),
         };
-        // In ImagesOnly mode, only post 103 is visible from {101, 103}, exercising target_single_post:
         let custom_single_plan = session
             .resolve_screenshot_request_with_config(
                 &thread_kind,
@@ -5649,13 +4842,10 @@ mod tests {
             )
             .unwrap();
         assert!(
-            custom_single_plan
-                .filename
-                .starts_with("g-100-post-103-"),
+            custom_single_plan.filename.starts_with("g-100-post-103-"),
             "Got '{}'",
             custom_single_plan.filename
         );
-        // Switch back to All mode so both 101 and 103 are visible, exercising target_selected_posts:
         session.view_mode = ThreadViewMode::All;
         let custom_sel_plan = session
             .resolve_screenshot_request_with_config(
@@ -5707,7 +4897,9 @@ mod tests {
 
         // 6. Screenshot status pill auto-expires only after max_age
         session.set_screenshot_status(Some("📸 Saved screenshot_100_all.png".to_string()));
-        let set_at = session.screenshot_status_set_at.expect("timestamp recorded");
+        let set_at = session
+            .screenshot_status_set_at
+            .expect("timestamp recorded");
         assert!(!session.expire_screenshot_status_if_older_than(
             set_at + std::time::Duration::from_secs(1),
             std::time::Duration::from_millis(2800),
@@ -5723,25 +4915,28 @@ mod tests {
 
     #[test]
     fn test_selected_only_view_mode_visibility_and_navigation() {
-        let mut session = TabSession::<()> {
-            thread_data: Some(Thread {
-                posts: vec![
-                    Post {
-                        no: 100,
-                        com: Some("First".into()),
-                        ..Default::default()
-                    },
-                    Post {
-                        no: 101,
-                        com: Some("Second".into()),
-                        ..Default::default()
-                    },
-                    Post {
-                        no: 102,
-                        com: Some("Third".into()),
-                        ..Default::default()
-                    },
-                ],
+        let mut session = TabSession {
+            route: RouteSession::Thread(ThreadSession {
+                thread: Some(Thread {
+                    posts: vec![
+                        Post {
+                            no: 100,
+                            com: Some("First".into()),
+                            ..Default::default()
+                        },
+                        Post {
+                            no: 101,
+                            com: Some("Second".into()),
+                            ..Default::default()
+                        },
+                        Post {
+                            no: 102,
+                            com: Some("Third".into()),
+                            ..Default::default()
+                        },
+                    ],
+                }),
+                ..Default::default()
             }),
             focused_idx: 1, // #101 is not selected
             ..Default::default()
@@ -5768,40 +4963,8 @@ mod tests {
     }
 
     #[test]
-    fn test_post_stream_and_comment_content_self_hydration() {
-        let mut session = TabSession::<String>::default();
-        let kind = TabKind::thread("g", 100, "", "4chan");
-        session.apply_loaded_thread(sample_thread(), true, 0);
-
-        // apply_loaded_thread automatically hydrates initial comment window
-        assert_eq!(
-            session.comment_contents.get(&vec![100]).map(String::as_str),
-            Some("OP Comment")
-        );
-
-        // Clearing comments and navigating next automatically re-hydrates around the target
-        session.comment_contents.clear();
-        session.navigate_next(&kind, &[]);
-        assert_eq!(session.focused_idx, 1);
-        assert_eq!(
-            session.comment_contents.get(&vec![101]).map(String::as_str),
-            Some(">>100 Text-only reply")
-        );
-
-        // Expanding root post nesting on #100 automatically hydrates nested reply paths
-        session.focused_idx = 0;
-        session.comment_contents.clear();
-        assert!(session.toggle_root_post_nesting(&kind));
-        assert_eq!(
-            session
-                .comment_contents
-                .get(&vec![100, 101])
-                .map(String::as_str),
-            Some(">>100 Text-only reply")
-        );
-
-        // CLI screenshot request builder and required_media_posts
-        let (cli_session, cli_kind, plan) = TabSession::<()>::from_cli_screenshot_request(
+    fn test_cli_screenshot_request_and_required_media_posts() {
+        let (cli_session, cli_kind, plan) = TabSession::from_cli_screenshot_request(
             "g",
             100,
             sample_thread(),
@@ -5853,23 +5016,23 @@ mod tests {
                 ..Default::default()
             },
         ];
-        let mut session = TabSession::<()> {
-            archive_threads: Some(records),
-            archive_full_media_only: true,
+        let mut session = TabSession {
+            route: RouteSession::Archive(ArchiveSession {
+                threads: Some(records),
+                full_media_only: true,
+                ..Default::default()
+            }),
             focused_idx: 0, // #500 is hidden when archive_full_media_only == true
             in_page_search_query: "match token".to_string(),
             ..Default::default()
         };
         let kind = TabKind::View(ChanRoute::Archive { board_code: None });
 
-        // ensure_focused_visible advances from hidden #500 (idx 0) to first full-media thread #501 (idx 1)
         session.ensure_focused_visible(&kind, &[]);
         assert_eq!(session.focused_idx, 1);
 
-        // matching_visible_post_indices only returns full-media records (indices 1 and 3)
         assert_eq!(session.matching_visible_post_indices("", &[]), vec![1, 3]);
 
-        // navigate_next ('j') skips partial #502 (idx 2) and lands on #503 (idx 3)
         assert_eq!(
             session.navigate_next(&kind, &[]),
             NavTarget::FocusCard {
@@ -5880,7 +5043,6 @@ mod tests {
         );
         assert_eq!(session.focused_idx, 3);
 
-        // navigate_prev ('k') skips partial #502 (idx 2) and lands on #501 (idx 1)
         assert_eq!(
             session.navigate_prev(&kind, &[]),
             NavTarget::FocusCard {
@@ -5891,7 +5053,6 @@ mod tests {
         );
         assert_eq!(session.focused_idx, 1);
 
-        // navigate_bottom ('G') and navigate_top ('g') land on #503 (idx 3) and #501 (idx 1)
         session.navigate_bottom(&kind, &[]);
         assert_eq!(session.focused_idx, 3);
         session.navigate_top(&kind, &[]);
@@ -5900,10 +5061,7 @@ mod tests {
 
     #[test]
     fn test_post_draft_and_deletion_domain_workflows() {
-        let mut session = TabSession::<String> {
-            thread_data: Some(sample_thread()),
-            ..Default::default()
-        };
+        let mut session = TabSession::with_thread(sample_thread());
 
         // 1. Draft submission validation & preparation
         assert!(session.draft.prepare_submission("g", None, "pwd123").is_none());
@@ -5951,13 +5109,13 @@ mod tests {
         assert!(session.apply_delete_outcome(100, true, Ok(())));
         assert!(session.delete_confirm.is_none());
         assert_eq!(
-            session.thread_data.as_ref().unwrap().posts[0].filedeleted,
+            session.thread_data().unwrap().posts[0].filedeleted,
             Some(1)
         );
     }
 
     #[test]
-    fn test_clamp_focus_to_viewport_symmetrical_edge_clamping_and_tall_post() {
+    fn test_clamp_focus_to_viewport_with_estimator_symmetrical_edge_clamping() {
         let mut posts = Vec::new();
         for i in 0..20u64 {
             let no = 1000 + i;
@@ -5965,59 +5123,53 @@ mod tests {
                 no,
                 resto: if i == 0 { 0 } else { 1000 },
                 com: Some("Line 1\nLine 2\nLine 3\nLine 4".to_string()),
-                tim: Some(1700000000 + i),
-                ext: Some(".jpg".to_string()),
-                tn_w: Some(150),
-                tn_h: Some(150),
-                w: Some(800),
-                h: Some(800),
                 ..Default::default()
             });
         }
         let kind = TabKind::thread("g", 1000, "Viewport Clamp", "4chan");
-        let mut session = TabSession::<String> {
-            thread_data: Some(Thread { posts }),
+        let mut session = TabSession {
+            route: RouteSession::Thread(ThreadSession {
+                thread: Some(Thread { posts }),
+                ..Default::default()
+            }),
             viewport_width: 900.0,
             viewport_height: 600.0,
             focused_idx: 0,
             focused_nested_path: Some(vec![1000, 1001]),
             ..Default::default()
         };
+        let fixed_estimator =
+            |_s: &TabSession, _item: &StreamPostRef<'_>, _is_cont: bool, _idx: &StreamIndexData| {
+                200.0_f32
+            };
 
-        // 1. Small scroll down (+60px): post 0 is ~250px tall so >50% remains visible in [60, 660].
         session.scroll_y = 60.0;
         assert!(
-            !session.clamp_focus_to_viewport(&kind, &[], 1.0),
+            !session.clamp_focus_to_viewport_with_estimator(&kind, &[], fixed_estimator),
             "focused_idx must remain unchanged while post 0 is still substantially visible"
         );
         assert_eq!(session.focused_idx, 0);
         assert_eq!(session.focused_nested_path, Some(vec![1000, 1001]));
 
-        // 2. PageDown scroll (+480px -> scroll_y = 540px): post 0 scrolled off the top edge.
-        // Clamps to the topmost substantially visible post in [540, 1140] and clears focused_nested_path.
         session.scroll_y = 540.0;
-        assert!(session.clamp_focus_to_viewport(&kind, &[], 1.0));
-        let clamped_down_idx = session.focused_idx;
+        assert!(session.clamp_focus_to_viewport_with_estimator(&kind, &[], fixed_estimator));
         assert!(
-            (2..=4).contains(&clamped_down_idx),
+            (2..=4).contains(&session.focused_idx),
             "Expected topmost visible post around index 2..=4 at scroll_y=540, got {}",
-            clamped_down_idx
+            session.focused_idx
         );
         assert!(session.focused_nested_path.is_none());
 
-        // 3. Scroll further down to scroll_y = 2200px, focusing a post near the bottom, then PageUp back to scroll_y = 0.0.
-        // Scrolling up pushes the focused post off the bottom edge -> clamps to the bottommost substantially visible post in [0, 600].
         session.scroll_y = 2200.0;
-        session.clamp_focus_to_viewport(&kind, &[], 1.0);
+        session.clamp_focus_to_viewport_with_estimator(&kind, &[], fixed_estimator);
         assert!(session.focused_idx >= 7);
 
         session.scroll_y = 0.0;
-        assert!(session.clamp_focus_to_viewport(&kind, &[], 1.0));
-        let clamped_up_idx = session.focused_idx;
+        assert!(session.clamp_focus_to_viewport_with_estimator(&kind, &[], fixed_estimator));
         assert!(
-            (1..=3).contains(&clamped_up_idx),
+            (1..=3).contains(&session.focused_idx),
             "Scrolling up to [0, 600] must clamp to the bottommost substantially visible post in [0, 600], got {}",
-            clamped_up_idx
+            session.focused_idx
         );
     }
 }

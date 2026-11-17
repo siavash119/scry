@@ -7,28 +7,38 @@ pub mod keybind;
 pub mod palette;
 pub mod profile;
 pub mod tab;
+pub mod tab_store;
+pub mod workspace;
 
-pub use feed::{ContainerViewMode, FeedItem, sort_feed_items_chronologically};
+pub use feed::{ContainerViewMode, FeedItem, MediaKey, sort_feed_items_chronologically};
 pub use keybind::{
-    CompiledKeybinds, CompiledPluginKeybinds, DomainKey, DomainKeyCode, DomainNamedKey,
-    KeyPressInput, KeySequenceState, KeybindAction, KeybindChord, KeybindCollision,
-    KeybindSequence, PluginKeybindSpec, SequenceMatchOutcome, ShellCommand,
-    assign_plugin_keybind_exclusive, assign_shell_keybind_exclusive, compile_action_map,
-    default_shell_keybinds, extract_candidate_chords, is_editing_chord_blocked_in_input,
-    parse_action_with_compiled, parse_plugin_sequence_csv, parse_shell_chord_csv,
+    CompiledKeybinds, CompiledPluginKeybinds, CompiledSequenceMap, DomainKey, DomainKeyCode,
+    DomainNamedKey, KeyPressInput, KeySequenceState, KeybindAction, KeybindChord,
+    KeybindCollision, KeybindSequence, PluginKeybindSpec, SequenceMatchOutcome, ShellCommand,
+    assign_keybind_exclusive, assign_plugin_keybind_exclusive, assign_shell_keybind_exclusive,
+    compile_action_map, default_shell_keybinds, extract_candidate_chords,
+    is_editing_chord_blocked_in_input, parse_action_with_compiled, parse_keybind_sequence_csv,
+    parse_plugin_sequence_csv, parse_shell_chord_csv,
 };
 pub use palette::{CustomColors, PluginThemeOverride, ThemePreset, resolve_theme_colors};
 pub use profile::{
-    DEFAULT_SETTINGS_WINDOW_HEIGHT, DEFAULT_SETTINGS_WINDOW_WIDTH, ExternalOpenRequest,
-    MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH, ParsedShellCli,
-    SETTINGS_BUNDLE_VERSION, SettingsBundle, ShellSettings, parse_shell_cli_args,
-    strip_profile_dir_args,
+    DEFAULT_SETTINGS_WINDOW_HEIGHT, DEFAULT_SETTINGS_WINDOW_WIDTH, DockablePanelPrefs,
+    ExternalOpenRequest, MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH, ParsedShellCli,
+    PluginCliSubcommand, SETTINGS_BUNDLE_VERSION, SettingsBundle, ShellSettings, TestSandbox,
+    cleanup_test_temp_root, format_shell_help, is_test_env, parse_shell_cli_args,
+    strip_profile_dir_args, test_process_temp_dir, test_temp_root,
 };
 pub use tab::{
     ClosedTabEntry, ClosedWindowEntry, FlatTabItem, MAX_CLOSED_TABS, MAX_CLOSED_WINDOWS,
     MAX_ROUTE_HISTORY, NavAction, NavOutcome, RouteHistory, RouteHistoryEntry, RouteMeta,
     ShellTabKind, TabBadge, TabId, TabNode, TabSubtree, TabTree, WindowTreeSnapshot,
     sanitize_tab_title,
+};
+pub use tab_store::PluginTabStore;
+pub use workspace::{
+    ClosedHistorySlice, HistoryDirection, HistoryPruneOp, SubtreeDropPos, TabModifyOp, TabStep,
+    TreeArrange, WindowGeometry, WindowWorkspace, WorkspaceEffects, WorkspaceSession,
+    WorkspaceWindow,
 };
 
 #[cfg(test)]
@@ -209,25 +219,20 @@ mod tests {
         );
         assert!(tree.get_node(priv_tab).unwrap().is_private);
 
-        let sub = tree.extract_subtree(priv_tab).unwrap();
-        tree.push_closed_tab(sub);
-        assert_eq!(tree.private_closed_tabs.len(), 1);
+        let (mut ws, _) =
+            WindowWorkspace::from_single_tree(1u64, tree, WindowGeometry::default());
+        let _ = ws.close_tab(priv_tab);
+        assert_eq!(ws.private_closed_tabs().len(), 1);
 
-        let dir = std::env::temp_dir().join(format!(
-            "bough_core_test_{}_{}",
-            std::process::id(),
-            pub_tab
-        ));
-        let session_file = dir.join("session.json");
-        tree.save_session_to(&session_file).expect("save session");
+        let json = ws.to_session_json().expect("serialize session");
+        let (restored, _) =
+            WindowWorkspace::<u64, TestRoute>::from_session_json(&json, || 1u64)
+                .expect("load session");
 
-        let restored =
-            TabTree::<TestRoute>::load_session_from(&session_file).expect("load session");
-        let _ = std::fs::remove_dir_all(&dir);
-
-        assert_eq!(restored.nodes.len(), 1);
-        assert!(restored.private_closed_tabs.is_empty());
-        assert!(restored.can_go_back(pub_tab));
+        let restored_tree = restored.window(1).expect("primary window").tab_tree();
+        assert_eq!(restored_tree.nodes.len(), 1);
+        assert!(restored.private_closed_tabs().is_empty());
+        assert!(restored_tree.can_go_back(pub_tab));
     }
 
     #[test]
@@ -504,13 +509,14 @@ mod tests {
         assert!(tree.decrease_indent(t3));
         assert_eq!(tree.get_node(t3).unwrap().parent_id, None);
 
-        let sub = tree.extract_subtree(t2).expect("extract subtree");
-        assert_eq!(sub.descendant_count(), 1);
-        tree.push_closed_tab(sub);
-        assert_eq!(tree.closed_tabs.len(), 1);
-        let reopened = tree.reopen_last_closed_tab().expect("reopen subtree");
-        assert_eq!(reopened, t2);
-        assert_eq!(tree.get_node(t1).unwrap().parent_id, Some(t2));
+        let (mut ws, _) =
+            WindowWorkspace::from_single_tree(1u64, tree, WindowGeometry::default());
+        let _ = ws.close_tab(t2);
+        assert_eq!(ws.closed_tabs().len(), 1);
+        assert_eq!(ws.closed_tabs()[0].descendant_count(), 1);
+        let reopen_fx = ws.reopen_closed_tab(1u64, None);
+        assert_eq!(reopen_fx.affected_tab, Some(t2));
+        assert_eq!(ws.get_tab(t1).unwrap().parent_id, Some(t2));
     }
 
     #[test]

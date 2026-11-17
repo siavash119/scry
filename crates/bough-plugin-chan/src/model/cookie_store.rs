@@ -13,37 +13,6 @@ pub struct CookieStore {
 }
 
 impl CookieStore {
-    /// Returns the default path for `cookies.json` (`dirs::data_local_dir()/rschan/cookies.json`),
-    /// respecting test isolation and environment overrides.
-    pub fn default_cookie_file_path(config_path: Option<&Path>) -> PathBuf {
-        if let Ok(file) = std::env::var("RSCHAN_COOKIES_FILE") {
-            let trimmed = file.trim();
-            if !trimmed.is_empty() {
-                return PathBuf::from(trimmed);
-            }
-        }
-        if let Some(cfg) = config_path
-            && let Some(parent) = cfg.parent()
-        {
-            return parent.join("cookies.json");
-        }
-        if let Ok(dir) = std::env::var("RSCHAN_CONFIG_DIR") {
-            let trimmed = dir.trim();
-            if !trimmed.is_empty() {
-                return PathBuf::from(trimmed).join("cookies.json");
-            }
-        }
-        if crate::model::settings::is_test_env()
-            && std::env::var("RSCHAN_ALLOW_REAL_CONFIG_IN_TEST").is_err()
-        {
-            return crate::model::settings::test_process_temp_dir().join("cookies.json");
-        }
-        if std::env::var("RSCHAN_TEST_ISOLATION").is_ok() {
-            return crate::model::settings::test_process_temp_dir().join("cookies.json");
-        }
-        Self::os_default_cookie_file_path()
-    }
-
     /// Returns the OS-native machine-local data path (`dirs::data_local_dir()/rschan/cookies.json`).
     pub fn os_default_cookie_file_path() -> PathBuf {
         if let Some(data_dir) = dirs::data_local_dir() {
@@ -57,12 +26,6 @@ impl CookieStore {
                 .join("cookies.json");
         }
         PathBuf::from("cookies.json")
-    }
-
-    /// Loads `CookieStore` from `cookies.json` or returns an empty store if missing/corrupt.
-    pub fn load_or_default(config_path: Option<&Path>) -> Self {
-        let path = Self::default_cookie_file_path(config_path);
-        Self::load_from_path(&path)
     }
 
     /// Loads `CookieStore` from an explicit file path.
@@ -80,22 +43,27 @@ impl CookieStore {
         }
     }
 
-    /// Persists the cookie store to disk with `0600` permissions on Unix.
+    /// Persists the cookie store to its bound `cookie_path` with `0600` permissions on Unix.
+    /// When `cookie_path` is `None` (in-memory store), succeeds without touching the filesystem.
     pub fn save(&self) -> Result<(), String> {
-        let path = self
-            .cookie_path
-            .clone()
-            .unwrap_or_else(|| Self::default_cookie_file_path(None));
+        let Some(path) = self.cookie_path.as_ref() else {
+            return Ok(());
+        };
+        self.save_to(path)
+    }
+
+    /// Persists the cookie store to an explicit file path with `0600` permissions on Unix.
+    pub fn save_to(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(&path, json).map_err(|e| e.to_string())?;
+        std::fs::write(path, json).map_err(|e| e.to_string())?;
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
         }
 
         Ok(())
@@ -394,15 +362,14 @@ mod tests {
     }
 
     #[test]
-    fn test_cookie_store_os_default_uses_data_local_dir() {
+    fn test_cookie_store_os_default_and_unbound_in_memory_save() {
         let os_path = CookieStore::os_default_cookie_file_path();
         if let Some(local_data) = dirs::data_local_dir() {
             assert_eq!(os_path, local_data.join("rschan").join("cookies.json"));
         }
-        let custom_cfg = PathBuf::from("/tmp/rschan_custom_cfg_dir/settings.json");
-        assert_eq!(
-            CookieStore::default_cookie_file_path(Some(&custom_cfg)),
-            PathBuf::from("/tmp/rschan_custom_cfg_dir/cookies.json")
-        );
+        let mut in_mem = CookieStore::default();
+        in_mem.set("4chan_pass", "tok");
+        assert!(in_mem.cookie_path.is_none());
+        assert!(in_mem.save().is_ok());
     }
 }

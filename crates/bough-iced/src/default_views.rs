@@ -292,6 +292,7 @@ pub fn view_container_unified_feed<'a>(
     items: &[FeedItem],
     newest_first: bool,
     mode_bar: Option<Element<'a, DefaultViewMessage>>,
+    media_cache: &crate::media::MediaCache,
     palette: &AppPalette,
 ) -> Element<'a, DefaultViewMessage> {
     let p = *palette;
@@ -369,7 +370,7 @@ pub fn view_container_unified_feed<'a>(
             let card_inner: Element<'_, DefaultViewMessage> =
                 if let Some(ref thumb_path) = item.thumbnail_path {
                     let thumb = container(
-                        image(image::Handle::from_path(thumb_path.clone()))
+                        image(media_cache.resolve_handle(thumb_path))
                             .width(Length::Fixed(56.0))
                             .height(Length::Fixed(56.0))
                             .content_fit(ContentFit::Cover),

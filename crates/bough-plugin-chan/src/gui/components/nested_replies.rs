@@ -151,7 +151,7 @@ pub fn render_nested_replies_with_width<'a>(
 
             if let Some(code) = &quoted_post.country {
                 let flag_widget = crate::gui::components::render_flag_badge(
-                    ctx.storage_dir,
+                    ctx.resolve_flag_handle(code),
                     code,
                     quoted_post.country_name.as_deref(),
                     palette,

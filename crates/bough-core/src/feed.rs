@@ -1,8 +1,79 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::tab::TabId;
+
+/// Typed media resource identifier distinguishing on-disk archive/cache files (`Disk`)
+/// from RAM-only private-browsing media keys (`Ephemeral`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum MediaKey {
+    Disk(PathBuf),
+    Ephemeral(String),
+}
+
+impl MediaKey {
+    pub fn disk(path: impl Into<PathBuf>) -> Self {
+        Self::Disk(path.into())
+    }
+
+    pub fn ephemeral(key: impl Into<String>) -> Self {
+        Self::Ephemeral(key.into())
+    }
+
+    pub fn is_ephemeral(&self) -> bool {
+        matches!(self, Self::Ephemeral(_))
+    }
+
+    pub fn as_disk_path(&self) -> Option<&Path> {
+        match self {
+            Self::Disk(p) => Some(p.as_path()),
+            Self::Ephemeral(_) => None,
+        }
+    }
+
+    pub fn as_ephemeral_key(&self) -> Option<&str> {
+        match self {
+            Self::Disk(_) => None,
+            Self::Ephemeral(k) => Some(k.as_str()),
+        }
+    }
+
+    pub fn extension(&self) -> Option<&str> {
+        match self {
+            Self::Disk(p) => p.extension().and_then(|e| e.to_str()),
+            Self::Ephemeral(k) => Path::new(k).extension().and_then(|e| e.to_str()),
+        }
+    }
+
+    pub fn exists_on_disk(&self) -> bool {
+        self.as_disk_path().is_some_and(|p| p.exists())
+    }
+}
+
+impl From<PathBuf> for MediaKey {
+    fn from(path: PathBuf) -> Self {
+        Self::Disk(path)
+    }
+}
+
+impl From<&PathBuf> for MediaKey {
+    fn from(path: &PathBuf) -> Self {
+        Self::Disk(path.clone())
+    }
+}
+
+impl From<&Path> for MediaKey {
+    fn from(path: &Path) -> Self {
+        Self::Disk(path.to_path_buf())
+    }
+}
+
+impl From<&MediaKey> for MediaKey {
+    fn from(key: &MediaKey) -> Self {
+        key.clone()
+    }
+}
 
 /// Display mode for a `Container` folder tab inside `BrowserShell`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -36,7 +107,7 @@ pub struct FeedItem {
     pub timestamp_unix: i64,
     pub timestamp_display: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thumbnail_path: Option<PathBuf>,
+    pub thumbnail_path: Option<MediaKey>,
     pub is_unread: bool,
     pub is_highlighted: bool,
     pub target_url: String,

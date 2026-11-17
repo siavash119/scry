@@ -2,8 +2,8 @@
 //!
 //! Composes two independent `ViewPlugin`s inside a single `BrowserShell`:
 //! 1. `NotesPlugin` (`note://<slug>`): interlinked workspace notes with live in-page `SearchBar`
-//!    match counting/stepping, in-place navigation (`[◀][▶]` `RouteHistory`), child tree tabs,
-//!    cross-plugin links (`bookmarks://all`), and `FeedItem` projection.
+//!    match counting/stepping, shell-managed `NoteTabState`, in-place navigation (`[◀][▶]` `RouteHistory`),
+//!    child tree tabs, cross-plugin links (`bookmarks://all`), and `FeedItem` projection.
 //! 2. `BookmarksPlugin` (`bookmarks://<filter>`): reading list & service monitor demonstrating
 //!    `TabBadge` primary unread counts, `@pinned` highlight badges, `OFFLINE` alert pills, and
 //!    `FeedItem` projection for cross-plugin `Container` `UnifiedFeed` folders.
@@ -11,10 +11,10 @@
 use std::collections::HashMap;
 
 use bough_iced::{
-    BrowserShell, CrossUrlMode, ExternalOpenRequest, FeedItem, NavAction, PageLayout,
-    ParsedShellCli, PluginOutcome, PluginRouteMeta, PluginUpdateContext, PluginViewContext,
-    SearchStatus, ShellProfile, TabBadge, TabId, Toolbar, ViewPlugin, ViewRouter,
-    parse_shell_cli_args, send_external_open_if_running, text_input_style, toolbar_pill,
+    BrowserShell, CrossUrlMode, FeedItem, NavAction, PageLayout, PluginEvent, PluginOutcome,
+    PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginUpdateContext, PluginViewContext,
+    SearchStatus, ShellProfile, TabBadge, TabId, Toolbar, ViewPlugin, ViewRouter, text_input_style,
+    toolbar_pill,
 };
 use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task, Widget};
@@ -23,6 +23,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct NoteRoute {
     slug: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct NoteTabState {
+    draft: String,
+    search_cursor: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -44,9 +50,6 @@ enum NotesMessage {
 
 struct NotesPlugin {
     docs: HashMap<String, NoteDoc>,
-    drafts: HashMap<TabId, String>,
-    active_slugs: HashMap<TabId, String>,
-    search_cursor: HashMap<TabId, usize>,
 }
 
 impl NotesPlugin {
@@ -105,12 +108,7 @@ impl NotesPlugin {
                 updated_ts: 1_700_000_100,
             },
         );
-        Self {
-            docs,
-            drafts: HashMap::new(),
-            active_slugs: HashMap::new(),
-            search_cursor: HashMap::new(),
-        }
+        Self { docs }
     }
 
     fn ensure_doc(&mut self, slug: &str) -> &NoteDoc {
@@ -124,14 +122,11 @@ impl NotesPlugin {
             })
     }
 
-    fn matching_line_indices(&self, tab_id: TabId, query: &str) -> Vec<usize> {
+    fn matching_line_indices_for_slug(&self, slug: &str, query: &str) -> Vec<usize> {
         let q = query.trim().to_lowercase();
-        if q.is_empty() {
+        if q.is_empty() || slug.is_empty() {
             return Vec::new();
         }
-        let Some(slug) = self.active_slugs.get(&tab_id) else {
-            return Vec::new();
-        };
         let Some(doc) = self.docs.get(slug) else {
             return Vec::new();
         };
@@ -147,6 +142,7 @@ impl ViewPlugin for NotesPlugin {
     type Route = NoteRoute;
     type Settings = ();
     type Message = NotesMessage;
+    type TabState = NoteTabState;
 
     fn id(&self) -> &'static str {
         "notes"
@@ -199,37 +195,26 @@ impl ViewPlugin for NotesPlugin {
         ))
     }
 
-    fn on_tab_activated(
-        &mut self,
-        tab_id: TabId,
-        route: &Self::Route,
-        _is_private: bool,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        self.ensure_doc(&route.slug);
-        self.active_slugs.insert(tab_id, route.slug.clone());
-        PluginOutcome::none()
-    }
-
-    fn on_tab_stashed(&mut self, tab_id: TabId, _is_private: bool) {
-        self.drafts.remove(&tab_id);
-        self.active_slugs.remove(&tab_id);
-        self.search_cursor.remove(&tab_id);
-    }
-
     fn update(
         &mut self,
         ctx: PluginUpdateContext,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
         msg: Self::Message,
     ) -> PluginOutcome<Self::Route, Self::Message> {
         match msg {
             NotesMessage::DraftChanged(tid, val) => {
-                self.drafts.insert(tid, val);
+                let is_priv = state.is_tab_private(tid);
+                state.tab_or_default(tid, is_priv).draft = val;
                 PluginOutcome::none()
             }
             NotesMessage::AppendLine(tid) => {
-                let text_line = self.drafts.remove(&tid).unwrap_or_default();
+                let route_slug = state.route(tid).map(|r| r.slug.clone());
+                let text_line = state
+                    .tab_mut(tid)
+                    .map(|tab| std::mem::take(&mut tab.draft))
+                    .unwrap_or_default();
                 if !text_line.trim().is_empty()
-                    && let Some(slug) = self.active_slugs.get(&tid).cloned()
+                    && let Some(slug) = route_slug
                     && let Some(doc) = self.docs.get_mut(&slug)
                 {
                     doc.lines.push(text_line.trim().to_string());
@@ -264,10 +249,76 @@ impl ViewPlugin for NotesPlugin {
         }
     }
 
+    fn on_event(
+        &mut self,
+        _ctx: PluginUpdateContext,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        event: PluginEvent<Self::Route>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        match event {
+            PluginEvent::SessionTreeLoaded(tabs) => {
+                for (tid, route, _badge, is_priv) in tabs {
+                    self.ensure_doc(&route.slug);
+                    let _ = state.tab_or_default(tid, is_priv);
+                }
+            }
+            PluginEvent::TabActivated {
+                tab_id,
+                route,
+                is_private,
+            }
+            | PluginEvent::TabOpenedBackground {
+                tab_id,
+                route,
+                is_private,
+            }
+            | PluginEvent::TabRestored {
+                tab_id,
+                route,
+                is_private,
+            } => {
+                self.ensure_doc(&route.slug);
+                let _ = state.tab_or_default(tab_id, is_private);
+            }
+            PluginEvent::SearchQueryChanged { tab_id, .. }
+            | PluginEvent::SearchClosed { tab_id } => {
+                if let Some(tab) = state.tab_mut(tab_id) {
+                    tab.search_cursor = 0;
+                }
+            }
+            PluginEvent::SearchStep {
+                tab_id,
+                forward,
+                query,
+            } => {
+                let is_priv = state.is_tab_private(tab_id);
+                let slug = state
+                    .route(tab_id)
+                    .map(|r| r.slug.clone())
+                    .unwrap_or_default();
+                let count = self.matching_line_indices_for_slug(&slug, &query).len();
+                if count > 0 {
+                    let cur = state.tab(tab_id).map(|t| t.search_cursor).unwrap_or(0);
+                    let next = if forward {
+                        (cur + 1) % count
+                    } else if cur == 0 {
+                        count - 1
+                    } else {
+                        cur - 1
+                    };
+                    state.tab_or_default(tab_id, is_priv).search_cursor = next;
+                }
+            }
+            _ => {}
+        }
+        PluginOutcome::none()
+    }
+
     fn view<'a>(
         &'a self,
         tab_id: TabId,
         route: &Self::Route,
+        snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
         ctx: PluginViewContext<'a>,
     ) -> Element<'a, Self::Message> {
         let p = ctx.palette;
@@ -288,11 +339,10 @@ impl ViewPlugin for NotesPlugin {
 
         let query = ctx.search.map(|s| s.query.as_str()).unwrap_or("");
         let highlight_on = ctx.search.map(|s| s.highlight_enabled).unwrap_or(true);
-        let matches = self.matching_line_indices(tab_id, query);
-        let active_match_line = self
-            .search_cursor
-            .get(&tab_id)
-            .copied()
+        let matches = self.matching_line_indices_for_slug(&route.slug, query);
+        let active_match_line = snap
+            .tab(tab_id)
+            .map(|t| t.search_cursor)
             .and_then(|idx| matches.get(idx).copied());
 
         let mut body_col: iced::widget::Column<Element<'_, Self::Message>> =
@@ -360,7 +410,7 @@ impl ViewPlugin for NotesPlugin {
             }
         }
 
-        let draft_val = self.drafts.get(&tab_id).map(String::as_str).unwrap_or("");
+        let draft_val = snap.tab(tab_id).map(|t| t.draft.as_str()).unwrap_or("");
         let input = text_input("Append a paragraph to this note...", draft_val)
             .on_input(move |v| NotesMessage::DraftChanged(tab_id, v))
             .on_submit(NotesMessage::AppendLine(tab_id))
@@ -381,12 +431,20 @@ impl ViewPlugin for NotesPlugin {
 
         PageLayout::view(
             toolbar.view(),
-            scrollable(body_col).auto_scroll(true).height(Length::Fill).boxed(),
+            scrollable(body_col)
+                .auto_scroll(true)
+                .height(Length::Fill)
+                .boxed(),
             &p,
         )
     }
 
-    fn feed_items(&self, tab_id: TabId, route: &Self::Route) -> Vec<FeedItem> {
+    fn feed_items(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<FeedItem> {
         let Some(doc) = self.docs.get(&route.slug) else {
             return Vec::new();
         };
@@ -409,15 +467,20 @@ impl ViewPlugin for NotesPlugin {
         }]
     }
 
-    fn search_status(&self, tab_id: TabId, query: &str) -> SearchStatus {
-        let matches = self.matching_line_indices(tab_id, query);
+    fn search_status(
+        &self,
+        tab_id: TabId,
+        query: &str,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> SearchStatus {
+        let slug = snap.route(tab_id).map(|r| r.slug.as_str()).unwrap_or("");
+        let matches = self.matching_line_indices_for_slug(slug, query);
         if matches.is_empty() {
             SearchStatus::default()
         } else {
-            let idx = self
-                .search_cursor
-                .get(&tab_id)
-                .copied()
+            let idx = snap
+                .tab(tab_id)
+                .map(|t| t.search_cursor)
                 .unwrap_or(0)
                 .min(matches.len() - 1);
             SearchStatus {
@@ -425,36 +488,6 @@ impl ViewPlugin for NotesPlugin {
                 current_match_idx: Some(idx),
             }
         }
-    }
-
-    fn on_search_query_changed(
-        &mut self,
-        tab_id: TabId,
-        _query: &str,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        self.search_cursor.insert(tab_id, 0);
-        PluginOutcome::none()
-    }
-
-    fn on_search_step(
-        &mut self,
-        tab_id: TabId,
-        forward: bool,
-        query: &str,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        let count = self.matching_line_indices(tab_id, query).len();
-        if count > 0 {
-            let cur = self.search_cursor.get(&tab_id).copied().unwrap_or(0);
-            let next = if forward {
-                (cur + 1) % count
-            } else if cur == 0 {
-                count - 1
-            } else {
-                cur - 1
-            };
-            self.search_cursor.insert(tab_id, next);
-        }
-        PluginOutcome::none()
     }
 }
 
@@ -530,6 +563,7 @@ impl ViewPlugin for BookmarksPlugin {
     type Route = BookmarksRoute;
     type Settings = ();
     type Message = BookmarksMessage;
+    type TabState = ();
 
     fn id(&self) -> &'static str {
         "bookmarks"
@@ -579,6 +613,7 @@ impl ViewPlugin for BookmarksPlugin {
     fn update(
         &mut self,
         ctx: PluginUpdateContext,
+        _state: PluginStateRef<'_, Self::Route, Self::TabState>,
         msg: Self::Message,
     ) -> PluginOutcome<Self::Route, Self::Message> {
         match msg {
@@ -610,6 +645,7 @@ impl ViewPlugin for BookmarksPlugin {
         &'a self,
         tab_id: TabId,
         route: &Self::Route,
+        _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
         ctx: PluginViewContext<'a>,
     ) -> Element<'a, Self::Message> {
         let p = ctx.palette;
@@ -673,7 +709,10 @@ impl ViewPlugin for BookmarksPlugin {
 
         PageLayout::view(
             toolbar,
-            scrollable(list).auto_scroll(true).height(Length::Fill).boxed(),
+            scrollable(list)
+                .auto_scroll(true)
+                .height(Length::Fill)
+                .boxed(),
             &p,
         )
     }
@@ -700,37 +739,9 @@ fn build_demo_router() -> ViewRouter {
 }
 
 fn main() -> iced::Result {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let req = match parse_shell_cli_args(&args, None, &[]) {
-        Ok(ParsedShellCli::GuiLaunch(r)) => r,
-        Ok(_) | Err(_) => ExternalOpenRequest::default(),
-    };
     let profile = ShellProfile::multi_plugin("bough-multi-view", "Bough Multi-View")
         .with_url_placeholder("Open note://<slug> or bookmarks://all...");
-
-    if !req.is_empty_default() && send_external_open_if_running(&profile.runtime_socket_path, &req)
-    {
-        return Ok(());
-    }
-    iced::daemon(
-        move || {
-            if req.private_window {
-                BrowserShell::boot_daemon_private(
-                    profile.clone(),
-                    build_demo_router(),
-                    Some(req.clone()),
-                )
-            } else {
-                BrowserShell::boot_daemon(profile.clone(), build_demo_router(), Some(req.clone()))
-            }
-        },
-        BrowserShell::update,
-        BrowserShell::view_window,
-    )
-    .title(BrowserShell::window_title)
-    .theme(BrowserShell::theme)
-    .subscription(BrowserShell::subscription)
-    .run()
+    BrowserShell::run(profile, build_demo_router)
 }
 
 #[cfg(test)]
@@ -747,19 +758,23 @@ mod tests {
                 .map(|d| d.as_nanos())
                 .unwrap_or(2)
         ));
-        let profile =
-            ShellProfile::sandboxed("bough-multi-view", "Bough Multi-View", false, &tmp);
+        let profile = ShellProfile::sandboxed("bough-multi-view", "Bough Multi-View", false, &tmp);
         let (mut shell, _) = BrowserShell::new(profile, build_demo_router());
-        assert_eq!(shell.tab_tree.nodes.len(), 2);
+        assert_eq!(shell.focused_tree().expect("focused tree").nodes.len(), 2);
 
         // Select child bookmarks tab and toggle offline alert badge
         let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::SelectNextTab));
-        let bookmarks_tab = shell.tab_tree.active_tab_id.unwrap_or(0);
+        let bookmarks_tab = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .unwrap_or(0);
         let _ = shell.send_plugin_message::<BookmarksPlugin>(
             "bookmarks",
             BookmarksMessage::ToggleOffline(bookmarks_tab, 0),
         );
-        let node = shell.tab_tree.nodes.get(&bookmarks_tab);
+        let node = shell
+            .focused_tree()
+            .and_then(|t| t.nodes.get(&bookmarks_tab));
         assert_eq!(
             node.and_then(|n| n.badge.alert_label.as_deref()),
             Some("OFFLINE")
@@ -770,8 +785,8 @@ mod tests {
             "bookmarks",
             BookmarksMessage::OpenTarget("note://roadmap".to_string()),
         );
-        assert_eq!(shell.tab_tree.nodes.len(), 3);
-        assert_eq!(shell.sidebar_url_input, "note://roadmap");
+        assert_eq!(shell.focused_tree().expect("focused tree").nodes.len(), 3);
+        assert_eq!(shell.active_url_input(), "note://roadmap");
         let _ = shell.view();
         let _ = std::fs::remove_dir_all(&tmp);
     }

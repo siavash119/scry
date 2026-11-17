@@ -1,18 +1,57 @@
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::RwLock;
+
 use iced::Widget;
-use std::path::Path;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, image, mouse_area, row, text, Id};
 use iced::{Alignment, ContentFit, Element, Length};
 
-use crate::gui::components::rich_comment::measure_exact_text_size;
+use bough_iced::theme::{AppPalette, contrast_text_on_color, contrast_text_on_highlight};
+use crate::gui::components::rich_comment::{measure_exact_text_height, measure_exact_text_size};
 use crate::gui::components::ViewContext;
-use crate::gui::media::{
-    calculate_thumbnail_size, get_existing_thread_media, resolve_board_thumbnail,
-    resolve_thread_thumbnail, ExpandedImage,
-};
-use crate::gui::theme::AppPalette;
+use crate::gui::media::calculate_thumbnail_size;
 use crate::model::api::post::Post;
+use crate::model::session::{StreamIndexData, StreamPostRef, TabSession as ModelTabSession};
 use crate::model::settings::PostCardWidthMode;
+
+/// Base minimum horizontal width (in logical pixels at `1.0x` font scale) required to keep
+/// post body text side-by-side to the right of an inline-expanded image.
+pub const MIN_SIDE_BY_SIDE_TEXT_WIDTH: f32 = 300.0;
+
+/// Effective minimum horizontal width required to keep post body text side-by-side next to an
+/// expanded image, scaled upward when `font_scale > 1.0`.
+pub fn min_side_by_side_text_width(font_scale: f32) -> f32 {
+    MIN_SIDE_BY_SIDE_TEXT_WIDTH * font_scale.clamp(0.5, 3.0).max(1.0)
+}
+
+/// Computes the exact `(width, height)` bounding box for an inline-expanded image
+/// fitted with `scale <= 1.0` inside `(available_w, available_h)`.
+pub fn compute_fitted_expanded_image_dims(
+    w: u32,
+    h: u32,
+    available_w: f32,
+    available_h: f32,
+) -> (f32, f32) {
+    let wf = (w as f32).max(1.0);
+    let hf = (h as f32).max(1.0);
+    let scale = (available_w / wf).min(available_h / hf).min(1.0);
+    ((wf * scale).round().max(1.0), (hf * scale).round().max(1.0))
+}
+
+/// Returns `true` when an inline-expanded image leaves less horizontal width than the
+/// readable text threshold, meaning the post body should stack vertically below the image.
+pub fn should_push_down_expanded_media(
+    available_inner_width: f32,
+    expanded_media_width: f32,
+    col_gap: f32,
+    font_scale: f32,
+    extra_min_text_width: f32,
+) -> bool {
+    let remaining_text_w = available_inner_width - expanded_media_width - col_gap;
+    let required_w = min_side_by_side_text_width(font_scale).max(extra_min_text_width);
+    remaining_text_w < required_w
+}
 
 /// Unique widget ID for a post's media element to allow accurate viewport targeting and auto-scrolling.
 pub fn post_media_id(path: &[u64]) -> Id {
@@ -104,9 +143,6 @@ pub fn build_thread_post_media_configured<'a, Message: 'a + Clone>(
         return (None, None, false, None);
     }
 
-    let storage_dir = ctx.storage_dir;
-    let gif_cache = ctx.gif_cache;
-    let elapsed = ctx.elapsed;
     let max_thumbnail_size = ctx.max_thumbnail_size;
     let palette = ctx.palette;
     let is_expanded = ctx
@@ -136,15 +172,16 @@ pub fn build_thread_post_media_configured<'a, Message: 'a + Clone>(
 
     let p = *palette;
     let resolve_thumb = || {
-        resolve_thread_thumbnail(storage_dir, board_code, thread_no, post)
-            .or_else(|| resolve_board_thumbnail(storage_dir, board_code, post))
+        ctx.client
+            .resolve_thread_thumbnail(ctx.archive, board_code, thread_no, post)
+            .or_else(|| ctx.client.resolve_board_thumbnail(ctx.archive, board_code, post))
     };
 
     let media_widget: Element<'a, Message> = if is_video {
         let (t_w, t_h) =
             calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, max_thumbnail_size);
         let thumb_content: Element<'a, Message> = if let Some(thumb_path) = resolve_thumb() {
-            image(crate::gui::media::cached_image_handle(&thumb_path))
+            image(ctx.media.resolve_handle(&thumb_path))
                 .width(t_w)
                 .height(t_h)
                 .content_fit(ContentFit::Contain)
@@ -197,22 +234,25 @@ pub fn build_thread_post_media_configured<'a, Message: 'a + Clone>(
 
         column![interactive_thumb, video_tag].spacing(4).boxed()
     } else if is_expanded {
-        let (local_path, _remote_url) =
-            get_existing_thread_media(storage_dir, board_code, thread_no, post);
+        let local_path = ctx
+            .client
+            .resolve_thread_media(ctx.archive, board_code, thread_no, post);
 
         if is_gif {
-            if let Some(anim) = local_path.as_ref().and_then(|path| gif_cache.get(path)) {
-                let handle = anim.frame_at(elapsed);
+            if let Some(handle) = local_path
+                .as_ref()
+                .and_then(|path| ctx.media.gif_frame_handle(path))
+            {
                 if resolved_dims.is_none() {
-                    resolved_dims = crate::gui::media::handle_pixel_dimensions(handle);
+                    resolved_dims = crate::gui::media::handle_pixel_dimensions(&handle);
                 }
-                let gif_img = ExpandedImage::new(
-                    handle.clone(),
-                    natural_dims,
-                    false,
+                let gif_img = bough_iced::media::AspectFittedImage::new(
+                    handle,
                     available_w,
-                    available_h,
-                );
+                    Some(available_h),
+                )
+                .natural_size(natural_dims)
+                .thumbnail_fallback(false);
 
                 let btn = button(gif_img)
                     .on_press(on_toggle_media)
@@ -220,17 +260,17 @@ pub fn build_thread_post_media_configured<'a, Message: 'a + Clone>(
                     .style(|_theme, _status| iced::widget::button::Style::default());
                 wrap_media_interactive(btn, on_open_external.clone())
             } else if let Some(thumb_path) = resolve_thumb() {
-                let handle = crate::gui::media::cached_image_handle(&thumb_path);
+                let handle = ctx.media.resolve_handle(&thumb_path);
                 if resolved_dims.is_none() {
                     resolved_dims = crate::gui::media::handle_pixel_dimensions(&handle);
                 }
-                let img_widget = ExpandedImage::new(
+                let img_widget = bough_iced::media::AspectFittedImage::new(
                     handle,
-                    natural_dims,
-                    true,
                     available_w,
-                    available_h,
-                );
+                    Some(available_h),
+                )
+                .natural_size(natural_dims)
+                .thumbnail_fallback(true);
 
                 let btn = button(img_widget)
                     .on_press(on_toggle_media)
@@ -238,13 +278,13 @@ pub fn build_thread_post_media_configured<'a, Message: 'a + Clone>(
                     .style(|_theme, _status| iced::widget::button::Style::default());
                 wrap_media_interactive(btn, on_open_external.clone())
             } else {
-                let placeholder = ExpandedImage::new(
+                let placeholder = bough_iced::media::AspectFittedImage::new(
                     crate::gui::media::fallback_transparent_handle(),
-                    natural_dims,
-                    true,
                     available_w,
-                    available_h,
-                );
+                    Some(available_h),
+                )
+                .natural_size(natural_dims)
+                .thumbnail_fallback(true);
                 let btn = button(placeholder)
                     .on_press(on_toggle_media)
                     .padding(0)
@@ -252,17 +292,17 @@ pub fn build_thread_post_media_configured<'a, Message: 'a + Clone>(
                 wrap_media_interactive(btn, on_open_external.clone())
             }
         } else if let Some(path) = local_path {
-            let handle = crate::gui::media::cached_image_handle(&path);
+            let handle = ctx.media.resolve_handle(&path);
             if resolved_dims.is_none() {
                 resolved_dims = crate::gui::media::handle_pixel_dimensions(&handle);
             }
-            let full_img = ExpandedImage::new(
+            let full_img = bough_iced::media::AspectFittedImage::new(
                 handle,
-                natural_dims,
-                false,
                 available_w,
-                available_h,
-            );
+                Some(available_h),
+            )
+            .natural_size(natural_dims)
+            .thumbnail_fallback(false);
 
             let btn = button(full_img)
                 .on_press(on_toggle_media)
@@ -270,17 +310,17 @@ pub fn build_thread_post_media_configured<'a, Message: 'a + Clone>(
                 .style(|_theme, _status| iced::widget::button::Style::default());
             wrap_media_interactive(btn, on_open_external.clone())
         } else if let Some(thumb_path) = resolve_thumb() {
-            let handle = crate::gui::media::cached_image_handle(&thumb_path);
+            let handle = ctx.media.resolve_handle(&thumb_path);
             if resolved_dims.is_none() {
                 resolved_dims = crate::gui::media::handle_pixel_dimensions(&handle);
             }
-            let img_widget = ExpandedImage::new(
+            let img_widget = bough_iced::media::AspectFittedImage::new(
                 handle,
-                natural_dims,
-                true,
                 available_w,
-                available_h,
-            );
+                Some(available_h),
+            )
+            .natural_size(natural_dims)
+            .thumbnail_fallback(true);
 
             let btn = button(img_widget)
                 .on_press(on_toggle_media)
@@ -288,13 +328,13 @@ pub fn build_thread_post_media_configured<'a, Message: 'a + Clone>(
                 .style(|_theme, _status| iced::widget::button::Style::default());
             wrap_media_interactive(btn, on_open_external.clone())
         } else {
-            let placeholder = ExpandedImage::new(
+            let placeholder = bough_iced::media::AspectFittedImage::new(
                 crate::gui::media::fallback_transparent_handle(),
-                natural_dims,
-                true,
                 available_w,
-                available_h,
-            );
+                Some(available_h),
+            )
+            .natural_size(natural_dims)
+            .thumbnail_fallback(true);
             let btn = button(placeholder)
                 .on_press(on_toggle_media)
                 .padding(0)
@@ -304,7 +344,7 @@ pub fn build_thread_post_media_configured<'a, Message: 'a + Clone>(
     } else if let Some(thumb_path) = resolve_thumb() {
         let (t_w, t_h) =
             calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, max_thumbnail_size);
-        let img_widget = image(crate::gui::media::cached_image_handle(&thumb_path))
+        let img_widget = image(ctx.media.resolve_handle(&thumb_path))
             .width(t_w)
             .height(t_h)
             .content_fit(ContentFit::Contain);
@@ -332,12 +372,11 @@ pub fn build_thread_post_media_configured<'a, Message: 'a + Clone>(
 
     let should_push_down = if is_expanded && !is_video {
         let expanded_media_w = if let Some((w, h)) = resolved_dims {
-            crate::model::session::compute_fitted_expanded_image_dims(w, h, available_w, available_h)
-                .0
+            compute_fitted_expanded_image_dims(w, h, available_w, available_h).0
         } else {
             available_w
         };
-        crate::model::session::should_push_down_expanded_media(
+        should_push_down_expanded_media(
             available_w,
             expanded_media_w,
             layout_cfg.col_gap,
@@ -364,7 +403,7 @@ pub fn build_thread_post_media_configured<'a, Message: 'a + Clone>(
 /// board index cards, thread posts, reply posts, archive cards, and container merged streams.
 pub struct PostCard<'p, 'a, Message> {
     post: &'p Post,
-    storage_dir: &'a Path,
+    flag_handle: Option<iced::widget::image::Handle>,
     idx: usize,
     palette: AppPalette,
     card_id: Option<iced::widget::Id>,
@@ -405,10 +444,10 @@ pub struct PostCard<'p, 'a, Message> {
 }
 
 impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
-    pub fn new(post: &'p Post, storage_dir: &'a Path, idx: usize, palette: &AppPalette) -> Self {
+    pub fn new(post: &'p Post, idx: usize, palette: &AppPalette) -> Self {
         Self {
             post,
-            storage_dir,
+            flag_handle: None,
             idx,
             palette: *palette,
             card_id: None,
@@ -447,6 +486,13 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             on_delete_request: None,
             delete_bar: None,
         }
+    }
+
+    pub fn flag_from_ctx(mut self, ctx: ViewContext<'_, '_>) -> Self {
+        if let Some(code) = &self.post.country {
+            self.flag_handle = ctx.resolve_flag_handle(code);
+        }
+        self
     }
 
     pub fn id(mut self, id: iced::widget::Id) -> Self {
@@ -642,8 +688,8 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
                     None
                 },
                 border: iced::Border {
-                    color: if is_sel { p.accent } else { iced::Color::TRANSPARENT },
-                    width: 1.0,
+                    color: p.accent,
+                    width: if is_sel { 1.0 } else { 0.0 },
                     radius: 3.0.into(),
                 },
                 ..Default::default()
@@ -716,7 +762,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
                     text("↩ (You)")
                         .size(10)
                         .wrapping(Wrapping::None)
-                        .color(iced::Color::BLACK),
+                        .color(contrast_text_on_color(&p, p.accent_orange)),
                 )
                 .padding([2, 5])
                 .style(move |_theme| iced::widget::container::Style {
@@ -737,7 +783,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
                     text("MATCH")
                         .size(10)
                         .wrapping(Wrapping::None)
-                        .color(iced::Color::BLACK),
+                        .color(contrast_text_on_highlight(&p)),
                 )
                 .padding([2, 5])
                 .style(move |_theme| iced::widget::container::Style {
@@ -817,7 +863,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
 
         if let Some(code) = &self.post.country {
             let flag = crate::gui::components::render_flag_badge(
-                self.storage_dir,
+                self.flag_handle,
                 code,
                 self.post.country_name.as_deref(),
                 &self.palette,
@@ -1336,14 +1382,14 @@ pub fn compute_natural_post_card_width(spec: &PostCardWidthSpec<'_>) -> f32 {
             } else {
                 800.0_f32
             };
-            let (mw, _) = crate::model::session::compute_fitted_expanded_image_dims(
+            let (mw, _) = compute_fitted_expanded_image_dims(
                 tw.round().max(1.0) as u32,
                 th.round().max(1.0) as u32,
                 max_exp_w,
                 max_exp_h,
             );
             let media_w = mw.max(48.0);
-            let push_down = crate::model::session::should_push_down_expanded_media(
+            let push_down = should_push_down_expanded_media(
                 max_exp_w,
                 media_w,
                 col_gap,
@@ -1467,4 +1513,291 @@ pub fn resolve_post_card_width(
             (Length::Fixed(tight_w), tight_w)
         }
     }
+}
+
+/// Measured widget heights and cumulative Y offsets populated directly by Iced's layout pass.
+#[derive(Debug, Default, Clone)]
+pub struct MeasuredPostLayoutCache {
+    /// `(viewport_width_px, font_scale_pct, is_container, state_hash)` key; cleared when geometry or card-height-affecting state changes.
+    pub geometry_key: (u32, u32, bool, u64),
+    /// Exact layout-measured outer height for each root post `no`.
+    pub card_heights: HashMap<u64, f32>,
+    /// Exact layout-measured outer width for each root post `no`.
+    pub card_widths: HashMap<u64, f32>,
+    /// Exact layout-measured top Y coordinate within the scrollable content for each root post `no`.
+    pub card_y_offsets: HashMap<u64, f32>,
+    /// Total scrollable content height measured during the most recent layout pass.
+    pub total_content_height: f32,
+}
+
+/// Computes the 4-tuple cache key `(viewport_width_px, font_scale_pct, is_container, state_hash)`
+/// covering every state field that changes `PostCard` geometry.
+pub fn layout_geometry_key_with_card_width(
+    session: &ModelTabSession,
+    viewport_width: f32,
+    viewport_height: f32,
+    is_container: bool,
+    font_scale: f32,
+    width_mode: PostCardWidthMode,
+    max_card_width: f32,
+) -> (u32, u32, bool, u64) {
+    let vw = viewport_width.max(1.0).round() as u32;
+    let fs = (font_scale.clamp(0.5, 3.0) * 100.0).round() as u32;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    session.expanded_media.hash(&mut hasher);
+    session.nested_quotes.hash(&mut hasher);
+    session.expanded_comments.hash(&mut hasher);
+    session.you_posts.len().hash(&mut hasher);
+    session.in_page_search_highlight.hash(&mut hasher);
+    width_mode.hash(&mut hasher);
+    (max_card_width.max(0.0).round() as u32).hash(&mut hasher);
+    if !session.expanded_media.is_empty() {
+        (viewport_height.max(1.0).round() as u32).hash(&mut hasher);
+    }
+    if let Some(ref dc) = session.delete_confirm {
+        dc.post_no.hash(&mut hasher);
+        dc.error.hash(&mut hasher);
+    }
+    (vw, fs, is_container, hasher.finish())
+}
+
+/// Estimates (or reads from `cache` when `guard.geometry_key == expected_key`) the outer height
+/// of a `PostCard` in the stream, honoring `width_mode` and `max_card_width`.
+#[allow(clippy::too_many_arguments)]
+pub fn estimate_post_card_height(
+    session: &ModelTabSession,
+    cache: &RwLock<MeasuredPostLayoutCache>,
+    item: &StreamPostRef<'_>,
+    is_container: bool,
+    stream_index: &StreamIndexData,
+    font_scale: f32,
+    viewport_width: f32,
+    viewport_height: f32,
+    width_mode: PostCardWidthMode,
+    max_card_width: f32,
+) -> f32 {
+    let post = item.post;
+    let vw = if viewport_width > 120.0 {
+        viewport_width
+    } else if session.viewport_width > 120.0 {
+        session.viewport_width
+    } else {
+        900.0
+    };
+    let vh = if viewport_height > 120.0 {
+        viewport_height
+    } else if session.viewport_height > 120.0 {
+        session.viewport_height
+    } else {
+        700.0
+    };
+    let expected_key = layout_geometry_key_with_card_width(
+        session,
+        vw,
+        vh,
+        is_container,
+        font_scale,
+        width_mode,
+        max_card_width,
+    );
+    if let Ok(guard) = cache.read()
+        && guard.geometry_key == expected_key
+        && let Some(&measured_h) = guard.card_heights.get(&post.no)
+    {
+        return measured_h;
+    }
+
+    let scale = font_scale.clamp(0.5, 3.0);
+    let s_body = (13.0 * scale).round();
+    let s_sub = (15.0 * scale).round();
+    let line_h = s_body * 1.3;
+    let sub_line_h = s_sub * 1.3;
+
+    let avail_stream_w = (vw - 24.0).max(200.0);
+    let max_outer_w = if matches!(width_mode, PostCardWidthMode::Expand) || max_card_width <= 0.0 {
+        avail_stream_w
+    } else {
+        avail_stream_w.min(max_card_width.max(280.0))
+    };
+
+    let is_you = session.is_you_post(post.no);
+    let quotes_you = session.quotes_you_post(post);
+    let is_expanded_media = post.has_file()
+        && session
+            .expanded_media
+            .iter()
+            .any(|p| p.len() == 1 && p[0] == post.no);
+    let max_thumb_box = if is_container { 175.0 } else { 200.0 };
+    let max_exp_h = (vh - 140.0).max(200.0);
+    let replies_count = stream_index
+        .replies_map
+        .get(&post.no)
+        .map_or(0, Vec::len);
+    let clean_com = stream_index.clean_comments.get(&post.no).map(String::as_str);
+
+    let card_outer_w = match width_mode {
+        PostCardWidthMode::Expand => avail_stream_w,
+        PostCardWidthMode::Fixed => max_outer_w,
+        PostCardWidthMode::Tight => {
+            let source_label = if is_container {
+                Some(format!("/{}/#{}", item.board_code, item.thread_no))
+            } else {
+                None
+            };
+            let mut leading_items = Vec::new();
+            if let Some(ref lbl) = source_label {
+                leading_items.push(HeaderItemSpec {
+                    label: lbl,
+                    font_size: 11.0,
+                    horizontal_padding: 8.0,
+                });
+            }
+            compute_natural_post_card_width(&PostCardWidthSpec {
+                post,
+                font_scale,
+                is_compact: false,
+                horizontal_padding: 16.0,
+                max_outer_width: max_outer_w,
+                max_stream_width: avail_stream_w,
+                max_expanded_height: max_exp_h,
+                max_thumb_box,
+                is_expanded_media,
+                show_file_info: true,
+                replies_count,
+                clean_comment: clean_com,
+                number_prefix: "#",
+                has_number_button: true,
+                has_select_button: true,
+                has_delete_button: true,
+                is_you,
+                quotes_you,
+                is_matched: false,
+                show_op_badge: true,
+                show_sticky_badge: true,
+                show_deleted_badge: true,
+                leading_header_items: &leading_items,
+                trailing_header_items: &[],
+                right_header_items: &[],
+                min_inner_width: 0.0,
+                body_footer_min_width: 0.0,
+            })
+        }
+    };
+
+    let max_card_inner_w = (max_outer_w - 16.0).min(vw - 40.0).max(160.0);
+    let inner_width = (card_outer_w - 16.0).max(160.0);
+
+    let mut top_header_col_h = line_h.max(17.0);
+    if post.is_op() || post.is_sticky() || post.is_deleted() {
+        top_header_col_h = top_header_col_h.max(18.5);
+    }
+    if post.has_file() {
+        top_header_col_h += 2.0 + 14.5;
+    }
+
+    let is_exp_image = is_expanded_media && !post.is_video();
+    let (media_w, media_h) = if post.has_file() {
+        let (tw, th) = match (post.tn_w, post.tn_h, post.w, post.h) {
+            (_, _, Some(w), Some(h)) if is_exp_image && w > 0 && h > 0 => (w as f32, h as f32),
+            (Some(tw), Some(th), _, _) if tw > 0 && th > 0 => (tw as f32, th as f32),
+            (_, _, Some(w), Some(h)) if w > 0 && h > 0 => (w as f32, h as f32),
+            _ => (max_thumb_box, max_thumb_box * 0.75),
+        };
+        if is_exp_image {
+            compute_fitted_expanded_image_dims(
+                tw.round().max(1.0) as u32,
+                th.round().max(1.0) as u32,
+                max_card_inner_w,
+                max_exp_h,
+            )
+        } else {
+            let scale_f = (max_thumb_box / tw.max(1.0))
+                .min(max_thumb_box / th.max(1.0))
+                .min(1.0);
+            let h = (th * scale_f).round().max(35.0) + if post.is_video() { 22.3 } else { 0.0 };
+            ((tw * scale_f).round().max(35.0), h)
+        }
+    } else {
+        (0.0, 0.0)
+    };
+
+    let should_push_down = is_exp_image
+        && should_push_down_expanded_media(max_card_inner_w, media_w, 8.0, scale, 0.0);
+    let right_col_width = if post.has_file() && !should_push_down {
+        (inner_width - media_w - 8.0).max(40.0)
+    } else {
+        inner_width
+    };
+
+    let mut right_col_items = 0usize;
+    let mut right_col_h = 0.0f32;
+
+    if let Some(sub) = post.clean_sub()
+        && !sub.is_empty()
+    {
+        let h = measure_exact_text_height(&sub, s_sub, right_col_width).max(sub_line_h);
+        right_col_h += h;
+        right_col_items += 1;
+    }
+
+    if let Some(clean) = clean_com
+        && !clean.is_empty()
+    {
+        let h = measure_exact_text_height(clean, s_body, right_col_width).max(line_h);
+        right_col_h += h;
+        right_col_items += 1;
+    }
+
+    if replies_count > 0 {
+        right_col_h += 18.0;
+        right_col_items += 1;
+    }
+    if right_col_items > 1 {
+        right_col_h += ((right_col_items - 1) as f32) * 4.0;
+    }
+
+    let body_h = if post.has_file() {
+        if should_push_down {
+            if right_col_items > 0 {
+                media_h + 6.0 + right_col_h
+            } else {
+                media_h
+            }
+        } else {
+            media_h.max(right_col_h)
+        }
+    } else {
+        right_col_h
+    };
+
+    let mut card_col_h = top_header_col_h;
+    let mut card_col_items = 1usize;
+    if post.has_file() || right_col_items > 0 {
+        card_col_h += body_h;
+        card_col_items += 1;
+    }
+
+    let nested_children_count = session
+        .nested_quotes
+        .iter()
+        .filter(|(path, _)| path.first().copied() == Some(post.no))
+        .count();
+    if nested_children_count > 0 {
+        card_col_h += (nested_children_count as f32) * 165.0;
+        card_col_items += 1;
+    }
+
+    if session
+        .delete_confirm
+        .as_ref()
+        .is_some_and(|dc| dc.post_no == post.no)
+    {
+        card_col_h += 44.0;
+        card_col_items += 1;
+    }
+
+    if card_col_items > 1 {
+        card_col_h += ((card_col_items - 1) as f32) * 4.0;
+    }
+    16.0 + card_col_h
 }

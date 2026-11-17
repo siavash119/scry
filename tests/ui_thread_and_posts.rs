@@ -1,42 +1,40 @@
 mod common;
-use common::create_test_app;
+use common::{create_test_app, TestApp};
 
 use rschan::gui::app::Message;
 use rschan::gui::components::board_view::BoardMessage;
-use rschan::model::tab::{
-    ChanFlatTabItemExt, ChanRoute, ChanTabKindExt, ChanTabNodeExt, TabKind, TabTree,
-};
+use rschan::model::tab::{ChanRoute, ChanTabKindExt, TabKind};
 
 #[test]
 fn test_iced_app_message_open_thread_and_select() {
     let mut app = create_test_app();
-    assert_eq!(app.tab_tree.nodes.len(), 1);
+    assert_eq!(app.tree().nodes.len(), 1);
 
     // Dispatch opening a thread from BoardMessage
-    let _ = app.update(Message::Board(BoardMessage::OpenThread {
+    let _ = app.send(Message::Board(BoardMessage::OpenThread {
         board_code: "g".to_string(),
         thread_no: 123456,
         title: "/g/ - Test Thread".to_string(),
     }));
 
-    assert_eq!(app.tab_tree.nodes.len(), 2);
-    let active_tab = app.tab_tree.get_active_tab().unwrap();
+    assert_eq!(app.tree().nodes.len(), 2);
+    let active_tab = app.tree().get_active_tab().unwrap();
     assert_eq!(active_tab.title, "/g/ - Test Thread");
-    assert!(matches!(active_tab.kind, TabKind::View(ChanRoute::Thread { ref board_code, thread_no, .. }) if board_code == "g" && thread_no == 123456));
+    assert!(matches!(app.active_chan_route(), Some(ChanRoute::Thread { ref board_code, thread_no, .. }) if board_code == "g" && thread_no == 123456));
 }
 
 #[test]
 fn test_dead_thread_404_marks_tab_dead_and_stops_auto_update() {
     let mut app = create_test_app();
-    app.settings.auto_update_threads = true;
+    app.chan_mut().settings.auto_update_threads = true;
 
     // 1. Add thread tab t1
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/g/ - #88888".to_string(),
         TabKind::thread("g".to_string(), 88888, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
     // Initial load succeeds with 3 posts
     let posts = vec![
@@ -44,16 +42,19 @@ fn test_dead_thread_404_marks_tab_dead_and_stops_auto_update() {
         rschan::model::api::post::Post { no: 88889, resto: 88888, name: "Anon".to_string(), ..Default::default() },
         rschan::model::api::post::Post { no: 88890, resto: 88888, name: "Anon".to_string(), ..Default::default() },
     ];
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: t1,
         result: Ok(rschan::model::api::Thread { posts }),
     });
 
-    assert!(!app.tab_states[&t1].is_dead());
-    assert!(!app.tab_tree.get_node(t1).unwrap().is_dead());
+    assert!(!app.tab(t1).is_dead());
+    assert_ne!(
+        app.tree().get_node(t1).unwrap().badge.alert_label.as_deref(),
+        Some("404")
+    );
 
     // 2. Thread receives 404 Not Found on update (pruned/dead)
-    let _ = app.update(Message::ThreadAutoUpdated {
+    let _ = app.send(Message::ThreadAutoUpdated {
         tab_id: t1,
         board_code: "g".to_string(),
         thread_no: 88888,
@@ -61,20 +62,23 @@ fn test_dead_thread_404_marks_tab_dead_and_stops_auto_update() {
     });
 
     // 3. Tab state and node MUST be marked as dead
-    assert!(app.tab_states[&t1].is_dead());
-    assert!(app.tab_tree.get_node(t1).unwrap().is_dead());
+    assert!(app.tab(t1).is_dead());
+    assert_eq!(
+        app.tree().get_node(t1).unwrap().badge.alert_label.as_deref(),
+        Some("404")
+    );
     // Offline archive is preserved!
-    assert!(app.tab_states[&t1].thread_data.is_some());
-    assert_eq!(app.tab_states[&t1].thread_data.as_ref().unwrap().posts.len(), 3);
+    assert!(app.tab(t1).thread_data().is_some());
+    assert_eq!(app.tab(t1).thread_data().unwrap().posts.len(), 3);
 
-    // 4. In sidebar flattened list, is_dead must be true
-    let flat = app.tab_tree.flatten_visible();
+    // 4. In sidebar flattened list, 404 alert badge must be present
+    let flat = app.tree().flatten_visible();
     let flat_t1 = flat.iter().find(|item| item.id == t1).unwrap();
-    assert!(flat_t1.is_dead());
+    assert_eq!(flat_t1.badge.alert_label.as_deref(), Some("404"));
 
     // 5. Subsequent AutoUpdateTick must NOT create any tasks for t1
     // AutoUpdateTick skips dead threads
-    let update_task = app.update(Message::AutoUpdateTick);
+    let update_task = app.send(Message::AutoUpdateTick);
     // Since t1 is dead, it produces Task::none() or 0 tasks
     let _ = update_task;
 
@@ -85,14 +89,14 @@ fn test_dead_thread_404_marks_tab_dead_and_stops_auto_update() {
 #[test]
 fn test_archived_thread_marked_dead_and_stops_auto_update() {
     let mut app = create_test_app();
-    app.settings.auto_update_threads = true;
+    app.chan_mut().settings.auto_update_threads = true;
 
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/g/ - #77777".to_string(),
         TabKind::thread("g".to_string(), 77777, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
     // Thread OP has archived: Some(1)
     let posts = vec![
@@ -107,17 +111,23 @@ fn test_archived_thread_marked_dead_and_stops_auto_update() {
     assert!(thread.is_dead());
     assert!(thread.is_archived());
 
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: t1,
         result: Ok(thread),
     });
 
-    assert!(app.tab_states[&t1].is_dead());
-    assert!(app.tab_tree.get_node(t1).unwrap().is_dead());
+    assert!(app.tab(t1).is_dead());
+    assert_eq!(
+        app.tree().get_node(t1).unwrap().badge.alert_label.as_deref(),
+        Some("404")
+    );
 
-    // Sidebar includes is_dead
-    let flat = app.tab_tree.flatten_visible();
-    assert!(flat.iter().find(|i| i.id == t1).unwrap().is_dead());
+    // Sidebar includes 404 alert badge
+    let flat = app.tree().flatten_visible();
+    assert_eq!(
+        flat.iter().find(|i| i.id == t1).unwrap().badge.alert_label.as_deref(),
+        Some("404")
+    );
 
     // View renders cleanly
     let _ = app.view();
@@ -127,15 +137,15 @@ fn test_archived_thread_marked_dead_and_stops_auto_update() {
 fn test_jk_scroll_alignment_for_large_posts() {
     let mut app = create_test_app();
 
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/g/ - #456".to_string(),
         TabKind::thread("g".to_string(), 456, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
     // Large post: height 900 > viewport height (700 - 16 = 684)
-    let large_placement = rschan::gui::operation::WidgetPlacement {
+    let large_placement = rschan::bough_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 50.0,
             y: 250.0,
@@ -152,7 +162,7 @@ fn test_jk_scroll_alignment_for_large_posts() {
 
     // 1. When scrolling down using 'j' (is_nav_down = true):
     // Large post must position at the top of the view
-    let _task_j = app.update(Message::PostBoundsResolved {
+    let _task_j = app.send(Message::PostBoundsResolved {
         placement: Some(large_placement),
         is_nav_down: true,
         scroller_id: iced::widget::Id::new(rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
@@ -160,7 +170,7 @@ fn test_jk_scroll_alignment_for_large_posts() {
 
     // 2. When scrolling up using 'k' (is_nav_down = false):
     // Large post must position bottom of post at the bottom of the view
-    let _task_k = app.update(Message::PostBoundsResolved {
+    let _task_k = app.send(Message::PostBoundsResolved {
         placement: Some(large_placement),
         is_nav_down: false,
         scroller_id: iced::widget::Id::new(rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
@@ -171,12 +181,12 @@ fn test_jk_scroll_alignment_for_large_posts() {
 fn test_quote_reply_left_click_nests_and_unnests_post() {
     let mut app = create_test_app();
 
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/g/ - #100".to_string(),
         TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
     let thread = rschan::model::api::Thread {
         posts: vec![
@@ -184,36 +194,36 @@ fn test_quote_reply_left_click_nests_and_unnests_post() {
             rschan::model::api::post::Post { no: 101, resto: 100, com: Some(">>100 this is reply".to_string()), ..Default::default() },
         ],
     };
-    app.tab_states.entry(t1).or_default().thread_data = Some(thread);
+    app.tab_mut(t1).set_thread_data(Some(thread));
 
     // 1. Left-click quote >>100 on post 101: nests post 100
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![101],
         target: rschan::model::api::post::QuoteTarget::Local(100),
     }));
-    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![101], 100)), "Left click must nest reply post");
+    assert!(app.tab(t1).nested_quotes.contains(&(vec![101], 100)), "Left click must nest reply post");
 
     // View renders with nested post cleanly
     let _ = app.view();
 
     // 2. Left-click again: un-nests post 100
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![101],
         target: rschan::model::api::post::QuoteTarget::Local(100),
     }));
-    assert!(!app.tab_states[&t1].nested_quotes.contains(&(vec![101], 100)), "Second left click must un-nest reply post");
+    assert!(!app.tab(t1).nested_quotes.contains(&(vec![101], 100)), "Second left click must un-nest reply post");
 }
 
 #[test]
 fn test_quote_reply_right_click_selects_and_scrolls_to_post() {
     let mut app = create_test_app();
 
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/g/ - #200".to_string(),
         TabKind::thread("g".to_string(), 200, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
     let thread = rschan::model::api::Thread {
         posts: vec![
@@ -222,36 +232,36 @@ fn test_quote_reply_right_click_selects_and_scrolls_to_post() {
             rschan::model::api::post::Post { no: 202, resto: 200, com: Some(">>200 check this".to_string()), ..Default::default() },
         ],
     };
-    app.tab_states.entry(t1).or_default().thread_data = Some(thread);
-    app.tab_states.entry(t1).or_default().focused_idx = 2;
+    app.tab_mut(t1).set_thread_data(Some(thread));
+    app.tab_mut(t1).focused_idx = 2;
 
     // Right-click quote >>200: selects and scrolls to post 200 (focused_idx = 0)
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteRightClicked {
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteRightClicked {
         target: rschan::model::api::post::QuoteTarget::Local(200),
     }));
-    assert_eq!(app.tab_states[&t1].focused_idx, 0, "Right click must select and scroll to quoted post");
+    assert_eq!(app.tab(t1).focused_idx, 0, "Right click must select and scroll to quoted post");
 }
 
 #[test]
 fn test_cross_thread_quote_opens_sibling_tab_and_selects_post() {
     let mut app = create_test_app();
 
-    let parent_container_id = app.tab_tree.add_tab(
+    let parent_container_id = app.add_tab(
         None,
         "Parent Container".to_string(),
         TabKind::Container,
     );
 
     // Current thread is a child of parent_container_id
-    let current_thread_id = app.tab_tree.add_tab(
+    let current_thread_id = app.add_tab(
         Some(parent_container_id),
         "/g/ - #300".to_string(),
         TabKind::thread("g".to_string(), 300, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(current_thread_id);
+    let _ = app.select_tab(current_thread_id);
 
     // Left-click cross reply to >>>/v/999#p9999
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![301],
         target: rschan::model::api::post::QuoteTarget::CrossThread {
             board_code: "v".to_string(),
@@ -261,25 +271,28 @@ fn test_cross_thread_quote_opens_sibling_tab_and_selects_post() {
     }));
 
     // New active tab must be a sibling tab (parent_id == Some(parent_container_id))
-    let active_tab = app.tab_tree.get_active_tab().unwrap();
-    assert_ne!(active_tab.id, current_thread_id);
-    assert_eq!(active_tab.parent_id, Some(parent_container_id), "New thread tab must be opened as a sibling tab in tree");
-    assert!(matches!(active_tab.kind, TabKind::View(ChanRoute::Thread { thread_no, ref board_code, .. }) if thread_no == 999 && board_code == "v"));
+    let (active_id, active_parent_id) = {
+        let active_tab = app.tree().get_active_tab().unwrap();
+        (active_tab.id, active_tab.parent_id)
+    };
+    assert_ne!(active_id, current_thread_id);
+    assert_eq!(active_parent_id, Some(parent_container_id), "New thread tab must be opened as a sibling tab in tree");
+    assert!(matches!(app.active_chan_route(), Some(ChanRoute::Thread { thread_no, ref board_code, .. }) if thread_no == 999 && board_code == "v"));
 
     // Pending target post must be set to 9999
-    assert_eq!(app.tab_states[&active_tab.id].pending_target_post, Some(9999));
+    assert_eq!(app.tab(active_id).pending_target_post(), Some(9999));
 }
 
 #[test]
 fn test_recursive_deeper_nested_comments() {
     let mut app = create_test_app();
 
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/g/ - #1".to_string(),
         TabKind::thread("g".to_string(), 1, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
     // Chain of posts: 1 <- 2 <- 3 <- 4
     let thread = rschan::model::api::Thread {
@@ -290,38 +303,38 @@ fn test_recursive_deeper_nested_comments() {
             rschan::model::api::post::Post { no: 4, resto: 1, com: Some(">>3 reply to 3".to_string()), ..Default::default() },
         ],
     };
-    app.tab_states.entry(t1).or_default().thread_data = Some(thread);
+    app.tab_mut(t1).set_thread_data(Some(thread));
 
     // 1. Click >>3 inside Post 4: nests Post 3 inside Post 4 [path: vec![4]]
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![4],
         target: rschan::model::api::post::QuoteTarget::Local(3),
     }));
-    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![4], 3)));
+    assert!(app.tab(t1).nested_quotes.contains(&(vec![4], 3)));
 
     // 2. Click >>2 inside the now-nested Post 3: nests Post 2 inside Post 3 under branch [4, 3]!
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![4, 3],
         target: rschan::model::api::post::QuoteTarget::Local(2),
     }));
-    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![4, 3], 2)));
+    assert!(app.tab(t1).nested_quotes.contains(&(vec![4, 3], 2)));
 
     // Verify Post 2 is NOT nested under original top-level post 3:
     assert!(
-        !app.tab_states[&t1].nested_quotes.contains(&(vec![3], 2)),
+        !app.tab(t1).nested_quotes.contains(&(vec![3], 2)),
         "Post 2 must only nest in the clicked post [4, 3], NOT original post [3]"
     );
 
     // 3. Click >>1 inside the deeper-nested Post 2: nests Post 1 inside Post 2 under branch [4, 3, 2]!
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![4, 3, 2],
         target: rschan::model::api::post::QuoteTarget::Local(1),
     }));
-    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![4, 3, 2], 1)));
+    assert!(app.tab(t1).nested_quotes.contains(&(vec![4, 3, 2], 1)));
 
     // Verify Post 1 is NOT nested under original post 2:
     assert!(
-        !app.tab_states[&t1].nested_quotes.contains(&(vec![2], 1)),
+        !app.tab(t1).nested_quotes.contains(&(vec![2], 1)),
         "Post 1 must only nest in clicked branch [4, 3, 2], NOT original post [2]"
     );
 
@@ -329,25 +342,25 @@ fn test_recursive_deeper_nested_comments() {
     let _ = app.view();
 
     // 5. Un-nest Post 2 by clicking quote again on Post 3 [path: vec![4, 3]]
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![4, 3],
         target: rschan::model::api::post::QuoteTarget::Local(2),
     }));
-    assert!(!app.tab_states[&t1].nested_quotes.contains(&(vec![4, 3], 2)));
-    assert!(!app.tab_states[&t1].nested_quotes.contains(&(vec![4, 3, 2], 1)), "Descendants of un-nested branch must be cleaned up");
-    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![4], 3)), "Post 3 should remain nested inside Post 4");
+    assert!(!app.tab(t1).nested_quotes.contains(&(vec![4, 3], 2)));
+    assert!(!app.tab(t1).nested_quotes.contains(&(vec![4, 3, 2], 1)), "Descendants of un-nested branch must be cleaned up");
+    assert!(app.tab(t1).nested_quotes.contains(&(vec![4], 3)), "Post 3 should remain nested inside Post 4");
 }
 
 #[test]
 fn test_expand_images_in_nested_replies() {
     let mut app = create_test_app();
 
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/g/ - #10".to_string(),
         TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
     let thread = rschan::model::api::Thread {
         posts: vec![
@@ -365,28 +378,28 @@ fn test_expand_images_in_nested_replies() {
             },
         ],
     };
-    app.tab_states.entry(t1).or_default().thread_data = Some(thread);
+    app.tab_mut(t1).set_thread_data(Some(thread));
 
     // 1. Nest Post 20 under Post 10
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![10],
         target: rschan::model::api::post::QuoteTarget::Local(20),
     }));
-    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 20)));
+    assert!(app.tab(t1).nested_quotes.contains(&(vec![10], 20)));
 
     // 2. Expand image inside nested reply (Post 20 under Post 10)
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![10, 20])));
-    assert!(app.tab_states[&t1].expanded_media.contains(&vec![10, 20]), "Nested reply media must be marked expanded");
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![10, 20])));
+    assert!(app.tab(t1).expanded_media.contains(&vec![10, 20]), "Nested reply media must be marked expanded");
 
     // CRUCIAL: Original reply image MUST NOT be expanded!
-    assert!(!app.tab_states[&t1].expanded_media.contains(&vec![20]), "Original reply image must NOT be expanded when expanding in nested reply");
+    assert!(!app.tab(t1).expanded_media.contains(&vec![20]), "Original reply image must NOT be expanded when expanding in nested reply");
 
     // 3. Render view: nested reply renders expanded image cleanly without panic
     let _ = app.view();
 
     // 4. Toggle expand again: collapses back to thumbnail
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![10, 20])));
-    assert!(!app.tab_states[&t1].expanded_media.contains(&vec![10, 20]), "Second toggle collapses nested reply media");
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![10, 20])));
+    assert!(!app.tab(t1).expanded_media.contains(&vec![10, 20]), "Second toggle collapses nested reply media");
 
     let _ = app.view();
 }
@@ -411,12 +424,12 @@ fn test_nested_reply_media_expansion_targets_nested_card_not_original() {
 fn test_greentext_full_line_rendering() {
     let mut app = create_test_app();
 
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/g/ - #50".to_string(),
         TabKind::thread("g".to_string(), 50, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
     let thread = rschan::model::api::Thread {
         posts: vec![
@@ -428,7 +441,7 @@ fn test_greentext_full_line_rendering() {
             },
         ],
     };
-    app.tab_states.entry(t1).or_default().thread_data = Some(thread);
+    app.tab_mut(t1).set_thread_data(Some(thread));
 
     // Verify view renders greentext multi-word lines cleanly without panic
     let _ = app.view();
@@ -438,12 +451,12 @@ fn test_greentext_full_line_rendering() {
 fn test_post_replies_buttons_and_comment_text_preservation() {
     let mut app = create_test_app();
 
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/g/ - #10".to_string(),
         TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
     let thread = rschan::model::api::Thread {
         posts: vec![
@@ -467,41 +480,43 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
             },
         ],
     };
-    let state = app.tab_states.entry(t1).or_default();
-    state.thread_data = Some(thread.clone());
-    state.ensure_comment_contents();
+    {
+        let state = app.tab_mut(t1);
+        state.set_thread_data(Some(thread.clone()));
+        state.ensure_comment_contents();
+    }
 
     // 1. Post 10 has replies from 20 and 30
     assert_eq!(thread.replies_to(10), vec![20, 30]);
 
     // 2. Both posts have selectable comment content in comment_contents
-    let content_10 = app.tab_states[&t1].comment_contents.get(&vec![10]).unwrap();
+    let content_10 = app.tab(t1).comment_contents.get(&vec![10]).unwrap();
     assert_eq!(content_10.text(), "Original post text that must never disappear");
 
     // Select text on Post 10: selection is active and copyable
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::CommentAction {
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::CommentAction {
         path: vec![10],
         post_no: 10,
         action: iced::widget::text_editor::Action::SelectAll,
     }));
-    let content_10_selected = app.tab_states[&t1].comment_contents.get(&vec![10]).unwrap();
+    let content_10_selected = app.tab(t1).comment_contents.get(&vec![10]).unwrap();
     assert_eq!(content_10_selected.selection(), Some("Original post text that must never disappear".to_string()));
 
     // 3. Click the reply button for >>20 on Post 10 to nest it
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![10],
         target: rschan::model::api::post::QuoteTarget::Local(20),
     }));
-    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 20)));
+    assert!(app.tab(t1).nested_quotes.contains(&(vec![10], 20)));
 
     // Both top-level Post 10 and nested Post 20 have distinct comment contents!
-    assert!(app.tab_states[&t1].comment_contents.contains_key(&vec![10]));
-    assert!(app.tab_states[&t1].comment_contents.contains_key(&vec![10, 20]));
+    assert!(app.tab(t1).comment_contents.contains_key(&vec![10]));
+    assert!(app.tab(t1).comment_contents.contains_key(&vec![10, 20]));
 
     // 4. Render view: original post text must remain intact alongside nested reply (never disappears)
     let _ = app.view();
 
-    let original_post = app.tab_states[&t1].thread_data.as_ref().unwrap().find_post(10).unwrap();
+    let original_post = app.tab(t1).thread_data().unwrap().find_post(10).unwrap();
     assert_eq!(original_post.clean_com().unwrap(), "Original post text that must never disappear");
 
     // 5. Verify quote target detection at column in text editor
@@ -515,11 +530,11 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
     );
 
     // 6. Click inline quote >>10 inside Post 20 to un-nest
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![10],
         target: rschan::model::api::post::QuoteTarget::Local(20),
     }));
-    assert!(!app.tab_states[&t1].nested_quotes.contains(&(vec![10], 20)));
+    assert!(!app.tab(t1).nested_quotes.contains(&(vec![10], 20)));
 
     let _ = app.view();
 }
@@ -564,12 +579,12 @@ fn test_quote_target_at_col_bounds_safety_and_whitespace() {
 fn test_quote_replies_clickable_in_nested_replies() {
     let mut app = create_test_app();
 
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/g/ - #10".to_string(),
         TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
     let thread = rschan::model::api::Thread {
         posts: vec![
@@ -587,24 +602,26 @@ fn test_quote_replies_clickable_in_nested_replies() {
             },
         ],
     };
-    let state = app.tab_states.entry(t1).or_default();
-    state.thread_data = Some(thread.clone());
-    state.ensure_comment_contents();
+    {
+        let state = app.tab_mut(t1);
+        state.set_thread_data(Some(thread.clone()));
+        state.ensure_comment_contents();
+    }
 
     // 1. Nest Post 20 under Post 10
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![10],
         target: rschan::model::api::post::QuoteTarget::Local(20),
     }));
-    assert!(app.tab_states[&t1].nested_quotes.contains(&(vec![10], 20)));
+    assert!(app.tab(t1).nested_quotes.contains(&(vec![10], 20)));
 
     // 2. Click quote reply >>10 inside the nested Post 20!
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
         path: vec![10, 20],
         target: rschan::model::api::post::QuoteTarget::Local(10),
     }));
     assert!(
-        app.tab_states[&t1].nested_quotes.contains(&(vec![10, 20], 10)),
+        app.tab(t1).nested_quotes.contains(&(vec![10, 20], 10)),
         "Quote reply inside nested reply must be clickable and nest"
     );
 
@@ -616,12 +633,12 @@ fn test_quote_replies_clickable_in_nested_replies() {
 fn test_clicking_post_card_selects_it() {
     let mut app = create_test_app();
 
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/g/ - #10".to_string(),
         TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
     let thread = rschan::model::api::Thread {
         posts: vec![
@@ -639,22 +656,24 @@ fn test_clicking_post_card_selects_it() {
             },
         ],
     };
-    let state = app.tab_states.entry(t1).or_default();
-    state.thread_data = Some(thread);
-    state.ensure_comment_contents();
-    state.focused_idx = 0;
+    {
+        let state = app.tab_mut(t1);
+        state.set_thread_data(Some(thread));
+        state.ensure_comment_contents();
+        state.focused_idx = 0;
+    }
 
     // 1. Clicking on Post 20's card selects it (focused_idx = 1)
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::PostFocused(1)));
-    assert_eq!(app.tab_states[&t1].focused_idx, 1);
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::PostFocused(1)));
+    assert_eq!(app.tab(t1).focused_idx, 1);
 
     // 2. Clicking inside Post 10's comment area also selects it (focused_idx = 0)
-    let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::CommentAction {
+    let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::CommentAction {
         path: vec![10],
         post_no: 10,
         action: iced::widget::text_editor::Action::Click(iced::Point::ORIGIN, iced::advanced::mouse::click::Kind::Single),
     }));
-    assert_eq!(app.tab_states[&t1].focused_idx, 0);
+    assert_eq!(app.tab(t1).focused_idx, 0);
 
     // 3. Render view confirms selection highlight and card rendering
     let _ = app.view();
@@ -664,12 +683,12 @@ fn test_clicking_post_card_selects_it() {
 fn test_c_keybind_toggles_nested_replies_and_quotes() {
     let mut app = create_test_app();
 
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/g/ - #10".to_string(),
         TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
     let thread = rschan::model::api::Thread {
         posts: vec![
@@ -700,39 +719,41 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
         ],
     };
 
-    let state = app.tab_states.entry(t1).or_default();
-    state.thread_data = Some(thread);
-    state.ensure_comment_contents();
-    state.focused_idx = 0; // Post 10 selected
+    {
+        let state = app.tab_mut(t1);
+        state.set_thread_data(Some(thread));
+        state.ensure_comment_contents();
+        state.focused_idx = 0; // Post 10 selected
+    }
 
     // 1. Initially no nested posts; expand post 10's image
-    assert!(app.tab_states[&t1].nested_quotes.is_empty());
-    app.tab_states.get_mut(&t1).unwrap().expanded_media.push(vec![10]);
-    assert!(app.tab_states[&t1].expanded_media.contains(&vec![10]));
+    assert!(app.tab(t1).nested_quotes.is_empty());
+    app.tab_mut(t1).expanded_media.push(vec![10]);
+    assert!(app.tab(t1).expanded_media.contains(&vec![10]));
 
     // 2. Press 'c' keybind: nests all replies (20, 30) and quotes (5) for selected post 10 (just 1 level)
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::TogglePostNesting));
+    let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
 
     // Verify sorted ascending by post number: 5, then 20, then 30!
     assert_eq!(
-        app.tab_states[&t1].nested_quotes,
+        app.tab(t1).nested_quotes,
         vec![(vec![10], 5), (vec![10], 20), (vec![10], 30)],
         "Auto-expanded nested replies and quotes must be sorted by post number"
     );
-    assert_eq!(app.tab_states[&t1].nested_quotes.len(), 3, "Only 1 level of nesting");
-    assert!(app.tab_states[&t1].expanded_media.contains(&vec![10]), "Image must remain expanded when nesting");
+    assert_eq!(app.tab(t1).nested_quotes.len(), 3, "Only 1 level of nesting");
+    assert!(app.tab(t1).expanded_media.contains(&vec![10]), "Image must remain expanded when nesting");
 
     // 3. Render view confirms all nested posts render cleanly
     let _ = app.view();
 
     // 4. Press 'c' keybind again: closes all nested posts since some were already nested under post 10
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::TogglePostNesting));
+    let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
     assert!(
-        app.tab_states[&t1].nested_quotes.is_empty(),
+        app.tab(t1).nested_quotes.is_empty(),
         "Pressing 'c' again must close all nested posts under selected post"
     );
     assert!(
-        app.tab_states[&t1].expanded_media.contains(&vec![10]),
+        app.tab(t1).expanded_media.contains(&vec![10]),
         "Unnesting all quotes/replies must NOT un-expand image"
     );
 
@@ -744,12 +765,12 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
 fn test_k_on_top_post_scrolls_to_top_and_j_on_bottom_post_scrolls_to_bottom() {
     let mut app = create_test_app();
 
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/g/ - #10".to_string(),
         TabKind::thread("g".to_string(), 10, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
     let thread = rschan::model::api::Thread {
         posts: vec![
@@ -768,29 +789,31 @@ fn test_k_on_top_post_scrolls_to_top_and_j_on_bottom_post_scrolls_to_bottom() {
         ],
     };
 
-    let state = app.tab_states.entry(t1).or_default();
-    state.thread_data = Some(thread);
-    state.ensure_comment_contents();
-    state.focused_idx = 0; // Top post selected
-    state.scroll_y = 350.0; // Scrolled down into long post
+    {
+        let state = app.tab_mut(t1);
+        state.set_thread_data(Some(thread));
+        state.ensure_comment_contents();
+        state.focused_idx = 0; // Top post selected
+        state.scroll_y = 350.0; // Scrolled down into long post
+    }
 
     // 1. Pressing 'k' on top post when scrolled down resets scroll_y to 0.0 and scrolls to top
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrev));
-    assert_eq!(app.tab_states[&t1].focused_idx, 0);
+    let _ = app.cmd(rschan::model::command::AppCommand::NavigatePrev);
+    assert_eq!(app.tab(t1).focused_idx, 0);
     assert_eq!(
-        app.tab_states[&t1].scroll_y, 0.0,
+        app.tab(t1).scroll_y, 0.0,
         "Pressing 'k' on top post must scroll up to the top"
     );
 
     // 2. Select bottom post
-    app.tab_states.get_mut(&t1).unwrap().focused_idx = 1;
-    app.tab_states.get_mut(&t1).unwrap().unread_count = 5;
+    app.tab_mut(t1).focused_idx = 1;
+    app.tab_mut(t1).unread_count = 5;
 
     // 3. Pressing 'j' on bottom post scrolls all the way down and clears unread counter
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
-    assert_eq!(app.tab_states[&t1].focused_idx, 1);
+    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNext);
+    assert_eq!(app.tab(t1).focused_idx, 1);
     assert_eq!(
-        app.tab_states[&t1].unread_count, 0,
+        app.tab(t1).unread_count, 0,
         "Pressing 'j' on bottom post must scroll all the way down and mark read"
     );
 }
@@ -812,12 +835,12 @@ fn test_post_country_flags_rendering_and_emoji_conversion() {
 
     // 2. Test rendering in thread view
     let mut app = create_test_app();
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/pol/ - 100".to_string(),
         TabKind::thread("pol".to_string(), 100, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
     let thread = Thread {
         posts: vec![
@@ -842,9 +865,11 @@ fn test_post_country_flags_rendering_and_emoji_conversion() {
         ],
     };
 
-    let state = app.tab_states.entry(t1).or_default();
-    state.thread_data = Some(thread);
-    state.ensure_comment_contents();
+    {
+        let state = app.tab_mut(t1);
+        state.set_thread_data(Some(thread));
+        state.ensure_comment_contents();
+    }
 
     // Render view confirms country flags render cleanly without error
     let _ = app.view();
@@ -852,7 +877,7 @@ fn test_post_country_flags_rendering_and_emoji_conversion() {
 
 #[test]
 fn test_alternating_odd_even_post_and_nested_background_colors() {
-    use rschan::gui::theme::{BG_CARD, BG_CARD_ALT, BG_INPUT, BG_INPUT_ALT};
+    use rschan::bough_iced::theme::{BG_CARD, BG_CARD_ALT, BG_INPUT, BG_INPUT_ALT};
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
 
@@ -861,14 +886,13 @@ fn test_alternating_odd_even_post_and_nested_background_colors() {
     assert_ne!(BG_INPUT, BG_INPUT_ALT, "BG_INPUT and BG_INPUT_ALT must be distinct shades");
 
     let mut app = create_test_app();
-    app.tab_tree = TabTree::new();
 
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/g/ - #100".to_string(),
         TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
     let thread = Thread {
         posts: vec![
@@ -896,10 +920,12 @@ fn test_alternating_odd_even_post_and_nested_background_colors() {
         ],
     };
 
-    let state = app.tab_states.entry(t1).or_default();
-    state.thread_data = Some(thread);
-    state.nested_quotes = vec![(vec![100], 101), (vec![100], 102)];
-    state.ensure_comment_contents();
+    {
+        let state = app.tab_mut(t1);
+        state.set_thread_data(Some(thread));
+        state.nested_quotes = vec![(vec![100], 101), (vec![100], 102)];
+        state.ensure_comment_contents();
+    }
 
     // 2. Render view confirms alternating post backgrounds and nested cards mount cleanly
     let _ = app.view();
@@ -911,14 +937,13 @@ fn test_post_with_many_replies_wraps_cleanly() {
     use rschan::model::api::Thread;
 
     let mut app = create_test_app();
-    app.tab_tree = TabTree::new();
 
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/g/ - Popular Thread".to_string(),
         TabKind::thread("g".to_string(), 1000, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
     // Create OP post 1000 and 40 replies quoting >>1000
     let mut posts = vec![Post {
@@ -938,12 +963,14 @@ fn test_post_with_many_replies_wraps_cleanly() {
     }
 
     let thread = Thread { posts };
-    let state = app.tab_states.entry(t1).or_default();
-    state.thread_data = Some(thread);
-    state.ensure_comment_contents();
+    {
+        let state = app.tab_mut(t1);
+        state.set_thread_data(Some(thread));
+        state.ensure_comment_contents();
+    }
 
     // Verify 40 replies are collected for OP post 1000
-    let replies = app.tab_states[&t1].thread_data.as_ref().unwrap().replies_to(1000);
+    let replies = app.tab(t1).thread_data().unwrap().replies_to(1000);
     assert_eq!(replies.len(), 40);
 
     // Render view confirms all 40 replies mount cleanly inside the wrapping row
@@ -954,9 +981,8 @@ fn test_post_with_many_replies_wraps_cleanly() {
 fn test_refactored_post_card_builder() {
     use rschan::gui::components::post_card::PostCard;
     use rschan::gui::components::rich_comment::render_comment_static;
-    use rschan::gui::theme::DARK_PALETTE;
+    use rschan::bough_iced::theme::DARK_PALETTE;
     use rschan::model::api::post::Post;
-    use std::path::Path;
 
     #[derive(Debug, Clone)]
     #[allow(dead_code)]
@@ -975,8 +1001,7 @@ fn test_refactored_post_card_builder() {
         ..Default::default()
     };
 
-    let storage_dir = Path::new("/tmp");
-    let card: iced::Element<TestMsg> = PostCard::new(&post, storage_dir, 0, &DARK_PALETTE)
+    let card: iced::Element<TestMsg> = PostCard::new(&post, 0, &DARK_PALETTE)
         .focused(true)
         .matched(true)
         .show_badges(true, true, true)
@@ -991,7 +1016,7 @@ fn test_refactored_post_card_builder() {
 #[test]
 fn test_refactored_rich_comment_rendering() {
     use rschan::gui::components::rich_comment::{render_comment_static, render_comment_with_clickable_quotes, QuoteAction};
-    use rschan::gui::theme::DARK_PALETTE;
+    use rschan::bough_iced::theme::DARK_PALETTE;
 
     #[derive(Debug, Clone)]
     #[allow(dead_code)]
@@ -1019,12 +1044,12 @@ fn test_large_thread_virtualization_and_performance() {
     let mut app = create_test_app();
 
     // 1. Create a large thread with 350 posts (simulating a high-volume /pol/ sticky)
-    let thread_tab = app.tab_tree.add_tab(
+    let thread_tab = app.add_tab(
         None,
         "/pol/ - #545472844".to_string(),
         TabKind::thread("pol".to_string(), 545472844, "Sticky Thread".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(thread_tab);
+    let _ = app.select_tab(thread_tab);
 
     let mut posts = Vec::new();
     for i in 0..350 {
@@ -1038,12 +1063,12 @@ fn test_large_thread_virtualization_and_performance() {
         });
     }
 
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: thread_tab,
         result: Ok(rschan::model::api::Thread { posts }),
     });
 
-    assert_eq!(app.tab_states[&thread_tab].thread_data.as_ref().unwrap().posts.len(), 350);
+    assert_eq!(app.tab(thread_tab).thread_data().unwrap().posts.len(), 350);
 
     // 2. Initial view render: virtualized window renders without panic or lag
     let start_time = std::time::Instant::now();
@@ -1053,17 +1078,17 @@ fn test_large_thread_virtualization_and_performance() {
 
     // 3. Navigation with 'j' steps through posts with exact heights (zero jitter)
     for _ in 0..15 {
-        let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNext));
+        let _ = app.cmd(rschan::model::command::AppCommand::NavigateNext);
     }
-    assert_eq!(app.tab_states[&thread_tab].focused_idx, 15);
+    assert_eq!(app.tab(thread_tab).focused_idx, 15);
 
     // 4. Jump to bottom 'G' jumps to post 349 smoothly with exact bounds
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateBottom));
-    assert_eq!(app.tab_states[&thread_tab].focused_idx, 349);
+    let _ = app.cmd(rschan::model::command::AppCommand::NavigateBottom);
+    assert_eq!(app.tab(thread_tab).focused_idx, 349);
 
     // 5. Jump back to top 'g'
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateTop));
-    assert_eq!(app.tab_states[&thread_tab].focused_idx, 0);
+    let _ = app.cmd(rschan::model::command::AppCommand::NavigateTop);
+    assert_eq!(app.tab(thread_tab).focused_idx, 0);
     let _ = app.view();
 }
 
@@ -1078,13 +1103,13 @@ fn test_pol_545472844_render_speed() {
     eprintln!("Loaded {} posts from /pol/ 545472844", thread.posts.len());
 
     let mut app = create_test_app();
-    let t = app.tab_tree.add_tab(
+    let t = app.add_tab(
         None,
         "/pol/ - 545472844".to_string(),
         TabKind::thread("pol".to_string(), 545472844, "Sticky".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t);
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.select_tab(t);
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: t,
         result: Ok(thread),
     });
@@ -1114,20 +1139,14 @@ fn test_clickable_url_highlighting_and_actions() {
     assert_eq!(quote_target_at_col(line, 10), Some(QuoteTarget::Url("https://crates.io".to_string())));
     assert_eq!(quote_target_at_col(line, 30), Some(QuoteTarget::Url("http://example.com".to_string())));
 
-    // 3. Verify QuoteLeftClicked with QuoteTarget::Url runs without error in IcedApp
+    // 3. Verify QuoteLeftClicked with QuoteTarget::Url runs without error in TestApp
     let mut app = create_test_app();
-    let tab_id = app.tab_tree.add_tab(
+    let tab_id = app.add_tab(
         None,
         "/g/ - #1".to_string(),
         TabKind::thread("g".to_string(), 1, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(tab_id);
-
-    // don't need to check this
-    // let _ = app.update(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
-    //     path: vec![1],
-    //     target: QuoteTarget::Url("https://crates.io".to_string()),
-    // }));
+    let _ = app.select_tab(tab_id);
 }
 
 #[test]
@@ -1138,14 +1157,14 @@ fn test_jk_navigation_uses_instant_scroll_animation() {
     assert_eq!(Animation::Instant, iced::widget::operation::Animation::Instant);
 
     let mut app = create_test_app();
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/g/ - #100".to_string(),
         TabKind::thread("g".to_string(), 100, "".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
-    let placement = rschan::gui::operation::WidgetPlacement {
+    let placement = rschan::bough_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 0.0,
             y: 400.0,
@@ -1161,13 +1180,13 @@ fn test_jk_navigation_uses_instant_scroll_animation() {
     };
 
     // Both j (down) and k (up) post navigation must complete synchronously without multi-frame smooth animation steps
-    let _task_j = app.update(Message::PostBoundsResolved {
+    let _task_j = app.send(Message::PostBoundsResolved {
         placement: Some(placement),
         is_nav_down: true,
         scroller_id: iced::widget::Id::new(rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
     });
 
-    let _task_k = app.update(Message::PostBoundsResolved {
+    let _task_k = app.send(Message::PostBoundsResolved {
         placement: Some(placement),
         is_nav_down: false,
         scroller_id: iced::widget::Id::new(rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID),
@@ -1179,12 +1198,12 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
     use rschan::model::api::post::Post;
     let mut app = create_test_app();
 
-    let t_id = app.tab_tree.add_tab(
+    let t_id = app.add_tab(
         None,
         "/g/ - #100".to_string(),
         TabKind::thread("g".to_string(), 100, "Nested Replies Test".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t_id);
+    let _ = app.select_tab(t_id);
 
     let p100 = Post {
         no: 100,
@@ -1223,90 +1242,92 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
         posts: vec![p100, p105, p108, p110],
     };
 
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: t_id,
         result: Ok(thread),
     });
 
-    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 0;
+    app.tab_mut(t_id).focused_idx = 0;
 
     // 1. Keybind 'c' (TogglePostNesting) nests direct replies to root post 100
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::TogglePostNesting));
-    let state = &app.tab_states[&t_id];
-    assert!(state.nested_quotes.contains(&(vec![100], 105)));
-    assert!(state.nested_quotes.contains(&(vec![100], 110)));
-    assert_eq!(state.focused_nested_path, None);
+    let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
+    {
+        let state = app.tab(t_id);
+        assert!(state.nested_quotes.contains(&(vec![100], 105)));
+        assert!(state.nested_quotes.contains(&(vec![100], 110)));
+        assert_eq!(state.focused_nested_path, None);
+    }
 
     // 2. Keybind 'J' (NavigateNextNested) selects the first nested reply: [100, 105]
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNextNested));
-    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105]));
+    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
+    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 105]));
 
     // 3. Keybind 'C' (ToggleSubNesting) nests replies to the selected nested reply 105
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::ToggleSubNesting));
-    assert!(app.tab_states[&t_id].nested_quotes.contains(&(vec![100, 105], 108)));
+    let _ = app.cmd(rschan::model::command::AppCommand::ToggleSubNesting);
+    assert!(app.tab(t_id).nested_quotes.contains(&(vec![100, 105], 108)));
 
     // 4. Keybind 'J' navigates recursively down into [100, 105, 108]
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNextNested));
-    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105, 108]));
+    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
+    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 105, 108]));
 
     // 5. Next 'J' moves to sibling branch [100, 110]
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNextNested));
-    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 110]));
+    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
+    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 110]));
 
     // 6. Next 'J' reaches the end and loops back to root post (None)
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNextNested));
-    assert_eq!(app.tab_states[&t_id].focused_nested_path, None);
+    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
+    assert_eq!(app.tab(t_id).focused_nested_path, None);
 
     // 7. Keybind 'K' (NavigatePrevNested) loops backwards to last nested reply: [100, 110]
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrevNested));
-    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 110]));
+    let _ = app.cmd(rschan::model::command::AppCommand::NavigatePrevNested);
+    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 110]));
 
     // 8. Keybind 'K' moves back to [100, 105, 108]
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrevNested));
-    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105, 108]));
+    let _ = app.cmd(rschan::model::command::AppCommand::NavigatePrevNested);
+    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 105, 108]));
 
     // 9. Keybind 'K' moves back to [100, 105]
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigatePrevNested));
-    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105]));
+    let _ = app.cmd(rschan::model::command::AppCommand::NavigatePrevNested);
+    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 105]));
 
     // 10. When nested reply is selected, 'o' (OpenSelected) expands image inline
-    assert!(!app.tab_states[&t_id].expanded_media.contains(&vec![100, 105]));
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
-    assert!(app.tab_states[&t_id].expanded_media.contains(&vec![100, 105]));
+    assert!(!app.tab(t_id).expanded_media.contains(&vec![100, 105]));
+    let _ = app.cmd(rschan::model::command::AppCommand::OpenSelected);
+    assert!(app.tab(t_id).expanded_media.contains(&vec![100, 105]));
 
     // Pressing 'o' again collapses the nested reply image
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenSelected));
-    assert!(!app.tab_states[&t_id].expanded_media.contains(&vec![100, 105]));
+    let _ = app.cmd(rschan::model::command::AppCommand::OpenSelected);
+    assert!(!app.tab(t_id).expanded_media.contains(&vec![100, 105]));
 
     // 11. When nested reply 105 is selected, 'O' (OpenImageExternal) visits the reply in the thread
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::OpenImageExternal));
+    let _ = app.cmd(rschan::model::command::AppCommand::OpenImageExternal);
     assert_eq!(
-        app.tab_states[&t_id].focused_idx, 1,
+        app.tab(t_id).focused_idx, 1,
         "'O' must visit the reply post (index 1 for post 105) in the thread"
     );
     assert_eq!(
-        app.tab_states[&t_id].focused_nested_path, None,
+        app.tab(t_id).focused_nested_path, None,
         "'O' must reset focused_nested_path after visiting reply"
     );
 
     // 12. Move focus back to post 100, select nested reply [100, 105], then press 'c'
-    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 0;
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::NavigateNextNested));
-    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105]));
+    app.tab_mut(t_id).focused_idx = 0;
+    let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
+    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 105]));
 
     // 'c' always un-nests at the root level:
-    let _ = app.update(Message::CommandTriggered(rschan::model::command::AppCommand::TogglePostNesting));
+    let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
     assert!(
-        app.tab_states[&t_id].nested_quotes.is_empty(),
+        app.tab(t_id).nested_quotes.is_empty(),
         "'c' must always un-nest all replies at root level"
     );
     assert_eq!(
-        app.tab_states[&t_id].focused_nested_path, None,
+        app.tab(t_id).focused_nested_path, None,
         "'c' must reset focused_nested_path when un-nesting"
     );
 
     // 13. Keybind configuration parsing checks
-    use rschan::gui::app::key_press_input_from_iced;
+    use rschan::bough_iced::key_press_input_from_iced;
     assert_eq!(
         rschan::model::command::parse_key_command(
             &key_press_input_from_iced(
@@ -1375,12 +1396,12 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
 
     // 2. In-App Jump List navigation flow
     let mut app = create_test_app();
-    let t_id = app.tab_tree.add_tab(
+    let t_id = app.add_tab(
         None,
         "/g/ - #100".to_string(),
         TabKind::thread("g".to_string(), 100, "Jump List Test".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t_id);
+    let _ = app.select_tab(t_id);
 
     let p100 = Post { no: 100, resto: 0, com: Some("OP 100".to_string()), ..Default::default() };
     let p105 = Post { no: 105, resto: 100, com: Some(">>100 Reply 105".to_string()), ..Default::default() };
@@ -1391,26 +1412,26 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
         posts: vec![p100, p105, p110, p120],
     };
 
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: t_id,
         result: Ok(thread),
     });
 
-    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 0;
+    app.tab_mut(t_id).focused_idx = 0;
 
     // Nest 105 under 100
-    let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostNesting));
-    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNextNested));
-    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105]));
+    let _ = app.cmd(AppCommand::TogglePostNesting);
+    let _ = app.cmd(AppCommand::NavigateNextNested);
+    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 105]));
 
     // Step A: Visit reply 105 in thread via 'O' (OpenImageExternal)
-    let _ = app.update(Message::CommandTriggered(AppCommand::OpenImageExternal));
-    assert_eq!(app.tab_states[&t_id].focused_idx, 1); // Post 105
-    assert_eq!(app.tab_states[&t_id].focused_nested_path, None);
+    let _ = app.cmd(AppCommand::OpenImageExternal);
+    assert_eq!(app.tab(t_id).focused_idx, 1); // Post 105
+    assert_eq!(app.tab(t_id).focused_nested_path, None);
 
     // Jump list now contains the original position at post 100 with nested path [100, 105]
     assert_eq!(
-        app.tab_states[&t_id].jump_list.history.first(),
+        app.tab(t_id).jump_list.history.first(),
         Some(&JumpPosition {
             post_no: 100,
             nested_path: Some(vec![100, 105]),
@@ -1419,50 +1440,50 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
 
     // Step B: Right-click quote >>120 to jump to post 120 (index 3)
     use rschan::gui::components::PostStreamMessage;
-    let _ = app.update(Message::PostStream(PostStreamMessage::QuoteRightClicked {
+    let _ = app.send(Message::PostStream(PostStreamMessage::QuoteRightClicked {
         target: QuoteTarget::Local(120),
     }));
-    assert_eq!(app.tab_states[&t_id].focused_idx, 3); // Post 120
+    assert_eq!(app.tab(t_id).focused_idx, 3); // Post 120
 
     // Step C: Press Ctrl+o (JumpBackward) -> should jump back to post 105 (index 1)
-    let _ = app.update(Message::CommandTriggered(AppCommand::JumpBackward));
-    assert_eq!(app.tab_states[&t_id].focused_idx, 1); // Back at post 105!
-    assert_eq!(app.tab_states[&t_id].focused_nested_path, None);
+    let _ = app.cmd(AppCommand::JumpBackward);
+    assert_eq!(app.tab(t_id).focused_idx, 1); // Back at post 105!
+    assert_eq!(app.tab(t_id).focused_nested_path, None);
 
     // Step D: Press Ctrl+o again -> should jump back to post 100 with nested path [100, 105]
-    let _ = app.update(Message::CommandTriggered(AppCommand::JumpBackward));
-    assert_eq!(app.tab_states[&t_id].focused_idx, 0); // Back at post 100!
-    assert_eq!(app.tab_states[&t_id].focused_nested_path, Some(vec![100, 105]));
+    let _ = app.cmd(AppCommand::JumpBackward);
+    assert_eq!(app.tab(t_id).focused_idx, 0); // Back at post 100!
+    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 105]));
 
     // Step E: Press Ctrl+i (JumpForward) -> jumps forward to post 105
-    let _ = app.update(Message::CommandTriggered(AppCommand::JumpForward));
-    assert_eq!(app.tab_states[&t_id].focused_idx, 1);
+    let _ = app.cmd(AppCommand::JumpForward);
+    assert_eq!(app.tab(t_id).focused_idx, 1);
 
     // Step F: Press Ctrl+i again -> jumps forward to post 120
-    let _ = app.update(Message::CommandTriggered(AppCommand::JumpForward));
-    assert_eq!(app.tab_states[&t_id].focused_idx, 3);
+    let _ = app.cmd(AppCommand::JumpForward);
+    assert_eq!(app.tab(t_id).focused_idx, 3);
 
     // Step G: Test Mouse Back button navigates through the jump list
-    let _ = app.update(Message::CommandTriggered(AppCommand::JumpBackward));
-    assert_eq!(app.tab_states[&t_id].focused_idx, 1); // Back at post 105!
+    let _ = app.cmd(AppCommand::JumpBackward);
+    assert_eq!(app.tab(t_id).focused_idx, 1); // Back at post 105!
 
     // Step H: Test Mouse Forward button navigates forward in the jump list
-    let _ = app.update(Message::CommandTriggered(AppCommand::JumpForward));
-    assert_eq!(app.tab_states[&t_id].focused_idx, 3); // Forward at post 120!
+    let _ = app.cmd(AppCommand::JumpForward);
+    assert_eq!(app.tab(t_id).focused_idx, 3); // Forward at post 120!
 
     // Step I: Right-clicking a nested quoted reply jumps to that post
-    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 0; // Focus post 100
-    let _ = app.update(Message::PostStream(PostStreamMessage::QuoteRightClicked {
+    app.tab_mut(t_id).focused_idx = 0; // Focus post 100
+    let _ = app.send(Message::PostStream(PostStreamMessage::QuoteRightClicked {
         target: QuoteTarget::Local(110),
     }));
-    assert_eq!(app.tab_states[&t_id].focused_idx, 2, "Right clicking quoted reply >>110 must jump to post 110 (index 2)");
+    assert_eq!(app.tab(t_id).focused_idx, 2, "Right clicking quoted reply >>110 must jump to post 110 (index 2)");
 
     // Mouse Back button returns to post 100
-    let _ = app.update(Message::CommandTriggered(AppCommand::JumpBackward));
-    assert_eq!(app.tab_states[&t_id].focused_idx, 0, "Mouse Back button must return to post 100");
+    let _ = app.cmd(AppCommand::JumpBackward);
+    assert_eq!(app.tab(t_id).focused_idx, 0, "Mouse Back button must return to post 100");
 
     // 3. Keybinding chord parsing checks
-    use rschan::gui::app::key_press_input_from_iced;
+    use rschan::bough_iced::key_press_input_from_iced;
     assert_eq!(
         rschan::model::command::parse_key_command(
             &key_press_input_from_iced(
@@ -1552,12 +1573,12 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
 
     // 2. Verify comment text selection works in ThreadView and Nested Replies
     let mut app = create_test_app();
-    let t_id = app.tab_tree.add_tab(
+    let t_id = app.add_tab(
         None,
         "/g/ - #100".to_string(),
         TabKind::thread("g".to_string(), 100, "Selectable Comment Test".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t_id);
+    let _ = app.select_tab(t_id);
 
     let p100 = Post {
         no: 100,
@@ -1572,7 +1593,7 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
         ..Default::default()
     };
 
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: t_id,
         result: Ok(rschan::model::api::Thread {
             posts: vec![p100.clone(), p105.clone()],
@@ -1580,41 +1601,41 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
     });
 
     // Both root comments are pre-populated in comment_contents
-    assert!(app.tab_states[&t_id].comment_contents.contains_key(&vec![100]));
-    assert!(app.tab_states[&t_id].comment_contents.contains_key(&vec![105]));
+    assert!(app.tab(t_id).comment_contents.contains_key(&vec![100]));
+    assert!(app.tab(t_id).comment_contents.contains_key(&vec![105]));
 
     // Perform SelectAll on OP comment [100] and verify selection text matches
-    let _ = app.update(Message::PostStream(PostStreamMessage::CommentAction {
+    let _ = app.send(Message::PostStream(PostStreamMessage::CommentAction {
         path: vec![100],
         post_no: 100,
         action: Action::SelectAll,
     }));
-    let selected = app.tab_states[&t_id].comment_contents[&vec![100]].selection();
+    let selected = app.tab(t_id).comment_contents[&vec![100]].selection();
     assert_eq!(
         selected.as_deref(),
         Some("Selectable OP comment line one\nSecond line of text")
     );
 
     // Right-clicking >>100 in post 105 via CommentRightClicked jumps to post 100 and records in JumpList
-    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 1; // Focus post 105
-    let _ = app.update(Message::PostStream(PostStreamMessage::CommentRightClicked {
+    app.tab_mut(t_id).focused_idx = 1; // Focus post 105
+    let _ = app.send(Message::PostStream(PostStreamMessage::CommentRightClicked {
         path: vec![105],
         post_no: 105,
         point: iced::Point::new(1.0, 0.5),
     }));
     assert_eq!(
-        app.tab_states[&t_id].focused_idx, 0,
+        app.tab(t_id).focused_idx, 0,
         "CommentRightClicked on >>100 must jump focus to post 100 (index 0)"
     );
     assert_eq!(
-        app.tab_states[&t_id].jump_list.history.last().map(|j| j.post_no),
+        app.tab(t_id).jump_list.history.last().map(|j| j.post_no),
         Some(105),
         "JumpList must record origin post 105"
     );
 
     // Double-click word selection on >>100 in post 105 selects the word without triggering QuoteLeftClicked
-    assert!(app.tab_states[&t_id].nested_quotes.is_empty());
-    let _ = app.update(Message::PostStream(PostStreamMessage::CommentAction {
+    assert!(app.tab(t_id).nested_quotes.is_empty());
+    let _ = app.send(Message::PostStream(PostStreamMessage::CommentAction {
         path: vec![105],
         post_no: 105,
         action: Action::Click(
@@ -1623,12 +1644,12 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
         ),
     }));
     assert!(
-        app.tab_states[&t_id].nested_quotes.is_empty(),
+        app.tab(t_id).nested_quotes.is_empty(),
         "Double-clicking to select a word must not toggle quote nesting"
     );
 
     // 3. Verify comment selection in ContainerMergedView, BoardView, and ArchiveView
-    let _ = app.update(Message::MergedLoaded {
+    let _ = app.send(Message::MergedLoaded {
         tab_id: t_id,
         result: Ok(vec![rschan::gui::components::container_merged_view::MergedPostItem {
             board_code: "g".to_string(),
@@ -1636,38 +1657,38 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
             post: p100.clone(),
         }]),
     });
-    let _ = app.update(Message::PostStream(PostStreamMessage::CommentAction {
+    let _ = app.send(Message::PostStream(PostStreamMessage::CommentAction {
         path: vec![100],
         post_no: 100,
         action: Action::SelectWord,
     }));
-    assert!(app.tab_states[&t_id].comment_contents.contains_key(&vec![100]));
+    assert!(app.tab(t_id).comment_contents.contains_key(&vec![100]));
 
-    let _ = app.update(Message::Board(BoardMessage::CommentAction {
+    let _ = app.send(Message::Board(BoardMessage::CommentAction {
         path: vec![100],
         post_no: 100,
         action: Action::SelectAll,
     }));
-    assert!(app.tab_states[&t_id].comment_contents[&vec![100]].selection().is_some());
+    assert!(app.tab(t_id).comment_contents[&vec![100]].selection().is_some());
 
-    let _ = app.update(Message::Archive(ArchiveMessage::CommentAction {
+    let _ = app.send(Message::Archive(ArchiveMessage::CommentAction {
         path: vec![100],
         thread_no: 100,
         action: Action::SelectAll,
     }));
-    assert!(app.tab_states[&t_id].comment_contents[&vec![100]].selection().is_some());
+    assert!(app.tab(t_id).comment_contents[&vec![100]].selection().is_some());
 }
 
 #[test]
 fn test_copy_post_text_and_media_keybinds_and_custom_config() {
-    use iced::keyboard::{key::Code, Key, Modifiers};
+    use iced::keyboard::{Key, Modifiers, key::Code};
+    use rschan::gui::app::CHAN_PLUGIN_ID;
     use rschan::model::api::post::Post;
 
     let mut app = create_test_app();
-    let temp_dir = app.settings.storage_directory.clone();
+    let temp_dir = app.chan().settings.storage_directory.clone();
 
-    app.tab_tree = TabTree::new();
-    let t_id = app.tab_tree.add_tab(
+    let t_id = app.add_tab(
         None,
         "/g/ - 500".to_string(),
         TabKind::View(ChanRoute::Thread {
@@ -1677,7 +1698,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
             site: "4chan".to_string(),
         }),
     );
-    app.tab_tree.select_tab(t_id);
+    let _ = app.select_tab(t_id);
 
     // Create a valid 2x2 PNG file at the expected original media archive path for post 500
     let p500 = Post {
@@ -1708,7 +1729,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     img_buf.put_pixel(1, 1, image::Rgba([0, 255, 0, 255]));
     img_buf.save(&orig_media_path).unwrap();
 
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: t_id,
         result: Ok(rschan::model::api::Thread {
             posts: vec![p500, p505],
@@ -1716,13 +1737,14 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     });
 
     // 1. Press 'y' -> copies focused root post (500) cleaned comment text to clipboard
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("y".into()),
-        code: Code::KeyY,
-        modifiers: Modifiers::empty(),
-        is_input_focused: false,
-    });
-    match &app.last_clipboard_content {
+    let _ = app.press_iced_key(
+        &Key::Character("y".into()),
+        &Code::KeyY,
+        &Modifiers::empty(),
+        false,
+    );
+    assert!(app.last_clipboard_content().is_some());
+    match &app.chan().last_clipboard_content {
         Some(iced::clipboard::Content::Text(txt)) => {
             assert_eq!(txt, "Root post cleaned comment\nsecond line");
         }
@@ -1730,14 +1752,14 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     }
 
     // 2. Focus nested reply [500, 505] and press 'y' -> copies nested reply text
-    app.tab_states.get_mut(&t_id).unwrap().focused_nested_path = Some(vec![500, 505]);
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("y".into()),
-        code: Code::KeyY,
-        modifiers: Modifiers::empty(),
-        is_input_focused: false,
-    });
-    match &app.last_clipboard_content {
+    app.tab_mut(t_id).focused_nested_path = Some(vec![500, 505]);
+    let _ = app.press_iced_key(
+        &Key::Character("y".into()),
+        &Code::KeyY,
+        &Modifiers::empty(),
+        false,
+    );
+    match &app.chan().last_clipboard_content {
         Some(iced::clipboard::Content::Text(txt)) => {
             assert_eq!(txt, ">>500 Nested reply comment text");
         }
@@ -1745,14 +1767,14 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     }
 
     // 3. Return focus to root post 500 and press 'p' -> copies original media (2x2 PNG) to clipboard
-    app.tab_states.get_mut(&t_id).unwrap().focused_nested_path = None;
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("p".into()),
-        code: Code::KeyP,
-        modifiers: Modifiers::empty(),
-        is_input_focused: false,
-    });
-    match &app.last_clipboard_content {
+    app.tab_mut(t_id).focused_nested_path = None;
+    let _ = app.press_iced_key(
+        &Key::Character("p".into()),
+        &Code::KeyP,
+        &Modifiers::empty(),
+        false,
+    );
+    match &app.chan().last_clipboard_content {
         Some(iced::clipboard::Content::Image(img)) => {
             assert_eq!(img.size, iced::Size::new(2, 2));
             assert_eq!(img.rgba.len(), 2 * 2 * 4);
@@ -1760,48 +1782,44 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
         other => panic!("Expected Content::Image for original PNG media, got {:?}", other),
     }
 
-    // 4. Reconfigure keybinds via UpdateActionKeybinds ("copy_post_text" -> "Ctrl+y", "copy_post_media" -> "Ctrl+p")
-    use rschan::gui::components::settings_modal::SettingsMessage;
-    app.last_clipboard_content = None;
-    let _ = app.update(Message::Settings(SettingsMessage::UpdateActionKeybinds {
-        action: "copy_post_text".to_string(),
-        keys_str: "Ctrl+y".to_string(),
-    }));
-    let _ = app.update(Message::Settings(SettingsMessage::UpdateActionKeybinds {
-        action: "copy_post_media".to_string(),
-        keys_str: "Ctrl+p".to_string(),
-    }));
+    // 4. Reconfigure keybinds via SettingsController ("copy_post_text" -> "Ctrl+y", "copy_post_media" -> "Ctrl+p")
+    app.chan_mut().last_clipboard_content = None;
+    let _ = app.apply_settings(|ctrl, router| {
+        ctrl.set_plugin_keybind(CHAN_PLUGIN_ID, "copy_post_text", "Ctrl+y", router);
+        ctrl.set_plugin_keybind(CHAN_PLUGIN_ID, "copy_post_media", "Ctrl+p", router);
+        rschan::bough_iced::SettingsOutcome::none()
+    });
 
     // Plain 'y' and 'p' no longer trigger copy when rebound
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("y".into()),
-        code: Code::KeyY,
-        modifiers: Modifiers::empty(),
-        is_input_focused: false,
-    });
-    assert!(app.last_clipboard_content.is_none());
+    let _ = app.press_iced_key(
+        &Key::Character("y".into()),
+        &Code::KeyY,
+        &Modifiers::empty(),
+        false,
+    );
+    assert!(app.chan().last_clipboard_content.is_none());
 
     // Ctrl+y triggers CopyPostText
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("y".into()),
-        code: Code::KeyY,
-        modifiers: Modifiers::CTRL,
-        is_input_focused: false,
-    });
+    let _ = app.press_iced_key(
+        &Key::Character("y".into()),
+        &Code::KeyY,
+        &Modifiers::CTRL,
+        false,
+    );
     assert!(matches!(
-        &app.last_clipboard_content,
+        &app.chan().last_clipboard_content,
         Some(iced::clipboard::Content::Text(t)) if t == "Root post cleaned comment\nsecond line"
     ));
 
     // Ctrl+p triggers CopyPostMedia
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("p".into()),
-        code: Code::KeyP,
-        modifiers: Modifiers::CTRL,
-        is_input_focused: false,
-    });
+    let _ = app.press_iced_key(
+        &Key::Character("p".into()),
+        &Code::KeyP,
+        &Modifiers::CTRL,
+        false,
+    );
     assert!(matches!(
-        &app.last_clipboard_content,
+        &app.chan().last_clipboard_content,
         Some(iced::clipboard::Content::Image(img)) if img.size == iced::Size::new(2, 2)
     ));
 }
@@ -1816,14 +1834,14 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
     use rschan::model::command::AppCommand;
 
     let mut app = create_test_app();
-    let temp_dir = app.settings.storage_directory.clone();
+    let temp_dir = app.chan().settings.storage_directory.clone();
 
-    let t_id = app.tab_tree.add_tab(
+    let t_id = app.add_tab(
         None,
         "/g/ - #700".to_string(),
         TabKind::thread("g".to_string(), 700, "Posting Test".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t_id);
+    let _ = app.select_tab(t_id);
 
     let p700 = Post {
         no: 700,
@@ -1840,7 +1858,7 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
         com: Some(">>700 First reply".to_string()),
         ..Default::default()
     };
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: t_id,
         result: Ok(rschan::model::api::Thread {
             posts: vec![p700.clone(), p701.clone()],
@@ -1848,39 +1866,39 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
     });
 
     // 1. Focus post 701 and press 'q' (QuoteSelectedPost) -> opens Quick Reply and quotes >>701
-    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 1;
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("q".into()),
-        code: Code::KeyQ,
-        modifiers: Modifiers::empty(),
-        is_input_focused: false,
-    });
-    assert!(app.tab_states[&t_id].draft.is_open);
-    assert_eq!(app.tab_states[&t_id].draft.comment, ">>701\n");
+    app.tab_mut(t_id).focused_idx = 1;
+    let _ = app.press_iced_key(
+        &Key::Character("q".into()),
+        &Code::KeyQ,
+        &Modifiers::empty(),
+        false,
+    );
+    assert!(app.tab(t_id).draft.is_open);
+    assert_eq!(app.tab(t_id).draft.comment, ">>701\n");
     assert!(
-        !app.tab_states[&t_id].draft.is_loading_captcha,
+        !app.tab(t_id).draft.is_loading_captcha,
         "Opening Quick Reply must not load captcha until user explicitly clicks or triggers load_captcha keybind"
     );
 
     // Trigger LoadCaptcha via configurable keybind (default Ctrl+r) even while input is focused
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("r".into()),
-        code: Code::KeyR,
-        modifiers: Modifiers::CTRL,
-        is_input_focused: true,
-    });
+    let _ = app.press_iced_key(
+        &Key::Character("r".into()),
+        &Code::KeyR,
+        &Modifiers::CTRL,
+        true,
+    );
     assert!(
-        app.tab_states[&t_id].draft.is_loading_captcha,
+        app.tab(t_id).draft.is_loading_captcha,
         "Pressing load_captcha keybind (Ctrl+r) must trigger LoadCaptcha"
     );
 
     // 2. Toggle Sage, append comment line, and load/solve T-Captcha
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::ToggleSage));
-    assert_eq!(app.tab_states[&t_id].draft.options, "sage");
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::CommentChanged(
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::ToggleSage));
+    assert_eq!(app.tab(t_id).draft.options, "sage");
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentChanged(
         ">>701\nMy reply text".to_string(),
     )));
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::CaptchaLoaded {
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::CaptchaLoaded {
         tab_id: t_id,
         result: Ok(CaptchaChallenge {
             challenge: "c_tok_123".to_string(),
@@ -1894,15 +1912,15 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
             ..Default::default()
         }),
     }));
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::CaptchaSliderChanged(24.0)));
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::CaptchaResponseChanged(
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::CaptchaSliderChanged(24.0)));
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::CaptchaResponseChanged(
         "ABCD".to_string(),
     )));
-    assert_eq!(app.tab_states[&t_id].draft.captcha_slider_offset, 24.0);
-    assert_eq!(app.tab_states[&t_id].draft.captcha_response, "ABCD");
+    assert_eq!(app.tab(t_id).draft.captcha_slider_offset, 24.0);
+    assert_eq!(app.tab(t_id).draft.captcha_response, "ABCD");
 
     // 3. Submit reply -> PostSubmitted records post #702 as (You) in archive.db and TabSession
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::PostSubmitted {
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::PostSubmitted {
         tab_id: t_id,
         is_new_thread: false,
         password: "my_secret_pwd".to_string(),
@@ -1916,8 +1934,8 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
         }),
     }));
 
-    assert!(!app.tab_states[&t_id].draft.is_open);
-    assert!(app.tab_states[&t_id].is_you_post(702));
+    assert!(!app.tab(t_id).draft.is_open);
+    assert!(app.tab(t_id).is_you_post(702));
     let store = rschan::model::archive_store::ArchiveStore::new(&temp_dir);
     assert_eq!(
         store.get_user_posts_for_thread("g", 700).get(&702).map(|s| s.as_str()),
@@ -1937,54 +1955,65 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
         com: Some(r##"<a href="#p702" class="quotelink">&gt;&gt;702</a><br>Replying to You!"##.to_string()),
         ..Default::default()
     };
-    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 0;
-    app.tab_states.get_mut(&t_id).unwrap().scroll_y = 10.0;
-    app.tab_states.get_mut(&t_id).unwrap().content_height = 2000.0;
-    app.tab_states.get_mut(&t_id).unwrap().viewport_height = 500.0;
-    let _ = app.update(Message::ThreadLoaded {
+    {
+        let state = app.tab_mut(t_id);
+        state.focused_idx = 0;
+        state.scroll_y = 10.0;
+        state.content_height = 2000.0;
+        state.viewport_height = 500.0;
+    }
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: t_id,
         result: Ok(rschan::model::api::Thread {
             posts: vec![p700, p701, p702, p703],
         }),
     });
 
-    let state = &app.tab_states[&t_id];
-    assert!(state.quotes_you_post(&state.thread_data.as_ref().unwrap().posts[3]));
-    assert_eq!(state.unread_you_count, 1);
-    assert_eq!(app.tab_tree.nodes[&t_id].unread_you_count(), 1);
-    let rendered_703 = state.comment_contents.get(&vec![703]).unwrap().text();
-    assert!(
-        rendered_703.contains(">>702 (You)"),
-        "Comment quoting a (You) post must annotate >>702 (You), got: {}",
-        rendered_703
-    );
+    {
+        let state = app.tab(t_id);
+        assert!(state.quotes_you_post(&state.thread_data().unwrap().posts[3]));
+        assert_eq!(state.unread_you_count, 1);
+        assert_eq!(app.tree().nodes[&t_id].badge.highlight_count, 1);
+        let rendered_703 = state.comment_contents.get(&vec![703]).unwrap().text();
+        assert!(
+            rendered_703.contains(">>702 (You)"),
+            "Comment quoting a (You) post must annotate >>702 (You), got: {}",
+            rendered_703
+        );
+    }
 
     // 5. Manual toggle (You) via 'Y' (TogglePostYou) on post 700
-    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 0;
-    let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostYou));
-    assert!(app.tab_states[&t_id].is_you_post(700));
-    let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostYou));
-    assert!(!app.tab_states[&t_id].is_you_post(700));
+    app.tab_mut(t_id).focused_idx = 0;
+    let _ = app.cmd(AppCommand::TogglePostYou);
+    assert!(app.tab(t_id).is_you_post(700));
+    let _ = app.cmd(AppCommand::TogglePostYou);
+    assert!(!app.tab(t_id).is_you_post(700));
 
     // 6. Delete post 701 via 'D' (DeleteSelectedPost) -> must only work when post is marked (You)
-    app.tab_states.get_mut(&t_id).unwrap().focused_idx = 1;
-    assert!(!app.tab_states[&t_id].is_you_post(701));
-    let _ = app.update(Message::CommandTriggered(AppCommand::DeleteSelectedPost));
+    app.tab_mut(t_id).focused_idx = 1;
+    assert!(!app.tab(t_id).is_you_post(701));
+    let _ = app.cmd(AppCommand::DeleteSelectedPost);
     assert!(
-        app.tab_states[&t_id].delete_confirm.is_none(),
+        app.tab(t_id).delete_confirm.is_none(),
         "DeleteSelectedPost must not open confirmation on non-(You) posts"
     );
 
     // Mark post 701 as (You) via 'Y', then press 'D' -> opens inline confirmation bar
-    let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostYou));
-    assert!(app.tab_states[&t_id].is_you_post(701));
-    let _ = app.update(Message::CommandTriggered(AppCommand::DeleteSelectedPost));
-    let del_confirm = app.tab_states[&t_id].delete_confirm.as_ref().expect("Should open delete confirm on (You) post");
-    assert_eq!(del_confirm.post_no, 701);
-    assert!(del_confirm.has_file);
+    let _ = app.cmd(AppCommand::TogglePostYou);
+    assert!(app.tab(t_id).is_you_post(701));
+    let _ = app.cmd(AppCommand::DeleteSelectedPost);
+    {
+        let del_confirm = app
+            .tab(t_id)
+            .delete_confirm
+            .as_ref()
+            .expect("Should open delete confirm on (You) post");
+        assert_eq!(del_confirm.post_no, 701);
+        assert!(del_confirm.has_file);
+    }
 
     // Complete image-only deletion first, then full post deletion (preserving ghost post locally)
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::DeleteCompleted {
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::DeleteCompleted {
         tab_id: t_id,
         board_code: "g".to_string(),
         post_no: 701,
@@ -1992,11 +2021,11 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
         result: Ok(()),
     }));
     assert_eq!(
-        app.tab_states[&t_id].thread_data.as_ref().unwrap().posts[1].filedeleted,
+        app.tab(t_id).thread_data().unwrap().posts[1].filedeleted,
         Some(1)
     );
 
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::DeleteCompleted {
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::DeleteCompleted {
         tab_id: t_id,
         board_code: "g".to_string(),
         post_no: 701,
@@ -2004,34 +2033,46 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
         result: Ok(()),
     }));
     assert_eq!(
-        app.tab_states[&t_id].thread_data.as_ref().unwrap().posts[1].deleted,
+        app.tab(t_id).thread_data().unwrap().posts[1].deleted,
         Some(1)
     );
 }
 
 #[test]
 fn test_quick_reply_detached_window_and_auth_settings() {
+    use rschan::bough_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
+    use rschan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
     use rschan::gui::components::quick_reply::QuickReplyMessage;
-    use rschan::gui::components::settings_modal::SettingsMessage;
+    use rschan::gui::components::chan_settings::SettingsMessage;
     use rschan::model::api::PassAuthOutcome;
 
     let mut app = create_test_app();
-    let t_id = app.tab_tree.add_tab(
+    let panel_id = DockablePanelId::new(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY);
+    let t_id = app.add_tab(
         None,
         "/g/ - #800".to_string(),
         TabKind::thread("g".to_string(), 800, "Detach Test".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t_id);
+    let _ = app.select_tab(t_id);
 
     // 1. Open Quick Reply and detach into a native OS window
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::Open));
-    assert!(app.tab_states[&t_id].draft.is_open);
-    assert!(app.quick_reply_window.detached_window_id.is_none());
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
+    assert!(app.tab(t_id).draft.is_open);
+    assert!(app.is_quick_reply_panel_open());
+    assert!(
+        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .and_then(|p| p.detached_window_id)
+            .is_none()
+    );
 
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::DetachToWindow));
+    let _ = app.update(ShellMessage::DockablePanel {
+        window_id: None,
+        panel_id: panel_id.clone(),
+        action: DockablePanelAction::ToggleDetach,
+    });
     let detached_id = app
-        .quick_reply_window
-        .detached_window_id
+        .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        .and_then(|p| p.detached_window_id)
         .expect("Should allocate detached window ID");
 
     // Verify view_window renders the detached window without panicking and window_title reflects the thread
@@ -2042,38 +2083,71 @@ fn test_quick_reply_detached_window_and_auth_settings() {
     );
 
     // 2. Pin to tab #800 and switch active tab -> Quick Reply stays locked to #800
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::TogglePin));
-    assert_eq!(app.quick_reply_window.pinned_tab_id, Some(t_id));
+    let _ = app.update(ShellMessage::DockablePanel {
+        window_id: None,
+        panel_id: panel_id.clone(),
+        action: DockablePanelAction::TogglePin,
+    });
+    assert_eq!(app.quick_reply_pinned_tab(), Some(t_id));
 
-    let other_id = app.tab_tree.add_tab(
+    let other_id = app.add_tab(
         None,
         "/a/ - Anime".to_string(),
         TabKind::board("a", "4chan"),
     );
-    app.tab_tree.select_tab(other_id);
-    assert_eq!(app.quick_reply_target_tab_id(), Some(t_id));
+    let _ = app.select_tab(other_id);
+    let target_tab_id = rschan::ChanPlugin::quick_reply_target_tab_id(
+        app.chan_topology(),
+        app.quick_reply_pinned_tab(),
+    );
+    assert_eq!(target_tab_id, Some(t_id));
 
     // Toggle AlwaysOnTop and Dock back into main window
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::ToggleAlwaysOnTop));
-    assert!(app.quick_reply_window.always_on_top);
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::DockToMainWindow));
-    assert!(app.quick_reply_window.detached_window_id.is_none());
+    let _ = app.update(ShellMessage::DockablePanel {
+        window_id: None,
+        panel_id: panel_id.clone(),
+        action: DockablePanelAction::ToggleAlwaysOnTop,
+    });
+    assert!(
+        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .unwrap()
+            .always_on_top
+    );
+    let _ = app.update(ShellMessage::DockablePanel {
+        window_id: None,
+        panel_id: panel_id.clone(),
+        action: DockablePanelAction::ToggleDetach,
+    });
+    assert!(
+        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .and_then(|p| p.detached_window_id)
+            .is_none()
+    );
 
     // 3. Dragging in-window floating Quick Reply past the outer edge of the main window auto-detaches it
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::PointerMoved(
-        iced::Point::new(900.0, 500.0),
-    )));
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::StartDragHeader));
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::PointerMoved(
-        iced::Point::new(-200.0, 500.0),
-    )));
+    let main_wid = app.focused_window_id().unwrap();
+    let _ = app.update(ShellMessage::DockablePanel {
+        window_id: Some(main_wid),
+        panel_id: panel_id.clone(),
+        action: DockablePanelAction::StartDrag,
+    });
+    let _ = app.update(ShellMessage::DockablePanelCursorMoved {
+        window_id: main_wid,
+        position: iced::Point::new(900.0, 500.0),
+    });
+    let _ = app.update(ShellMessage::DockablePanelCursorMoved {
+        window_id: main_wid,
+        position: iced::Point::new(-200.0, 500.0),
+    });
     assert!(
-        app.quick_reply_window.detached_window_id.is_some(),
+        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .and_then(|p| p.detached_window_id)
+            .is_some(),
         "Dragging Quick Reply past outer window edge must auto-detach into an OS window"
     );
 
     // 4. Test 4chan Pass login and raw cookie import via SettingsMessage
-    let _ = app.update(Message::Settings(SettingsMessage::PassLoginCompleted(Ok(
+    let _ = app.send(Message::Settings(SettingsMessage::PassLoginCompleted(Ok(
         PassAuthOutcome {
             message: "Your device is now authorized.".to_string(),
             set_cookies: vec![
@@ -2082,15 +2156,15 @@ fn test_quick_reply_detached_window_and_auth_settings() {
             ],
         },
     ))));
-    assert!(app.cookie_store.has_active_pass());
-    assert!(app.settings_modal.has_active_pass);
+    assert!(app.chan().cookie_store.has_active_pass());
+    assert!(app.chan().settings_state.has_active_pass);
 
-    let _ = app.update(Message::Settings(SettingsMessage::RawCookieInputChanged(
+    let _ = app.send(Message::Settings(SettingsMessage::RawCookieInputChanged(
         "cf_clearance=cf_token_999".to_string(),
     )));
-    let _ = app.update(Message::Settings(SettingsMessage::ImportRawCookies));
+    let _ = app.send(Message::Settings(SettingsMessage::ImportRawCookies));
     assert_eq!(
-        app.cookie_store.cookies.get("cf_clearance").map(|s| s.as_str()),
+        app.chan().cookie_store.cookies.get("cf_clearance").map(|s| s.as_str()),
         Some("cf_token_999")
     );
 }
@@ -2101,26 +2175,26 @@ fn test_new_thread_submission_auto_opens_child_thread_tab() {
     use rschan::model::api::PostSubmissionOutcome;
 
     let mut app = create_test_app();
-    let b_id = app.tab_tree.add_tab(
+    let b_id = app.add_tab(
         None,
         "/g/ - Technology".to_string(),
         TabKind::board("g", "4chan"),
     );
-    app.tab_tree.select_tab(b_id);
+    let _ = app.select_tab(b_id);
 
     // 1. Open Quick Reply on Board tab -> New Thread mode requires file attachment
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::Open));
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::CommentChanged(
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentChanged(
         "New thread OP text".to_string(),
     )));
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::Submit));
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::Submit));
     assert_eq!(
-        app.tab_states[&b_id].draft.status_error.as_deref(),
+        app.tab(b_id).draft.status_error.as_deref(),
         Some("New threads require a file attachment.")
     );
 
     // 2. Complete New Thread submission -> auto-opens child thread tab under board tab
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::PostSubmitted {
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::PostSubmitted {
         tab_id: b_id,
         is_new_thread: true,
         password: "pwd".to_string(),
@@ -2134,32 +2208,35 @@ fn test_new_thread_submission_auto_opens_child_thread_tab() {
         }),
     }));
 
-    let active_tab = app.tab_tree.get_active_tab().expect("Active tab should be new thread");
-    assert_eq!(active_tab.title, "/g/ - Rust GUI Architecture");
+    let (active_title, active_parent_id) = {
+        let active_tab = app.tree().get_active_tab().expect("Active tab should be new thread");
+        (active_tab.title.clone(), active_tab.parent_id)
+    };
+    assert_eq!(active_title, "/g/ - Rust GUI Architecture");
     assert!(matches!(
-        active_tab.kind,
-        TabKind::View(ChanRoute::Thread {
+        app.active_chan_route(),
+        Some(ChanRoute::Thread {
             ref board_code,
             thread_no: 999111,
             ..
         }) if board_code == "g"
     ));
-    assert_eq!(active_tab.parent_id, Some(b_id));
+    assert_eq!(active_parent_id, Some(b_id));
 }
 
 #[test]
 fn test_kuroba_multi_task_captcha_ticket_and_firefox_headers_import() {
     use rschan::gui::components::quick_reply::QuickReplyMessage;
-    use rschan::gui::components::settings_modal::SettingsMessage;
+    use rschan::gui::components::chan_settings::SettingsMessage;
     use rschan::model::api::posting::parse_captcha_json;
 
     let mut app = create_test_app();
-    let t_id = app.tab_tree.add_tab(
+    let t_id = app.add_tab(
         None,
         "/g/ - #110203754".to_string(),
         TabKind::thread("g", 110203754, "Rust Thread", "4chan"),
     );
-    app.tab_tree.select_tab(t_id);
+    let _ = app.select_tab(t_id);
 
     // 1. Import Firefox DevTools `requestHeaders` JSON -> updates both cookies and User-Agent
     let firefox_json = r#"{
@@ -2176,20 +2253,20 @@ fn test_kuroba_multi_task_captcha_ticket_and_firefox_headers_import() {
 		]
 	}
 }"#;
-    let _ = app.update(Message::Settings(SettingsMessage::RawCookieInputChanged(
+    let _ = app.send(Message::Settings(SettingsMessage::RawCookieInputChanged(
         firefox_json.to_string(),
     )));
-    let _ = app.update(Message::Settings(SettingsMessage::ImportRawCookies));
+    let _ = app.send(Message::Settings(SettingsMessage::ImportRawCookies));
     assert_eq!(
-        app.settings.user_agent,
+        app.chan().settings.user_agent,
         "Mozilla/5.0 (X11; Linux x86_64; rv:160.0) Gecko/20100101 Firefox/160.0"
     );
     assert_eq!(
-        app.cookie_store.cookies.get("cf_clearance").map(|s| s.as_str()),
+        app.chan().cookie_store.cookies.get("cf_clearance").map(|s| s.as_str()),
         Some("cf_live_token")
     );
     assert_eq!(
-        app.cookie_store.cookies.get("_tcs").map(|s| s.as_str()),
+        app.chan().cookie_store.cookies.get("_tcs").map(|s| s.as_str()),
         Some("tcs_live_token")
     );
 
@@ -2200,29 +2277,29 @@ fn test_kuroba_multi_task_captcha_ticket_and_firefox_headers_import() {
         png_b64
     );
     let challenge = parse_captcha_json(&html).expect("Should parse 2026 twister captcha");
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::Open));
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::CaptchaLoaded {
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::CaptchaLoaded {
         tab_id: t_id,
         result: Ok(challenge),
     }));
 
-    assert_eq!(app.cookie_store.captcha_ticket.as_deref(), Some("tkt_777"));
+    assert_eq!(app.chan().cookie_store.captcha_ticket.as_deref(), Some("tkt_777"));
     let _ = app.view();
 
     // 3. Select image 2 in task 0 and image 1 in task 1 -> solution is "21"
-    let _ = app.update(Message::QuickReply(
+    let _ = app.send(Message::QuickReply(
         QuickReplyMessage::CaptchaTaskItemClicked {
             task_idx: 0,
             item_idx: 2,
         },
     ));
-    let _ = app.update(Message::QuickReply(
+    let _ = app.send(Message::QuickReply(
         QuickReplyMessage::CaptchaTaskItemClicked {
             task_idx: 1,
             item_idx: 1,
         },
     ));
-    assert_eq!(app.tab_states[&t_id].draft.captcha_response, "21");
+    assert_eq!(app.tab(t_id).draft.captcha_response, "21");
     let _ = app.view();
 }
 
@@ -2233,20 +2310,20 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
     use std::sync::Arc;
 
     let mut app = create_test_app();
-    let t_id = app.tab_tree.add_tab(
+    let t_id = app.add_tab(
         None,
         "/g/ - #110203754".to_string(),
         TabKind::thread("g", 110203754, "Rust Thread", "4chan"),
     );
-    app.tab_tree.select_tab(t_id);
+    let _ = app.select_tab(t_id);
 
     // 1. Quote post 110203754 -> opens in Edit mode (!preview_mode) with synchronized editor content
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::QuotePost(110203754)));
-    assert!(app.tab_states[&t_id].draft.is_open);
-    assert!(!app.tab_states[&t_id].draft.preview_mode);
-    assert_eq!(app.tab_states[&t_id].draft.comment, ">>110203754\n");
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::QuotePost(110203754)));
+    assert!(app.tab(t_id).draft.is_open);
+    assert!(!app.tab(t_id).draft.preview_mode);
+    assert_eq!(app.tab(t_id).draft.comment, ">>110203754\n");
     assert_eq!(
-        app.tab_states[&t_id]
+        app.tab(t_id)
             .draft_comment_content
             .as_ref()
             .map(|c| c.text()),
@@ -2254,48 +2331,48 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
     );
 
     // 2. Typing, pressing Enter, and moving cursor with arrow keys inside the multi-line comment editor
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
         Action::Edit(Edit::Paste(Arc::new(">greentext line".to_string()))),
     )));
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
         Action::Edit(Edit::Enter),
     )));
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
         Action::Edit(Edit::Paste(Arc::new("normal reply line".to_string()))),
     )));
     assert_eq!(
-        app.tab_states[&t_id].draft.comment,
+        app.tab(t_id).draft.comment,
         ">>110203754\n>greentext line\nnormal reply line"
     );
 
     // Move cursor up one line and insert character in the middle without losing lines
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
         Action::Move(Motion::Up),
     )));
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
         Action::Move(Motion::End),
     )));
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::CommentEditorAction(
         Action::Edit(Edit::Insert('!')),
     )));
     assert_eq!(
-        app.tab_states[&t_id].draft.comment,
+        app.tab(t_id).draft.comment,
         ">>110203754\n>greentext line!\nnormal reply line"
     );
     let _ = app.view();
 
     // 3. Switch to Preview mode -> replaces editor with preview (preview_mode = true)
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::SetPreviewMode(true)));
-    assert!(app.tab_states[&t_id].draft.preview_mode);
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::SetPreviewMode(true)));
+    assert!(app.tab(t_id).draft.preview_mode);
     let _ = app.view();
 
     // 4. Switch back to Edit mode -> replaces preview with editor (preview_mode = false) and preserves text
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::SetPreviewMode(
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::SetPreviewMode(
         false,
     )));
-    assert!(!app.tab_states[&t_id].draft.preview_mode);
+    assert!(!app.tab(t_id).draft.preview_mode);
     assert_eq!(
-        app.tab_states[&t_id].draft.comment,
+        app.tab(t_id).draft.comment,
         ">>110203754\n>greentext line!\nnormal reply line"
     );
     let _ = app.view();
@@ -2304,6 +2381,8 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
 #[test]
 fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
     use iced::keyboard::{key::Code, key::Named, Key, Modifiers};
+    use rschan::bough_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
+    use rschan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
     use rschan::gui::components::quick_reply::QuickReplyMessage;
     use rschan::gui::components::PostStreamMessage;
     use rschan::model::api::post::Post;
@@ -2312,12 +2391,13 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
     use rschan::model::command::AppCommand;
 
     let mut app = create_test_app();
-    let t_id = app.tab_tree.add_tab(
+    let panel_id = DockablePanelId::new(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY);
+    let t_id = app.add_tab(
         None,
         "/g/ - #1200".to_string(),
         TabKind::thread("g", 1200, "Mouseless Test", "4chan"),
     );
-    app.tab_tree.select_tab(t_id);
+    let _ = app.select_tab(t_id);
 
     // Populate thread with posts: 1200 (OP), 1201 (You), 1202 (normal), 1203 (replies to 1201), 1204 (replies to 1201)
     let posts = vec![
@@ -2357,93 +2437,126 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
             ..Default::default()
         },
     ];
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: t_id,
         result: Ok(Thread { posts }),
     });
     // Mark post 1201 as (You)
-    app.tab_states
-        .get_mut(&t_id)
-        .unwrap()
-        .you_posts
-        .insert(1201, "pwd".to_string());
+    app.tab_mut(t_id).you_posts.insert(1201, "pwd".to_string());
 
     // 1. Navigate to (You) posts and replies quoting (You) via ']' (NavigateNextYouReply) and '[' (NavigatePrevYouReply)
-    assert_eq!(app.tab_states[&t_id].focused_idx, 0);
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("]".into()),
-        code: Code::BracketRight,
-        modifiers: Modifiers::empty(),
-        is_input_focused: false,
-    });
-    assert_eq!(app.tab_states[&t_id].focused_idx, 1); // post 1201 ((You) post itself)
+    assert_eq!(app.tab(t_id).focused_idx, 0);
+    let _ = app.press_iced_key(
+        &Key::Character("]".into()),
+        &Code::BracketRight,
+        &Modifiers::empty(),
+        false,
+    );
+    assert_eq!(app.tab(t_id).focused_idx, 1); // post 1201 ((You) post itself)
 
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("]".into()),
-        code: Code::BracketRight,
-        modifiers: Modifiers::empty(),
-        is_input_focused: false,
-    });
-    assert_eq!(app.tab_states[&t_id].focused_idx, 3); // post 1203 (first reply to (You))
+    let _ = app.press_iced_key(
+        &Key::Character("]".into()),
+        &Code::BracketRight,
+        &Modifiers::empty(),
+        false,
+    );
+    assert_eq!(app.tab(t_id).focused_idx, 3); // post 1203 (first reply to (You))
 
-    let _ = app.update(Message::PostStream(PostStreamMessage::JumpToNextYouReply));
-    assert_eq!(app.tab_states[&t_id].focused_idx, 4); // post 1204 (second reply to (You))
+    let _ = app.send(Message::PostStream(PostStreamMessage::JumpToNextYouReply));
+    assert_eq!(app.tab(t_id).focused_idx, 4); // post 1204 (second reply to (You))
 
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("[".into()),
-        code: Code::BracketLeft,
-        modifiers: Modifiers::empty(),
-        is_input_focused: false,
-    });
-    assert_eq!(app.tab_states[&t_id].focused_idx, 3); // back to post 1203
+    let _ = app.press_iced_key(
+        &Key::Character("[".into()),
+        &Code::BracketLeft,
+        &Modifiers::empty(),
+        false,
+    );
+    assert_eq!(app.tab(t_id).focused_idx, 3); // back to post 1203
 
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("[".into()),
-        code: Code::BracketLeft,
-        modifiers: Modifiers::empty(),
-        is_input_focused: false,
-    });
-    assert_eq!(app.tab_states[&t_id].focused_idx, 1); // back to post 1201 ((You))
+    let _ = app.press_iced_key(
+        &Key::Character("[".into()),
+        &Code::BracketLeft,
+        &Modifiers::empty(),
+        false,
+    );
+    assert_eq!(app.tab(t_id).focused_idx, 1); // back to post 1201 ((You))
 
     // JumpBackward (Ctrl+o) returns to origin before the last (You) jump
-    let _ = app.update(Message::CommandTriggered(AppCommand::JumpBackward));
-    assert_eq!(app.tab_states[&t_id].focused_idx, 3);
+    let _ = app.cmd(AppCommand::JumpBackward);
+    assert_eq!(app.tab(t_id).focused_idx, 3);
 
-    // 2. Detach Quick Reply -> persists quick_reply_detached = true across close/reopen
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::Open));
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::DetachToWindow));
-    assert!(app.settings.quick_reply_detached);
-    assert!(app.quick_reply_window.detached_window_id.is_some());
+    // 2. Detach Quick Reply -> persists is_detached = true across close/reopen
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
+    let _ = app.update(ShellMessage::DockablePanel {
+        window_id: None,
+        panel_id: panel_id.clone(),
+        action: DockablePanelAction::ToggleDetach,
+    });
+    assert!(
+        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .unwrap()
+            .is_detached
+    );
+    assert!(
+        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .and_then(|p| p.detached_window_id)
+            .is_some()
+    );
 
     // Close Quick Reply, then quote a post -> automatically reopens detached window!
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::Close));
-    assert!(app.quick_reply_window.detached_window_id.is_none());
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::QuotePost(1201)));
-    assert!(app.tab_states[&t_id].draft.is_open);
-    assert!(app.quick_reply_window.detached_window_id.is_some());
+    let _ = app.update(ShellMessage::DockablePanel {
+        window_id: None,
+        panel_id: panel_id.clone(),
+        action: DockablePanelAction::Close,
+    });
+    assert!(!app.tab(t_id).draft.is_open);
+    assert!(
+        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .and_then(|p| p.detached_window_id)
+            .is_none()
+    );
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::QuotePost(1201)));
+    assert!(app.tab(t_id).draft.is_open);
+    assert!(
+        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .and_then(|p| p.detached_window_id)
+            .is_some()
+    );
 
-    // Dock back to main window -> sets quick_reply_detached = false
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::DockToMainWindow));
-    assert!(!app.settings.quick_reply_detached);
-    assert!(app.quick_reply_window.detached_window_id.is_none());
+    // Dock back to main window -> sets is_detached = false
+    let _ = app.update(ShellMessage::DockablePanel {
+        window_id: None,
+        panel_id: panel_id.clone(),
+        action: DockablePanelAction::ToggleDetach,
+    });
+    assert!(
+        !app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .unwrap()
+            .is_detached
+    );
+    assert!(
+        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .and_then(|p| p.detached_window_id)
+            .is_none()
+    );
 
     // 3. TogglePostPreview (Ctrl+p) works even when input is focused
-    assert!(!app.tab_states[&t_id].draft.preview_mode);
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("p".into()),
-        code: Code::KeyP,
-        modifiers: Modifiers::CTRL,
-        is_input_focused: true,
-    });
-    assert!(app.tab_states[&t_id].draft.preview_mode);
+    assert!(!app.tab(t_id).draft.preview_mode);
+    let _ = app.press_iced_key(
+        &Key::Character("p".into()),
+        &Code::KeyP,
+        &Modifiers::CTRL,
+        true,
+    );
+    assert!(app.tab(t_id).draft.preview_mode);
     let _ = app.view();
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("p".into()),
-        code: Code::KeyP,
-        modifiers: Modifiers::CTRL,
-        is_input_focused: true,
-    });
-    assert!(!app.tab_states[&t_id].draft.preview_mode);
+    let _ = app.press_iced_key(
+        &Key::Character("p".into()),
+        &Code::KeyP,
+        &Modifiers::CTRL,
+        true,
+    );
+    assert!(!app.tab(t_id).draft.preview_mode);
 
     // 4. Load multi-task CAPTCHA -> auto-focuses CAPTCHA solver & enforces 30s reload cooldown
     let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -2452,18 +2565,18 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         png_b64
     );
     let challenge = parse_captcha_json(&html).unwrap();
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::CaptchaLoaded {
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::CaptchaLoaded {
         tab_id: t_id,
         result: Ok(challenge),
     }));
-    assert!(app.tab_states[&t_id].draft.captcha_focused);
-    assert_eq!(app.tab_states[&t_id].draft.active_captcha_task_idx, 0);
+    assert!(app.tab(t_id).draft.captcha_focused);
+    assert_eq!(app.tab(t_id).draft.active_captcha_task_idx, 0);
 
     // Pressing LoadCaptcha within 30s does NOT start loading a new captcha; it keeps the current challenge
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::LoadCaptcha));
-    assert!(!app.tab_states[&t_id].draft.is_loading_captcha);
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::LoadCaptcha));
+    assert!(!app.tab(t_id).draft.is_loading_captcha);
     assert!(
-        app.tab_states[&t_id]
+        app.tab(t_id)
             .draft
             .status_info
             .as_deref()
@@ -2472,65 +2585,69 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
     );
 
     // Press '2' in CAPTCHA solver -> selects tile index 1 in Task 0 and auto-advances wizard to Task 1!
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("2".into()),
-        code: Code::Digit2,
-        modifiers: Modifiers::empty(),
-        is_input_focused: false,
-    });
+    let _ = app.press_iced_key(
+        &Key::Character("2".into()),
+        &Code::Digit2,
+        &Modifiers::empty(),
+        false,
+    );
     assert_eq!(
-        app.tab_states[&t_id].draft.captcha_task_selections[0],
+        app.tab(t_id).draft.captcha_task_selections[0],
         Some(1)
     );
-    assert_eq!(app.tab_states[&t_id].draft.active_captcha_task_idx, 1);
+    assert_eq!(app.tab(t_id).draft.active_captcha_task_idx, 1);
 
     // Move focus right with 'l' twice in Task 1 (to tile index 2) and press Space to select it
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("l".into()),
-        code: Code::KeyL,
-        modifiers: Modifiers::empty(),
-        is_input_focused: false,
-    });
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("l".into()),
-        code: Code::KeyL,
-        modifiers: Modifiers::empty(),
-        is_input_focused: false,
-    });
-    assert_eq!(app.tab_states[&t_id].draft.focused_captcha_item_idx, 2);
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Named(Named::Space),
-        code: Code::Space,
-        modifiers: Modifiers::empty(),
-        is_input_focused: false,
-    });
-    assert_eq!(app.tab_states[&t_id].draft.captcha_response, "12");
-    assert!(app.tab_states[&t_id].draft.is_captcha_complete());
+    let _ = app.press_iced_key(
+        &Key::Character("l".into()),
+        &Code::KeyL,
+        &Modifiers::empty(),
+        false,
+    );
+    let _ = app.press_iced_key(
+        &Key::Character("l".into()),
+        &Code::KeyL,
+        &Modifiers::empty(),
+        false,
+    );
+    assert_eq!(app.tab(t_id).draft.focused_captcha_item_idx, 2);
+    let _ = app.press_iced_key(
+        &Key::Named(Named::Space),
+        &Code::Space,
+        &Modifiers::empty(),
+        false,
+    );
+    assert_eq!(app.tab(t_id).draft.captcha_response, "12");
+    assert!(app.tab(t_id).draft.is_captcha_complete());
 
     // Press 'i' in CAPTCHA solver -> returns keyboard focus to Comment Editor (captcha_focused = false)
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("i".into()),
-        code: Code::KeyI,
-        modifiers: Modifiers::empty(),
-        is_input_focused: false,
-    });
-    assert!(!app.tab_states[&t_id].draft.captcha_focused);
+    let _ = app.press_iced_key(
+        &Key::Character("i".into()),
+        &Code::KeyI,
+        &Modifiers::empty(),
+        false,
+    );
+    assert!(!app.tab(t_id).draft.captcha_focused);
 
     // ToggleCaptchaFocus (Ctrl+k) switches back to CAPTCHA solver without reloading the challenge
-    let _ = app.update(Message::KeyPressed {
-        key: Key::Character("k".into()),
-        code: Code::KeyK,
-        modifiers: Modifiers::CTRL,
-        is_input_focused: true,
-    });
-    assert!(app.tab_states[&t_id].draft.captcha_focused);
-    assert_eq!(app.tab_states[&t_id].draft.captcha_response, "12");
+    let _ = app.press_iced_key(
+        &Key::Character("k".into()),
+        &Code::KeyK,
+        &Modifiers::CTRL,
+        true,
+    );
+    assert!(app.tab(t_id).draft.captcha_focused);
+    assert_eq!(app.tab(t_id).draft.captcha_response, "12");
 
     // 5. Post submission lifecycle:
     // (a) When Pinned -> stays open after submit
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::TogglePin));
-    assert_eq!(app.quick_reply_window.pinned_tab_id, Some(t_id));
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::PostSubmitted {
+    let _ = app.update(ShellMessage::DockablePanel {
+        window_id: None,
+        panel_id: panel_id.clone(),
+        action: DockablePanelAction::TogglePin,
+    });
+    assert_eq!(app.quick_reply_pinned_tab(), Some(t_id));
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::PostSubmitted {
         tab_id: t_id,
         is_new_thread: false,
         password: "pwd".to_string(),
@@ -2544,14 +2661,19 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         }),
     }));
     assert!(
-        app.tab_states[&t_id].draft.is_open,
+        app.tab(t_id).draft.is_open,
         "Pinned Quick Reply must remain open after post submission"
     );
+    assert!(app.is_quick_reply_panel_open());
 
     // (b) When Unpinned -> auto-closes after submit
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::TogglePin));
-    assert!(app.quick_reply_window.pinned_tab_id.is_none());
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::PostSubmitted {
+    let _ = app.update(ShellMessage::DockablePanel {
+        window_id: None,
+        panel_id,
+        action: DockablePanelAction::TogglePin,
+    });
+    assert!(app.quick_reply_pinned_tab().is_none());
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::PostSubmitted {
         tab_id: t_id,
         is_new_thread: false,
         password: "pwd".to_string(),
@@ -2565,9 +2687,10 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         }),
     }));
     assert!(
-        !app.tab_states[&t_id].draft.is_open,
+        !app.tab(t_id).draft.is_open,
         "Unpinned Quick Reply must auto-close after post submission"
     );
+    assert!(!app.is_quick_reply_panel_open());
 }
 
 #[test]
@@ -2578,7 +2701,7 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
     use rschan::model::session::NavTarget;
 
     let mut app = create_test_app();
-    let t_id = app.tab_tree.add_tab(
+    let t_id = app.add_tab(
         None,
         "/g/ - #2000".to_string(),
         TabKind::thread(
@@ -2588,7 +2711,7 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
             "4chan".to_string(),
         ),
     );
-    app.tab_tree.select_tab(t_id);
+    let _ = app.select_tab(t_id);
 
     // Build a 220-post thread (> 150 posts so initial comment_contents only populates [0..35])
     let mut posts = Vec::with_capacity(220);
@@ -2607,9 +2730,9 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
     }
 
     {
-        let state = app.tab_states.entry(t_id).or_default();
+        let state = app.tab_mut(t_id);
         state.you_posts.insert(2005, "pwd".to_string());
-        state.thread_data = Some(Thread { posts });
+        state.set_thread_data(Some(Thread { posts }));
         state.focused_idx = 0;
         state.ensure_comment_contents();
         // Before pressing `]`, post #2200 (idx 200) is NOT yet populated in comment_contents
@@ -2617,21 +2740,21 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
     }
 
     // First time pressing `]` (`NavigateNextYouReply`) jumps to idx 5 (post #2005 `(You)`)
-    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNextYouReply));
-    assert_eq!(app.tab_states[&t_id].focused_idx, 5);
+    let _ = app.cmd(AppCommand::NavigateNextYouReply);
+    assert_eq!(app.tab(t_id).focused_idx, 5);
 
     // Second press of `]` jumps far down the thread to idx 200 (post #2200 quoting `>>2005`)
-    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNextYouReply));
-    assert_eq!(app.tab_states[&t_id].focused_idx, 200);
+    let _ = app.cmd(AppCommand::NavigateNextYouReply);
+    assert_eq!(app.tab(t_id).focused_idx, 200);
     // `scroll_to_nav_target` must pre-populate `comment_contents` around idx 200 before `find_bounds`
     assert!(
-        app.tab_states[&t_id]
+        app.tab(t_id)
             .comment_contents
             .contains_key(&vec![2200]),
         "Target post and surrounding window must be populated in comment_contents before find_bounds"
     );
     assert!(
-        app.tab_states[&t_id]
+        app.tab(t_id)
             .comment_contents
             .get(&vec![2200])
             .unwrap()
@@ -2640,7 +2763,7 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
         "Populated comment buffer must include (You) annotation"
     );
     assert_eq!(
-        app.tab_states[&t_id].pending_scroll_realign,
+        app.tab(t_id).pending_scroll_realign,
         Some(NavTarget::AlignCard {
             item_no: 2200,
             nested_path: None,
@@ -2651,12 +2774,14 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
 
 #[test]
 fn test_detached_quick_reply_saves_and_restores_window_size() {
+    use rschan::bough_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
+    use rschan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
     use rschan::gui::components::quick_reply::QuickReplyMessage;
 
     let mut app = create_test_app();
-    let cfg_path = app.settings.config_path.clone().unwrap();
+    let panel_id = DockablePanelId::new(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY);
 
-    let t_id = app.tab_tree.add_tab(
+    let t_id = app.add_tab(
         None,
         "/g/ - #3000".to_string(),
         TabKind::thread(
@@ -2666,55 +2791,96 @@ fn test_detached_quick_reply_saves_and_restores_window_size() {
             "4chan".to_string(),
         ),
     );
-    app.tab_tree.select_tab(t_id);
+    let _ = app.select_tab(t_id);
 
-    // Detach Quick Reply into native OS window
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::DetachToWindow));
+    // Open and detach Quick Reply into native OS window
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
+    let _ = app.update(ShellMessage::DockablePanel {
+        window_id: None,
+        panel_id: panel_id.clone(),
+        action: DockablePanelAction::ToggleDetach,
+    });
     let detached_id = app
-        .quick_reply_window
-        .detached_window_id
+        .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        .and_then(|p| p.detached_window_id)
         .expect("Detached window should be open");
 
     // Simulate resizing the detached Quick Reply window
-    let _ = app.update(Message::WindowResized {
-        window_id: Some(detached_id),
+    let _ = app.update(ShellMessage::WindowResized {
+        window_id: detached_id,
         width: 560.0,
         height: 620.0,
     });
 
-    assert_eq!(app.quick_reply_window.width, 560.0);
-    assert_eq!(app.quick_reply_window.height, 620.0);
-    assert_eq!(app.settings.quick_reply_width, 560.0);
-    assert_eq!(app.settings.quick_reply_height, 620.0);
+    {
+        let panel = app
+            .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .unwrap();
+        assert_eq!(panel.width, 560.0);
+        assert_eq!(panel.height, 620.0);
+    }
+    {
+        let saved_pref = app
+            .shell_settings()
+            .dockable_panels
+            .get("chan:quick_reply")
+            .expect("Quick Reply dockable panel prefs should be saved");
+        assert_eq!(saved_pref.width, 560.0);
+        assert_eq!(saved_pref.height, 620.0);
+    }
     // Main window size must remain untouched
-    assert_eq!(app.window_width, 1280.0);
-    assert_eq!(app.window_height, 840.0);
+    {
+        let main_win = app.focused_window().unwrap();
+        assert_eq!(main_win.geometry.width, 1280.0);
+        assert_eq!(main_win.geometry.height, 840.0);
+    }
 
-    // Persisted settings.json on disk must contain the new dimensions
-    let reloaded = rschan::model::settings::AppSettings::load_from(&cfg_path)
-        .expect("Saved settings should load");
-    assert_eq!(reloaded.quick_reply_width, 560.0);
-    assert_eq!(reloaded.quick_reply_height, 620.0);
+    // Persisted shell_settings.json on disk must contain the new dimensions
+    let shell_cfg_path = app.profile().shell_settings_path();
+    let raw_shell_cfg = std::fs::read_to_string(&shell_cfg_path)
+        .expect("Saved shell_settings.json should exist");
+    let reloaded: rschan::bough_core::ShellSettings =
+        serde_json::from_str(&raw_shell_cfg).expect("Saved shell settings should load");
+    let reloaded_pref = reloaded
+        .dockable_panels
+        .get("chan:quick_reply")
+        .expect("Reloaded Quick Reply panel prefs should exist");
+    assert_eq!(reloaded_pref.width, 560.0);
+    assert_eq!(reloaded_pref.height, 620.0);
 
     // Close and re-open Quick Reply: should preserve the saved dimensions
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::Close));
-    assert!(app.quick_reply_window.detached_window_id.is_none());
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::Open));
-    assert!(app.quick_reply_window.detached_window_id.is_some());
-    assert_eq!(app.quick_reply_window.width, 560.0);
-    assert_eq!(app.quick_reply_window.height, 620.0);
-
-    let _ = std::fs::remove_file(&cfg_path);
+    let _ = app.update(ShellMessage::DockablePanel {
+        window_id: None,
+        panel_id,
+        action: DockablePanelAction::Close,
+    });
+    assert!(
+        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .and_then(|p| p.detached_window_id)
+            .is_none()
+    );
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
+    {
+        let panel = app
+            .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .unwrap();
+        assert!(panel.detached_window_id.is_some());
+        assert_eq!(panel.width, 560.0);
+        assert_eq!(panel.height, 620.0);
+    }
 }
 
 #[test]
 fn test_quick_reply_comment_minimum_height_and_resize_floor() {
+    use rschan::bough_iced::{DockablePanelAction, DockablePanelId, ShellMessage};
+    use rschan::gui::app::{CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY};
     use rschan::gui::components::quick_reply::{
         QuickReplyMessage, QUICK_REPLY_COMMENT_MIN_HEIGHT,
     };
 
     let mut app = create_test_app();
-    let t_id = app.tab_tree.add_tab(
+    let panel_id = DockablePanelId::new(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY);
+    let t_id = app.add_tab(
         None,
         "/g/ - #3100".to_string(),
         TabKind::thread(
@@ -2724,37 +2890,49 @@ fn test_quick_reply_comment_minimum_height_and_resize_floor() {
             "4chan".to_string(),
         ),
     );
-    app.tab_tree.select_tab(t_id);
+    let _ = app.select_tab(t_id);
 
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::Open));
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
     assert!(
-        app.quick_reply_window.comment_height() >= QUICK_REPLY_COMMENT_MIN_HEIGHT,
+        app.chan().quick_reply_cache.comment_height() >= QUICK_REPLY_COMMENT_MIN_HEIGHT,
         "Comment editor height must always be at least QUICK_REPLY_COMMENT_MIN_HEIGHT"
     );
 
     // Simulate a large minimum panel height (e.g. when CAPTCHA + subject + error are open)
-    app.quick_reply_window
-        .last_min_height
-        .store(560.0_f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
-    app.quick_reply_window
-        .last_rendered_height
-        .store(560.0_f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    if let Some(panel) = app.dockable_panel_mut(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY) {
+        panel.min_height = 560.0;
+        panel.height = 560.0;
+    }
 
-    // Attempt to resize panel smaller than min_panel_height() -> must clamp to 560.0 so comment area never shrinks below min height
-    app.quick_reply_window.last_cursor_pos = Some((1000.0, 700.0));
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::StartResizePanel));
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::PointerMoved(
-        iced::Point::new(1000.0, 400.0),
-    )));
-    let _ = app.update(Message::QuickReply(QuickReplyMessage::PointerReleased));
+    // Attempt to resize panel smaller than min_height -> must clamp to 560.0 so comment area never shrinks below min height
+    let main_wid = app.focused_window_id().unwrap();
+    let _ = app.update(ShellMessage::DockablePanel {
+        window_id: Some(main_wid),
+        panel_id,
+        action: DockablePanelAction::StartResize,
+    });
+    let _ = app.update(ShellMessage::DockablePanelCursorMoved {
+        window_id: main_wid,
+        position: iced::Point::new(1000.0, 700.0),
+    });
+    let _ = app.update(ShellMessage::DockablePanelCursorMoved {
+        window_id: main_wid,
+        position: iced::Point::new(1000.0, 400.0),
+    });
+    let _ = app.update(ShellMessage::DockablePanelPointerReleased);
 
-    assert_eq!(app.quick_reply_window.height, 560.0);
+    assert_eq!(
+        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .unwrap()
+            .height,
+        560.0
+    );
 }
 
 #[test]
 fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
     let mut app = create_test_app();
-    let t_id = app.tab_tree.add_tab(
+    let t_id = app.add_tab(
         None,
         "/g/ - #3200".to_string(),
         TabKind::thread(
@@ -2764,13 +2942,13 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
             "4chan".to_string(),
         ),
     );
-    app.tab_tree.select_tab(t_id);
+    let _ = app.select_tab(t_id);
 
     // 1. At the very bottom of a thread (RelativeOffset::END / scrollbar bottom),
     // the 12px column bottom padding places the last card's bottom at viewport_bottom - 12.0.
     // Pressing 'b' (ScrollSelectedToBottomResolved) or 'j' (PostBoundsResolved) must not shift scroll_y.
-    app.tab_states.entry(t_id).or_default().scroll_y = 500.0;
-    let bottom_placement = rschan::gui::operation::WidgetPlacement {
+    app.tab_mut(t_id).scroll_y = 500.0;
+    let bottom_placement = rschan::bough_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 12.0,
             y: 538.0,
@@ -2785,18 +2963,18 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
         },
     };
 
-    let _ = app.update(Message::ScrollSelectedToBottomResolved {
+    let _ = app.send(Message::ScrollSelectedToBottomResolved {
         placement: Some(bottom_placement),
         scroller_id: iced::widget::Id::new(
             rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID,
         ),
     });
     assert_eq!(
-        app.tab_states[&t_id].scroll_y, 500.0,
+        app.tab(t_id).scroll_y, 500.0,
         "'b' at the bottom of a thread must match scrollbar bottom (12px padding) without scrolling up"
     );
 
-    let _ = app.update(Message::PostBoundsResolved {
+    let _ = app.send(Message::PostBoundsResolved {
         placement: Some(bottom_placement),
         is_nav_down: true,
         scroller_id: iced::widget::Id::new(
@@ -2804,14 +2982,14 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
         ),
     });
     assert_eq!(
-        app.tab_states[&t_id].scroll_y, 500.0,
+        app.tab(t_id).scroll_y, 500.0,
         "'j' at the bottom of a thread must match scrollbar bottom (12px padding)"
     );
 
     // 2. At the very top of a thread (scroll_y = 0.0), the 12px column top padding places
     // the first card's top at viewport_top + 12.0. Pressing 't' or 'k' must not shift scroll_y.
-    app.tab_states.entry(t_id).or_default().scroll_y = 0.0;
-    let top_placement = rschan::gui::operation::WidgetPlacement {
+    app.tab_mut(t_id).scroll_y = 0.0;
+    let top_placement = rschan::bough_iced::scroll_ops::WidgetPlacement {
         card_screen_bounds: iced::Rectangle {
             x: 12.0,
             y: 62.0, // card_top = 62.0 == viewport_top (50.0) + 12.0
@@ -2826,14 +3004,14 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
         },
     };
 
-    let _ = app.update(Message::ScrollSelectedToTopResolved {
+    let _ = app.send(Message::ScrollSelectedToTopResolved {
         placement: Some(top_placement),
         scroller_id: iced::widget::Id::new(
             rschan::gui::components::thread_view::THREAD_SCROLLABLE_ID,
         ),
     });
     assert_eq!(
-        app.tab_states[&t_id].scroll_y, 0.0,
+        app.tab(t_id).scroll_y, 0.0,
         "'t' at the top of a thread must match scrollbar top (12px padding) without scrolling down"
     );
 }
@@ -2841,17 +3019,17 @@ fn test_bottom_and_top_scroll_alignment_matches_stream_padding() {
 #[test]
 fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_setting() {
     use iced::keyboard::{key::Code, Key, Modifiers};
-    use rschan::gui::components::settings_modal::SettingsMessage;
+    use rschan::bough_iced::key_press_input_from_iced;
+    use rschan::gui::components::chan_settings::SettingsMessage;
     use rschan::gui::components::PostStreamMessage;
     use rschan::model::command::{parse_key_command, AppCommand};
     use std::time::{Duration, Instant};
 
     let mut app = create_test_app();
-    app.settings.auto_update_threads = true;
-    app.settings.auto_update_interval_secs = 30;
+    app.chan_mut().settings.auto_update_threads = true;
+    app.chan_mut().settings.auto_update_interval_secs = 30;
 
     // 1. Verify 'R' / 'Shift+r' maps to AppCommand::RefreshAllThreads and 'Alt+r' maps to ArchiveRescan
-    use rschan::gui::app::key_press_input_from_iced;
     assert_eq!(
         parse_key_command(
             &key_press_input_from_iced(
@@ -2876,102 +3054,102 @@ fn test_per_thread_auto_update_timers_manual_reset_refresh_all_and_interval_sett
     );
 
     // 2. Open two independent thread tabs t1 and t2
-    let t1 = app.tab_tree.add_tab(
+    let t1 = app.add_tab(
         None,
         "/g/ - #4001".to_string(),
         TabKind::thread("g".to_string(), 4001, "T1".to_string(), "4chan".to_string()),
     );
-    let t2 = app.tab_tree.add_tab(
+    let t2 = app.add_tab(
         None,
         "/g/ - #4002".to_string(),
         TabKind::thread("g".to_string(), 4002, "T2".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t1);
+    let _ = app.select_tab(t1);
 
     // 3. Per-thread ToggleAutoUpdate ('u') toggles only t1 without changing t2 or global setting
-    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleAutoUpdate));
+    let _ = app.cmd(AppCommand::ToggleAutoUpdate);
+    let global_auto = app.chan().settings.auto_update_threads;
     assert!(
-        !app.tab_states[&t1].is_auto_update_enabled(app.settings.auto_update_threads),
+        !app.tab(t1).is_auto_update_enabled(global_auto),
         "t1 auto-update should be disabled after ToggleAutoUpdate on t1"
     );
     assert!(
-        app.tab_states
-            .entry(t2)
-            .or_default()
-            .is_auto_update_enabled(app.settings.auto_update_threads),
+        app.tab(t2).is_auto_update_enabled(global_auto),
         "t2 auto-update should remain enabled"
     );
-    assert!(app.settings.auto_update_threads);
+    assert!(app.chan().settings.auto_update_threads);
 
     // Re-enable t1 auto-update -> resets t1's refresh timer
-    let _ = app.update(Message::PostStream(PostStreamMessage::ToggleAutoUpdate));
-    assert!(app.tab_states[&t1].is_auto_update_enabled(app.settings.auto_update_threads));
+    let _ = app.send(Message::PostStream(PostStreamMessage::ToggleAutoUpdate));
+    let global_auto = app.chan().settings.auto_update_threads;
+    assert!(app.tab(t1).is_auto_update_enabled(global_auto));
 
     // 4. Individual per-thread timer check: set t1 due (35s ago) and t2 not due (5s ago)
     let now = Instant::now();
-    app.tab_states.get_mut(&t1).unwrap().last_refresh_at = now - Duration::from_secs(35);
-    app.tab_states.get_mut(&t2).unwrap().last_refresh_at = now - Duration::from_secs(5);
+    app.tab_mut(t1).thread_session_mut().last_refresh_at = now - Duration::from_secs(35);
+    app.tab_mut(t2).thread_session_mut().last_refresh_at = now - Duration::from_secs(5);
 
-    let _ = app.update(Message::AutoUpdateTick);
+    let _ = app.send(Message::AutoUpdateTick);
     assert!(
-        app.tab_states[&t1].is_auto_updating,
+        app.tab(t1).is_auto_updating(),
         "Due thread t1 must start auto-updating on AutoUpdateTick"
     );
     assert!(
-        !app.tab_states[&t2].is_auto_updating,
+        !app.tab(t2).is_auto_updating(),
         "Non-due thread t2 must NOT auto-update yet"
     );
 
     // 5. Manual refresh on t2 resets t2's timer to now
-    app.tab_tree.select_tab(t2);
+    let _ = app.select_tab(t2);
     let old_t2_refresh = Instant::now() - Duration::from_secs(25);
-    app.tab_states.get_mut(&t2).unwrap().last_refresh_at = old_t2_refresh;
-    let _ = app.update(Message::CommandTriggered(AppCommand::RefreshView));
+    app.tab_mut(t2).thread_session_mut().last_refresh_at = old_t2_refresh;
+    let _ = app.cmd(AppCommand::RefreshView);
     assert!(
-        app.tab_states[&t2].last_refresh_at > old_t2_refresh + Duration::from_secs(20),
+        app.tab(t2).thread_session().unwrap().last_refresh_at
+            > old_t2_refresh + Duration::from_secs(20),
         "Manual refresh must reset the thread's auto-refresh timer"
     );
 
     // 6. RefreshAllThreads ('R') refreshes both t1 and t2 and resets their timers
     let past = Instant::now() - Duration::from_secs(20);
-    app.tab_states.get_mut(&t1).unwrap().is_auto_updating = false;
-    app.tab_states.get_mut(&t1).unwrap().last_refresh_at = past;
-    app.tab_states.get_mut(&t2).unwrap().is_auto_updating = false;
-    app.tab_states.get_mut(&t2).unwrap().last_refresh_at = past;
+    app.tab_mut(t1).set_is_auto_updating(false);
+    app.tab_mut(t1).thread_session_mut().last_refresh_at = past;
+    app.tab_mut(t2).set_is_auto_updating(false);
+    app.tab_mut(t2).thread_session_mut().last_refresh_at = past;
 
-    let _ = app.update(Message::CommandTriggered(AppCommand::RefreshAllThreads));
-    assert!(app.tab_states[&t1].is_auto_updating);
-    assert!(app.tab_states[&t2].is_auto_updating);
-    assert!(app.tab_states[&t1].last_refresh_at > past + Duration::from_secs(15));
-    assert!(app.tab_states[&t2].last_refresh_at > past + Duration::from_secs(15));
+    let _ = app.cmd(AppCommand::RefreshAllThreads);
+    assert!(app.tab(t1).is_auto_updating());
+    assert!(app.tab(t2).is_auto_updating());
+    assert!(app.tab(t1).thread_session().unwrap().last_refresh_at > past + Duration::from_secs(15));
+    assert!(app.tab(t2).thread_session().unwrap().last_refresh_at > past + Duration::from_secs(15));
 
     // 7. User-configurable auto_update_interval_secs in Settings (clamped 10..=3600)
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::AutoUpdateIntervalInputChanged("45".to_string()),
     ));
-    assert_eq!(app.settings.effective_auto_update_interval_secs(), 45);
+    assert_eq!(app.chan().settings.effective_auto_update_interval_secs(), 45);
 
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::IncreaseAutoUpdateInterval,
     ));
-    assert_eq!(app.settings.effective_auto_update_interval_secs(), 50);
+    assert_eq!(app.chan().settings.effective_auto_update_interval_secs(), 50);
 
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::AutoUpdateIntervalInputChanged("3".to_string()),
     ));
     assert_eq!(
-        app.settings.effective_auto_update_interval_secs(),
+        app.chan().settings.effective_auto_update_interval_secs(),
         10,
         "Interval must clamp to minimum 10s"
     );
 
-    let _ = app.update(Message::Settings(SettingsMessage::ResetAutoUpdateInterval));
-    assert_eq!(app.settings.effective_auto_update_interval_secs(), 30);
+    let _ = app.send(Message::Settings(SettingsMessage::ResetAutoUpdateInterval));
+    assert_eq!(app.chan().settings.effective_auto_update_interval_secs(), 30);
 }
 
 #[test]
 fn test_post_and_thread_screenshots_across_modes_and_selection() {
-    use rschan::gui::components::settings_modal::SettingsMessage;
+    use rschan::gui::components::chan_settings::SettingsMessage;
     use rschan::gui::components::PostStreamMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
@@ -2983,19 +3161,20 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     let mut app = create_test_app();
     let archives_dir = sandbox.join("archives");
     let hard_screenshots_dir = sandbox.join("hard_screenshots");
-    app.settings.storage_directory = archives_dir.clone();
-    app.settings.screenshots_directory = hard_screenshots_dir.clone();
+    app.chan_mut().settings.storage_directory = archives_dir.clone();
+    app.chan_mut().settings.screenshots_directory = hard_screenshots_dir.clone();
+    app.chan_mut().rebuild_archive();
     assert_eq!(
-        app.settings.screenshot_storage_mode,
+        app.chan().settings.screenshot_storage_mode,
         ScreenshotStorageMode::HardPath
     );
 
-    let t_id = app.tab_tree.add_tab(
+    let t_id = app.add_tab(
         None,
         "/g/ - #5000".to_string(),
         TabKind::thread("g", 5000, "Screenshot Test", "4chan"),
     );
-    app.tab_tree.select_tab(t_id);
+    let _ = app.select_tab(t_id);
 
     let thread = Thread {
         posts: vec![
@@ -3042,7 +3221,7 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     store.save_thread("g", 5000, &thread).unwrap();
     let thread_screenshots_dir = store.resolve_thread_screenshots_dir("g", 1700000000, 5000);
 
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: t_id,
         result: Ok(thread),
     });
@@ -3051,37 +3230,42 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     // 1. Triggers the command on the UI thread and verifies the immediate non-blocking in-progress status.
     // 2. Snapshots the job via `prepare_tab_screenshot_job`, runs `job.execute()`, and delivers `Message::ScreenshotCompleted`.
     let run_async_screenshot =
-        |app: &mut rschan::gui::app::IcedApp,
-         tab_id: rschan::model::tab::TabId,
-         cmd: AppCommand,
-         scope: rschan::gui::app::state::ScreenshotScope|
-         -> String {
-            let job = rschan::gui::screenshot::prepare_tab_screenshot_job(app, tab_id, scope)
-                .expect("should prepare screenshot job");
-            let _ = app.update(Message::CommandTriggered(cmd));
-            assert_eq!(
-                app.tab_states[&tab_id].screenshot_status.as_deref(),
-                Some("⏳ Capturing screenshot..."),
-                "Triggering screenshot must immediately set non-blocking in-progress status"
-            );
-            assert!(
-                app.tab_states[&tab_id].screenshot_status_set_at.is_none(),
-                "In-progress status must not start expiration timer before completion"
-            );
-            let filename = job.plan.filename.clone();
-            let copy_to_clipboard = job.copy_to_clipboard;
-            let result = job.execute();
-            let _ = app.update(Message::ScreenshotCompleted {
-                tab_id,
-                filename: filename.clone(),
-                copy_to_clipboard,
-                result,
-            });
-            filename
-        };
+        |app: &mut TestApp,
+          tab_id: rschan::model::tab::TabId,
+          cmd: AppCommand,
+          scope: rschan::gui::app::state::ScreenshotScope|
+          -> String {
+             let job = {
+                 let (chan, tabs, topo) = app.chan_with_tabs_and_topology_mut();
+                 rschan::gui::screenshot::prepare_tab_screenshot_job(
+                     chan, tabs, topo, tab_id, scope,
+                 )
+                 .expect("should prepare screenshot job")
+             };
+             let _ = app.cmd(cmd);
+             assert_eq!(
+                 app.tab(tab_id).screenshot_status.as_deref(),
+                 Some("⏳ Capturing screenshot..."),
+                 "Triggering screenshot must immediately set non-blocking in-progress status"
+             );
+             assert!(
+                 app.tab(tab_id).screenshot_status_set_at.is_none(),
+                 "In-progress status must not start expiration timer before completion"
+             );
+             let filename = job.plan.filename.clone();
+             let copy_to_clipboard = job.copy_to_clipboard;
+             let result = job.execute();
+             let _ = app.send(Message::ScreenshotCompleted {
+                 tab_id,
+                 filename: filename.clone(),
+                 copy_to_clipboard,
+                 result,
+             });
+             filename
+         };
 
     // 1. Default HardPath mode: Focused post screenshot saves to configured `screenshots_directory`
-    let _ = app.update(Message::CommandTriggered(AppCommand::TogglePostNesting));
+    let _ = app.cmd(AppCommand::TogglePostNesting);
     let single_filename = run_async_screenshot(
         &mut app,
         t_id,
@@ -3100,33 +3284,37 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         "Focused post screenshot PNG should be saved in hard_screenshots_dir by default"
     );
     assert_eq!(
-        app.tab_states[&t_id].screenshot_status.as_deref(),
+        app.tab(t_id).screenshot_status.as_deref(),
         Some(format!("📸 Saved & Copied ({})", single_filename).as_str())
     );
-    assert!(app.tab_states[&t_id].screenshot_status_set_at.is_some());
+    assert!(app.tab(t_id).screenshot_status_set_at.is_some());
     let single_bytes = std::fs::read(&single_path).unwrap();
     assert!(single_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     let decoded_single = image::load_from_memory(&single_bytes).unwrap();
     assert!(decoded_single.width() > 200 && decoded_single.height() > 50);
     assert!(matches!(
-        app.last_clipboard_content,
+        &app.chan().last_clipboard_content,
+        Some(iced::clipboard::Content::Image(_))
+    ));
+    assert!(matches!(
+        app.last_clipboard_content(),
         Some(iced::clipboard::Content::Image(_))
     ));
 
     // 2. Switch to RelativeToData mode: Single-thread screenshots save to {thread_folder}/screenshots/
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::ScreenshotStorageModeSelected(ScreenshotStorageMode::RelativeToData),
     ));
     assert_eq!(
-        app.settings.screenshot_storage_mode,
+        app.chan().settings.screenshot_storage_mode,
         ScreenshotStorageMode::RelativeToData
     );
 
     // Multi-post selection via 's' (`CycleCatalogSort` in Thread view) and `TogglePostSelection`
-    let _ = app.update(Message::CommandTriggered(AppCommand::CycleCatalogSort)); // marks #5000
-    assert!(app.tab_states[&t_id].is_post_selected(5000));
-    let _ = app.update(Message::PostStream(PostStreamMessage::ToggleSelectPost(5002)));
-    assert!(app.tab_states[&t_id].is_post_selected(5002));
+    let _ = app.cmd(AppCommand::CycleCatalogSort); // marks #5000
+    assert!(app.tab(t_id).is_post_selected(5000));
+    let _ = app.send(Message::PostStream(PostStreamMessage::ToggleSelectPost(5002)));
+    assert!(app.tab(t_id).is_post_selected(5002));
 
     let multi_filename = run_async_screenshot(
         &mut app,
@@ -3141,13 +3329,13 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
         "Multi-post screenshot PNG in RelativeToData mode should be saved in {{thread_folder}}/screenshots/"
     );
     assert_eq!(
-        app.tab_states[&t_id].selected_posts.len(),
+        app.tab(t_id).selected_posts.len(),
         2,
         "Selected posts should remain selected after taking screenshot"
     );
 
     // 3. Entire thread screenshot in Gallery mode (RelativeToData -> {thread_folder}/screenshots/)
-    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleGallery));
+    let _ = app.cmd(AppCommand::ToggleGallery);
     let gallery_filename = run_async_screenshot(
         &mut app,
         t_id,
@@ -3164,17 +3352,17 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     assert!(decoded_gallery.width() > 200 && decoded_gallery.height() > 100);
 
     // 4. First Escape clears selected_posts without leaving Gallery mode
-    let _ = app.update(Message::CommandTriggered(AppCommand::CloseOverlay));
-    assert!(app.tab_states[&t_id].selected_posts.is_empty());
+    let _ = app.shell_cmd(rschan::bough_core::ShellCommand::CloseOverlay);
+    assert!(app.tab(t_id).selected_posts.is_empty());
     assert_eq!(
-        app.tab_states[&t_id].view_mode,
+        app.tab(t_id).view_mode,
         rschan::gui::components::thread_view::ThreadViewMode::Gallery
     );
 
     // 5. Multi-thread Container view screenshot in RelativeToData mode saves to {archives_folder}/screenshots/
-    let c_id = app.tab_tree.add_container(None, "Rust & Go".to_string());
-    app.tab_tree.select_tab(c_id);
-    let _ = app.update(Message::MergedLoaded {
+    let c_id = app.add_container(None, "Rust & Go");
+    let _ = app.select_tab(c_id);
+    let _ = app.send(Message::MergedLoaded {
         tab_id: c_id,
         result: Ok(vec![
             rschan::model::session::MergedPostItem {
@@ -3215,13 +3403,13 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
     );
 
     // 6. User-configurable screenshot filename templates via SettingsMessage
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::ScreenshotContainerTemplateChanged("custom-box-{title}-{target}".to_string()),
     ));
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::ScreenshotTargetFullChanged("view-{mode}".to_string()),
     ));
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::SaveScreenshotFilenameConfig,
     ));
     let custom_container_filename = run_async_screenshot(
@@ -3237,11 +3425,11 @@ fn test_post_and_thread_screenshots_across_modes_and_selection() {
             .join(&custom_container_filename)
             .exists()
     );
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::ResetScreenshotFilenameConfig,
     ));
     assert_eq!(
-        app.settings.screenshot_filename_config,
+        app.chan().settings.screenshot_filename_config,
         rschan::model::settings::ScreenshotFilenameConfig::default()
     );
 }
@@ -3257,8 +3445,8 @@ async fn test_selected_only_view_mode_and_header_element_positions() {
     use rschan::gui::components::post_card::PostCard;
     use rschan::gui::components::thread_view::{post_card_id, ThreadViewMode};
     use rschan::gui::components::PostStreamMessage;
-    use rschan::gui::operation::find_bounds;
-    use rschan::gui::theme::DARK_PALETTE;
+    use rschan::bough_iced::scroll_ops::find_bounds;
+    use rschan::bough_iced::theme::DARK_PALETTE;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
     use rschan::model::command::AppCommand;
@@ -3271,16 +3459,16 @@ async fn test_selected_only_view_mode_and_header_element_positions() {
     .expect("headless renderer");
 
     let mut app = create_test_app();
-    app.sidebar_visible = false;
+    let _ = app.set_focused_sidebar_visible(false);
 
     // 1. Thread view: select posts #5000 and #5002, switch to SelectedOnly mode, verify only selected posts render
-    let t_id = app.tab_tree.add_tab(
+    let t_id = app.add_tab(
         None,
         "/g/ - Selected View".to_string(),
         TabKind::thread("g".to_string(), 5000, "Selected View".to_string(), "4chan".to_string()),
     );
-    app.tab_tree.select_tab(t_id);
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.select_tab(t_id);
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: t_id,
         result: Ok(Thread {
             posts: vec![
@@ -3302,10 +3490,10 @@ async fn test_selected_only_view_mode_and_header_element_positions() {
             ],
         }),
     });
-    let _ = app.update(Message::PostStream(PostStreamMessage::ToggleSelectPost(5000)));
-    let _ = app.update(Message::PostStream(PostStreamMessage::ToggleSelectPost(5002)));
-    let _ = app.update(Message::CommandTriggered(AppCommand::ToggleSelectedOnly));
-    assert_eq!(app.tab_states[&t_id].view_mode, ThreadViewMode::SelectedOnly);
+    let _ = app.send(Message::PostStream(PostStreamMessage::ToggleSelectPost(5000)));
+    let _ = app.send(Message::PostStream(PostStreamMessage::ToggleSelectPost(5002)));
+    let _ = app.cmd(AppCommand::ToggleSelectedOnly);
+    assert_eq!(app.tab(t_id).view_mode, ThreadViewMode::SelectedOnly);
 
     {
         let mut elem = app.view();
@@ -3364,7 +3552,7 @@ async fn test_selected_only_view_mode_and_header_element_positions() {
             com: Some("Merged container post".to_string()),
             ..Default::default()
         };
-        let mut card_elem = PostCard::new(&dummy_post, std::path::Path::new("/tmp"), 0, &DARK_PALETTE)
+        let mut card_elem = PostCard::new(&dummy_post, 0, &DARK_PALETTE)
             .push_leading_header(iced::widget::text("/g/#5000").size(11))
             .on_toggle_select("toggle")
             .view();
@@ -3393,7 +3581,7 @@ async fn test_selected_only_view_mode_and_header_element_positions() {
             ..Default::default()
         };
         let mut op_elem: iced::Element<'_, &'static str> =
-            PostCard::new(&dummy_op, std::path::Path::new("/tmp"), 0, &DARK_PALETTE)
+            PostCard::new(&dummy_op, 0, &DARK_PALETTE)
                 .push_trailing_header(iced::widget::text("💬 5  🖼 2").size(11))
                 .push_right_header(
                     iced::widget::button(iced::widget::text("Open Thread →").size(12))
@@ -3437,7 +3625,7 @@ fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance()
 
     // 2. Build a 2,500-post thread with 500 image posts and local thumbnails on disk
     let mut app = create_test_app();
-    let storage_dir = app.settings.storage_directory.clone();
+    let storage_dir = app.chan().settings.storage_directory.clone();
     let store = ArchiveStore::new(&storage_dir);
     let thumb_dir = store.thread_thumbnails_dir("g", 1700000000, 900000);
     std::fs::create_dir_all(&thumb_dir).unwrap();
@@ -3490,25 +3678,23 @@ fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance()
         });
     }
 
-    let board_tab = app.tab_tree.root_tabs[0];
-    let container_id = app
-        .tab_tree
-        .add_container(None, "Massive Container".to_string());
-    let thread_tab = app.tab_tree.add_tab(
+    let board_tab = app.tree().root_tabs[0];
+    let container_id = app.add_container(None, "Massive Container");
+    let thread_tab = app.add_tab(
         Some(container_id),
         "/g/ - #900000".to_string(),
         TabKind::thread("g", 900000, "2500-Post Thread", "4chan"),
     );
-    app.tab_tree.select_tab(thread_tab);
+    let _ = app.select_tab(thread_tab);
 
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: thread_tab,
         result: Ok(Thread { posts }),
     });
 
     // Verify StreamIndexData is cached and reused by pointer identity across calls
-    let idx_arc_1 = app.tab_states[&thread_tab].stream_index();
-    let idx_arc_2 = app.tab_states[&thread_tab].stream_index();
+    let idx_arc_1 = app.tab(thread_tab).stream_index();
+    let idx_arc_2 = app.tab(thread_tab).stream_index();
     assert!(
         std::sync::Arc::ptr_eq(&idx_arc_1, &idx_arc_2),
         "StreamIndexData must be cached and reused without re-parsing on subsequent calls"
@@ -3520,15 +3706,15 @@ fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance()
     let t_render = std::time::Instant::now();
     let _ = app.view();
     for _ in 0..15 {
-        let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNext));
+        let _ = app.cmd(AppCommand::NavigateNext);
         let _ = app.view();
     }
     for _ in 0..5 {
-        let _ = app.update(Message::CommandTriggered(AppCommand::NavigatePrev));
+        let _ = app.cmd(AppCommand::NavigatePrev);
         let _ = app.view();
     }
     let jk_elapsed = t_render.elapsed();
-    assert_eq!(app.tab_states[&thread_tab].focused_idx, 10);
+    assert_eq!(app.tab(thread_tab).focused_idx, 10);
     assert!(
         jk_elapsed.as_millis() < 600,
         "20 j/k steps + 21 view() renders on 2,500-post thread took {:?} (expected < 600ms in debug mode)",
@@ -3537,16 +3723,16 @@ fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance()
 
     // 4. Switch to Container tab: must immediately project the 2,500 posts from child `thread_tab` in memory
     let t_switch = std::time::Instant::now();
-    let _ = app.update(Message::TabSelected(container_id));
+    let _ = app.select_tab(container_id);
     let _ = app.view();
     let switch_elapsed = t_switch.elapsed();
     assert_eq!(
-        app.tab_states[&container_id].merged_posts.len(),
+        app.tab(container_id).merged_posts().len(),
         2500,
         "Switching to Container tab must immediately project loaded child threads without waiting for network"
     );
     assert!(
-        !app.is_refreshing,
+        !app.chan().is_refreshing,
         "Container tab with all child threads loaded in memory must not block on network refresh"
     );
     assert!(
@@ -3557,10 +3743,10 @@ fn test_massive_thread_and_merged_container_tab_switch_view_and_jk_performance()
 
     // 5. Switch back and forth between Board, Thread, and Container tabs: must be instantaneous
     let t_roundtrip = std::time::Instant::now();
-    let _ = app.update(Message::TabSelected(board_tab));
-    let _ = app.update(Message::TabSelected(thread_tab));
+    let _ = app.select_tab(board_tab);
+    let _ = app.select_tab(thread_tab);
     let _ = app.view();
-    let _ = app.update(Message::TabSelected(container_id));
+    let _ = app.select_tab(container_id);
     let _ = app.view();
     assert!(
         t_roundtrip.elapsed().as_millis() < 250,
@@ -3576,12 +3762,12 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
     use rschan::model::command::AppCommand;
 
     let mut app = create_test_app();
-    let thread_tab = app.tab_tree.add_tab(
+    let thread_tab = app.add_tab(
         None,
         "/g/ - #5000".to_string(),
         TabKind::thread("g", 5000, "Viewport Focus Clamp", "4chan"),
     );
-    app.tab_tree.select_tab(thread_tab);
+    let _ = app.select_tab(thread_tab);
 
     let posts: Vec<Post> = (0..25u64)
         .map(|i| Post {
@@ -3598,24 +3784,24 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
         })
         .collect();
 
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: thread_tab,
         result: Ok(Thread { posts }),
     });
-    assert_eq!(app.tab_states[&thread_tab].focused_idx, 0);
+    assert_eq!(app.tab(thread_tab).focused_idx, 0);
 
     // 1. Small ArrowDown scroll (+80px): post 0 remains substantially visible in the 700px viewport.
-    let _ = app.update(Message::CommandTriggered(AppCommand::ScrollViewDown));
-    assert_eq!(app.tab_states[&thread_tab].scroll_y, 80.0);
+    let _ = app.cmd(AppCommand::ScrollViewDown);
+    assert_eq!(app.tab(thread_tab).scroll_y, 80.0);
     assert_eq!(
-        app.tab_states[&thread_tab].focused_idx, 0,
+        app.tab(thread_tab).focused_idx, 0,
         "Small 80px scroll must keep post 0 focused while it remains substantially visible"
     );
 
     // 2. PageDown (Ctrl+d / PageDown): scrolls down by 0.8 * 700 = 560px (scroll_y = 620px).
     // Post 0 is now above the viewport -> focused_idx clamps to the topmost visible post in [620, 1320].
-    let _ = app.update(Message::CommandTriggered(AppCommand::ScrollViewPageDown));
-    let after_pagedown_idx = app.tab_states[&thread_tab].focused_idx;
+    let _ = app.cmd(AppCommand::ScrollViewPageDown);
+    let after_pagedown_idx = app.tab(thread_tab).focused_idx;
     assert!(
         after_pagedown_idx >= 2,
         "PageDown must clamp focused_idx into the new viewport (got {})",
@@ -3623,18 +3809,18 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
     );
 
     // 3. Pressing 'j' (NavigateNext) after PageDown advances smoothly from `after_pagedown_idx` to `after_pagedown_idx + 1`
-    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateNext));
+    let _ = app.cmd(AppCommand::NavigateNext);
     assert_eq!(
-        app.tab_states[&thread_tab].focused_idx,
+        app.tab(thread_tab).focused_idx,
         after_pagedown_idx + 1,
         "j after PageDown must advance from the viewport-clamped post rather than snapping back to post #1"
     );
 
     // 4. Scroll down several more pages: focused_idx advances with the viewport
     for _ in 0..3 {
-        let _ = app.update(Message::CommandTriggered(AppCommand::ScrollViewPageDown));
+        let _ = app.cmd(AppCommand::ScrollViewPageDown);
     }
-    let deep_idx = app.tab_states[&thread_tab].focused_idx;
+    let deep_idx = app.tab(thread_tab).focused_idx;
     assert!(
         deep_idx > after_pagedown_idx + 1,
         "Further PageDown scrolls must advance focused_idx into the lower viewport (got {})",
@@ -3643,9 +3829,9 @@ fn test_pagedown_pageup_and_mouse_scroll_clamp_focused_post_in_viewport() {
 
     // 5. PageUp back to the top: clamps focused_idx to the bottommost substantially visible post in the upper viewport
     for _ in 0..5 {
-        let _ = app.update(Message::CommandTriggered(AppCommand::ScrollViewPageUp));
+        let _ = app.cmd(AppCommand::ScrollViewPageUp);
     }
-    let after_pageup_idx = app.tab_states[&thread_tab].focused_idx;
+    let after_pageup_idx = app.tab(thread_tab).focused_idx;
     assert!(
         (1..=4).contains(&after_pageup_idx),
         "Scrolling up past the focused post must clamp focused_idx to the bottommost visible post in the upper viewport (got {})",
@@ -3662,12 +3848,12 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
     use rschan::model::session::compute_virtual_stream_plan;
 
     let mut app = create_test_app();
-    let thread_tab = app.tab_tree.add_tab(
+    let thread_tab = app.add_tab(
         None,
         "/g/ - #9000".to_string(),
         TabKind::thread("g", 9000, "NavigateBottom Redraw Stability", "4chan"),
     );
-    app.tab_tree.select_tab(thread_tab);
+    let _ = app.select_tab(thread_tab);
 
     let posts: Vec<Post> = (0..200u64)
         .map(|i| Post {
@@ -3678,22 +3864,22 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
         })
         .collect();
 
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: thread_tab,
         result: Ok(Thread { posts }),
     });
     {
-        let state = app.tab_states.get_mut(&thread_tab).unwrap();
+        let state = app.tab_mut(thread_tab);
         state.scroll_y = 0.0;
         state.content_height = 24000.0;
         state.viewport_height = 700.0;
     }
 
     // 1. User presses 'G' (NavigateBottom) while scrolled at the top (scroll_y = 0.0).
-    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateBottom));
+    let _ = app.cmd(AppCommand::NavigateBottom);
 
     let (comment_count_before_scroll, vplan_before_scroll) = {
-        let state = &app.tab_states[&thread_tab];
+        let state = app.tab(thread_tab);
         assert_eq!(state.focused_idx, 199);
         assert!(
             state.scroll_y >= state.content_height,
@@ -3727,7 +3913,7 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
     let _ = app.view();
 
     // 2. Simulate RedrawRequested Pass 1: Scrollable snaps to RelativeOffset::END and emits Scrolled(viewport)
-    let _ = app.update(Message::PostStream(PostStreamMessage::Scrolled(
+    let _ = app.send(Message::PostStream(PostStreamMessage::Scrolled(
         iced::widget::scrollable::Viewport {
             x: iced::widget::scrollable::Offset::Absolute(0.0),
             y: iced::widget::scrollable::Offset::Relative(1.0),
@@ -3742,7 +3928,7 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
     )));
 
     let (comment_count_after_scroll, vplan_after_scroll) = {
-        let state = &app.tab_states[&thread_tab];
+        let state = app.tab(thread_tab);
         let est_heights: Vec<f32> = (0..200).map(|_| 120.0).collect();
         let eff_scroll = if state.content_height > 0.0
             && state.scroll_y + state.viewport_height + 60.0 >= state.content_height
@@ -3793,7 +3979,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
 
     let mut app = create_test_app();
 
-    let thread_tab = app.tab_tree.add_tab(
+    let thread_tab = app.add_tab(
         None,
         "/g/ - Thread #9500".to_string(),
         TabKind::thread(
@@ -3803,7 +3989,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
             "4chan".to_string(),
         ),
     );
-    app.tab_tree.select_tab(thread_tab);
+    let _ = app.select_tab(thread_tab);
 
     let posts: Vec<Post> = (0..220)
         .map(|i| Post {
@@ -3819,19 +4005,19 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
         })
         .collect();
 
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: thread_tab,
         result: Ok(Thread { posts }),
     });
     {
-        let state = app.tab_states.entry(thread_tab).or_default();
+        let state = app.tab_mut(thread_tab);
         state.viewport_width = 960.0;
         state.viewport_height = 700.0;
         state.content_height = 22000.0;
     }
 
     // 1. Jump to bottom via G (`NavigateBottom`) and run a full layout pass
-    let _ = app.update(Message::CommandTriggered(AppCommand::NavigateBottom));
+    let _ = app.cmd(AppCommand::NavigateBottom);
     {
         let mut elem = app.view();
         let mut tree = Tree::empty();
@@ -3841,7 +4027,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
     }
 
     {
-        let state = &app.tab_states[&thread_tab];
+        let state = app.tab(thread_tab);
         assert_eq!(state.focused_idx, 219);
         let cache = state.measured_layout_cache.read().unwrap();
         assert!(
@@ -3856,10 +4042,10 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
 
     // 2. Immediately hold down `k` (`NavigatePrev`) before any `Scrolled` event arrives:
     // `scroll_y` is still at the `1_000_000.0` sentinel from `NavigateBottom`.
-    let _ = app.update(Message::CommandTriggered(AppCommand::NavigatePrev));
-    let _ = app.update(Message::ProcessPendingFrameLifecycle);
-    let _ = app.update(Message::PostBoundsResolved {
-        placement: Some(rschan::gui::operation::WidgetPlacement {
+    let _ = app.cmd(AppCommand::NavigatePrev);
+    let _ = app.send(Message::ProcessPendingFrameLifecycle);
+    let _ = app.send(Message::PostBoundsResolved {
+        placement: Some(rschan::bough_iced::scroll_ops::WidgetPlacement {
             card_screen_bounds: iced::Rectangle {
                 x: 12.0,
                 y: -80.0,
@@ -3880,7 +4066,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
     });
 
     let (expected_scroll_y, expected_content_height) = {
-        let state = &app.tab_states[&thread_tab];
+        let state = app.tab(thread_tab);
         assert_eq!(state.focused_idx, 218);
         assert!(
             state.pending_scroll_realign.is_none(),
@@ -3895,7 +4081,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
 
     // 3. Simulate RedrawRequested Pass 1 where Scrollable reports that exact scroll offset:
     // It must be a complete no-op (`Task::none()`, no focus clamp, no realign task).
-    let _ = app.update(Message::PostStream(PostStreamMessage::Scrolled(
+    let _ = app.send(Message::PostStream(PostStreamMessage::Scrolled(
         iced::widget::scrollable::Viewport {
             x: iced::widget::scrollable::Offset::Absolute(0.0),
             y: iced::widget::scrollable::Offset::Absolute(expected_scroll_y),
@@ -3910,7 +4096,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
     )));
 
     {
-        let state = &app.tab_states[&thread_tab];
+        let state = app.tab(thread_tab);
         assert_eq!(state.focused_idx, 218);
         assert!((state.scroll_y - expected_scroll_y).abs() < 0.5);
     }
@@ -3919,8 +4105,9 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
 #[test]
 fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     use iced::advanced::Widget;
+    use rschan::bough_iced::ShellMessage;
     use rschan::gui::app::state::ScreenshotScope;
-    use rschan::gui::components::settings_modal::SettingsMessage;
+    use rschan::gui::components::chan_settings::SettingsMessage;
     use rschan::gui::screenshot::capture_tab_screenshot;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
@@ -3929,39 +4116,45 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     };
 
     let mut app = create_test_app();
-    app.settings.screenshot_save_to_archive = false;
+    app.chan_mut().settings.screenshot_save_to_archive = false;
 
     // 1. Default settings must be Tight with 0px (unlimited) max width
-    assert_eq!(app.settings.post_card_width_mode, PostCardWidthMode::Tight);
-    assert_eq!(app.settings.post_card_max_width, 0.0);
+    assert_eq!(
+        app.chan().settings.post_card_width_mode,
+        PostCardWidthMode::Tight
+    );
+    assert_eq!(app.chan().settings.post_card_max_width, 0.0);
     assert_eq!(DEFAULT_POST_CARD_MAX_WIDTH, 0.0);
 
     // 2. Test SettingsModal messages: steppers (±40px), custom input, no upper limit, 0 (No Cap), Reset
     // Stepping up from 0px starts at 800px
-    let _ = app.update(Message::Settings(SettingsMessage::IncreasePostCardMaxWidth));
-    assert_eq!(app.settings.post_card_max_width, 800.0);
-    let _ = app.update(Message::Settings(SettingsMessage::DecreasePostCardMaxWidth));
-    assert_eq!(app.settings.post_card_max_width, 760.0);
+    let _ = app.send(Message::Settings(SettingsMessage::IncreasePostCardMaxWidth));
+    assert_eq!(app.chan().settings.post_card_max_width, 800.0);
+    let _ = app.send(Message::Settings(SettingsMessage::DecreasePostCardMaxWidth));
+    assert_eq!(app.chan().settings.post_card_max_width, 760.0);
 
     // Entering any arbitrarily large number has no upper limit
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::PostCardMaxWidthInputChanged("10000".to_string()),
     ));
-    assert_eq!(app.settings.post_card_max_width, 10000.0);
-    assert_eq!(app.settings.effective_post_card_max_width(), 10000.0);
-    let _ = app.update(Message::Settings(SettingsMessage::IncreasePostCardMaxWidth));
-    assert_eq!(app.settings.post_card_max_width, 10040.0);
+    assert_eq!(app.chan().settings.post_card_max_width, 10000.0);
+    assert_eq!(app.chan().settings.effective_post_card_max_width(), 10000.0);
+    let _ = app.send(Message::Settings(SettingsMessage::IncreasePostCardMaxWidth));
+    assert_eq!(app.chan().settings.post_card_max_width, 10040.0);
 
     // Clamping below minimum non-zero width (240px)
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::PostCardMaxWidthInputChanged("120".to_string()),
     ));
-    assert_eq!(app.settings.post_card_max_width, MIN_POST_CARD_MAX_WIDTH);
+    assert_eq!(
+        app.chan().settings.post_card_max_width,
+        MIN_POST_CARD_MAX_WIDTH
+    );
 
     // Reset chip restores default 0px (No Cap)
-    let _ = app.update(Message::Settings(SettingsMessage::ResetPostCardMaxWidth));
-    assert_eq!(app.settings.post_card_max_width, 0.0);
-    assert_eq!(app.settings.effective_post_card_max_width(), 0.0);
+    let _ = app.send(Message::Settings(SettingsMessage::ResetPostCardMaxWidth));
+    assert_eq!(app.chan().settings.post_card_max_width, 0.0);
+    assert_eq!(app.chan().settings.effective_post_card_max_width(), 0.0);
 
     // 3. Create a thread with:
     // - Post #100 (OP): short comment ("Short OP.")
@@ -3997,17 +4190,18 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
         ],
     };
 
-    let thread_tab = app.tab_tree.add_tab(
+    let thread_tab = app.add_tab(
         None,
         "/g/ - #100".to_string(),
         TabKind::thread("g", 100, "Width Modes Test", "4chan"),
     );
-    app.tab_tree.select_tab(thread_tab);
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.select_tab(thread_tab);
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: thread_tab,
         result: Ok(thread),
     });
-    if let Some(state) = app.tab_states.get_mut(&thread_tab) {
+    {
+        let state = app.tab_mut(thread_tab);
         state.viewport_width = 1200.0;
         state.viewport_height = 800.0;
     }
@@ -4025,12 +4219,13 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     );
 
     // Helper that runs layout on app.view() and returns (width_100, width_101, width_102)
-    let measure_card_widths = |app: &rschan::gui::app::IcedApp| -> (f32, f32, f32) {
+    let measure_card_widths = |app: &TestApp| -> (f32, f32, f32) {
         let mut elem = app.view();
         let mut tree = iced::advanced::widget::Tree::empty();
         tree.diff(&mut elem);
         elem.layout(&mut tree, &renderer, &limits);
-        let cache = app.tab_states[&thread_tab]
+        let cache = app
+            .tab(thread_tab)
             .measured_layout_cache
             .read()
             .unwrap();
@@ -4055,7 +4250,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     );
 
     // Case B: Tight mode with 800px cap
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::PostCardMaxWidthInputChanged("800".to_string()),
     ));
     let (w100_tight, w101_tight, w102_tight) = measure_card_widths(&app);
@@ -4078,17 +4273,21 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     );
 
     // Verify pressing Done in dedicated Settings window after clicking `0 (No Cap)` does NOT revert post width
-    let (main_win_id, _) = iced::window::open(iced::window::Settings::default());
-    let (settings_win_id, _) = iced::window::open(iced::window::Settings::default());
-    app.main_window_id = Some(main_win_id);
-    app.settings_window_id = Some(settings_win_id);
-    app.settings_modal.is_open = true;
-    let _ = app.update(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    let _ = app.open_settings(Some("chan:general"));
+    let settings_win_id = app
+        .settings_window_id()
+        .expect("Dedicated settings window should be open");
+    let _ = app.send(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
     let (_, w101_in_settings, _) = measure_card_widths(&app);
     assert!(w101_in_settings > 850.0);
 
-    // Click Done (`SettingsMessage::Close`) and simulate `iced_winit` deferred close frame on `settings_win_id`
-    let _ = app.update(Message::Settings(SettingsMessage::Close));
+    // Resize settings window while open, click Done (`close_settings_window`), and simulate `iced_winit` deferred close frame on `settings_win_id`
+    let _ = app.update(ShellMessage::WindowResized {
+        window_id: settings_win_id,
+        width: 860.0,
+        height: 640.0,
+    });
+    let _ = app.close_settings_window();
     {
         let settings_limits = iced::advanced::layout::Limits::new(
             iced::Size::new(860.0, 640.0),
@@ -4099,11 +4298,6 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
         closing_tree.diff(&mut closing_settings_elem);
         closing_settings_elem.layout(&mut closing_tree, &renderer, &settings_limits);
     }
-    let _ = app.update(Message::WindowResized {
-        window_id: Some(settings_win_id),
-        width: 860.0,
-        height: 640.0,
-    });
     let (_, w101_after_done, _) = measure_card_widths(&app);
     assert!(
         (w101_after_done - w101_in_settings).abs() < 1.0,
@@ -4113,10 +4307,10 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     );
 
     // Case C: Fixed mode with 600px width
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Fixed),
     ));
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::PostCardMaxWidthInputChanged("600".to_string()),
     ));
     let (w100_fixed, w101_fixed, w102_fixed) = measure_card_widths(&app);
@@ -4125,7 +4319,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     assert!((w102_fixed - 600.0).abs() < 1.0);
 
     // Case D: Fixed mode with `post_card_max_width = 0` behaves like Expand
-    let _ = app.update(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
     let (w100_fixed_zero, w101_fixed_zero, w102_fixed_zero) = measure_card_widths(&app);
     assert!(
         w100_fixed_zero > 900.0
@@ -4138,8 +4332,8 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     );
 
     // Case E: Expand mode stretches all cards across full stream width regardless of `post_card_max_width`
-    let _ = app.update(Message::Settings(SettingsMessage::ResetPostCardMaxWidth));
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(SettingsMessage::ResetPostCardMaxWidth));
+    let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Expand),
     ));
     let (w100_expand, w101_expand, w102_expand) = measure_card_widths(&app);
@@ -4148,15 +4342,31 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
     assert!((w102_expand - w102_fixed_zero).abs() < 1.0);
 
     // 4. Verify single-post offscreen screenshot in Tight mode crops to tight card width (+24px padding)
-    let shot_expand =
-        capture_tab_screenshot(&mut app, thread_tab, ScreenshotScope::SelectedOrFocused)
-            .expect("Expand screenshot");
-    let _ = app.update(Message::Settings(
+    let shot_expand = {
+        let (chan, tabs, topo) = app.chan_with_tabs_and_topology_mut();
+        capture_tab_screenshot(
+            chan,
+            tabs,
+            topo,
+            thread_tab,
+            ScreenshotScope::SelectedOrFocused,
+        )
+        .expect("Expand screenshot")
+    };
+    let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
     ));
-    let shot_tight =
-        capture_tab_screenshot(&mut app, thread_tab, ScreenshotScope::SelectedOrFocused)
-            .expect("Tight screenshot");
+    let shot_tight = {
+        let (chan, tabs, topo) = app.chan_with_tabs_and_topology_mut();
+        capture_tab_screenshot(
+            chan,
+            tabs,
+            topo,
+            thread_tab,
+            ScreenshotScope::SelectedOrFocused,
+        )
+        .expect("Tight screenshot")
+    };
     assert!(
         shot_tight.width < 550 && shot_tight.width < shot_expand.width,
         "Single-post screenshot in Tight mode ({}) must crop narrower than Expand mode ({})",
@@ -4169,14 +4379,13 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
 fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertical_blank_space() {
     use iced::advanced::Widget;
     use rschan::gui::app::state::ScreenshotScope;
-    use rschan::gui::components::settings_modal::SettingsMessage;
+    use rschan::gui::components::chan_settings::SettingsMessage;
     use rschan::gui::screenshot::capture_tab_screenshot;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
     use rschan::model::settings::PostCardWidthMode;
 
     let mut app = create_test_app();
-    app.tab_tree = TabTree::new();
 
     // Post 100: large landscape image (1920x1080)
     // Post 101: medium square/portrait image (800x1000) that previously had should_push_down=false in build_thread_post_media
@@ -4220,7 +4429,8 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
     };
 
     // Write dummy local images so expanded media resolves a real image path
-    let store = rschan::model::archive_store::ArchiveStore::new(&app.settings.storage_directory);
+    let store =
+        rschan::model::archive_store::ArchiveStore::new(&app.chan().settings.storage_directory);
     let thread_dir = store.thread_dir("g", 1700000100, 100);
     std::fs::create_dir_all(&thread_dir).unwrap();
     let img_100 = image::RgbaImage::from_pixel(192, 108, image::Rgba([40, 120, 200, 255]));
@@ -4231,19 +4441,20 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
     img_101
         .save(thread_dir.join("1700000101001.png"))
         .unwrap();
-    rschan::model::archive_store::ArchiveStore::invalidate_negative_media_caches();
+    app.chan().archive.invalidate_negative_caches();
 
-    let thread_tab = app.tab_tree.add_tab(
+    let thread_tab = app.add_tab(
         None,
         "/g/ - #100".to_string(),
         TabKind::thread("g", 100, "Landscape Image Thread", "4chan"),
     );
-    app.tab_tree.select_tab(thread_tab);
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.select_tab(thread_tab);
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: thread_tab,
         result: Ok(thread),
     });
-    if let Some(state) = app.tab_states.get_mut(&thread_tab) {
+    {
+        let state = app.tab_mut(thread_tab);
         state.viewport_width = 1400.0;
         state.viewport_height = 1000.0;
         state.expanded_media.push(vec![100]);
@@ -4262,12 +4473,13 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
         iced::Size::new(1400.0, 1000.0),
     );
 
-    let measure_cards = |app: &rschan::gui::app::IcedApp| -> ((f32, f32), (f32, f32)) {
+    let measure_cards = |app: &TestApp| -> ((f32, f32), (f32, f32)) {
         let mut elem = app.view();
         let mut tree = iced::advanced::widget::Tree::empty();
         tree.diff(&mut elem);
         elem.layout(&mut tree, &renderer, &limits);
-        let cache = app.tab_states[&thread_tab]
+        let cache = app
+            .tab(thread_tab)
             .measured_layout_cache
             .read()
             .unwrap();
@@ -4281,10 +4493,10 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
     // 1. Tight mode with 600px max card width:
     // Post #100 (1920x1080) should fit within ~576px width => ~324px image height,
     // so total card height must be around ~430px (NOT ~860px / viewport height!).
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
     ));
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::PostCardMaxWidthInputChanged("600".to_string()),
     ));
     let ((w100_tight, h100_tight), (w101_tight, h101_tight)) = measure_cards(&app);
@@ -4312,7 +4524,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
     );
 
     // 2. Fixed mode with 600px width:
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Fixed),
     ));
     let ((w100_fixed, h100_fixed), (w101_fixed, h101_fixed)) = measure_cards(&app);
@@ -4330,11 +4542,20 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
     );
 
     // 3. Screenshot of expanded post in Tight(600) mode must also preserve header and comment without vertical inflation
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
     ));
-    let shot = capture_tab_screenshot(&mut app, thread_tab, ScreenshotScope::SelectedOrFocused)
-        .expect("screenshot of expanded post #100 in Tight(600) mode");
+    let shot = {
+        let (chan, tabs, topo) = app.chan_with_tabs_and_topology_mut();
+        capture_tab_screenshot(
+            chan,
+            tabs,
+            topo,
+            thread_tab,
+            ScreenshotScope::SelectedOrFocused,
+        )
+        .expect("screenshot of expanded post #100 in Tight(600) mode")
+    };
     assert!(
         (390..530).contains(&shot.height),
         "Screenshot height of expanded post #100 in Tight(600) mode should be 390..530px, got {}",
@@ -4347,9 +4568,10 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
     img_102
         .save(thread_dir.join("1700000102001.png"))
         .unwrap();
-    rschan::model::archive_store::ArchiveStore::invalidate_negative_media_caches();
-    if let Some(state) = app.tab_states.get_mut(&thread_tab) {
-        if let Some(ref mut t) = state.thread_data {
+    app.chan().archive.invalidate_negative_caches();
+    {
+        let state = app.tab_mut(thread_tab);
+        if let Some(t) = state.thread_data_mut() {
             t.posts.push(Post {
                 no: 102,
                 resto: 100,
@@ -4379,7 +4601,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
 
     // Uncapped Tight(0) on 1600x1400 window: available_h = 1400 - 140 = 1260px
     // 1080x1920 scaled to height 1260 => 709x1260; card height = 16 padding + ~33 header/file + 6 spacing + 1260 = ~1315px
-    let _ = app.update(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
     {
         let mut elem = app.view();
         let mut tree = iced::advanced::widget::Tree::empty();
@@ -4387,7 +4609,8 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
         elem.layout(&mut tree, &renderer, &tall_limits);
     }
     {
-        let cache = app.tab_states[&thread_tab]
+        let cache = app
+            .tab(thread_tab)
             .measured_layout_cache
             .read()
             .unwrap();
@@ -4407,7 +4630,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
 
     // Tight(400) on 1600x1400 window: inner width = 384px => 1080x1920 scales to 384x683,
     // so card height must shrink to ~738px (NOT stay at 1315px with 577px of blank padding!)
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::PostCardMaxWidthInputChanged("400".to_string()),
     ));
     {
@@ -4417,7 +4640,8 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
         elem.layout(&mut tree, &renderer, &tall_limits);
     }
     {
-        let cache = app.tab_states[&thread_tab]
+        let cache = app
+            .tab(thread_tab)
             .measured_layout_cache
             .read()
             .unwrap();
@@ -4435,15 +4659,14 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
 #[test]
 fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     use iced::advanced::Widget;
+    use rschan::gui::components::chan_settings::SettingsMessage;
     use rschan::gui::components::PostStreamMessage;
-    use rschan::gui::components::sidebar::SidebarMessage;
-    use rschan::gui::components::settings_modal::SettingsMessage;
     use rschan::model::api::post::Post;
     use rschan::model::api::Thread;
     use rschan::model::settings::PostCardWidthMode;
 
     let mut app = create_test_app();
-    app.sidebar_visible = false;
+    let _ = app.set_focused_sidebar_visible(false);
 
     let thread = Thread {
         posts: vec![
@@ -4488,27 +4711,24 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
         ],
     };
 
-    let container_tab = app.tab_tree.add_tab(
-        None,
-        "Container".to_string(),
-        TabKind::Container,
-    );
-    let thread_tab = app.tab_tree.add_tab(
+    let container_tab = app.add_container(None, "Container");
+    let thread_tab = app.add_tab(
         Some(container_tab),
         "/g/ - #110203754".to_string(),
         TabKind::thread("g", 110203754, "Header Row Test", "4chan"),
     );
-    app.tab_tree.select_tab(thread_tab);
-    let _ = app.update(Message::ThreadLoaded {
+    let _ = app.select_tab(thread_tab);
+    let _ = app.send(Message::ThreadLoaded {
         tab_id: thread_tab,
         result: Ok(thread),
     });
 
     // Toggle (You) on #110203755 and activate in-page search highlight for "needle" on #110203756
-    let _ = app.update(Message::PostStream(PostStreamMessage::TogglePostYou(
+    let _ = app.send(Message::PostStream(PostStreamMessage::TogglePostYou(
         110203755,
     )));
-    if let Some(state) = app.tab_states.get_mut(&thread_tab) {
+    {
+        let state = app.tab_mut(thread_tab);
         state.in_page_search_query = "needle".to_string();
         state.in_page_search_highlight = true;
         state.viewport_width = 1400.0;
@@ -4523,8 +4743,8 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     )
     .expect("tiny-skia renderer");
 
-    let measure_tab = |app: &rschan::gui::app::IcedApp,
-                       tab_id: u64,
+    let measure_tab = |app: &TestApp,
+                       tab_id: rschan::model::tab::TabId,
                        vp_w: f32,
                        vp_h: f32|
      -> Vec<(u64, f32, f32)> {
@@ -4536,7 +4756,8 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
         let mut tree = iced::advanced::widget::Tree::empty();
         tree.diff(&mut elem);
         elem.layout(&mut tree, &renderer, &limits);
-        let cache = app.tab_states[&tab_id]
+        let cache = app
+            .tab(tab_id)
             .measured_layout_cache
             .read()
             .unwrap();
@@ -4553,16 +4774,16 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     };
 
     // Baseline single-row heights in Expand mode on 1400px window (all comments are 1 short line)
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Expand),
     ));
     let expand_metrics = measure_tab(&app, thread_tab, 1400.0, 900.0);
 
     // 1. Tight(0 = Unlimited) must keep every post header on a single row (same height as Expand!)
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
     ));
-    let _ = app.update(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    let _ = app.send(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
     let tight_zero_metrics = measure_tab(&app, thread_tab, 1400.0, 900.0);
     for ((no, w_exp, h_exp), (_, w_tight, h_tight)) in
         expand_metrics.iter().zip(tight_zero_metrics.iter())
@@ -4586,7 +4807,7 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
 
     // 2. Tight(260) (narrow max width cap) on a wide 1400px window must STILL expand just enough
     // to keep each post header on one row rather than wrapping timestamps/badges to a second row!
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::PostCardMaxWidthInputChanged("260".to_string()),
     ));
     let tight_260_metrics = measure_tab(&app, thread_tab, 1400.0, 900.0);
@@ -4610,18 +4831,19 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
     }
 
     // 3. ContainerMergedView (adds leading `/{board}/#{thread}` badge) + scaled font (`1.3x`)
-    let _ = app.update(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
-    app.settings.post_font_scale = 1.3;
-    let _ = app.update(Message::Sidebar(SidebarMessage::TabSelected(container_tab)));
-    if let Some(state) = app.tab_states.get_mut(&container_tab) {
+    let _ = app.send(Message::Settings(SettingsMessage::ZeroPostCardMaxWidth));
+    app.chan_mut().settings.post_font_scale = 1.3;
+    let _ = app.select_tab(container_tab);
+    {
+        let state = app.tab_mut(container_tab);
         state.viewport_width = 1400.0;
         state.viewport_height = 900.0;
     }
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Expand),
     ));
     let container_expand = measure_tab(&app, container_tab, 1400.0, 900.0);
-    let _ = app.update(Message::Settings(
+    let _ = app.send(Message::Settings(
         SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
     ));
     let container_tight = measure_tab(&app, container_tab, 1400.0, 900.0);
@@ -4640,8 +4862,8 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
 
     // 4. When the viewport itself is narrower than the header (e.g. 320px window), Tight mode
     // clamps cleanly to the available stream width without overflowing horizontally.
-    app.settings.post_font_scale = 1.0;
-    app.tab_tree.select_tab(thread_tab);
+    app.chan_mut().settings.post_font_scale = 1.0;
+    let _ = app.select_tab(thread_tab);
     let narrow_vp_metrics = measure_tab(&app, thread_tab, 320.0, 900.0);
     for (no, w_narrow, h_narrow) in &narrow_vp_metrics {
         assert!(

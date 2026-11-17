@@ -1,23 +1,31 @@
 use std::any::Any;
-use std::collections::HashSet;
+use std::marker::PhantomData;
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use bough_core::{
-    FeedItem, KeyPressInput, NavAction, PluginKeybindSpec, RouteMeta, ShellCommand, TabBadge,
-    TabId, TabTree,
+    ContainerViewMode, FeedItem, KeyPressInput, NavAction, PluginCliSubcommand, PluginKeybindSpec,
+    PluginTabStore, RouteMeta, ShellCommand, TabBadge, TabId,
 };
 use iced::{Element, Subscription, Task, Widget};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::dockable_panel::DockablePanelContent;
+use crate::media::MediaCache;
 use crate::profile::PluginContext;
+use crate::scroll_ops::MaybeSend;
 use crate::search_bar::{SearchStatus, TabSearchState};
 use crate::theme::AppPalette;
+use crate::workspace::ShellWorkspace;
 
 pub const SYSTEM_PLUGIN_ID: &str = "__bough__";
 
-/// Serializable route envelope stored inside [`TabTree<PluginRoute>`] and [`bough_core::RouteHistory`].
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Serializable route envelope stored inside [`bough_core::TabTree<PluginRoute>`] and [`bough_core::RouteHistory`].
+/// Caches the decoded typed plugin route in a thread-safe [`OnceLock`] so live topology queries
+/// (`state.route(tab_id)`, `snap.container_children(id)`, `snap.open_tabs()`) return `&R` with zero
+/// repeated JSON deserialization.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct PluginRoute {
     pub plugin_id: String,
     pub uri: String,
@@ -27,20 +35,69 @@ pub struct PluginRoute {
     pub display_type: String,
     #[serde(default)]
     pub payload: serde_json::Value,
+    #[serde(skip, default = "empty_route_cache")]
+    cached: Arc<OnceLock<Arc<dyn Any + Send + Sync>>>,
 }
 
 fn default_display_type() -> String {
     "Page".to_string()
 }
 
+fn empty_route_cache() -> Arc<OnceLock<Arc<dyn Any + Send + Sync>>> {
+    Arc::new(OnceLock::new())
+}
+
+impl Clone for PluginRoute {
+    fn clone(&self) -> Self {
+        Self {
+            plugin_id: self.plugin_id.clone(),
+            uri: self.uri.clone(),
+            title: self.title.clone(),
+            icon: self.icon.clone(),
+            display_type: self.display_type.clone(),
+            payload: self.payload.clone(),
+            cached: Arc::clone(&self.cached),
+        }
+    }
+}
+
+impl std::fmt::Debug for PluginRoute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PluginRoute")
+            .field("plugin_id", &self.plugin_id)
+            .field("uri", &self.uri)
+            .field("title", &self.title)
+            .field("icon", &self.icon)
+            .field("display_type", &self.display_type)
+            .field("payload", &self.payload)
+            .finish()
+    }
+}
+
+impl PartialEq for PluginRoute {
+    fn eq(&self, other: &Self) -> bool {
+        self.plugin_id == other.plugin_id
+            && self.uri == other.uri
+            && self.title == other.title
+            && self.icon == other.icon
+            && self.display_type == other.display_type
+            && self.payload == other.payload
+    }
+}
+
+impl Eq for PluginRoute {}
+
 impl PluginRoute {
-    pub fn from_typed<R: Serialize>(
+    pub fn from_typed<R: Serialize + Clone + Send + Sync + 'static>(
         plugin_id: &str,
         meta: PluginRouteMeta,
         route: &R,
     ) -> Option<Self> {
         let payload = serde_json::to_value(route).ok()?;
         let uri = meta.canonical_uri.unwrap_or_default();
+        let lock = OnceLock::new();
+        let cached_any: Arc<dyn Any + Send + Sync> = Arc::new(route.clone());
+        let _ = lock.set(cached_any);
         Some(Self {
             plugin_id: plugin_id.to_string(),
             uri,
@@ -48,11 +105,24 @@ impl PluginRoute {
             icon: meta.icon,
             display_type: meta.display_type,
             payload,
+            cached: Arc::new(lock),
         })
     }
 
-    pub fn decode_payload<R: DeserializeOwned>(&self) -> Option<R> {
-        serde_json::from_value(self.payload.clone()).ok()
+    /// Decodes the typed route payload at most once and returns a borrowed `&R` directly.
+    pub fn typed<R: DeserializeOwned + Send + Sync + 'static>(&self) -> Option<&R> {
+        if let Some(existing) = self.cached.get() {
+            return existing.downcast_ref::<R>();
+        }
+        let decoded: R = serde_json::from_value(self.payload.clone()).ok()?;
+        let cached_any: Arc<dyn Any + Send + Sync> = Arc::new(decoded);
+        let _ = self.cached.set(cached_any);
+        self.cached.get().and_then(|v| v.downcast_ref::<R>())
+    }
+
+    /// Convenience helper returning an owned `R` using the cached typed payload when available.
+    pub fn decode_payload<R: DeserializeOwned + Clone + Send + Sync + 'static>(&self) -> Option<R> {
+        self.typed::<R>().cloned()
     }
 
     /// Built-in `bough://settings` system route (`section` e.g. `Some("appearance")`, `Some("chan:filters")`, or `None`).
@@ -72,6 +142,7 @@ impl PluginRoute {
                 "kind": "settings",
                 "section": sec.unwrap_or("appearance"),
             }),
+            cached: empty_route_cache(),
         }
     }
 
@@ -105,6 +176,7 @@ impl PluginRoute {
                 "kind": "unclaimed",
                 "url": url,
             }),
+            cached: empty_route_cache(),
         }
     }
 
@@ -178,24 +250,30 @@ pub struct PluginSettingsSection {
     pub label: String,
 }
 
-/// Specification for opening or updating a plugin-owned [`AuxiliaryWindow`](crate) in `BrowserShell`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AuxiliaryWindowSpec {
-    pub key: String,
-    pub title: String,
-    pub application_id_suffix: String,
-    pub width: f32,
-    pub height: f32,
-    pub always_on_top: bool,
-    pub focus_widget_id: Option<&'static str>,
-}
-
-/// Lifecycle command emitted by a [`ViewPlugin`] for secondary OS windows outside `TabTree`.
-#[derive(Debug, Clone, PartialEq)]
-pub enum AuxWindowAction {
-    Open(AuxiliaryWindowSpec),
-    Close(String),
-    SetAlwaysOnTop { key: String, always_on_top: bool },
+/// Declarative commands emitted by a [`ViewPlugin`] for shell-hosted [`crate::dockable_panel::DockablePanelState`]s.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginPanelAction {
+    Open {
+        panel_key: String,
+        pin_to_tab: Option<TabId>,
+    },
+    Toggle {
+        panel_key: String,
+    },
+    Close {
+        panel_key: String,
+    },
+    SetPin {
+        panel_key: String,
+        pinned_tab_id: Option<TabId>,
+    },
+    SetDetached {
+        panel_key: String,
+        detached: bool,
+    },
+    ToggleDetach {
+        panel_key: String,
+    },
 }
 
 /// Navigation mode when a plugin requests opening an arbitrary URL that may belong to another plugin
@@ -233,7 +311,7 @@ pub struct PluginViewContext<'a> {
     pub sidebar_width: f32,
 }
 
-/// Context supplied to [`ViewPlugin::update`] and key/mouse dispatch hooks.
+/// Context supplied to [`ViewPlugin::update`], [`ViewPlugin::on_event`], and [`ViewPlugin::on_input`].
 #[derive(Debug, Clone, Copy)]
 pub struct PluginUpdateContext {
     pub active_tab: Option<TabId>,
@@ -243,61 +321,384 @@ pub struct PluginUpdateContext {
     pub modifiers: iced::keyboard::Modifiers,
 }
 
-/// Snapshot of an open plugin tab across any `BrowserShell` window, supplied via [`ViewPlugin::sync_open_tree`].
-#[derive(Debug, Clone)]
-pub struct OpenPluginTab<R> {
+/// Lightweight borrowed descriptor of a live open tab belonging to a [`ViewPlugin`].
+#[derive(Debug)]
+pub struct LivePluginTab<'a, R> {
     pub tab_id: TabId,
-    pub route: R,
-    pub title: String,
-    pub badge: TabBadge,
+    pub parent_id: Option<TabId>,
+    pub route: &'a R,
+    pub title: &'a str,
+    pub badge: &'a TabBadge,
     pub is_private: bool,
-    pub is_active: bool,
 }
 
-/// Snapshot of an open `Container` folder containing child routes of a plugin, supplied via [`ViewPlugin::sync_open_tree`].
-#[derive(Debug, Clone)]
-pub struct OpenPluginContainer<R> {
-    pub container_id: TabId,
-    pub title: String,
-    pub child_routes: Vec<(TabId, R, String, bool)>,
-    pub is_private: bool,
-    pub is_active: bool,
+impl<R> Clone for LivePluginTab<'_, R> {
+    fn clone(&self) -> Self {
+        *self
+    }
 }
 
-/// Per-window browser chrome state for secondary `BrowserShell` windows.
-#[derive(Debug, Clone)]
-pub struct AppWindowState<R = PluginRoute> {
-    pub window_id: iced::window::Id,
-    pub tab_tree: TabTree<R>,
-    pub sidebar_url_input: String,
-    pub sidebar_visible: bool,
-    pub is_search_open: bool,
-    pub is_history_open: bool,
-    pub context_menu_tab: Option<TabId>,
-    pub renaming_tab: Option<TabId>,
-    pub renaming_title: String,
-    pub window_width: f32,
-    pub window_height: f32,
-    pub window_position: Option<iced::Point>,
+impl<R> Copy for LivePluginTab<'_, R> {}
+
+/// Read-only snapshot of an open [`DockablePanel`](crate::DockablePanelState) owned by a plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPanelInfo {
+    /// Plugin-local panel key (e.g. `"quick_reply"`, `"quick_note"`).
+    pub panel_key: String,
+    /// Tab pinned to this panel, if any (`None` means follow active tab).
+    pub pinned_tab_id: Option<TabId>,
+    /// Whether this panel is currently detached into a separate OS auxiliary window.
+    pub is_detached: bool,
 }
 
-impl<R: RouteMeta + Clone> AppWindowState<R> {
-    pub fn new(window_id: iced::window::Id, tab_tree: TabTree<R>) -> Self {
+/// Read-only shell context supplied to [`ViewPlugin::sidebar_header_actions`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PluginHeaderContext<'a> {
+    /// Open dockable panels owned by this plugin.
+    pub open_panels: &'a [OpenPanelInfo],
+    /// Active view route in the window rendering the sidebar header, if any.
+    pub active_route: Option<&'a PluginRoute>,
+}
+
+impl<'a> PluginHeaderContext<'a> {
+    pub fn new(open_panels: &'a [OpenPanelInfo], active_route: Option<&'a PluginRoute>) -> Self {
         Self {
-            window_id,
-            tab_tree,
-            sidebar_url_input: String::new(),
-            sidebar_visible: true,
-            is_search_open: false,
-            is_history_open: false,
-            context_menu_tab: None,
-            renaming_tab: None,
-            renaming_title: String::new(),
-            window_width: 1280.0,
-            window_height: 840.0,
-            window_position: None,
+            open_panels,
+            active_route,
         }
     }
+
+    /// Returns the typed active route if the active tab belongs to this plugin.
+    pub fn active_typed<R: DeserializeOwned + Send + Sync + 'static>(&self) -> Option<&'a R> {
+        self.active_route.and_then(|r| r.typed::<R>())
+    }
+
+    /// Returns `true` if the plugin's panel `panel_key` is currently open.
+    pub fn is_panel_open(&self, panel_key: &str) -> bool {
+        self.open_panels.iter().any(|p| p.panel_key == panel_key)
+    }
+
+    /// Returns the pinned `TabId` for the open panel `panel_key`, if pinned.
+    pub fn panel_pinned_tab(&self, panel_key: &str) -> Option<TabId> {
+        self.open_panels
+            .iter()
+            .find(|p| p.panel_key == panel_key)
+            .and_then(|p| p.pinned_tab_id)
+    }
+
+    /// Returns `true` if the open panel `panel_key` is currently detached into an auxiliary window.
+    pub fn is_panel_detached(&self, panel_key: &str) -> bool {
+        self.open_panels
+            .iter()
+            .any(|p| p.panel_key == panel_key && p.is_detached)
+    }
+}
+
+/// Zero-sync live topology view over [`ShellWorkspace`] scoped to a single [`ViewPlugin`].
+/// Because this handle is `Copy` and yields `'a`-bound references directly from `&'a ShellWorkspace`,
+/// plugins can query routes, container children, titles, badges, and privacy while mutating
+/// [`PluginTabStore`] or [`MediaCache`] without borrow conflicts or shadow trees.
+pub struct PluginTopology<'a, R> {
+    pub workspace: &'a ShellWorkspace,
+    pub plugin_id: &'a str,
+    pub active_tab: Option<TabId>,
+    pub open_panels: &'a [OpenPanelInfo],
+    _marker: PhantomData<fn() -> &'a R>,
+}
+
+impl<R> Clone for PluginTopology<'_, R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R> Copy for PluginTopology<'_, R> {}
+
+impl<'a, R> PluginTopology<'a, R> {
+    pub fn new(
+        workspace: &'a ShellWorkspace,
+        plugin_id: &'a str,
+        active_tab: Option<TabId>,
+        open_panels: &'a [OpenPanelInfo],
+    ) -> Self {
+        Self {
+            workspace,
+            plugin_id,
+            active_tab,
+            open_panels,
+            _marker: PhantomData,
+        }
+    }
+
+    pub fn tab_title(&self, tab_id: TabId) -> Option<&'a str> {
+        self.workspace.get_tab(tab_id).map(|n| n.title.as_str())
+    }
+
+    pub fn tab_badge(&self, tab_id: TabId) -> Option<&'a TabBadge> {
+        self.workspace.get_tab(tab_id).map(|n| &n.badge)
+    }
+
+    pub fn tab_parent(&self, tab_id: TabId) -> Option<TabId> {
+        self.workspace.get_tab(tab_id).and_then(|n| n.parent_id)
+    }
+
+    pub fn is_tab_private(&self, tab_id: TabId) -> bool {
+        self.workspace.is_tab_private(tab_id)
+    }
+
+    pub fn is_container(&self, tab_id: TabId) -> bool {
+        self.workspace
+            .get_tab(tab_id)
+            .is_some_and(|n| n.is_container())
+    }
+
+    pub fn container_view_mode(&self, tab_id: TabId) -> Option<ContainerViewMode> {
+        self.workspace
+            .get_tab(tab_id)
+            .filter(|n| n.is_container())
+            .map(|n| n.container_view_mode)
+    }
+
+    pub fn is_panel_open(&self, panel_key: &str) -> bool {
+        self.open_panels.iter().any(|p| p.panel_key == panel_key)
+    }
+
+    pub fn panel_pinned_tab(&self, panel_key: &str) -> Option<TabId> {
+        self.open_panels
+            .iter()
+            .find(|p| p.panel_key == panel_key)
+            .and_then(|p| p.pinned_tab_id)
+    }
+
+    pub fn is_panel_detached(&self, panel_key: &str) -> bool {
+        self.open_panels
+            .iter()
+            .any(|p| p.panel_key == panel_key && p.is_detached)
+    }
+}
+
+impl<'a, R: DeserializeOwned + Send + Sync + 'static> PluginTopology<'a, R> {
+    pub fn route(&self, tab_id: TabId) -> Option<&'a R> {
+        let node = self.workspace.get_tab(tab_id)?;
+        let pr = node.kind.as_view()?;
+        if pr.plugin_id != self.plugin_id {
+            return None;
+        }
+        pr.typed::<R>()
+    }
+
+    pub fn active_route(&self) -> Option<(TabId, &'a R)> {
+        let tid = self.active_tab?;
+        Some((tid, self.route(tid)?))
+    }
+
+    pub fn container_children(&self, container_id: TabId) -> Vec<(TabId, &'a R)> {
+        self.workspace
+            .container_descendants(container_id)
+            .into_iter()
+            .filter(|(_, pr, _, _)| pr.plugin_id == self.plugin_id)
+            .filter_map(|(cid, pr, _, _)| Some((cid, pr.typed::<R>()?)))
+            .collect()
+    }
+
+    pub fn open_tabs(&self) -> Vec<LivePluginTab<'a, R>> {
+        let mut out = Vec::new();
+        for (_, win) in self.workspace.iter_windows() {
+            let tree = win.tab_tree();
+            let is_priv_win = tree.is_private_window;
+            let mut stack: Vec<TabId> = tree.root_tabs.iter().rev().copied().collect();
+            while let Some(tid) = stack.pop() {
+                if let Some(node) = tree.nodes.get(&tid) {
+                    if let Some(pr) = node.kind.as_view()
+                        && pr.plugin_id == self.plugin_id
+                        && let Some(typed) = pr.typed::<R>()
+                    {
+                        out.push(LivePluginTab {
+                            tab_id: tid,
+                            parent_id: node.parent_id,
+                            route: typed,
+                            title: node.title.as_str(),
+                            badge: &node.badge,
+                            is_private: is_priv_win || node.is_private,
+                        });
+                    }
+                    for &child_id in node.children.iter().rev() {
+                        stack.push(child_id);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Read-only snapshot of shell-managed per-tab state, live [`ShellWorkspace`] topology, open panels, and media cache.
+pub struct PluginSnapshot<'a, R, S> {
+    pub tabs: &'a PluginTabStore<S>,
+    pub topology: PluginTopology<'a, R>,
+    pub media: &'a MediaCache,
+}
+
+impl<R, S> Clone for PluginSnapshot<'_, R, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R, S> Copy for PluginSnapshot<'_, R, S> {}
+
+impl<'a, R, S> std::ops::Deref for PluginSnapshot<'a, R, S> {
+    type Target = PluginTopology<'a, R>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.topology
+    }
+}
+
+impl<'a, R, S> PluginSnapshot<'a, R, S> {
+    pub fn topology(&self) -> PluginTopology<'a, R> {
+        self.topology
+    }
+
+    pub fn tab(&self, id: TabId) -> Option<&'a S> {
+        self.tabs.get(id)
+    }
+
+    pub fn is_tab_private(&self, tab_id: TabId) -> bool {
+        self.topology.is_tab_private(tab_id) || self.tabs.is_tab_private(tab_id)
+    }
+}
+
+/// Mutable handle to shell-managed per-tab state, live [`ShellWorkspace`] topology, open panels, and media cache.
+pub struct PluginStateRef<'a, R, S> {
+    pub tabs: &'a mut PluginTabStore<S>,
+    pub topology: PluginTopology<'a, R>,
+    pub media: &'a mut MediaCache,
+}
+
+impl<'a, R, S> std::ops::Deref for PluginStateRef<'a, R, S> {
+    type Target = PluginTopology<'a, R>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.topology
+    }
+}
+
+impl<'a, R, S> PluginStateRef<'a, R, S> {
+    pub fn topology(&self) -> PluginTopology<'a, R> {
+        self.topology
+    }
+
+    pub fn tab(&self, id: TabId) -> Option<&S> {
+        self.tabs.get(id)
+    }
+
+    pub fn tab_mut(&mut self, id: TabId) -> Option<&mut S> {
+        self.tabs.get_mut(id)
+    }
+
+    pub fn tab_or_default(&mut self, id: TabId, is_private: bool) -> &mut S
+    where
+        S: Default,
+    {
+        self.tabs.entry_or_default(id, is_private)
+    }
+
+    pub fn is_tab_private(&self, tab_id: TabId) -> bool {
+        self.topology.is_tab_private(tab_id) || self.tabs.is_tab_private(tab_id)
+    }
+
+    pub fn as_snapshot(&self) -> PluginSnapshot<'_, R, S> {
+        PluginSnapshot {
+            tabs: self.tabs,
+            topology: self.topology,
+            media: self.media,
+        }
+    }
+}
+
+/// Lifecycle, search, panel, and shell events delivered to [`ViewPlugin::on_event`].
+#[derive(Debug, Clone)]
+pub enum PluginEvent<R> {
+    ProfilePathsChanged(Box<PluginContext>),
+    SessionTreeLoaded(Vec<(TabId, R, TabBadge, bool)>),
+    TabActivated {
+        tab_id: TabId,
+        route: R,
+        is_private: bool,
+    },
+    TabOpenedBackground {
+        tab_id: TabId,
+        route: R,
+        is_private: bool,
+    },
+    TabRestored {
+        tab_id: TabId,
+        route: R,
+        is_private: bool,
+    },
+    AllPrivateClosed,
+    ContainerActivated {
+        container_id: TabId,
+        descendants: Vec<(TabId, R)>,
+        is_private: bool,
+    },
+    ContainerChildrenChanged {
+        container_id: TabId,
+        descendants: Vec<(TabId, R)>,
+        is_private: bool,
+    },
+    HeaderAction(String),
+    KeybindAction(String),
+    WindowResized {
+        active_tab: Option<TabId>,
+        content_width: f32,
+        content_height: f32,
+    },
+    FileDropped {
+        window_id: iced::window::Id,
+        active_tab: Option<TabId>,
+        path: PathBuf,
+    },
+    SearchQueryChanged {
+        tab_id: TabId,
+        query: String,
+    },
+    SearchStep {
+        tab_id: TabId,
+        forward: bool,
+        query: String,
+    },
+    SearchToggleHighlight {
+        tab_id: TabId,
+        enabled: bool,
+    },
+    SearchClosed {
+        tab_id: TabId,
+    },
+    PanelClosed {
+        panel_key: String,
+        target_tab: Option<TabId>,
+    },
+    PanelPinChanged {
+        panel_key: String,
+        pinned_tab_id: Option<TabId>,
+    },
+}
+
+/// Raw input events delivered to [`ViewPlugin::on_input`] when a plugin needs custom modal handling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginInputEvent {
+    RawKeyPress {
+        input: KeyPressInput,
+        is_input_focused: bool,
+    },
+    CloseOverlay {
+        is_input_focused: bool,
+    },
+    MouseNav {
+        forward: bool,
+    },
 }
 
 /// Non-shifting status feedback displayed in the persistent bottom footer of `SettingsWindow` / `SettingsTab`.
@@ -334,7 +735,7 @@ pub struct PluginOutcome<R, M> {
     pub shell_commands: Vec<ShellCommand>,
     pub open_settings_section: Option<String>,
     pub settings_status: Option<SettingsStatus>,
-    pub aux_window_actions: Vec<AuxWindowAction>,
+    pub panel_actions: Vec<PluginPanelAction>,
     pub save_settings: bool,
     pub clipboard_write: Option<iced::clipboard::Content>,
 }
@@ -357,7 +758,7 @@ impl<R, M> PluginOutcome<R, M> {
             shell_commands: Vec::new(),
             open_settings_section: None,
             settings_status: None,
-            aux_window_actions: Vec::new(),
+            panel_actions: Vec::new(),
             save_settings: false,
             clipboard_write: None,
         }
@@ -376,6 +777,39 @@ impl<R, M> PluginOutcome<R, M> {
     {
         self.task = Task::batch(vec![self.task, task]);
         self
+    }
+
+    pub fn push_task(&mut self, task: Task<M>)
+    where
+        M: MaybeSend + 'static,
+    {
+        let prev = std::mem::replace(&mut self.task, Task::none());
+        self.task = Task::batch(vec![prev, task]);
+    }
+
+    pub fn merge(&mut self, other: Self)
+    where
+        M: MaybeSend + 'static,
+    {
+        let prev = std::mem::replace(&mut self.task, Task::none());
+        self.task = Task::batch(vec![prev, other.task]);
+        self.nav_actions.extend(other.nav_actions);
+        self.cross_url_actions.extend(other.cross_url_actions);
+        self.badge_updates.extend(other.badge_updates);
+        self.title_updates.extend(other.title_updates);
+        self.route_updates.extend(other.route_updates);
+        self.shell_commands.extend(other.shell_commands);
+        if other.open_settings_section.is_some() {
+            self.open_settings_section = other.open_settings_section;
+        }
+        if other.settings_status.is_some() {
+            self.settings_status = other.settings_status;
+        }
+        self.panel_actions.extend(other.panel_actions);
+        self.save_settings |= other.save_settings;
+        if other.clipboard_write.is_some() {
+            self.clipboard_write = other.clipboard_write;
+        }
     }
 
     pub fn with_nav(mut self, source_tab: Option<TabId>, action: NavAction<R>) -> Self {
@@ -438,8 +872,8 @@ impl<R, M> PluginOutcome<R, M> {
         self
     }
 
-    pub fn with_aux_window(mut self, action: AuxWindowAction) -> Self {
-        self.aux_window_actions.push(action);
+    pub fn with_panel_action(mut self, action: PluginPanelAction) -> Self {
+        self.panel_actions.push(action);
         self
     }
 
@@ -453,9 +887,6 @@ impl<R, M> PluginOutcome<R, M> {
         self
     }
 }
-
-pub trait MaybeSend: Send {}
-impl<T: Send> MaybeSend for T {}
 
 /// Single public plugin trait implemented by every site or domain view module (`ChanPlugin`,
 /// `NotesPlugin`, future `XPlugin`, `YouTubePlugin`, or a `RuntimeExtension` adapter).
@@ -478,6 +909,7 @@ pub trait ViewPlugin: Any + Send + 'static {
         + Sync
         + 'static;
     type Message: Clone + std::fmt::Debug + Send + 'static;
+    type TabState: Default + Send + 'static;
 
     /// Stable machine identifier (e.g. `"chan"`, `"notes"`, `"youtube"`).
     fn id(&self) -> &'static str;
@@ -491,13 +923,15 @@ pub trait ViewPlugin: Any + Send + 'static {
     }
 
     /// Initializes the plugin with isolated directories (`<config_dir>/plugins/<id>.json` and
-    /// `<data_dir>/plugins/<id>/`) and persisted settings.
-    fn init(&mut self, _ctx: &PluginContext, _settings: Self::Settings) -> Task<Self::Message> {
+    /// `<data_dir>/plugins/<id>/`), persisted settings, and per-tab state store.
+    fn init(
+        &mut self,
+        _ctx: &PluginContext,
+        _settings: Self::Settings,
+        _tabs: &mut PluginTabStore<Self::TabState>,
+    ) -> Task<Self::Message> {
         Task::none()
     }
-
-    /// Notifies the plugin when the user changes or resets the active profile's `config_dir` or `data_dir` at runtime.
-    fn on_profile_paths_changed(&mut self, _ctx: &PluginContext) {}
 
     fn settings(&self) -> Self::Settings {
         Self::Settings::default()
@@ -508,7 +942,12 @@ pub trait ViewPlugin: Any + Send + 'static {
         self.settings()
     }
 
-    fn apply_settings(&mut self, _settings: Self::Settings) {}
+    fn apply_settings(
+        &mut self,
+        _settings: Self::Settings,
+        _tabs: &mut PluginTabStore<Self::TabState>,
+    ) {
+    }
 
     /// Display metadata (canonical URI, default title, icon, display type) for a typed route.
     fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta;
@@ -532,89 +971,44 @@ pub trait ViewPlugin: Any + Send + 'static {
     }
 
     /// Optional extra action buttons placed in the sidebar top bar.
-    fn sidebar_header_actions(&self) -> Vec<PluginHeaderAction> {
+    fn sidebar_header_actions(&self, _ctx: PluginHeaderContext<'_>) -> Vec<PluginHeaderAction> {
         Vec::new()
     }
 
-    fn on_header_action(
-        &mut self,
-        _action_id: &str,
-        _ctx: PluginUpdateContext,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        PluginOutcome::none()
-    }
-
-    fn on_session_tree_loaded(&mut self, _tabs: &[(TabId, Self::Route, TabBadge, bool)]) {}
-
-    /// Synchronizes the full live set of open tabs and containers owned by this plugin across all windows.
-    fn sync_open_tree(
-        &mut self,
-        _tabs: &[OpenPluginTab<Self::Route>],
-        _containers: &[OpenPluginContainer<Self::Route>],
-    ) {
-    }
-
-    fn on_tab_activated(
-        &mut self,
-        _tab_id: TabId,
-        _route: &Self::Route,
-        _is_private: bool,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        PluginOutcome::none()
-    }
-
-    fn on_tab_opened_background(
-        &mut self,
-        tab_id: TabId,
-        route: &Self::Route,
-        is_private: bool,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        self.on_tab_activated(tab_id, route, is_private)
-    }
-
-    fn on_tab_stashed(&mut self, _tab_id: TabId, _is_private: bool) {}
-
-    fn on_tab_restored(
-        &mut self,
-        _tab_id: TabId,
-        _route: &Self::Route,
-        _is_private: bool,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        PluginOutcome::none()
-    }
-
-    fn on_closed_tabs_pruned(&mut self, _retained_closed_ids: &HashSet<TabId>) {}
-
-    fn on_all_private_closed(&mut self) {}
-
-    fn on_container_activated(
-        &mut self,
-        _container_id: TabId,
-        _descendants: &[(TabId, Self::Route)],
-        _is_private: bool,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        PluginOutcome::none()
-    }
-
-    fn on_container_children_changed(
-        &mut self,
-        _container_id: TabId,
-        _descendants: &[(TabId, Self::Route)],
-        _is_private: bool,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        PluginOutcome::none()
+    fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
+        Vec::new()
     }
 
     fn update(
         &mut self,
         ctx: PluginUpdateContext,
+        state: PluginStateRef<'_, Self::Route, Self::TabState>,
         msg: Self::Message,
     ) -> PluginOutcome<Self::Route, Self::Message>;
+
+    fn on_event(
+        &mut self,
+        _ctx: PluginUpdateContext,
+        _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        _event: PluginEvent<Self::Route>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        PluginOutcome::none()
+    }
+
+    fn on_input(
+        &mut self,
+        _ctx: PluginUpdateContext,
+        _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        _input: PluginInputEvent,
+    ) -> Option<PluginOutcome<Self::Route, Self::Message>> {
+        None
+    }
 
     fn view<'a>(
         &'a self,
         tab_id: TabId,
         route: &Self::Route,
+        snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
         ctx: PluginViewContext<'a>,
     ) -> Element<'a, Self::Message>;
 
@@ -626,151 +1020,52 @@ pub trait ViewPlugin: Any + Send + 'static {
         &'a self,
         _container_id: TabId,
         _descendants: &[(TabId, Self::Route)],
+        _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
         _ctx: PluginViewContext<'a>,
     ) -> Option<Element<'a, Self::Message>> {
         None
     }
 
-    fn feed_items(&self, _tab_id: TabId, _route: &Self::Route) -> Vec<FeedItem> {
+    fn feed_items(
+        &self,
+        _tab_id: TabId,
+        _route: &Self::Route,
+        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> Vec<FeedItem> {
         Vec::new()
     }
 
-    fn view_overlay<'a>(
+    /// Lightweight query returning `true` when `panel_key` is currently active/visible for `target_tab`
+    /// without constructing any `iced::Element` widget tree (used by `Escape` / `CloseOverlay` and input routing).
+    fn is_panel_active(
+        &self,
+        _panel_key: &str,
+        _target_tab: Option<TabId>,
+        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> bool {
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn view_panel<'a>(
         &'a self,
-        _window_id: Option<iced::window::Id>,
-        _active_tab: Option<TabId>,
+        _panel_key: &str,
+        _target_tab: Option<TabId>,
+        _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
         _window_size: iced::Size,
+        _is_detached: bool,
         _palette: AppPalette,
-    ) -> Option<Element<'a, Self::Message>> {
+    ) -> Option<DockablePanelContent<'a, Self::Message>> {
         None
     }
 
-    fn view_auxiliary_window<'a>(
-        &'a self,
-        _aux_key: &str,
-        _window_id: iced::window::Id,
-        _window_size: iced::Size,
-        _palette: AppPalette,
-    ) -> Element<'a, Self::Message> {
-        iced::widget::Space::new().boxed()
-    }
-
-    fn auxiliary_window_title(&self, _aux_key: &str) -> String {
-        self.name().to_string()
-    }
-
-    fn on_auxiliary_window_resized(
-        &mut self,
-        _aux_key: &str,
-        _width: f32,
-        _height: f32,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        PluginOutcome::none()
-    }
-
-    fn on_auxiliary_window_moved(
-        &mut self,
-        _aux_key: &str,
-        _pos: iced::Point,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        PluginOutcome::none()
-    }
-
-    fn on_auxiliary_window_close_requested(
-        &mut self,
-        _aux_key: &str,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        PluginOutcome::none()
-    }
-
-    fn on_window_resized(
-        &mut self,
-        _active_tab: Option<TabId>,
-        _content_width: f32,
-        _content_height: f32,
-    ) {
-    }
-
-    fn on_file_dropped(
-        &mut self,
-        _window_id: iced::window::Id,
-        _active_tab: Option<TabId>,
-        _path: PathBuf,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        PluginOutcome::none()
-    }
-
-    fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
-        Vec::new()
-    }
-
-    fn on_keybind_action(
-        &mut self,
-        _action_id: &str,
-        _ctx: PluginUpdateContext,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        PluginOutcome::none()
-    }
-
-    fn on_raw_key_press(
-        &mut self,
-        _input: &KeyPressInput,
-        _is_input_focused: bool,
-        _ctx: PluginUpdateContext,
-    ) -> Option<PluginOutcome<Self::Route, Self::Message>> {
-        None
-    }
-
-    /// Invoked when `ShellCommand::CloseOverlay` (default `Escape`) triggers and `BrowserShell`
-    /// has no higher-priority shell popup open. Return `Some(outcome)` if the plugin dismissed
-    /// an active plugin overlay, composer, inline confirmation, or media/reply state.
-    fn on_close_overlay(
-        &mut self,
-        _is_input_focused: bool,
-        _ctx: PluginUpdateContext,
-    ) -> Option<PluginOutcome<Self::Route, Self::Message>> {
-        None
-    }
-
-    fn on_mouse_nav(
-        &mut self,
-        _forward: bool,
-        _ctx: PluginUpdateContext,
-    ) -> Option<PluginOutcome<Self::Route, Self::Message>> {
-        None
-    }
-
-    fn search_status(&self, _tab_id: TabId, _query: &str) -> SearchStatus {
+    fn search_status(
+        &self,
+        _tab_id: TabId,
+        _query: &str,
+        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> SearchStatus {
         SearchStatus::default()
-    }
-
-    fn on_search_query_changed(
-        &mut self,
-        _tab_id: TabId,
-        _query: &str,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        PluginOutcome::none()
-    }
-
-    fn on_search_step(
-        &mut self,
-        _tab_id: TabId,
-        _forward: bool,
-        _query: &str,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        PluginOutcome::none()
-    }
-
-    fn on_search_toggle_highlight(
-        &mut self,
-        _tab_id: TabId,
-        _enabled: bool,
-    ) -> PluginOutcome<Self::Route, Self::Message> {
-        PluginOutcome::none()
-    }
-
-    fn on_search_closed(&mut self, _tab_id: TabId) -> PluginOutcome<Self::Route, Self::Message> {
-        PluginOutcome::none()
     }
 
     fn settings_sections(&self) -> Vec<PluginSettingsSection> {
@@ -788,8 +1083,21 @@ pub trait ViewPlugin: Any + Send + 'static {
 
     fn subscription(
         &self,
-        _open_tabs: &[(TabId, Self::Route, TabBadge, bool)],
+        _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> Subscription<Self::Message> {
         Subscription::none()
+    }
+
+    fn cli_subcommands(&self) -> &'static [PluginCliSubcommand] {
+        &[]
+    }
+
+    fn execute_cli(
+        &self,
+        _ctx: &PluginContext,
+        _subcommand: &str,
+        _args: &[String],
+    ) -> Result<(), i32> {
+        Err(1)
     }
 }

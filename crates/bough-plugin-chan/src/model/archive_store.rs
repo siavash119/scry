@@ -1,27 +1,20 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, RwLock};
+use std::sync::{Arc, RwLock};
 
 use crate::model::api::post::Post;
 use crate::model::api::{parse_thread, IndexPage, Thread};
 use crate::model::db::ArchiveDatabase;
 
-type ThreadDirKey = (PathBuf, String, u64);
+type ThreadDirKey = (String, u64);
 
-static THREAD_DIR_CACHE: LazyLock<RwLock<HashMap<ThreadDirKey, PathBuf>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
-static MISSING_THREAD_DIR_CACHE: LazyLock<RwLock<HashSet<ThreadDirKey>>> =
-    LazyLock::new(|| RwLock::new(HashSet::new()));
-static VALID_MEDIA_CACHE: LazyLock<RwLock<HashSet<PathBuf>>> =
-    LazyLock::new(|| RwLock::new(HashSet::new()));
-static NEGATIVE_MEDIA_CACHE: LazyLock<RwLock<HashSet<PathBuf>>> =
-    LazyLock::new(|| RwLock::new(HashSet::new()));
-static PRIVATE_MEDIA_BYTES: LazyLock<RwLock<HashMap<PathBuf, Vec<u8>>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
-
-/// Virtual storage root used for Private Tabs and Private Windows so media paths resolve
-/// exclusively against the in-memory `PRIVATE_MEDIA_BYTES` cache without touching disk.
-pub const PRIVATE_MEDIA_ROOT: &str = "__private_media__";
+#[derive(Debug, Default)]
+struct ArchiveCaches {
+    thread_dirs: RwLock<HashMap<ThreadDirKey, PathBuf>>,
+    missing_thread_dirs: RwLock<HashSet<ThreadDirKey>>,
+    valid_media: RwLock<HashSet<PathBuf>>,
+    negative_media: RwLock<HashSet<PathBuf>>,
+}
 
 pub const VALID_1X1_JPEG: &[u8] = b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x01\x00H\x00H\x00\x00\xFF\xDB\x00C\x00\x08\x06\x06\x07\x06\x05\x08\x07\x07\x07\t\t\x08\n\x0c\x14\r\x0c\x0b\x0b\x0c\x19\x12\x13\x0f\x14\x1d\x1a\x1f\x1e\x1d\x1a\x1c\x1c $.' \",#\x1c\x1c(7),01444\x1f'9=82<.342\xFF\xC0\x00\x11\x08\x00\x01\x00\x01\x01\x01\x11\x00\xFF\xC4\x00\x1f\x00\x00\x01\x05\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0b\xFF\xDA\x00\x08\x01\x01\x00\x00?\x00\xbf\x00\xFF\xD9";
 pub const VALID_1X1_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\rIDATx\x9cc`\x00\x00\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82";
@@ -40,16 +33,18 @@ pub struct ArchivedThreadSummary {
 
 /// Deep module owning local archive path layout (`{storage_dir}/{board}/{YYYY-MM}/{thread_no}/`),
 /// magic-byte media validation, board-index thumbnail promotion, atomic `.part` file writes,
-/// and SQLite `archive.db` coordination.
+/// instance-owned directory/media caches, and SQLite `archive.db` coordination.
 #[derive(Debug, Clone)]
 pub struct ArchiveStore {
     storage_dir: PathBuf,
+    caches: Arc<ArchiveCaches>,
 }
 
 impl ArchiveStore {
     pub fn new(storage_dir: impl Into<PathBuf>) -> Self {
         Self {
             storage_dir: storage_dir.into(),
+            caches: Arc::new(ArchiveCaches::default()),
         }
     }
 
@@ -57,34 +52,8 @@ impl ArchiveStore {
         &self.storage_dir
     }
 
-    pub fn is_private(&self) -> bool {
-        Self::is_private_path(&self.storage_dir)
-    }
-
-    pub fn is_private_path(path: &Path) -> bool {
-        path.starts_with(PRIVATE_MEDIA_ROOT)
-    }
-
-    pub fn get_private_media_bytes(path: &Path) -> Option<Vec<u8>> {
-        if !Self::is_private_path(path) {
-            return None;
-        }
-        PRIVATE_MEDIA_BYTES
-            .read()
-            .ok()
-            .and_then(|map| map.get(path).cloned())
-    }
-
-    pub fn clear_private_media() {
-        if let Ok(mut map) = PRIVATE_MEDIA_BYTES.write() {
-            map.clear();
-        }
-        if let Ok(mut cache) = THREAD_DIR_CACHE.write() {
-            cache.retain(|(root, _, _), _| !Self::is_private_path(root));
-        }
-        if let Ok(mut missing) = MISSING_THREAD_DIR_CACHE.write() {
-            missing.retain(|(root, _, _)| !Self::is_private_path(root));
-        }
+    pub fn storage_dir(&self) -> &Path {
+        &self.storage_dir
     }
 
     pub fn clean_board(board: &str) -> String {
@@ -119,52 +88,51 @@ impl ArchiveStore {
         "1970-01".to_string()
     }
 
-    /// Invalidates cached negative media and missing thread-directory lookups so newly downloaded
-    /// or written files are discovered immediately on the next lookup.
-    pub fn invalidate_negative_media_caches() {
-        if let Ok(mut neg) = NEGATIVE_MEDIA_CACHE.write() {
+    /// Invalidates instance-cached negative media and missing thread-directory lookups so newly
+    /// downloaded or written files are discovered immediately on the next lookup.
+    pub fn invalidate_negative_caches(&self) {
+        if let Ok(mut neg) = self.caches.negative_media.write() {
             neg.clear();
         }
-        if let Ok(mut missing_dirs) = MISSING_THREAD_DIR_CACHE.write() {
+        if let Ok(mut missing_dirs) = self.caches.missing_thread_dirs.write() {
             missing_dirs.clear();
         }
     }
 
-    /// Returns true if a local media file exists, is non-empty, is not a mock placeholder,
+    /// Returns true if a local media file exists on disk, is non-empty, is not a mock placeholder,
     /// and begins with valid magic bytes (JPEG, PNG, GIF, WEBP, WebM, MP4).
     pub fn is_real_media_file(path: &Path) -> bool {
-        if Self::is_private_path(path) {
-            return PRIVATE_MEDIA_BYTES
-                .read()
-                .ok()
-                .and_then(|map| map.get(path).map(|b| Self::check_magic_bytes_slice(b)))
-                .unwrap_or(false);
-        }
-        if let Ok(valid) = VALID_MEDIA_CACHE.read()
+        Self::check_magic_bytes_on_disk(path)
+    }
+
+    /// Checks whether `path` is a valid media file, consulting this store's positive/negative caches.
+    pub fn is_valid_media(&self, path: &Path) -> bool {
+        if let Ok(valid) = self.caches.valid_media.read()
             && valid.contains(path)
         {
             return true;
         }
-        if let Ok(neg) = NEGATIVE_MEDIA_CACHE.read()
+        if let Ok(neg) = self.caches.negative_media.read()
             && neg.contains(path)
         {
             return false;
         }
         let is_valid = Self::check_magic_bytes_on_disk(path);
         if is_valid {
-            if let Ok(mut valid) = VALID_MEDIA_CACHE.write() {
+            if let Ok(mut valid) = self.caches.valid_media.write() {
                 valid.insert(path.to_path_buf());
             }
-            if let Ok(mut neg) = NEGATIVE_MEDIA_CACHE.write() {
+            if let Ok(mut neg) = self.caches.negative_media.write() {
                 neg.remove(path);
             }
-        } else if let Ok(mut neg) = NEGATIVE_MEDIA_CACHE.write() {
+        } else if let Ok(mut neg) = self.caches.negative_media.write() {
             neg.insert(path.to_path_buf());
         }
         is_valid
     }
 
-    fn check_magic_bytes_slice(bytes: &[u8]) -> bool {
+    /// Validates magic bytes on an in-memory slice (JPEG, PNG, GIF, WEBP, WebM, MP4).
+    pub fn check_magic_bytes_slice(bytes: &[u8]) -> bool {
         if bytes.is_empty() || bytes.windows(4).any(|w| w == b"Mock") {
             return false;
         }
@@ -193,16 +161,8 @@ impl ArchiveStore {
         false
     }
 
-    /// Atomically writes `bytes` to `dest` via a temporary `.part` sibling file
-    /// (or into the in-memory `PRIVATE_MEDIA_BYTES` cache when `dest` is under `PRIVATE_MEDIA_ROOT`).
+    /// Atomically writes `bytes` to `dest` on disk via a temporary `.part` sibling file.
     pub fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String> {
-        if Self::is_private_path(dest) {
-            if let Ok(mut map) = PRIVATE_MEDIA_BYTES.write() {
-                map.insert(dest.to_path_buf(), bytes.to_vec());
-            }
-            Self::invalidate_negative_media_caches();
-            return Ok(());
-        }
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed creating directory {}: {}", parent.display(), e))?;
@@ -213,31 +173,38 @@ impl ArchiveStore {
         };
         std::fs::write(&temp_dest, bytes)
             .map_err(|e| format!("Storage write error ({}): {}", temp_dest.display(), e))?;
-        let res = std::fs::rename(&temp_dest, dest).map_err(|e| {
+        std::fs::rename(&temp_dest, dest).map_err(|e| {
             let _ = std::fs::remove_file(&temp_dest);
-            format!("Atomic rename error ({} -> {}): {}", temp_dest.display(), dest.display(), e)
-        });
+            format!(
+                "Atomic rename error ({} -> {}): {}",
+                temp_dest.display(),
+                dest.display(),
+                e
+            )
+        })
+    }
+
+    /// Atomically writes `bytes` to `dest` and updates this `ArchiveStore`'s media caches.
+    pub fn write_media_file(&self, dest: &Path, bytes: &[u8]) -> Result<(), String> {
+        let res = Self::write_atomic(dest, bytes);
         if res.is_ok() {
-            if let Ok(mut neg) = NEGATIVE_MEDIA_CACHE.write() {
+            if let Ok(mut neg) = self.caches.negative_media.write() {
                 neg.remove(dest);
             }
-            if let Ok(mut valid) = VALID_MEDIA_CACHE.write() {
+            if let Ok(mut valid) = self.caches.valid_media.write() {
                 if Self::check_magic_bytes_slice(bytes) {
                     valid.insert(dest.to_path_buf());
                 } else {
                     valid.remove(dest);
                 }
             }
-            Self::invalidate_negative_media_caches();
+            self.invalidate_negative_caches();
         }
         res
     }
 
     /// Returns the RFC 7231 / HTTP-date string for a file's last modified time if it exists.
     pub fn if_modified_since(path: &Path) -> Option<String> {
-        if Self::is_private_path(path) {
-            return None;
-        }
         if let Ok(meta) = path.metadata()
             && let Ok(modified) = meta.modified()
         {
@@ -286,16 +253,13 @@ impl ArchiveStore {
     /// Finds the existing thread archive directory for a thread by scanning `{board}/{YYYY-MM}/{thread_no}` subfolders.
     pub fn find_thread_dir(&self, board: &str, thread_no: u64) -> Option<PathBuf> {
         let clean = Self::clean_board(board);
-        let key = (self.storage_dir.clone(), clean.clone(), thread_no);
-        if let Ok(cache) = THREAD_DIR_CACHE.read()
+        let key = (clean.clone(), thread_no);
+        if let Ok(cache) = self.caches.thread_dirs.read()
             && let Some(cached) = cache.get(&key)
         {
             return Some(cached.clone());
         }
-        if self.is_private() {
-            return None;
-        }
-        if let Ok(missing) = MISSING_THREAD_DIR_CACHE.read()
+        if let Ok(missing) = self.caches.missing_thread_dirs.read()
             && missing.contains(&key)
         {
             return None;
@@ -303,7 +267,7 @@ impl ArchiveStore {
 
         let board_dir = self.storage_dir.join(clean);
         let Some(entries) = std::fs::read_dir(&board_dir).ok() else {
-            if let Ok(mut missing) = MISSING_THREAD_DIR_CACHE.write() {
+            if let Ok(mut missing) = self.caches.missing_thread_dirs.write() {
                 missing.insert(key);
             }
             return None;
@@ -316,7 +280,7 @@ impl ArchiveStore {
             if path.is_dir() {
                 let candidate = path.join(&t_str);
                 if candidate.join("thread.json").exists() {
-                    if let Ok(mut cache) = THREAD_DIR_CACHE.write() {
+                    if let Ok(mut cache) = self.caches.thread_dirs.write() {
                         cache.insert(key, candidate.clone());
                     }
                     return Some(candidate);
@@ -327,10 +291,10 @@ impl ArchiveStore {
             }
         }
         if let Some(ref found) = fallback_dir {
-            if let Ok(mut cache) = THREAD_DIR_CACHE.write() {
+            if let Ok(mut cache) = self.caches.thread_dirs.write() {
                 cache.insert(key, found.clone());
             }
-        } else if let Ok(mut missing) = MISSING_THREAD_DIR_CACHE.write() {
+        } else if let Ok(mut missing) = self.caches.missing_thread_dirs.write() {
             missing.insert(key);
         }
         fallback_dir
@@ -390,9 +354,6 @@ impl ArchiveStore {
     }
 
     pub fn save_cached_file(&self, board: &str, filename: &str, content: &str) {
-        if self.is_private() {
-            return;
-        }
         let path = self.cached_file_path(board, filename);
         if let Some(parent) = path.parent()
             && std::fs::create_dir_all(parent).is_ok()
@@ -402,30 +363,21 @@ impl ArchiveStore {
     }
 
     pub fn load_cached_file(&self, board: &str, filename: &str) -> Option<String> {
-        if self.is_private() {
-            return None;
-        }
         let path = self.cached_file_path(board, filename);
         std::fs::read_to_string(path).ok()
     }
 
-    fn is_cached_media_file(path: &Path) -> bool {
-        if Self::is_private_path(path) {
-            return PRIVATE_MEDIA_BYTES
-                .read()
-                .ok()
-                .and_then(|map| map.get(path).map(|b| Self::check_magic_bytes_slice(b)))
-                .unwrap_or(false);
-        }
-        VALID_MEDIA_CACHE
+    fn is_cached_media_file(&self, path: &Path) -> bool {
+        self.caches
+            .valid_media
             .read()
             .ok()
             .is_some_and(|valid| valid.contains(path))
     }
 
     /// Non-blocking in-memory lookup for a thread post's cached thumbnail path.
-    /// Performs zero filesystem syscalls, consulting only `THREAD_DIR_CACHE`, `VALID_MEDIA_CACHE`,
-    /// and `PRIVATE_MEDIA_BYTES` so it is safe to call inside `ViewPlugin::feed_items` / `view()`.
+    /// Performs zero filesystem syscalls, consulting only this store's in-memory directory and
+    /// validated media caches so it is safe to call inside `ViewPlugin::feed_items` / `view()`.
     pub fn peek_cached_thread_thumbnail(
         &self,
         board: &str,
@@ -437,8 +389,10 @@ impl ArchiveStore {
         }
         let clean_board = Self::clean_board(board);
         let tim = post.tim.unwrap_or(post.no);
-        let key = (self.storage_dir.clone(), clean_board.clone(), thread_no);
-        let thread_dir = THREAD_DIR_CACHE
+        let key = (clean_board.clone(), thread_no);
+        let thread_dir = self
+            .caches
+            .thread_dirs
             .read()
             .ok()
             .and_then(|cache| cache.get(&key).cloned())
@@ -452,7 +406,7 @@ impl ArchiveStore {
             thumb_dir.join(format!("{}.jpg", tim)),
             thumb_dir.join(&png_name),
         ] {
-            if Self::is_cached_media_file(&candidate) {
+            if self.is_cached_media_file(&candidate) {
                 return Some(candidate);
             }
         }
@@ -472,7 +426,7 @@ impl ArchiveStore {
             let board_thumb = self
                 .board_index_thumbnails_dir(&clean_board, &ym)
                 .join(&jpg_name);
-            if Self::is_cached_media_file(&board_thumb) {
+            if self.is_cached_media_file(&board_thumb) {
                 return Some(board_thumb);
             }
         }
@@ -483,7 +437,7 @@ impl ArchiveStore {
                 || ext.eq_ignore_ascii_case(".gif"))
         {
             let orig = thread_dir.join(Self::post_original_filename(post));
-            if Self::is_cached_media_file(&orig) {
+            if self.is_cached_media_file(&orig) {
                 return Some(orig);
             }
         }
@@ -510,15 +464,15 @@ impl ArchiveStore {
         let jpg_name = format!("{}s.jpg", tim);
         let png_name = format!("{}s.png", tim);
         let primary_thumb = thumb_dir.join(&jpg_name);
-        if Self::is_real_media_file(&primary_thumb) {
+        if self.is_valid_media(&primary_thumb) {
             return Some(primary_thumb);
         }
         let alt_jpg_thumb = thumb_dir.join(format!("{}.jpg", tim));
-        if Self::is_real_media_file(&alt_jpg_thumb) {
+        if self.is_valid_media(&alt_jpg_thumb) {
             return Some(alt_jpg_thumb);
         }
         let png_thumb = thumb_dir.join(&png_name);
-        if Self::is_real_media_file(&png_thumb) {
+        if self.is_valid_media(&png_thumb) {
             return Some(png_thumb);
         }
 
@@ -533,21 +487,13 @@ impl ArchiveStore {
 
         for ym in candidate_yms {
             let board_thumb = self.board_index_thumbnails_dir(&clean_board, &ym).join(&jpg_name);
-            if Self::is_real_media_file(&board_thumb) {
-                if self.is_private() {
-                    if let Some(bytes) = Self::get_private_media_bytes(&board_thumb)
-                        && Self::write_atomic(&primary_thumb, &bytes).is_ok()
-                    {
-                        return Some(primary_thumb);
-                    }
-                    return Some(board_thumb);
-                }
+            if self.is_valid_media(&board_thumb) {
                 let _ = std::fs::create_dir_all(&thumb_dir);
                 if std::fs::copy(&board_thumb, &primary_thumb).is_ok() {
-                    if let Ok(mut neg) = NEGATIVE_MEDIA_CACHE.write() {
+                    if let Ok(mut neg) = self.caches.negative_media.write() {
                         neg.remove(&primary_thumb);
                     }
-                    if Self::is_real_media_file(&primary_thumb) {
+                    if self.is_valid_media(&primary_thumb) {
                         return Some(primary_thumb);
                     }
                 }
@@ -561,7 +507,7 @@ impl ArchiveStore {
                 || ext.eq_ignore_ascii_case(".gif"))
         {
             let orig = thread_dir.join(Self::post_original_filename(post));
-            if Self::is_real_media_file(&orig) {
+            if self.is_valid_media(&orig) {
                 return Some(orig);
             }
         }
@@ -594,15 +540,13 @@ impl ArchiveStore {
         let thread_no = op.no;
         let thread_dir = self.thread_dir(&clean_board, op.time, thread_no);
         let thumb_dir = thread_dir.join("thumbnails");
-        if !self.is_private() {
-            let _ = std::fs::create_dir_all(&thread_dir);
-            let _ = std::fs::create_dir_all(&thumb_dir);
-        }
-        let key = (self.storage_dir.clone(), clean_board.clone(), thread_no);
-        if let Ok(mut cache) = THREAD_DIR_CACHE.write() {
+        let _ = std::fs::create_dir_all(&thread_dir);
+        let _ = std::fs::create_dir_all(&thumb_dir);
+        let key = (clean_board.clone(), thread_no);
+        if let Ok(mut cache) = self.caches.thread_dirs.write() {
             cache.insert(key.clone(), thread_dir);
         }
-        if let Ok(mut missing) = MISSING_THREAD_DIR_CACHE.write() {
+        if let Ok(mut missing) = self.caches.missing_thread_dirs.write() {
             missing.remove(&key);
         }
 
@@ -620,7 +564,7 @@ impl ArchiveStore {
             return None;
         }
         let candidate = self.post_original_path(board, thread_no, post);
-        if Self::is_real_media_file(&candidate) {
+        if self.is_valid_media(&candidate) {
             Some(candidate)
         } else {
             None
@@ -628,7 +572,7 @@ impl ArchiveStore {
     }
 
     /// Resolves a board-index OP or preview post's thumbnail strictly from the in-memory
-    /// `VALID_MEDIA_CACHE` without performing any filesystem I/O.
+    /// validated media cache without performing any filesystem I/O.
     pub fn peek_cached_board_thumbnail(&self, board: &str, op_or_post: &Post) -> Option<PathBuf> {
         if !op_or_post.has_file() {
             return None;
@@ -638,7 +582,7 @@ impl ArchiveStore {
         let ym = Self::year_month_from_timestamp(op_or_post.time);
         let thumb_dir = self.board_index_thumbnails_dir(&clean_board, &ym);
         let candidate = thumb_dir.join(format!("{}s.jpg", tim));
-        if Self::is_cached_media_file(&candidate) {
+        if self.is_cached_media_file(&candidate) {
             Some(candidate)
         } else {
             None
@@ -655,7 +599,7 @@ impl ArchiveStore {
         let ym = Self::year_month_from_timestamp(op_or_post.time);
         let thumb_dir = self.board_index_thumbnails_dir(&clean_board, &ym);
         let candidate = thumb_dir.join(format!("{}s.jpg", tim));
-        if Self::is_real_media_file(&candidate) {
+        if self.is_valid_media(&candidate) {
             Some(candidate)
         } else {
             None
@@ -666,9 +610,6 @@ impl ArchiveStore {
     /// promotes any existing board-index thumbnails into the thread's `thumbnails/` folder,
     /// and synchronizes the thread's record in SQLite `archive.db`.
     pub fn save_thread_json(&self, board: &str, thread_no: u64, content: &str) -> Option<PathBuf> {
-        if self.is_private() {
-            return None;
-        }
         let clean_board = Self::clean_board(board);
         let parsed = serde_json::from_str::<Thread>(content).ok();
         let op_time = parsed
@@ -681,14 +622,14 @@ impl ArchiveStore {
             let _ = std::fs::create_dir_all(&thumb_dir);
             let json_path = thread_dir.join("thread.json");
             if std::fs::write(&json_path, content).is_ok() {
-                let key = (self.storage_dir.clone(), clean_board.clone(), thread_no);
-                if let Ok(mut cache) = THREAD_DIR_CACHE.write() {
+                let key = (clean_board.clone(), thread_no);
+                if let Ok(mut cache) = self.caches.thread_dirs.write() {
                     cache.insert(key.clone(), thread_dir.clone());
                 }
-                if let Ok(mut missing) = MISSING_THREAD_DIR_CACHE.write() {
+                if let Ok(mut missing) = self.caches.missing_thread_dirs.write() {
                     missing.remove(&key);
                 }
-                Self::invalidate_negative_media_caches();
+                self.invalidate_negative_caches();
                 if let Some(ref thread) = parsed {
                     self.promote_board_thumbnails_for_thread(&clean_board, thread);
                 }
@@ -702,9 +643,6 @@ impl ArchiveStore {
     /// Synchronizes an archived thread folder's `thread.json` and media status (`FullMediaArchive`)
     /// into SQLite `archive.db`.
     pub fn sync_thread_in_db(&self, board: &str, thread_no: u64) {
-        if self.is_private() {
-            return;
-        }
         let clean_board = Self::clean_board(board);
         let Some(thread_dir) = self.find_thread_dir(&clean_board, thread_no) else {
             return;
@@ -787,6 +725,7 @@ impl ArchiveStore {
         &self,
         clean_rebuild: bool,
     ) -> Result<crate::model::db::ScanReport, String> {
+        self.invalidate_negative_caches();
         let mut db = self.open_db().map_err(|e| {
             format!(
                 "Failed to open or create archive database in {}: {}",
@@ -825,6 +764,7 @@ impl ArchiveStore {
         ),
         String,
     > {
+        self.invalidate_negative_caches();
         let mut db = self.open_db().map_err(|e| e.to_string())?;
         let report = db.rescan_archive(&self.storage_dir, clean_rebuild)?;
         let threads = db
@@ -842,6 +782,9 @@ impl ArchiveStore {
 
     /// Loads cached thread JSON string from `{storage_dir}/{board}/{YYYY-MM}/{thread_no}/thread.json`.
     pub fn load_thread_json(&self, board: &str, thread_no: u64) -> Option<String> {
+        if let Ok(mut missing) = self.caches.missing_thread_dirs.write() {
+            missing.remove(&(Self::clean_board(board), thread_no));
+        }
         let thread_dir = self.find_thread_dir(board, thread_no)?;
         std::fs::read_to_string(thread_dir.join("thread.json")).ok()
     }
@@ -855,7 +798,7 @@ impl ArchiveStore {
     /// Deletes a thread's archive folder on disk and removes its record from `archive.db` if present.
     pub fn delete_thread(&self, board: &str, thread_no: u64) {
         let clean = Self::clean_board(board);
-        let key = (self.storage_dir.clone(), clean, thread_no);
+        let key = (clean, thread_no);
         if let Ok(db) = self.open_db() {
             let _ = db.delete_thread(board, thread_no);
         }
@@ -863,17 +806,17 @@ impl ArchiveStore {
             if folder.exists() {
                 let _ = std::fs::remove_dir_all(&folder);
             }
-            if let Ok(mut valid) = VALID_MEDIA_CACHE.write() {
+            if let Ok(mut valid) = self.caches.valid_media.write() {
                 valid.retain(|p| !p.starts_with(&folder));
             }
-            if let Ok(mut neg) = NEGATIVE_MEDIA_CACHE.write() {
+            if let Ok(mut neg) = self.caches.negative_media.write() {
                 neg.retain(|p| !p.starts_with(&folder));
             }
         }
-        if let Ok(mut cache) = THREAD_DIR_CACHE.write() {
+        if let Ok(mut cache) = self.caches.thread_dirs.write() {
             cache.remove(&key);
         }
-        if let Ok(mut missing) = MISSING_THREAD_DIR_CACHE.write() {
+        if let Ok(mut missing) = self.caches.missing_thread_dirs.write() {
             missing.remove(&key);
         }
     }
@@ -895,21 +838,15 @@ impl ArchiveStore {
 
     /// Ensures a post's thumbnail and media directories exist on disk in the thread's archive directory.
     pub fn ensure_post_media_in_archive(&self, board: &str, thread_no: u64, post: &Post) {
-        if self.is_private() {
-            return;
-        }
         let thread_dir = self.resolve_thread_dir(board, post.time, thread_no);
         let thumb_dir = thread_dir.join("thumbnails");
         let _ = std::fs::create_dir_all(&thread_dir);
         let _ = std::fs::create_dir_all(&thumb_dir);
-        Self::invalidate_negative_media_caches();
+        self.invalidate_negative_caches();
     }
 
     /// Ensures all OP and reply thumbnails and media directories in an index page exist locally.
     pub fn ensure_index_archive_media(&self, board: &str, index: &IndexPage) {
-        if self.is_private() {
-            return;
-        }
         let clean_board = Self::clean_board(board);
         for thread in &index.threads {
             let Some(op) = thread.op() else { continue };
@@ -919,30 +856,20 @@ impl ArchiveStore {
             let _ = std::fs::create_dir_all(&thumb_dir);
             let _ = std::fs::create_dir_all(&media_dir);
         }
-        Self::invalidate_negative_media_caches();
+        self.invalidate_negative_caches();
     }
 
     /// Writes valid 1x1 fixture media files into a thread's archive directory for offline testing.
     pub fn save_mock_thread_media(&self, board: &str, thread_no: u64) {
         let thread_dir = self.resolve_thread_dir(board, 1729324800, thread_no);
         let thumb_dir = thread_dir.join("thumbnails");
-        if self.is_private() {
-            let _ = Self::write_atomic(&thumb_dir.join("1729324800123s.jpg"), VALID_1X1_JPEG);
-            let _ = Self::write_atomic(&thread_dir.join("1729324800123.jpg"), VALID_1X1_JPEG);
-            let _ = Self::write_atomic(&thumb_dir.join("1729324800000s.jpg"), VALID_1X1_JPEG);
-            let _ = Self::write_atomic(&thread_dir.join("1729324800000.png"), VALID_1X1_PNG);
-            let _ = Self::write_atomic(&thumb_dir.join("1792420462408299s.jpg"), VALID_1X1_JPEG);
-            let _ = Self::write_atomic(&thread_dir.join("1792420462408299.jpg"), VALID_1X1_JPEG);
-            return;
-        }
         if std::fs::create_dir_all(&thread_dir).is_ok() && std::fs::create_dir_all(&thumb_dir).is_ok() {
-            let _ = std::fs::write(thumb_dir.join("1729324800123s.jpg"), VALID_1X1_JPEG);
-            let _ = std::fs::write(thread_dir.join("1729324800123.jpg"), VALID_1X1_JPEG);
-            let _ = std::fs::write(thumb_dir.join("1729324800000s.jpg"), VALID_1X1_JPEG);
-            let _ = std::fs::write(thread_dir.join("1729324800000.png"), VALID_1X1_PNG);
-            let _ = std::fs::write(thumb_dir.join("1792420462408299s.jpg"), VALID_1X1_JPEG);
-            let _ = std::fs::write(thread_dir.join("1792420462408299.jpg"), VALID_1X1_JPEG);
-            Self::invalidate_negative_media_caches();
+            let _ = self.write_media_file(&thumb_dir.join("1729324800123s.jpg"), VALID_1X1_JPEG);
+            let _ = self.write_media_file(&thread_dir.join("1729324800123.jpg"), VALID_1X1_JPEG);
+            let _ = self.write_media_file(&thumb_dir.join("1729324800000s.jpg"), VALID_1X1_JPEG);
+            let _ = self.write_media_file(&thread_dir.join("1729324800000.png"), VALID_1X1_PNG);
+            let _ = self.write_media_file(&thumb_dir.join("1792420462408299s.jpg"), VALID_1X1_JPEG);
+            let _ = self.write_media_file(&thread_dir.join("1792420462408299.jpg"), VALID_1X1_JPEG);
         }
     }
 

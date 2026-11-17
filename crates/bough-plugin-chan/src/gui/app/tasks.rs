@@ -1,21 +1,23 @@
-use std::path::PathBuf;
+use bough_core::MediaKey;
 use iced::Task;
 
 use crate::gui::app::message::Message;
 use crate::model::api::client::ChanClient;
-use crate::model::api::endpoint::ChanSite;
 use crate::model::api::post::Post;
 use crate::model::archive_store::ArchiveStore;
-use crate::model::tab::{ChanTabTreeExt, TabId, TabTree};
+use crate::model::tab::{ChildThreadInfo, TabId};
 
 pub async fn download_thread_post_original(
-    storage_dir: PathBuf,
+    client: ChanClient,
+    store: Option<ArchiveStore>,
     board_code: String,
     thread_no: u64,
+    op_time: u64,
     post: Post,
-) -> (u64, Result<PathBuf, String>) {
-    let store = ArchiveStore::new(&storage_dir);
-    if let Some(existing) = store.get_existing_thread_media(&board_code, thread_no, &post) {
+) -> (u64, Result<MediaKey, String>) {
+    if let Some(existing) =
+        client.resolve_thread_media(store.as_ref(), &board_code, thread_no, &post)
+    {
         return (post.no, Ok(existing));
     }
 
@@ -23,25 +25,35 @@ pub async fn download_thread_post_original(
     let filename = ArchiveStore::post_original_filename(&post);
     let tim = post.tim.unwrap_or(post.no);
     let ext = post.ext.as_deref().unwrap_or(".jpg");
-    let client = ChanClient::default();
     let remote_url = client.site.image_url(&clean_board, tim, ext);
+    let eff_op_time = if op_time > 0 { op_time } else { post.time };
     match client
-        .download_and_save_original(&clean_board, thread_no, &remote_url, &filename, &storage_dir)
+        .download_and_save_original(
+            &clean_board,
+            thread_no,
+            eff_op_time,
+            &remote_url,
+            &filename,
+            store.as_ref(),
+        )
         .await
     {
-        Ok(path) => (post.no, Ok(path)),
+        Ok(key) => (post.no, Ok(key)),
         Err(e) => (post.no, Err(e.to_string())),
     }
 }
 
-pub fn load_media_clipboard_content(path: &std::path::Path) -> Result<iced::clipboard::Content, String> {
-    if !ArchiveStore::is_real_media_file(path) {
+pub fn load_media_clipboard_content(
+    client: &ChanClient,
+    store: Option<&ArchiveStore>,
+    key: &MediaKey,
+) -> Result<iced::clipboard::Content, String> {
+    if !client.is_valid_media(store, key) {
         return Err("Media file does not exist or is invalid".to_string());
     }
 
-    let is_raster = path
+    let is_raster = key
         .extension()
-        .and_then(|e| e.to_str())
         .map(|ext| {
             matches!(
                 ext.to_ascii_lowercase().as_str(),
@@ -51,10 +63,11 @@ pub fn load_media_clipboard_content(path: &std::path::Path) -> Result<iced::clip
         .unwrap_or(false);
 
     if is_raster {
-        let decoded = if let Some(bytes) = ArchiveStore::get_private_media_bytes(path) {
-            image::load_from_memory(&bytes).ok()
-        } else {
-            image::open(path).ok()
+        let decoded = match key {
+            MediaKey::Ephemeral(_) => client
+                .get_private_media(key)
+                .and_then(|bytes| image::load_from_memory(&bytes).ok()),
+            MediaKey::Disk(path) => image::open(path).ok(),
         };
         if let Some(dyn_img) = decoded {
             let rgba = dyn_img.to_rgba8();
@@ -76,28 +89,41 @@ pub fn load_media_clipboard_content(path: &std::path::Path) -> Result<iced::clip
         }
     }
 
-    if ArchiveStore::is_private_path(path) {
+    let Some(disk_path) = key.as_disk_path() else {
         return Err("Cannot copy private non-raster media file path to clipboard".to_string());
-    }
+    };
 
-    Ok(iced::clipboard::Content::Files(vec![path.to_path_buf()]))
+    Ok(iced::clipboard::Content::Files(vec![
+        disk_path.to_path_buf(),
+    ]))
 }
 
 pub async fn download_and_load_clipboard_media(
-    storage_dir: PathBuf,
+    client: ChanClient,
+    store: Option<ArchiveStore>,
     board_code: String,
     thread_no: u64,
+    op_time: u64,
     post: Post,
-) -> (u64, Result<PathBuf, String>, Option<iced::clipboard::Content>) {
-    let (post_no, result) =
-        download_thread_post_original(storage_dir, board_code, thread_no, post).await;
+) -> (u64, Result<MediaKey, String>, Option<iced::clipboard::Content>) {
+    let (post_no, result) = download_thread_post_original(
+        client.clone(),
+        store.clone(),
+        board_code,
+        thread_no,
+        op_time,
+        post,
+    )
+    .await;
     let clipboard_content = match &result {
-        Ok(path) => {
-            let path_cloned = path.clone();
-            tokio::task::spawn_blocking(move || load_media_clipboard_content(&path_cloned).ok())
-                .await
-                .ok()
-                .flatten()
+        Ok(key) => {
+            let key_cloned = key.clone();
+            tokio::task::spawn_blocking(move || {
+                load_media_clipboard_content(&client, store.as_ref(), &key_cloned).ok()
+            })
+            .await
+            .ok()
+            .flatten()
         }
         Err(_) => None,
     };
@@ -105,50 +131,39 @@ pub async fn download_and_load_clipboard_media(
 }
 
 pub async fn download_and_open_video(
-    storage_dir: PathBuf,
+    client: ChanClient,
+    store: Option<ArchiveStore>,
     board_code: String,
     thread_no: u64,
+    op_time: u64,
     post: Post,
-) -> (u64, Result<PathBuf, String>) {
-    let store = ArchiveStore::new(&storage_dir);
-    if let Some(existing) = store.get_existing_thread_media(&board_code, thread_no, &post) {
-        let _ = crate::gui::video::open_native_player(&existing.to_string_lossy());
-        return (post.no, Ok(existing));
-    }
-
-    let clean_board = ArchiveStore::clean_board(&board_code);
-    let filename = ArchiveStore::post_original_filename(&post);
-    let tim = post.tim.unwrap_or(post.no);
-    let ext = post.ext.as_deref().unwrap_or(".jpg");
-    let client = ChanClient::default();
-    let remote_url = client.site.image_url(&clean_board, tim, ext);
-    match client
-        .download_and_save_original(&clean_board, thread_no, &remote_url, &filename, &storage_dir)
-        .await
+    is_sandboxed: bool,
+) -> (u64, Result<MediaKey, String>) {
+    let (post_no, result) =
+        download_thread_post_original(client, store, board_code, thread_no, op_time, post).await;
+    if let Ok(ref key) = result
+        && let Some(disk_path) = key.as_disk_path()
     {
-        Ok(path) => {
-            let _ = crate::gui::video::open_native_player(&path.to_string_lossy());
-            (post.no, Ok(path))
-        }
-        Err(e) => (post.no, Err(e.to_string())),
+        let _ = bough_iced::open_native_media_player(&disk_path.to_string_lossy(), is_sandboxed);
     }
+    (post_no, result)
 }
 
 pub fn fetch_board(
+    client: ChanClient,
+    store: Option<ArchiveStore>,
     tab_id: TabId,
     board_code: &str,
     page: u32,
-    storage_dir: Option<PathBuf>,
 ) -> Task<Message> {
     let b = board_code.to_string();
     Task::perform(
         async move {
-            let client = ChanClient::new(ChanSite::four_chan());
             let res = client
-                .fetch_index_page(&b, page, storage_dir.as_deref())
+                .fetch_index_page(&b, page, store.as_ref())
                 .await
                 .map_err(|e| e.to_string());
-            if let (Ok(index), Some(dir)) = (&res, storage_dir) {
+            if let (Ok(index), Some(s)) = (&res, store) {
                 let b_warm = b.clone();
                 let ops: Vec<Post> = index
                     .threads
@@ -156,10 +171,9 @@ pub fn fetch_board(
                     .filter_map(|t| t.op().cloned())
                     .collect();
                 let _ = tokio::task::spawn_blocking(move || {
-                    let store = ArchiveStore::new(dir);
                     for op in &ops {
                         if op.has_file() {
-                            let _ = store.resolve_board_thumbnail(&b_warm, op);
+                            let _ = s.resolve_board_thumbnail(&b_warm, op);
                         }
                     }
                 })
@@ -172,16 +186,16 @@ pub fn fetch_board(
 }
 
 pub fn fetch_catalog(
+    client: ChanClient,
+    store: Option<ArchiveStore>,
     tab_id: TabId,
     board_code: &str,
-    storage_dir: Option<PathBuf>,
 ) -> Task<Message> {
     let b = board_code.to_string();
     Task::perform(
         async move {
-            let client = ChanClient::new(ChanSite::four_chan());
             client
-                .fetch_catalog(&b, storage_dir.as_deref())
+                .fetch_catalog(&b, store.as_ref())
                 .await
                 .map_err(|e| e.to_string())
         },
@@ -190,27 +204,26 @@ pub fn fetch_catalog(
 }
 
 pub fn fetch_thread(
+    client: ChanClient,
+    store: Option<ArchiveStore>,
     tab_id: TabId,
     board_code: &str,
     thread_no: u64,
-    storage_dir: Option<PathBuf>,
 ) -> Task<Message> {
     let b = board_code.to_string();
     Task::perform(
         async move {
-            let client = ChanClient::new(ChanSite::four_chan());
             let res = client
-                .fetch_thread(&b, thread_no, storage_dir.as_deref())
+                .fetch_thread(&b, thread_no, store.as_ref())
                 .await
                 .map_err(|e| e.to_string());
-            if let (Ok(thread), Some(dir)) = (&res, storage_dir) {
+            if let (Ok(thread), Some(s)) = (&res, store) {
                 let b_warm = b.clone();
                 let posts = thread.posts.clone();
                 let _ = tokio::task::spawn_blocking(move || {
-                    let store = ArchiveStore::new(dir);
                     for p in &posts {
                         if p.has_file() {
-                            let _ = store.resolve_thread_thumbnail(&b_warm, thread_no, p);
+                            let _ = s.resolve_thread_thumbnail(&b_warm, thread_no, p);
                         }
                     }
                 })
@@ -223,24 +236,18 @@ pub fn fetch_thread(
 }
 
 pub fn fetch_container(
+    client: ChanClient,
+    store: Option<ArchiveStore>,
     target_tab_id: TabId,
-    tab_tree: &TabTree,
-    container_id: TabId,
-    storage_dir: Option<PathBuf>,
+    threads: Vec<ChildThreadInfo>,
 ) -> Task<Message> {
-    let threads = tab_tree.collect_child_threads(container_id);
     Task::perform(
         async move {
-            let client = ChanClient::new(ChanSite::four_chan());
             let futs = threads.into_iter().map(|t| {
                 let c = client.clone();
-                let s_dir = if t.is_private {
-                    None
-                } else {
-                    storage_dir.clone()
-                };
+                let child_store = if t.is_private { None } else { store.clone() };
                 async move {
-                    c.fetch_thread(&t.board_code, t.thread_no, s_dir.as_deref())
+                    c.fetch_thread(&t.board_code, t.thread_no, child_store.as_ref())
                         .await
                         .ok()
                         .map(|thread| (t.board_code, t.thread_no, thread))
@@ -252,7 +259,7 @@ pub fn fetch_container(
                 .flatten()
                 .collect();
             tokio::task::spawn_blocking(move || {
-                crate::model::session::TabSession::<()>::build_merged_posts(fetched)
+                crate::model::session::TabSession::build_merged_posts(fetched)
             })
             .await
             .map_err(|e| e.to_string())
@@ -265,18 +272,14 @@ pub fn fetch_container(
 }
 
 pub fn fetch_archive_threads(
+    store: ArchiveStore,
     tab_id: TabId,
     board_code: Option<String>,
-    storage_dir: PathBuf,
 ) -> Task<Message> {
     Task::perform(
         async move {
             tokio::task::spawn_blocking(move || {
-                ArchiveStore::new(&storage_dir).list_indexed_threads(
-                    board_code.as_deref(),
-                    Some(1000),
-                    None,
-                )
+                store.list_indexed_threads(board_code.as_deref(), Some(1000), None)
             })
             .await
             .map_err(|e| e.to_string())?
@@ -286,16 +289,15 @@ pub fn fetch_archive_threads(
 }
 
 pub fn rescan_archive_task(
+    store: ArchiveStore,
     tab_id: TabId,
     board_code: Option<String>,
-    storage_dir: PathBuf,
     clean_rebuild: bool,
 ) -> Task<Message> {
     Task::perform(
         async move {
             tokio::task::spawn_blocking(move || {
-                ArchiveStore::new(&storage_dir)
-                    .rescan_and_list_indexed_threads(board_code.as_deref(), clean_rebuild)
+                store.rescan_and_list_indexed_threads(board_code.as_deref(), clean_rebuild)
             })
             .await
             .map_err(|e| e.to_string())?

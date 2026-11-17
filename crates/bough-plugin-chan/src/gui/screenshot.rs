@@ -1,19 +1,19 @@
-use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::PathBuf;
-use std::time::Duration;
 
+use bough_core::PluginTabStore;
+use bough_iced::AppPalette;
 use iced::advanced::layout::Limits;
 use iced::advanced::renderer::Headless;
 use iced::advanced::{Layout, Widget};
 use iced::{Element, Rectangle, Size};
 
 use crate::gui::app::state::{ScreenshotPlan, ScreenshotScope, TabSession};
-use crate::gui::app::IcedApp;
+use crate::gui::app::{ChanPlugin, ChanTopology};
 use crate::gui::components::container_merged_view::ContainerMergedView;
 use crate::gui::components::thread_view::ThreadView;
 use crate::gui::components::{PostStreamMessage, ViewContext};
-use crate::gui::theme::AppPalette;
+use crate::model::api::ChanClient;
 use crate::model::archive_store::ArchiveStore;
 use crate::model::tab::{ChanRoute, TabId, TabKind};
 
@@ -140,9 +140,10 @@ pub struct ScreenshotRenderJob {
     pub tab_id: TabId,
     pub tab_kind: TabKind,
     pub plan: ScreenshotPlan,
-    pub session: crate::model::session::TabSession<()>,
+    pub session: crate::model::session::TabSession,
     pub compiled_filters: Vec<crate::model::filter::FilterRule>,
-    pub storage_dir: PathBuf,
+    pub client: ChanClient,
+    pub archive: Option<ArchiveStore>,
     pub render_width: f32,
     pub render_height: f32,
     pub font_scale: f32,
@@ -156,42 +157,45 @@ pub struct ScreenshotRenderJob {
 }
 
 impl ScreenshotRenderJob {
-    /// Captures a lightweight point-in-time [`ScreenshotRenderJob`] snapshot from `app` for `tab_id`
-    /// without performing any layout, rasterization, PNG compression, or disk I/O on the UI thread.
+    /// Captures a lightweight point-in-time [`ScreenshotRenderJob`] snapshot from `plugin` and `tabs`
+    /// for `tab_id` without performing any layout, rasterization, PNG compression, or disk I/O on the UI thread.
     pub fn from_tab_session(
-        app: &mut IcedApp,
+        plugin: &mut ChanPlugin,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
         tab_id: TabId,
         scope: ScreenshotScope,
     ) -> Result<Self, String> {
-        let (tab_kind, tab_title) = app
-            .tab_tree
-            .get_node(tab_id)
-            .map(|n| (n.kind.clone(), n.title.clone()))
-            .ok_or_else(|| "Active tab not found".to_string())?;
+        let tab_kind =
+            ChanPlugin::tab_kind(topo, tab_id).ok_or_else(|| "Active tab not found".to_string())?;
+        let tab_title = topo.tab_title(tab_id).unwrap_or_default().to_string();
 
-        if !matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container) {
+        if !matches!(
+            tab_kind,
+            TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
+        ) {
             return Err("Screenshots are only supported in Thread and Container views".to_string());
         }
 
-        let is_private = app.is_tab_private(tab_id);
-        let storage_dir = app.media_storage_dir_for_tab(tab_id);
-        let palette = app.last_view_palette.get().unwrap_or(app.active_palette);
-        let state = app.tab_states.entry(tab_id).or_default();
+        let is_private = plugin.is_tab_private(tabs, topo, tab_id);
+        let client = plugin.client.clone();
+        let archive = plugin.archive_for_tab(tabs, topo, tab_id).cloned();
+        let palette = plugin.effective_palette();
+        let state = tabs.entry_or_default(tab_id, is_private);
         let plan = state
             .resolve_screenshot_request_with_config(
                 &tab_kind,
                 &tab_title,
-                &app.compiled_filters,
+                &plugin.compiled_filters,
                 scope,
-                &app.settings.screenshot_filename_config,
+                &plugin.settings.screenshot_filename_config,
             )
             .ok_or_else(|| "No visible posts to screenshot".to_string())?;
 
         let fallback_op_time = state
-            .thread_data
-            .as_ref()
+            .thread_data()
             .and_then(|t| t.op().map(|p| p.time))
-            .or_else(|| state.merged_posts.first().map(|i| i.post.time))
+            .or_else(|| state.merged_posts().first().map(|i| i.post.time))
             .unwrap_or(0);
 
         let render_width = if state.viewport_width > 240.0 {
@@ -205,9 +209,9 @@ impl ScreenshotRenderJob {
             900.0
         };
 
-        let save_dest = if !is_private && app.settings.screenshot_save_to_archive {
+        let save_dest = if !is_private && plugin.settings.screenshot_save_to_archive {
             Some(resolve_screenshot_output_path(
-                &app.settings,
+                &plugin.settings,
                 &plan,
                 fallback_op_time,
             ))
@@ -215,13 +219,14 @@ impl ScreenshotRenderJob {
             None
         };
 
-        let mut session = state.snapshot_with_empty_comments::<()>();
+        let mut session = state.inner.clone();
+        session.focused_nested_path = None;
         session.view_mode = plan.view_mode;
         session.viewport_width = render_width;
         session.viewport_height = render_height;
 
-        let post_card_width_mode = app.settings.post_card_width_mode;
-        let post_card_max_width = app.settings.effective_post_card_max_width();
+        let post_card_width_mode = plugin.settings.post_card_width_mode;
+        let post_card_max_width = plugin.settings.effective_post_card_max_width();
         let crop_to_content_width =
             post_card_width_mode != crate::model::settings::PostCardWidthMode::Expand
                 && plan.view_mode != crate::gui::app::state::ThreadViewMode::Gallery;
@@ -231,30 +236,31 @@ impl ScreenshotRenderJob {
             tab_kind,
             plan,
             session,
-            compiled_filters: app.compiled_filters.clone(),
-            storage_dir,
+            compiled_filters: plugin.compiled_filters.clone(),
+            client,
+            archive,
             render_width,
             render_height,
-            font_scale: app.settings.post_font_scale,
-            op_comment_max_height: app.settings.op_comment_max_height,
+            font_scale: plugin.settings.post_font_scale,
+            op_comment_max_height: plugin.settings.op_comment_max_height,
             post_card_width_mode,
             post_card_max_width,
             crop_to_content_width,
             palette,
             save_dest,
-            copy_to_clipboard: app.settings.screenshot_copy_to_clipboard,
+            copy_to_clipboard: plugin.settings.screenshot_copy_to_clipboard,
         })
     }
 
     /// Constructs a [`ScreenshotRenderJob`] from a prepared CLI screenshot request.
     pub fn from_cli_request(prep: &crate::cli::PreparedScreenshotInput) -> Result<Self, String> {
         let render_width = prep.width as f32;
-        let palette = prep.settings.resolve_palette();
+        let palette = bough_iced::CustomColorsExt::to_palette(&prep.effective_theme);
         let font_scale = prep.settings.post_font_scale;
         let op_time = prep.thread.op().map(|op| op.time).unwrap_or(0);
 
         let (session, tab_kind, plan) =
-            crate::model::session::TabSession::<()>::from_cli_screenshot_request_with_config(
+            crate::model::session::TabSession::from_cli_screenshot_request_with_config(
                 &prep.board,
                 prep.thread_no,
                 prep.thread.clone(),
@@ -275,7 +281,8 @@ impl ScreenshotRenderJob {
             plan,
             session,
             compiled_filters: Vec::new(),
-            storage_dir: prep.storage_dir.clone(),
+            client: ChanClient::with_fixtures(prep.settings.site.clone()),
+            archive: Some(ArchiveStore::new(&prep.storage_dir)),
             render_width,
             render_height: 900.0,
             font_scale,
@@ -292,18 +299,19 @@ impl ScreenshotRenderJob {
     /// Hydrates comment contents, builds the offscreen widget tree, rasterizes via `tiny-skia`,
     /// encodes the PNG, and atomically writes to `save_dest` if configured.
     pub fn execute(self) -> Result<RenderedScreenshot, String> {
-        let mut session: TabSession = self.session.snapshot_with_empty_comments();
+        let mut session = TabSession::from_model(self.session);
         session.view_mode = self.plan.view_mode;
         session.viewport_width = self.render_width;
         session.viewport_height = self.render_height;
         session.ensure_comment_contents_for_posts(&self.plan.post_nos);
 
-        let gif_cache = HashMap::new();
+        let media =
+            bough_iced::MediaCache::with_shared_private_bytes(self.client.private_bytes().clone());
         let ctx = ViewContext {
             tab_state: &session,
-            storage_dir: &self.storage_dir,
-            gif_cache: &gif_cache,
-            elapsed: Duration::ZERO,
+            client: &self.client,
+            archive: self.archive.as_ref(),
+            media: &media,
             viewport_width: self.render_width,
             viewport_height: self.render_height,
             max_thumbnail_size: 200.0,
@@ -361,29 +369,33 @@ impl ScreenshotRenderJob {
     }
 }
 
-/// Captures a lightweight point-in-time [`ScreenshotRenderJob`] snapshot from `app` for `tab_id`
+/// Captures a lightweight point-in-time [`ScreenshotRenderJob`] snapshot from `plugin` for `tab_id`
 /// without performing any layout, rasterization, PNG compression, or disk I/O on the UI thread.
 pub fn prepare_tab_screenshot_job(
-    app: &mut IcedApp,
+    plugin: &mut ChanPlugin,
+    tabs: &mut PluginTabStore<TabSession>,
+    topo: ChanTopology<'_>,
     tab_id: TabId,
     scope: ScreenshotScope,
 ) -> Result<ScreenshotRenderJob, String> {
-    ScreenshotRenderJob::from_tab_session(app, tab_id, scope)
+    ScreenshotRenderJob::from_tab_session(plugin, tabs, topo, tab_id, scope)
 }
 
 /// Captures a PNG screenshot for `tab_id` according to `scope`, saving to the configured directory
-/// and/or returning the rendered image for clipboard copy based on `app.settings`.
+/// and/or returning the rendered image for clipboard copy based on `plugin.settings`.
 pub fn capture_tab_screenshot(
-    app: &mut IcedApp,
+    plugin: &mut ChanPlugin,
+    tabs: &mut PluginTabStore<TabSession>,
+    topo: ChanTopology<'_>,
     tab_id: TabId,
     scope: ScreenshotScope,
 ) -> Result<RenderedScreenshot, String> {
-    let job = ScreenshotRenderJob::from_tab_session(app, tab_id, scope)?;
+    let job = ScreenshotRenderJob::from_tab_session(plugin, tabs, topo, tab_id, scope)?;
     let filename = job.plan.filename.clone();
     let copy_to_clipboard = job.copy_to_clipboard;
     let rendered = job.execute()?;
 
-    if let Some(state) = app.tab_states.get_mut(&tab_id) {
+    if let Some(state) = tabs.get_mut(tab_id) {
         let status = match (rendered.saved_path.is_some(), copy_to_clipboard) {
             (true, true) => Some(format!("📸 Saved & Copied ({})", filename)),
             (true, false) => Some(format!("📸 Saved {}", filename)),
@@ -407,12 +419,29 @@ pub fn render_cli_thread_screenshot(
     Ok((plan, rendered))
 }
 
-/// Executes the `rschan screenshot` CLI command end-to-end: prepares thread/media in `ArchiveStore`,
-/// renders the PNG offscreen via [`ScreenshotRenderJob::execute`], and writes the output PNG.
-pub async fn execute_cli_screenshot(
+/// Executes the `rschan screenshot` CLI command end-to-end with an optional profile/plugin
+/// effective theme override (`bough_core::CustomColors`) and isolated fallback settings.
+pub async fn execute_cli_screenshot_with_theme_and_fallback(
     args: crate::cli::CliArgs,
+    effective_theme: Option<bough_core::CustomColors>,
+    fallback_settings: Option<crate::model::settings::AppSettings>,
 ) -> Result<crate::cli::ScreenshotSummary, String> {
-    let prep = crate::cli::prepare_cli_screenshot(args).await?;
+    execute_cli_screenshot_with_context_options(args, effective_theme, fallback_settings, false)
+        .await
+}
+
+/// Executes the `rschan screenshot` CLI command end-to-end with explicit sandbox control for
+/// external clipboard utilities.
+pub async fn execute_cli_screenshot_with_context_options(
+    args: crate::cli::CliArgs,
+    effective_theme: Option<bough_core::CustomColors>,
+    fallback_settings: Option<crate::model::settings::AppSettings>,
+    skip_system_clipboard: bool,
+) -> Result<crate::cli::ScreenshotSummary, String> {
+    let mut prep = crate::cli::prepare_cli_screenshot_with_fallback(args, fallback_settings).await?;
+    if let Some(theme) = effective_theme {
+        prep.effective_theme = theme;
+    }
     let job = ScreenshotRenderJob::from_cli_request(&prep)?;
     let post_count = job.plan.post_nos.len();
     let rendered = job.execute()?;
@@ -420,7 +449,7 @@ pub async fn execute_cli_screenshot(
         .saved_path
         .ok_or_else(|| "Screenshot destination path missing".to_string())?;
 
-    if prep.clipboard {
+    if prep.clipboard && !skip_system_clipboard {
         copy_png_to_system_clipboard(&rendered.png_bytes)?;
     }
 
@@ -432,6 +461,23 @@ pub async fn execute_cli_screenshot(
         height: rendered.height,
         output_path,
     })
+}
+
+/// Executes the `rschan screenshot` CLI command end-to-end with an optional profile/plugin
+/// effective theme override (`bough_core::CustomColors`).
+pub async fn execute_cli_screenshot_with_theme(
+    args: crate::cli::CliArgs,
+    effective_theme: Option<bough_core::CustomColors>,
+) -> Result<crate::cli::ScreenshotSummary, String> {
+    execute_cli_screenshot_with_theme_and_fallback(args, effective_theme, None).await
+}
+
+/// Executes the `rschan screenshot` CLI command end-to-end: prepares thread/media in `ArchiveStore`,
+/// renders the PNG offscreen via [`ScreenshotRenderJob::execute`], and writes the output PNG.
+pub async fn execute_cli_screenshot(
+    args: crate::cli::CliArgs,
+) -> Result<crate::cli::ScreenshotSummary, String> {
+    execute_cli_screenshot_with_theme(args, None).await
 }
 
 /// Copies encoded PNG bytes to the OS clipboard from headless CLI using standard system utilities
@@ -517,7 +563,9 @@ mod tests {
             private: false,
         };
 
-        let summary = execute_cli_screenshot(args).await.expect("CLI screenshot should succeed");
+        let summary = execute_cli_screenshot(args)
+            .await
+            .expect("CLI screenshot should succeed");
         assert_eq!(summary.board, "g");
         assert_eq!(summary.thread_no, 9000);
         assert_eq!(summary.post_count, 1);

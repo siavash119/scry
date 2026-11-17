@@ -480,13 +480,10 @@ dependencies = [
 name = "bough"
 version = "0.1.0"
 dependencies = [
- "bough-core",
  "bough-iced",
  "bough-plugin-chan",
  "bough-plugin-notes",
  "iced",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -504,10 +501,13 @@ dependencies = [
  "bough-core",
  "dirs",
  "iced",
+ "image",
  "rfd",
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -14,6 +14,10 @@ _Avoid_: AppWrapper, WindowManager, BrowserFrame
 The launch identity configuring a `BrowserShell` as either the multi-plugin Bough browser or a branded standalone single-plugin application, defining window branding, isolated configuration and data roots, bundled plugins, and plugin command-line subcommands.
 _Avoid_: BuildFlavor, AppMode, BrandingConfig
 
+**WindowWorkspace**:
+The unified multi-window workspace owning every open window's `TabTree` and state alongside focused-window tracking, monotonic tab-identifier allocation, normal versus `PrivateWindow` closed-tab and closed-window history stacks, and multi-window session persistence.
+_Avoid_: PrimarySecondarySplit, WindowRegistry
+
 **AppWindowState**:
 An open browser window owning its own `TabTree`, sidebar visibility and address bar state, history and search bar state, and window geometry while sharing global tab sessions and closed history.
 _Avoid_: WindowContext, SecondaryShell
@@ -77,6 +81,14 @@ _Avoid_: TabApplet, SubApp, HostDelegate
 **PluginContext**:
 The isolated runtime environment supplied by `BrowserShell` to each `ViewPlugin`, providing plugin-scoped configuration, data, and cache storage paths along with standalone versus multi-plugin launch awareness.
 _Avoid_: PluginEnv, ServiceLocator
+
+**PluginTabStore**:
+The per-plugin tab-state store inside `ViewRouter` owning each tab's live plugin state, resetting state on non-matching in-place route replacement, stashing and restoring closed tab state alongside `ClosedTabEntry` and `ClosedWindowEntry`, pruning evicted history, and purging `PrivateTab` state on private-context teardown.
+_Avoid_: TabStateMap, StashCache
+
+**DockablePanel**:
+A floating, draggable, resizable, tab-pinnable secondary panel hosted by `BrowserShell` on behalf of a `ViewPlugin` that switches seamlessly between an in-window viewport-clamped overlay and a detached operating-system `AuxiliaryWindow`.
+_Avoid_: FloatingModal, PopoutWidget
 
 **AuxiliaryWindow**:
 A secondary operating-system window owned by a `ViewPlugin` and hosted by `BrowserShell` outside the main `TabTree` windows, such as a detached reply composer or pop-out media player.

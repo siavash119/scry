@@ -1,0 +1,463 @@
+use std::path::PathBuf;
+
+use crate::model::api::CaptchaChallenge;
+use crate::model::api::posting::PostSubmissionRequest;
+
+/// Per-tab draft state for the Quick Reply / New Thread composer.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PostDraft {
+    pub is_open: bool,
+    pub is_collapsed: bool,
+    pub preview_mode: bool,
+    pub show_subject: bool,
+    pub name: String,
+    pub options: String,
+    pub subject: String,
+    pub comment: String,
+    pub file_path: Option<PathBuf>,
+    pub clipboard_image_png: Option<Vec<u8>>,
+    pub spoiler: bool,
+    pub randomize_filename: bool,
+    pub captcha_challenge: Option<CaptchaChallenge>,
+    pub captcha_loaded_at: Option<std::time::Instant>,
+    pub captcha_focused: bool,
+    pub active_captcha_task_idx: usize,
+    pub focused_captcha_item_idx: usize,
+    pub captcha_slider_offset: f32,
+    pub captcha_response: String,
+    pub captcha_task_selections: Vec<Option<usize>>,
+    pub is_loading_captcha: bool,
+    pub is_submitting: bool,
+    pub status_error: Option<String>,
+    pub status_info: Option<String>,
+}
+
+impl PostDraft {
+    pub const CAPTCHA_RELOAD_COOLDOWN_SECS: u64 = 30;
+
+    /// Clears the draft fields after a successful post or thread submission while preserving user name.
+    pub fn clear_after_submit(&mut self) {
+        self.is_open = false;
+        self.is_collapsed = false;
+        self.preview_mode = false;
+        self.options.clear();
+        self.subject.clear();
+        self.comment.clear();
+        self.file_path = None;
+        self.clipboard_image_png = None;
+        self.spoiler = false;
+        self.captcha_challenge = None;
+        self.captcha_loaded_at = None;
+        self.captcha_focused = false;
+        self.active_captcha_task_idx = 0;
+        self.focused_captcha_item_idx = 0;
+        self.captcha_slider_offset = 0.0;
+        self.captcha_response.clear();
+        self.captcha_task_selections.clear();
+        self.is_loading_captcha = false;
+        self.is_submitting = false;
+        self.status_error = None;
+        self.status_info = None;
+    }
+
+    /// Returns the remaining seconds on the 30-second CAPTCHA reload cooldown, or `0` if ready to reload.
+    pub fn captcha_reload_cooldown_remaining(&self, now: std::time::Instant) -> u64 {
+        let Some(loaded_at) = self.captcha_loaded_at else {
+            return 0;
+        };
+        if self.captcha_challenge.is_none() || self.is_captcha_expired(now) {
+            return 0;
+        }
+        let elapsed = now.saturating_duration_since(loaded_at).as_secs();
+        Self::CAPTCHA_RELOAD_COOLDOWN_SECS.saturating_sub(elapsed)
+    }
+
+    /// Returns the remaining TTL in seconds for the currently loaded CAPTCHA challenge, if any.
+    pub fn captcha_ttl_remaining(&self, now: std::time::Instant) -> Option<u64> {
+        let ch = self.captcha_challenge.as_ref()?;
+        if ch.is_noop() || ch.ttl == 0 {
+            return None;
+        }
+        let loaded_at = self.captcha_loaded_at?;
+        let elapsed = now.saturating_duration_since(loaded_at).as_secs();
+        Some(ch.ttl.saturating_sub(elapsed))
+    }
+
+    /// Returns `true` if a CAPTCHA challenge was loaded and its `ttl` has elapsed.
+    pub fn is_captcha_expired(&self, now: std::time::Instant) -> bool {
+        self.captcha_ttl_remaining(now) == Some(0)
+    }
+
+    /// Returns `true` if a valid CAPTCHA challenge is present and all required tasks/inputs are filled.
+    pub fn is_captcha_complete(&self) -> bool {
+        let Some(ch) = &self.captcha_challenge else {
+            return false;
+        };
+        if ch.is_noop() {
+            return true;
+        }
+        if !ch.tasks.is_empty() {
+            self.captcha_task_selections.len() >= ch.tasks.len()
+                && self
+                    .captcha_task_selections
+                    .iter()
+                    .take(ch.tasks.len())
+                    .all(|s| s.is_some())
+        } else {
+            !self.captcha_response.trim().is_empty()
+        }
+    }
+
+    /// Selects a candidate image (`item_idx`) in task `task_idx` of a 2026 multi-task 4chan captcha,
+    /// updates `self.captcha_response` to the concatenated 0-based selected indices,
+    /// and advances `active_captcha_task_idx` to the next task in the step-by-step wizard.
+    pub fn select_captcha_task_item(&mut self, task_idx: usize, item_idx: usize) {
+        let task_count = self
+            .captcha_challenge
+            .as_ref()
+            .map(|ch| ch.tasks.len())
+            .unwrap_or(0);
+        if task_count > 0 && self.captcha_task_selections.len() < task_count {
+            self.captcha_task_selections.resize(task_count, None);
+        }
+        if let Some(slot) = self.captcha_task_selections.get_mut(task_idx) {
+            *slot = Some(item_idx);
+        }
+        let mut solution = String::new();
+        for idx in self.captcha_task_selections.iter().flatten() {
+            solution.push_str(&idx.to_string());
+        }
+        self.captcha_response = solution;
+
+        if task_count > 0 {
+            if let Some(next_unanswered) = ((task_idx + 1)..task_count)
+                .chain(0..task_idx)
+                .find(|&i| self.captcha_task_selections.get(i).copied().flatten().is_none())
+            {
+                self.active_captcha_task_idx = next_unanswered;
+            } else if task_idx + 1 < task_count {
+                self.active_captcha_task_idx = task_idx + 1;
+            } else {
+                self.active_captcha_task_idx = task_idx;
+            }
+            self.focused_captcha_item_idx = self
+                .captcha_task_selections
+                .get(self.active_captcha_task_idx)
+                .copied()
+                .flatten()
+                .unwrap_or(0);
+        }
+    }
+
+    /// Steps backward to the previous task in a multi-task CAPTCHA wizard.
+    pub fn prev_captcha_task(&mut self) {
+        self.active_captcha_task_idx = self.active_captcha_task_idx.saturating_sub(1);
+        self.focused_captcha_item_idx = self
+            .captcha_task_selections
+            .get(self.active_captcha_task_idx)
+            .copied()
+            .flatten()
+            .unwrap_or(0);
+    }
+
+    /// Steps forward to the next task in a multi-task CAPTCHA wizard.
+    pub fn next_captcha_task(&mut self) {
+        let max_idx = self
+            .captcha_challenge
+            .as_ref()
+            .map(|ch| ch.tasks.len().saturating_sub(1))
+            .unwrap_or(0);
+        self.active_captcha_task_idx = (self.active_captcha_task_idx + 1).min(max_idx);
+        self.focused_captcha_item_idx = self
+            .captcha_task_selections
+            .get(self.active_captcha_task_idx)
+            .copied()
+            .flatten()
+            .unwrap_or(0);
+    }
+
+    /// Moves the candidate grid focus or legacy slider offset in the active CAPTCHA challenge.
+    /// Returns `true` if the challenge handled the movement.
+    pub fn move_captcha_focus(&mut self, dx: isize, dy: isize) -> bool {
+        let Some(ref ch) = self.captcha_challenge else {
+            return false;
+        };
+        if !ch.tasks.is_empty() {
+            let task_idx = self
+                .active_captcha_task_idx
+                .min(ch.tasks.len().saturating_sub(1));
+            let count = ch
+                .tasks
+                .get(task_idx)
+                .map(|t| t.items_png.len())
+                .unwrap_or(0);
+            if count > 0 {
+                let cols = if count <= 4 { 2isize } else { 3isize };
+                let cur = self.focused_captcha_item_idx.min(count - 1) as isize;
+                let next = (cur + dx + dy * cols).clamp(0, count as isize - 1) as usize;
+                self.focused_captcha_item_idx = next;
+            }
+            true
+        } else {
+            let max_slide = (ch.bg_width.saturating_sub(ch.img_width) as f32).max(50.0);
+            self.captcha_slider_offset =
+                (self.captcha_slider_offset + (dx as f32) * 5.0).clamp(0.0, max_slide);
+            true
+        }
+    }
+
+    /// Selects the currently focused candidate image in the active multi-task CAPTCHA wizard step.
+    /// Returns `Some((task_idx, item_idx))` if a candidate was selected.
+    pub fn activate_focused_captcha_item(&mut self) -> Option<(usize, usize)> {
+        let ch = self.captcha_challenge.as_ref()?;
+        if ch.tasks.is_empty() {
+            return None;
+        }
+        let task_idx = self
+            .active_captcha_task_idx
+            .min(ch.tasks.len().saturating_sub(1));
+        let count = ch
+            .tasks
+            .get(task_idx)
+            .map(|t| t.items_png.len())
+            .unwrap_or(0);
+        if count == 0 {
+            return None;
+        }
+        let item_idx = self.focused_captcha_item_idx.min(count - 1);
+        self.select_captcha_task_item(task_idx, item_idx);
+        Some((task_idx, item_idx))
+    }
+
+    /// Selects candidate `digit_1_to_9 - 1` in the active multi-task CAPTCHA wizard step.
+    /// Returns `Some((task_idx, item_idx))` if `digit_1_to_9` is within the task's candidate count.
+    pub fn select_captcha_digit(&mut self, digit_1_to_9: usize) -> Option<(usize, usize)> {
+        if !(1..=9).contains(&digit_1_to_9) {
+            return None;
+        }
+        let ch = self.captcha_challenge.as_ref()?;
+        if ch.tasks.is_empty() {
+            return None;
+        }
+        let task_idx = self
+            .active_captcha_task_idx
+            .min(ch.tasks.len().saturating_sub(1));
+        let count = ch
+            .tasks
+            .get(task_idx)
+            .map(|t| t.items_png.len())
+            .unwrap_or(0);
+        let item_idx = digit_1_to_9 - 1;
+        if item_idx >= count {
+            return None;
+        }
+        self.select_captcha_task_item(task_idx, item_idx);
+        Some((task_idx, item_idx))
+    }
+
+    /// Toggles the `"sage"` option token inside `self.options`.
+    pub fn toggle_sage(&mut self) {
+        let tokens: Vec<&str> = self.options.split_whitespace().collect();
+        if tokens.iter().any(|w| w.eq_ignore_ascii_case("sage")) {
+            let filtered: Vec<&str> = tokens
+                .into_iter()
+                .filter(|w| !w.eq_ignore_ascii_case("sage"))
+                .collect();
+            self.options = filtered.join(" ");
+        } else if self.options.trim().is_empty() {
+            self.options = "sage".to_string();
+        } else {
+            self.options = format!("{} sage", self.options.trim());
+        }
+    }
+
+    /// Validates the 30-second CAPTCHA reload cooldown and transitions the draft into `is_loading_captcha = true`.
+    /// Returns `Err(remaining_secs)` and sets `status_info` if a valid non-expired challenge is still in cooldown.
+    pub fn begin_captcha_load(&mut self, now: std::time::Instant) -> Result<(), u64> {
+        let cooldown_rem = if self.captcha_challenge.is_some() && !self.is_captcha_expired(now) {
+            self.captcha_reload_cooldown_remaining(now)
+        } else {
+            0
+        };
+        if cooldown_rem > 0 {
+            self.status_info = Some(format!(
+                "⏳ Wait {}s before reloading CAPTCHA (continuing current challenge).",
+                cooldown_rem
+            ));
+            return Err(cooldown_rem);
+        }
+        self.is_loading_captcha = true;
+        self.status_error = None;
+        Ok(())
+    }
+
+    /// Applies a loaded `CaptchaChallenge` or fetch error to the draft.
+    /// Returns `Ok(None)` when a playable challenge was loaded, `Ok(Some(wait_secs))` when a server cooldown
+    /// was returned (`wait_secs > 0` indicates an automatic retry timer should be scheduled), or `Err(err)` on network/parse error.
+    pub fn apply_captcha_loaded(
+        &mut self,
+        result: Result<CaptchaChallenge, String>,
+        has_ticket: bool,
+        now: std::time::Instant,
+    ) -> Result<Option<u64>, String> {
+        match result {
+            Ok(challenge) => {
+                if let Some(cd_msg) = challenge.cooldown_msg.clone() {
+                    let wait_secs = challenge.cooldown_secs;
+                    let ticket_note = if has_ticket {
+                        "ticket saved"
+                    } else {
+                        "no ticket"
+                    };
+                    self.is_loading_captcha = false;
+                    self.captcha_challenge = None;
+                    self.captcha_loaded_at = None;
+                    if wait_secs > 0 {
+                        self.status_error = Some(format!(
+                            "⏳ {} (waiting {}s — {}, auto-retrying...)",
+                            cd_msg, wait_secs, ticket_note
+                        ));
+                    } else {
+                        self.status_error = Some(format!(
+                            "⏳ {} ({} — wait ~60s and click Load CAPTCHA, or verify email)",
+                            cd_msg, ticket_note
+                        ));
+                    }
+                    return Ok(Some(wait_secs));
+                }
+                self.is_loading_captcha = false;
+                self.status_error = None;
+                self.status_info = None;
+                self.captcha_task_selections = vec![None; challenge.tasks.len()];
+                self.captcha_challenge = Some(challenge);
+                self.captcha_loaded_at = Some(now);
+                self.active_captcha_task_idx = 0;
+                self.focused_captcha_item_idx = 0;
+                self.captcha_response.clear();
+                self.captcha_slider_offset = 0.0;
+                Ok(None)
+            }
+            Err(err) => {
+                self.is_loading_captcha = false;
+                self.status_error = Some(format!("Captcha: {}", err));
+                Err(err)
+            }
+        }
+    }
+
+    /// Validates draft fields for a reply (`thread_no_opt = Some(no)`) or new thread (`thread_no_opt = None`),
+    /// builds a `PostSubmissionRequest`, and marks `self.is_submitting = true`.
+    /// Populates `self.status_error` and returns `None` when validation fails or a submission is already in flight.
+    pub fn prepare_submission(
+        &mut self,
+        board_code: &str,
+        thread_no_opt: Option<u64>,
+        password: &str,
+    ) -> Option<(PostSubmissionRequest, String, String)> {
+        if self.is_submitting {
+            return None;
+        }
+        let is_new_thread = thread_no_opt.is_none();
+        let resto = thread_no_opt.unwrap_or(0);
+        if self.comment.trim().is_empty()
+            && self.file_path.is_none()
+            && self.clipboard_image_png.is_none()
+        {
+            self.status_error = Some("Please enter a comment or attach a file.".to_string());
+            return None;
+        }
+        if is_new_thread && self.file_path.is_none() && self.clipboard_image_png.is_none() {
+            self.status_error = Some("New threads require a file attachment.".to_string());
+            return None;
+        }
+        let challenge_id = self
+            .captcha_challenge
+            .as_ref()
+            .map(|c| c.challenge.clone())
+            .unwrap_or_default();
+        let subject_val = if is_new_thread || self.show_subject {
+            self.subject.clone()
+        } else {
+            String::new()
+        };
+        let req = PostSubmissionRequest {
+            board: board_code.trim_matches('/').to_string(),
+            resto,
+            name: self.name.clone(),
+            options: self.options.clone(),
+            subject: subject_val.clone(),
+            comment: self.comment.clone(),
+            password: password.to_string(),
+            spoiler: self.spoiler,
+            randomize_filename: self.randomize_filename,
+            file_path: self.file_path.clone(),
+            clipboard_image_png: self.clipboard_image_png.clone(),
+            captcha_challenge: challenge_id,
+            captcha_response: self.captcha_response.clone(),
+        };
+        let comment_val = self.comment.clone();
+        self.is_submitting = true;
+        self.status_error = None;
+        self.status_info = None;
+        Some((req, subject_val, comment_val))
+    }
+
+    /// Formats the sidebar tab title for a newly created thread from its subject, comment preview, or thread number.
+    pub fn format_submitted_thread_title(
+        board: &str,
+        thread_no: u64,
+        subject: &str,
+        comment: &str,
+    ) -> String {
+        let clean_sub = subject.trim();
+        if !clean_sub.is_empty() {
+            format!("/{}/ - {}", board, clean_sub)
+        } else if !comment.trim().is_empty() {
+            let preview: String = comment.trim().chars().take(36).collect();
+            format!("/{}/ - {}", board, preview)
+        } else {
+            format!("/{}/ - #{}", board, thread_no)
+        }
+    }
+}
+
+/// Per-tab inline post deletion confirmation state (`mode=usrdel`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeleteConfirmationState {
+    pub post_no: u64,
+    pub board_code: String,
+    pub has_file: bool,
+    pub password: String,
+    pub is_deleting: bool,
+    pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_post_draft_sage_toggle_and_title_formatting() {
+        let mut draft = PostDraft::default();
+        draft.toggle_sage();
+        assert_eq!(draft.options, "sage");
+        draft.toggle_sage();
+        assert_eq!(draft.options, "");
+        draft.options = "noko".to_string();
+        draft.toggle_sage();
+        assert_eq!(draft.options, "noko sage");
+
+        assert_eq!(
+            PostDraft::format_submitted_thread_title("g", 42, "Rust", "body"),
+            "/g/ - Rust"
+        );
+        assert_eq!(
+            PostDraft::format_submitted_thread_title("g", 42, "", "Hello world"),
+            "/g/ - Hello world"
+        );
+        assert_eq!(
+            PostDraft::format_submitted_thread_title("g", 42, "", ""),
+            "/g/ - #42"
+        );
+    }
+}

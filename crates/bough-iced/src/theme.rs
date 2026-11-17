@@ -334,9 +334,9 @@ fn srgb_luminance(color: Color) -> f32 {
 }
 
 /// Selects the highest-contrast foreground token (`bg_base` vs `text_primary`) from `palette`
-/// for text rendered atop `palette.match_highlight` without hardcoding `Color::BLACK`.
-pub fn contrast_text_on_highlight(palette: &AppPalette) -> Color {
-    let bg_lum = srgb_luminance(palette.match_highlight);
+/// for text rendered atop `bg` without hardcoding `Color::BLACK`.
+pub fn contrast_text_on_color(palette: &AppPalette, bg: Color) -> Color {
+    let bg_lum = srgb_luminance(bg);
     let cand_a = palette.bg_base;
     let cand_b = palette.text_primary;
     let lum_a = srgb_luminance(cand_a);
@@ -344,6 +344,12 @@ pub fn contrast_text_on_highlight(palette: &AppPalette) -> Color {
     let ratio_a = (bg_lum.max(lum_a) + 0.05) / (bg_lum.min(lum_a) + 0.05);
     let ratio_b = (bg_lum.max(lum_b) + 0.05) / (bg_lum.min(lum_b) + 0.05);
     if ratio_a >= ratio_b { cand_a } else { cand_b }
+}
+
+/// Selects the highest-contrast foreground token (`bg_base` vs `text_primary`) from `palette`
+/// for text rendered atop `palette.match_highlight` without hardcoding `Color::BLACK`.
+pub fn contrast_text_on_highlight(palette: &AppPalette) -> Color {
+    contrast_text_on_color(palette, palette.match_highlight)
 }
 
 #[cfg(test)]

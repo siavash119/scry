@@ -1,19 +1,23 @@
-use std::path::Path;
 use iced::advanced::widget::text::Ellipsis;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, image, mouse_area, row, text, Id, Space};
 use iced::{Alignment, Element, Length, Widget};
 
-use crate::gui::components::thread_view::{check_original_media_exists, format_filesize};
-use crate::gui::media::{calculate_thumbnail_size, resolve_thread_thumbnail};
-use crate::gui::theme::AppPalette;
+use bough_iced::AppPalette;
+use crate::gui::components::thread_view::format_filesize;
+use crate::gui::components::ViewContext;
+use crate::gui::media::calculate_thumbnail_size;
+use crate::model::api::ChanClient;
 use crate::model::api::post::Post;
+use crate::model::archive_store::ArchiveStore;
 
 pub struct GalleryCard<'a, Message> {
     post: &'a Post,
     board_code: &'a str,
     thread_no: u64,
-    storage_dir: &'a Path,
+    client: &'a ChanClient,
+    archive: Option<&'a ArchiveStore>,
+    media: &'a bough_iced::MediaCache,
     palette: AppPalette,
     font_scale: f32,
     is_focused: bool,
@@ -31,16 +35,17 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
         post: &'a Post,
         board_code: &'a str,
         thread_no: u64,
-        storage_dir: &'a Path,
-        palette: &AppPalette,
+        ctx: ViewContext<'a, '_>,
         card_id: Id,
     ) -> Self {
         Self {
             post,
             board_code,
             thread_no,
-            storage_dir,
-            palette: *palette,
+            client: ctx.client,
+            archive: ctx.archive,
+            media: ctx.media,
+            palette: *ctx.palette,
             font_scale: 1.0,
             is_focused: false,
             is_selected: false,
@@ -173,8 +178,11 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
 
         // 2. Thumbnail
         let (t_w, t_h) = calculate_thumbnail_size(post.tn_w, post.tn_h, post.w, post.h, 150.0);
-        let thumb_element: Element<'a, Message> = if let Some(thumb_path) = resolve_thread_thumbnail(self.storage_dir, self.board_code, self.thread_no, post) {
-            let img = image(crate::gui::media::cached_image_handle(&thumb_path))
+        let thumb_element: Element<'a, Message> = if let Some(thumb_path) =
+            self.client
+                .resolve_thread_thumbnail(self.archive, self.board_code, self.thread_no, post)
+        {
+            let img = image(self.media.resolve_handle(&thumb_path))
                 .width(t_w)
                 .height(t_h)
                 .content_fit(iced::ContentFit::Contain);
@@ -259,7 +267,10 @@ impl<'a, Message: 'a + Clone> GalleryCard<'a, Message> {
             );
         }
 
-        let has_local_orig = check_original_media_exists(self.storage_dir, self.board_code, self.thread_no, post);
+        let has_local_orig = self
+            .client
+            .resolve_thread_media(self.archive, self.board_code, self.thread_no, post)
+            .is_some();
         if has_local_orig {
             has_badges = true;
             badges_row = badges_row.push(

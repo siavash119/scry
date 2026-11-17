@@ -2,8 +2,8 @@ use iced::Widget;
 use iced::advanced::text::highlighter;
 use iced::widget::{button, column, container, mouse_area, row, text, text_editor, Space};
 use iced::{Element, Length};
+use bough_iced::theme::{AppPalette, ACCENT, ACCENT_GREEN, text_selection_color};
 use crate::gui::components::{PostStreamMessage, ViewContext};
-use crate::gui::theme::{AppPalette, ACCENT, ACCENT_GREEN};
 pub use crate::model::api::post::{
     parse_quote_target, tokenize_comment_line, tokenize_comment_spans, CommentSpan, CommentToken,
     QuoteTarget,
@@ -352,7 +352,7 @@ fn build_comment_editor<'a, Message: 'a + Clone>(
             border: iced::Border::default(),
             placeholder: p.text_muted,
             value: p.text_primary,
-            selection: crate::gui::theme::text_selection_color(&p),
+            selection: text_selection_color(&p),
         })
         .on_action(on_action)
 }
