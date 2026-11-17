@@ -35,8 +35,16 @@ pub fn toolbar_pill<'a, Message: 'a>(
 
 pub const FILTER_POSTS_INPUT_ID: &str = "filter_posts_input";
 
-/// Standard toolbar search/filter text input.
-pub fn toolbar_search_input<'a, Message: 'a + Clone>(
+pub fn filter_posts_input_id(tab_id: Option<bough_core::TabId>) -> iced::widget::Id {
+    match tab_id {
+        Some(tid) => iced::widget::Id::from(format!("{FILTER_POSTS_INPUT_ID}_{tid}")),
+        None => iced::widget::Id::new(FILTER_POSTS_INPUT_ID),
+    }
+}
+
+/// Standard toolbar search/filter text input with an explicit widget [`iced::widget::Id`].
+pub fn toolbar_search_input_with_id<'a, Message: 'a + Clone>(
+    id: iced::widget::Id,
     placeholder: &'a str,
     value: &'a str,
     palette: &AppPalette,
@@ -44,12 +52,28 @@ pub fn toolbar_search_input<'a, Message: 'a + Clone>(
 ) -> Element<'a, Message> {
     let p = *palette;
     text_input(placeholder, value)
-        .id(iced::widget::Id::new(FILTER_POSTS_INPUT_ID))
+        .id(id)
         .on_input(on_change)
         .padding(6)
         .width(Length::Fixed(180.0))
         .style(move |_theme, status| text_input_style(&p, status))
         .boxed()
+}
+
+/// Standard toolbar search/filter text input.
+pub fn toolbar_search_input<'a, Message: 'a + Clone>(
+    placeholder: &'a str,
+    value: &'a str,
+    palette: &AppPalette,
+    on_change: impl Fn(String) -> Message + 'a,
+) -> Element<'a, Message> {
+    toolbar_search_input_with_id(
+        iced::widget::Id::new(FILTER_POSTS_INPUT_ID),
+        placeholder,
+        value,
+        palette,
+        on_change,
+    )
 }
 
 /// Standard toolbar button style for normal/clickable buttons with hover support.
@@ -483,6 +507,23 @@ impl<'a, Message: 'a + Clone> Toolbar<'a, Message> {
     ) -> Self {
         self.right_items
             .push(toolbar_search_input(placeholder, value, &self.palette, on_change));
+        self
+    }
+
+    pub fn search_for_tab(
+        mut self,
+        tab_id: bough_core::TabId,
+        placeholder: &'a str,
+        value: &'a str,
+        on_change: impl Fn(String) -> Message + 'a,
+    ) -> Self {
+        self.right_items.push(toolbar_search_input_with_id(
+            filter_posts_input_id(Some(tab_id)),
+            placeholder,
+            value,
+            &self.palette,
+            on_change,
+        ));
         self
     }
 

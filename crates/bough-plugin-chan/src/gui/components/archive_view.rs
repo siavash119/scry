@@ -156,7 +156,7 @@ impl ArchiveView {
             .push_pill(format!("{} Threads", visible_count))
             .push_left(board_btn)
             .push_left(full_media_btn)
-            .search("Filter", search_filter, ArchiveMessage::FilterChanged)
+            .search_for_tab(ctx.tab_id, "Filter", search_filter, ArchiveMessage::FilterChanged)
             .push_right(rescan_btn)
             .push_right(rebuild_btn);
 

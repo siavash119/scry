@@ -117,10 +117,10 @@ This document specifies the two-layer shell + plugin keyboard command registry, 
 | `reopen_closed_tab` | `ReopenClosedTab` | `["Ctrl+Shift+t"]` | Reopens the most recently closed tab subtree (from `private_closed_tabs` in private context, else `closed_tabs`) into the currently focused window (up to 100 entries) |
 | `reopen_closed_window` | `ReopenClosedWindow` | `["Ctrl+Shift+n"]` | Reopens the most recently closed application window (from `private_closed_windows` in private context, else `closed_windows`) and its tab tree (up to 100 entries) |
 | `clear_closed_history` | `ClearClosedHistory` | `[]` | Clears all closed tab and closed window history entries for the active context (private or regular) |
-| `new_container` | `NewContainer` | `["Alt+t", "Ctrl+Shift+g"]` | Creates a new Container folder tab |
+| `new_container` | `NewContainer` | `["Alt+t", "Ctrl+Shift+g"]` | Creates a new Container folder tab and opens inline rename with `"Container"` selected |
 | `close_active_tab` | `CloseActiveTab` | `["Ctrl+w", "x"]` | Closes the active tab (and its subtree), recording it in closed-tab history; auto-closes the window if it becomes empty while other app windows remain open |
 | `toggle_sidebar` | `ToggleSidebar` | `["Ctrl+b"]` | Shows/hides the left Tree Style Tab sidebar |
-| `rename_active_tab` | `RenameActiveTab` | `["F2"]` | Starts inline renaming of the active tab |
+| `rename_active_tab` | `RenameActiveTab` | `["F2"]` | Starts inline renaming of the active tab with its existing title focused and selected |
 | `collapse_active_tab` | `CollapseActiveTab` | `["h", "ArrowLeft", "Left"]` | Collapses active tab's children (or selects parent if already collapsed/leaf) |
 | `expand_active_tab` | `ExpandActiveTab` | `["l", "ArrowRight", "Right"]` | Expands active tab's children |
 | `increase_indent` | `IncreaseIndent` | `["Alt+L", "Alt+Shift+l", "Ctrl+]", "Ctrl+Right", "Alt+Right"]` | Indents active tab to become a child of its preceding sibling |
@@ -135,11 +135,11 @@ This document specifies the two-layer shell + plugin keyboard command registry, 
 ### Search, Overlays, Archive & Typography (`ShellCommand` & `AppCommand`)
 | Action Key | Enum Variant | Default Chords | Behavior |
 | :--- | :--- | :--- | :--- |
-| `open_search` | `ShellCommand::OpenSearch` | `["/"]` | Opens bottom in-page regex search bar and focuses its input |
+| `open_search` | `ShellCommand::OpenSearch` | `["/", "Ctrl+Shift+f"]` | Opens bottom in-page regex search bar in the focused window, focuses its input, and selects all current query text (`Ctrl+Shift+f` also works while another text input is focused) |
 | `find_next` | `ShellCommand::FindNext` | `["n"]` | Jumps to next search match in active view |
 | `find_prev` | `ShellCommand::FindPrev` | `["N", "Shift+n"]` | Jumps to previous search match in active view |
-| `focus_filter_input` | `AppCommand::FocusFilterInput` | `["f", "Ctrl+f"]` | Focuses top toolbar `Filter` text input |
-| `focus_url_input` | `ShellCommand::FocusUrlInput` | `["Ctrl+l"]` | Unhides sidebar (if hidden) and focuses top URL input |
+| `focus_filter_input` | `AppCommand::FocusFilterInput` | `["f", "Ctrl+f"]` | Focuses the active tab's top toolbar `Filter` text input and selects all current filter text |
+| `focus_url_input` | `ShellCommand::FocusUrlInput` | `["Ctrl+l"]` | Unhides sidebar (if hidden) in the focused window, focuses the top URL input, and selects all current URL text |
 | `open_settings` | `ShellCommand::OpenSettings` | `["Ctrl+,"]` | Opens or focuses the standalone singleton `SettingsWindow` without modifying open browser tabs |
 | `open_archive` | `OpenArchive` | `["Ctrl+Shift+a"]` | Opens Local Archive Explorer tab |
 | `archive_cycle_board` | `ArchiveCycleBoard` | `["B", "Shift+b"]` | In Board Index, Thread, and Container views: aligns the bottom edge of just the focused post body (excluding preview replies or child nested replies) with the bottom of the viewport; in Archive View: toggles/cycles the board filter dropdown |

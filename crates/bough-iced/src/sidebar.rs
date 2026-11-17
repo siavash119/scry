@@ -12,6 +12,20 @@ use crate::toolbar::{toolbar_button_style, toolbar_disabled_button_style};
 pub const SIDEBAR_URL_INPUT_ID: &str = "sidebar_url_input";
 pub const TAB_RENAME_INPUT_ID: &str = "tab_rename_input";
 
+pub fn sidebar_url_input_id(window_id: Option<iced::window::Id>) -> Id {
+    match window_id {
+        Some(wid) => Id::from(format!("{SIDEBAR_URL_INPUT_ID}_{wid}")),
+        None => Id::new(SIDEBAR_URL_INPUT_ID),
+    }
+}
+
+pub fn tab_rename_input_id(window_id: Option<iced::window::Id>) -> Id {
+    match window_id {
+        Some(wid) => Id::from(format!("{TAB_RENAME_INPUT_ID}_{wid}")),
+        None => Id::new(TAB_RENAME_INPUT_ID),
+    }
+}
+
 const NAV_BOX_HEIGHT: f32 = 28.0;
 const TOP_ACTIONS_HEIGHT: f32 = 24.0;
 const TABS_HEADER_HEIGHT: f32 = 14.0;
@@ -99,6 +113,7 @@ pub enum SidebarMessage<A = ()> {
 }
 
 pub struct SidebarViewParams<'a, R, A = ()> {
+    pub window_id: Option<iced::window::Id>,
     pub tab_tree: &'a TabTree<R>,
     pub closed_history: bough_core::ClosedHistorySlice<'a, R>,
     pub url_input: &'a str,
@@ -223,6 +238,7 @@ impl Sidebar {
         R: RouteMeta + Clone,
         A: Clone + 'a,
     {
+        let window_id = params.window_id;
         let tab_tree = params.tab_tree;
         let closed_history = params.closed_history;
         let url_input = params.url_input;
@@ -273,7 +289,7 @@ impl Sidebar {
         };
 
         let input_widget = text_input(params.url_placeholder, url_input)
-            .id(Id::new(SIDEBAR_URL_INPUT_ID))
+            .id(sidebar_url_input_id(window_id))
             .on_input(SidebarMessage::UrlInputChanged)
             .on_submit(SidebarMessage::UrlSubmitted)
             .padding([5, 8])
@@ -536,7 +552,7 @@ impl Sidebar {
 
             if is_renaming {
                 let rename_input = text_input("Tab title...", renaming_title)
-                    .id(Id::new(TAB_RENAME_INPUT_ID))
+                    .id(tab_rename_input_id(window_id))
                     .on_input(SidebarMessage::RenameInputChanged)
                     .on_submit(SidebarMessage::RenameSubmitted)
                     .padding([3, 6])

@@ -30,7 +30,8 @@ pub use dockable_panel::{
     FloatingPanelOverlay, view_detached_panel, view_docked_panel,
 };
 pub use input_capture::{
-    FocusKeyboardCapturer, capture_focused_keyboard, key_press_input_from_iced,
+    FocusKeyboardCapturer, FocusSelectAllRecorder, capture_focused_keyboard, focus_and_select_all,
+    focus_and_select_all_operation, key_press_input_from_iced,
 };
 pub use ipc::{ipc_listener_subscription, send_external_open_if_running};
 pub use media::{
@@ -65,6 +66,7 @@ pub use scroll_ops::{
 };
 pub use search_bar::{
     BOTTOM_SEARCH_INPUT_ID, SearchBar, SearchBarMessage, SearchStatus, TabSearchState,
+    bottom_search_input_id,
 };
 pub use settings_controller::{
     ProfilePathKind, SettingsController, SettingsEvent, SettingsOutcome, SettingsSurface,
@@ -83,7 +85,7 @@ pub use shell::{BrowserShell, ShellMessage};
 pub use sidebar::{
     DropPosition, DropTarget, SIDEBAR_URL_INPUT_ID, Sidebar, SidebarActionSpec,
     SidebarHeaderButton, SidebarMessage, SidebarViewParams, TAB_RENAME_INPUT_ID, TabBlinkState,
-    is_tab_title_cut_off, truncate_tab_title,
+    is_tab_title_cut_off, sidebar_url_input_id, tab_rename_input_id, truncate_tab_title,
 };
 pub use theme::{
     AppPalette, CustomColorsExt, DARK_PALETTE, LIGHT_PALETTE, checkbox_style, color_to_hex,
@@ -92,9 +94,10 @@ pub use theme::{
     validated_text_input_style,
 };
 pub use toolbar::{
-    FILTER_POSTS_INPUT_ID, Toolbar, toolbar_button, toolbar_button_style, toolbar_container,
-    toolbar_disabled_button_style, toolbar_pill, toolbar_refresh_button, toolbar_search_input,
-    toolbar_toggle_button, toolbar_toggle_button_style,
+    FILTER_POSTS_INPUT_ID, Toolbar, filter_posts_input_id, toolbar_button, toolbar_button_style,
+    toolbar_container, toolbar_disabled_button_style, toolbar_pill, toolbar_refresh_button,
+    toolbar_search_input, toolbar_search_input_with_id, toolbar_toggle_button,
+    toolbar_toggle_button_style,
 };
 pub use workspace::{ShellWorkspace, WindowChrome};
 

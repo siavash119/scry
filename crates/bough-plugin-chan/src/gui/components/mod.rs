@@ -23,11 +23,13 @@ use crate::model::archive_store::ArchiveStore;
 use crate::model::filter::FilterRule;
 use crate::model::session::ThreadViewMode;
 use crate::model::settings::PostCardWidthMode;
+use crate::model::tab::TabId;
 
 /// Shared rendering context passed across all view components (`ThreadView`, `ContainerMergedView`,
 /// `BoardView`, `CatalogView`, `ArchiveView`, `nested_replies`, and `post_card`).
 #[derive(Clone, Copy)]
 pub struct ViewContext<'a, 'h> {
+    pub tab_id: TabId,
     pub tab_state: &'a TabSession,
     pub client: &'a ChanClient,
     pub archive: Option<&'a ArchiveStore>,

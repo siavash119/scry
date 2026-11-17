@@ -77,6 +77,7 @@ impl ContentArea {
             };
 
             let ctx = ViewContext {
+                tab_id,
                 tab_state,
                 client,
                 archive,
@@ -196,6 +197,7 @@ impl ContentArea {
             };
 
             let ctx = ViewContext {
+                tab_id: container_id,
                 tab_state,
                 client,
                 archive,
