@@ -133,6 +133,11 @@ pub enum PostStreamMessage {
     },
     ToggleQuickReply,
     QuotePost(u64),
+    QuotePostInThread {
+        board_code: String,
+        thread_no: u64,
+        post_no: u64,
+    },
     TogglePostYou(u64),
     OpenDeletePost(u64),
     ToggleSelectPost(u64),

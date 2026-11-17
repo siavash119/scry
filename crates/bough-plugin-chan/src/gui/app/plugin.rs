@@ -122,7 +122,16 @@ impl ChanPlugin {
         is_private: bool,
     ) -> ChanOutcome {
         let mut out = ChanOutcome::none();
-        let _ = tabs.entry_or_default(container_id, is_private);
+        let reopen_qr = {
+            let s = tabs.entry_or_default(container_id, is_private);
+            s.draft.is_open && !topo.is_tab_panel_open(QUICK_REPLY_PANEL_KEY, container_id)
+        };
+        if reopen_qr {
+            out.panel_actions.push(PluginPanelAction::OpenForTab {
+                panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
+                tab_id: container_id,
+            });
+        }
         let task = self.switch_to_tab_kind(tabs, topo, &mut out, container_id, &TabKind::Container);
         out.with_task(task)
     }
@@ -131,11 +140,10 @@ impl ChanPlugin {
         &mut self,
         tabs: &mut PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
-        qr_pinned_tab: Option<TabId>,
         input: &KeyPressInput,
         is_input_focused: bool,
     ) -> Option<ChanOutcome> {
-        let qr_target = Self::quick_reply_target_tab_id(topo, qr_pinned_tab);
+        let qr_target = Self::quick_reply_target_tab_id(topo);
         let (qr_open, qr_captcha_focused, qr_captcha_complete) = qr_target
             .and_then(|id| tabs.get(id))
             .map(|s| {
@@ -168,9 +176,12 @@ impl ChanPlugin {
         let task = match resolve_key_press(input, kp_ctx) {
             KeyPressAction::None => return None,
             KeyPressAction::QrToggleDetach => {
-                out.panel_actions.push(PluginPanelAction::ToggleDetach {
-                    panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
-                });
+                if let Some(tab_id) = qr_target {
+                    out.panel_actions.push(PluginPanelAction::ToggleDetach {
+                        panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
+                        tab_id: Some(tab_id),
+                    });
+                }
                 Task::none()
             }
             KeyPressAction::FocusWidget { reverse } => {
@@ -184,23 +195,17 @@ impl ChanPlugin {
                 tabs,
                 topo,
                 &mut out,
-                qr_pinned_tab,
                 QuickReplyMessage::ConfirmDelete { image_only },
             ),
             KeyPressAction::QrPasteOrAttachClipboard => self.handle_quick_reply_message(
                 tabs,
                 topo,
                 &mut out,
-                qr_pinned_tab,
                 QuickReplyMessage::PasteOrAttachClipboard,
             ),
-            KeyPressAction::QrToggleSage => self.handle_quick_reply_message(
-                tabs,
-                topo,
-                &mut out,
-                qr_pinned_tab,
-                QuickReplyMessage::ToggleSage,
-            ),
+            KeyPressAction::QrToggleSage => {
+                self.handle_quick_reply_message(tabs, topo, &mut out, QuickReplyMessage::ToggleSage)
+            }
             KeyPressAction::QrToggleSpoiler => {
                 let cur = qr_target
                     .and_then(|id| tabs.get(id))
@@ -210,7 +215,6 @@ impl ChanPlugin {
                     tabs,
                     topo,
                     &mut out,
-                    qr_pinned_tab,
                     QuickReplyMessage::ToggleSpoiler(!cur),
                 )
             }
@@ -223,27 +227,19 @@ impl ChanPlugin {
                     tabs,
                     topo,
                     &mut out,
-                    qr_pinned_tab,
                     QuickReplyMessage::ToggleRandomizeFilename(!cur),
                 )
             }
-            KeyPressAction::QrTogglePin => {
-                let next_pin = if qr_pinned_tab.is_some() {
-                    None
-                } else {
-                    topo.active_tab
-                };
-                out.panel_actions.push(PluginPanelAction::SetPin {
-                    panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
-                    pinned_tab_id: next_pin,
-                });
-                Task::none()
-            }
+            KeyPressAction::QrTogglePin => self.handle_quick_reply_message(
+                tabs,
+                topo,
+                &mut out,
+                QuickReplyMessage::ToggleKeepOpen,
+            ),
             KeyPressAction::CaptchaUnfocus => self.handle_quick_reply_message(
                 tabs,
                 topo,
                 &mut out,
-                qr_pinned_tab,
                 QuickReplyMessage::SetCaptchaFocus(false),
             ),
             KeyPressAction::CaptchaSelectDigit(digit_1_to_9) => {
@@ -260,30 +256,23 @@ impl ChanPlugin {
                 tabs,
                 topo,
                 &mut out,
-                qr_pinned_tab,
                 QuickReplyMessage::CaptchaMoveFocus { dx, dy },
             ),
             KeyPressAction::CaptchaPrevTask => self.handle_quick_reply_message(
                 tabs,
                 topo,
                 &mut out,
-                qr_pinned_tab,
                 QuickReplyMessage::CaptchaPrevTask,
             ),
             KeyPressAction::CaptchaActivateFocused => self.handle_quick_reply_message(
                 tabs,
                 topo,
                 &mut out,
-                qr_pinned_tab,
                 QuickReplyMessage::CaptchaActivateFocused,
             ),
-            KeyPressAction::CaptchaSubmit => self.handle_quick_reply_message(
-                tabs,
-                topo,
-                &mut out,
-                qr_pinned_tab,
-                QuickReplyMessage::Submit,
-            ),
+            KeyPressAction::CaptchaSubmit => {
+                self.handle_quick_reply_message(tabs, topo, &mut out, QuickReplyMessage::Submit)
+            }
         };
 
         Some(out.with_task(task))
@@ -293,7 +282,6 @@ impl ChanPlugin {
         &mut self,
         tabs: &mut PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
-        qr_pinned_tab: Option<TabId>,
         is_input_focused: bool,
     ) -> Option<ChanOutcome> {
         let active_id = topo.active_tab;
@@ -305,7 +293,7 @@ impl ChanPlugin {
             }
         }
 
-        if let Some(target_id) = Self::quick_reply_target_tab_id(topo, qr_pinned_tab)
+        if let Some(target_id) = Self::quick_reply_target_tab_id(topo)
             && let Some(captcha_focused) = tabs
                 .get(target_id)
                 .filter(|s| s.draft.is_open)
@@ -317,7 +305,6 @@ impl ChanPlugin {
                     tabs,
                     topo,
                     &mut out,
-                    qr_pinned_tab,
                     Some(target_id),
                     QuickReplyMessage::SetCaptchaFocus(false),
                 )
@@ -326,7 +313,6 @@ impl ChanPlugin {
                     tabs,
                     topo,
                     &mut out,
-                    qr_pinned_tab,
                     Some(target_id),
                     QuickReplyMessage::Close,
                 );
@@ -590,10 +576,9 @@ impl ViewPlugin for ChanPlugin {
         msg: Self::Message,
     ) -> PluginOutcome<Self::Route, Self::Message> {
         let topo = state.topology;
-        let qr_pinned_tab = topo.panel_pinned_tab(QUICK_REPLY_PANEL_KEY);
         self.sync_update_ctx(ctx, state.media);
         let mut out = ChanOutcome::none();
-        let task = self.update_inner(state.tabs, state.media, topo, &mut out, qr_pinned_tab, msg);
+        let task = self.update_inner(state.tabs, state.media, topo, &mut out, msg);
         out.with_task(task)
     }
 
@@ -604,8 +589,6 @@ impl ViewPlugin for ChanPlugin {
         event: PluginEvent<Self::Route>,
     ) -> PluginOutcome<Self::Route, Self::Message> {
         let topo = state.topology;
-        let qr_panel_open = topo.is_panel_open(QUICK_REPLY_PANEL_KEY);
-        let qr_pinned_tab = topo.panel_pinned_tab(QUICK_REPLY_PANEL_KEY);
         self.sync_update_ctx(ctx, state.media);
         let tabs = state.tabs;
         let media = state.media;
@@ -632,12 +615,12 @@ impl ViewPlugin for ChanPlugin {
                     if s.viewport_height <= 0.0 {
                         s.viewport_height = self.default_state.viewport_height;
                     }
-                    s.draft.is_open && !qr_panel_open
+                    s.draft.is_open && !topo.is_tab_panel_open(QUICK_REPLY_PANEL_KEY, tab_id)
                 };
                 if reopen_qr_panel {
-                    out.panel_actions.push(PluginPanelAction::Open {
+                    out.panel_actions.push(PluginPanelAction::OpenForTab {
                         panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
-                        pin_to_tab: None,
+                        tab_id,
                     });
                 }
                 self.apply_pending_fragment_post(tabs, tab_id, &route, is_private);
@@ -682,20 +665,7 @@ impl ViewPlugin for ChanPlugin {
                 PluginOutcome::from_task(task)
             }
             PluginEvent::TabRestored { .. } => PluginOutcome::none(),
-            PluginEvent::AllPrivateClosed => {
-                if qr_panel_open {
-                    let target = qr_pinned_tab.or(topo.active_tab);
-                    let has_live_draft = target
-                        .and_then(|tid| tabs.get(tid))
-                        .is_some_and(|s| s.draft.is_open);
-                    if !has_live_draft {
-                        return PluginOutcome::none().with_panel_action(PluginPanelAction::Close {
-                            panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
-                        });
-                    }
-                }
-                PluginOutcome::none()
-            }
+            PluginEvent::AllPrivateClosed => PluginOutcome::none(),
             PluginEvent::ContainerActivated {
                 container_id,
                 is_private,
@@ -719,7 +689,6 @@ impl ViewPlugin for ChanPlugin {
                         media,
                         topo,
                         &mut out,
-                        qr_pinned_tab,
                         Message::OpenArchive { board_code: None },
                     );
                     return out.with_task(task);
@@ -729,8 +698,7 @@ impl ViewPlugin for ChanPlugin {
             PluginEvent::KeybindAction(action_id) => {
                 if let Some(cmd) = AppCommand::from_action_name(&action_id) {
                     let mut out = ChanOutcome::none();
-                    let task =
-                        self.handle_command(tabs, media, topo, &mut out, qr_pinned_tab, cmd);
+                    let task = self.handle_command(tabs, media, topo, &mut out, cmd);
                     return out.with_task(task);
                 }
                 PluginOutcome::none()
@@ -761,25 +729,25 @@ impl ViewPlugin for ChanPlugin {
             PluginEvent::FileDropped {
                 active_tab, path, ..
             } => {
-                let target = qr_pinned_tab.or(active_tab);
-                if let Some(tid) = target
-                    && self.resolve_posting_target(tabs, topo, tid).is_some()
-                {
-                    let is_priv = self.is_tab_private(tabs, topo, tid);
-                    {
-                        let st = tabs.entry_or_default(tid, is_priv);
-                        st.draft.is_open = true;
-                        st.draft.captcha_focused = false;
-                        st.draft.clipboard_image_png = None;
-                        st.draft.file_path = Some(path);
+                if let Some(tid) = active_tab {
+                    let was_open = tabs.get(tid).is_some_and(|s| s.draft.is_open);
+                    if self.sync_draft_destination_on_open(tabs, topo, tid, was_open) {
+                        let is_priv = self.is_tab_private(tabs, topo, tid);
+                        {
+                            let st = tabs.entry_or_default(tid, is_priv);
+                            st.draft.is_open = true;
+                            st.draft.captcha_focused = false;
+                            st.draft.clipboard_image_png = None;
+                            st.draft.file_path = Some(path);
+                        }
+                        let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, tid);
+                        return PluginOutcome::from_task(prep_task).with_panel_action(
+                            PluginPanelAction::OpenForTab {
+                                panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
+                                tab_id: tid,
+                            },
+                        );
                     }
-                    let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, tid);
-                    return PluginOutcome::from_task(prep_task).with_panel_action(
-                        PluginPanelAction::Open {
-                            panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
-                            pin_to_tab: None,
-                        },
-                    );
                 }
                 PluginOutcome::none()
             }
@@ -809,8 +777,7 @@ impl ViewPlugin for ChanPlugin {
                 target_tab,
             } => {
                 if panel_key == QUICK_REPLY_PANEL_KEY
-                    && let Some(tid) = target_tab
-                        .or_else(|| Self::quick_reply_target_tab_id(topo, qr_pinned_tab))
+                    && let Some(tid) = target_tab.or_else(|| Self::quick_reply_target_tab_id(topo))
                     && let Some(st) = tabs.get_mut(tid)
                 {
                     st.draft.is_open = false;
@@ -829,15 +796,14 @@ impl ViewPlugin for ChanPlugin {
         input: PluginInputEvent,
     ) -> Option<PluginOutcome<Self::Route, Self::Message>> {
         let topo = state.topology;
-        let qr_pinned_tab = topo.panel_pinned_tab(QUICK_REPLY_PANEL_KEY);
         self.sync_update_ctx(ctx, state.media);
         match input {
             PluginInputEvent::RawKeyPress {
                 input,
                 is_input_focused,
-            } => self.handle_raw_key_press(state.tabs, topo, qr_pinned_tab, &input, is_input_focused),
+            } => self.handle_raw_key_press(state.tabs, topo, &input, is_input_focused),
             PluginInputEvent::CloseOverlay { is_input_focused } => {
-                self.handle_close_overlay(state.tabs, topo, qr_pinned_tab, is_input_focused)
+                self.handle_close_overlay(state.tabs, topo, is_input_focused)
             }
             PluginInputEvent::MouseNav { forward } => {
                 let cmd = if forward {
@@ -846,14 +812,7 @@ impl ViewPlugin for ChanPlugin {
                     AppCommand::JumpBackward
                 };
                 let mut out = ChanOutcome::none();
-                let task = self.handle_command(
-                    state.tabs,
-                    state.media,
-                    topo,
-                    &mut out,
-                    qr_pinned_tab,
-                    cmd,
-                );
+                let task = self.handle_command(state.tabs, state.media, topo, &mut out, cmd);
                 Some(out.with_task(task))
             }
         }
@@ -1002,12 +961,15 @@ impl ViewPlugin for ChanPlugin {
         target_tab: Option<TabId>,
         snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
     ) -> bool {
-        if panel_key != QUICK_REPLY_PANEL_KEY || !snap.is_panel_open(QUICK_REPLY_PANEL_KEY) {
+        if panel_key != QUICK_REPLY_PANEL_KEY {
             return false;
         }
         let Some(tid) = target_tab else {
             return false;
         };
+        if !snap.topology().is_tab_panel_open(QUICK_REPLY_PANEL_KEY, tid) {
+            return false;
+        }
         let Some(ts) = snap.tab(tid) else {
             return false;
         };
@@ -1029,10 +991,14 @@ impl ViewPlugin for ChanPlugin {
         let tid = target_tab?;
         let ts = snap.tab(tid)?;
         let tab_kind = Self::tab_kind(snap.topology(), tid)?;
+        let (dest_options, selected_dest) =
+            self.view_post_destinations(snap.tabs, snap.topology(), tid);
 
         Some(
             QuickReplyPanel::view_dockable(
                 &ts.draft,
+                dest_options,
+                selected_dest,
                 ts.draft_comment_content.as_ref(),
                 &ts.you_posts,
                 &tab_kind,
@@ -1189,13 +1155,12 @@ impl ViewPlugin for ChanPlugin {
             subs.push(iced::window::frames().map(|_| Message::ProcessPendingFrameLifecycle));
         }
 
-        let has_active_captcha_timer = snap.is_panel_open(QUICK_REPLY_PANEL_KEY)
-            && Self::quick_reply_target_tab_id(
-                snap.topology(),
-                snap.panel_pinned_tab(QUICK_REPLY_PANEL_KEY),
-            )
-            .and_then(|id| snap.tab(id))
-            .is_some_and(|s| s.draft.is_open && s.draft.captcha_challenge.is_some());
+        let has_active_captcha_timer = snap.open_panels.iter().any(|p| {
+            p.panel_key == QUICK_REPLY_PANEL_KEY
+                && p.tab_id
+                    .and_then(|id| snap.tab(id))
+                    .is_some_and(|s| s.draft.is_open && s.draft.captcha_challenge.is_some())
+        });
         if has_active_captcha_timer {
             subs.push(
                 iced::time::every(std::time::Duration::from_secs(1))

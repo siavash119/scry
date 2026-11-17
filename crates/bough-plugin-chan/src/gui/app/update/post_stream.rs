@@ -259,7 +259,6 @@ impl ChanPlugin {
         media: &mut bough_iced::MediaCache,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
-        qr_pinned_tab: Option<TabId>,
         msg: PostStreamMessage,
     ) -> Task<Message> {
         let active_id = topo.active_tab;
@@ -385,7 +384,6 @@ impl ChanPlugin {
                 media,
                 topo,
                 out,
-                qr_pinned_tab,
                 Message::CommandTriggered(crate::model::command::AppCommand::JumpToNewPosts),
             ),
             PostStreamMessage::JumpToNextYouReply => self.update_inner(
@@ -393,7 +391,6 @@ impl ChanPlugin {
                 media,
                 topo,
                 out,
-                qr_pinned_tab,
                 Message::CommandTriggered(crate::model::command::AppCommand::NavigateNextYouReply),
             ),
             PostStreamMessage::Refresh => self.manual_refresh_active_tab(tabs, topo),
@@ -625,7 +622,6 @@ impl ChanPlugin {
                                 media,
                                 topo,
                                 out,
-                                qr_pinned_tab,
                                 Message::PostStream(PostStreamMessage::QuoteLeftClicked {
                                     path,
                                     target,
@@ -666,7 +662,6 @@ impl ChanPlugin {
                             media,
                             topo,
                             out,
-                            qr_pinned_tab,
                             Message::PostStream(PostStreamMessage::QuoteRightClicked { target }),
                         );
                     }
@@ -678,15 +673,27 @@ impl ChanPlugin {
                 media,
                 topo,
                 out,
-                qr_pinned_tab,
                 Message::CommandTriggered(crate::model::command::AppCommand::ToggleQuickReply),
             ),
             PostStreamMessage::QuotePost(post_no) => self.handle_quick_reply_message(
                 tabs,
                 topo,
                 out,
-                qr_pinned_tab,
                 crate::gui::components::quick_reply::QuickReplyMessage::QuotePost(post_no),
+            ),
+            PostStreamMessage::QuotePostInThread {
+                board_code,
+                thread_no,
+                post_no,
+            } => self.handle_quick_reply_message(
+                tabs,
+                topo,
+                out,
+                crate::gui::components::quick_reply::QuickReplyMessage::QuotePostWithContext {
+                    board_code,
+                    thread_no,
+                    post_no,
+                },
             ),
             PostStreamMessage::TogglePostYou(post_no) => {
                 if let Some(id) = active_id {
@@ -698,7 +705,6 @@ impl ChanPlugin {
                 tabs,
                 topo,
                 out,
-                qr_pinned_tab,
                 crate::gui::components::quick_reply::QuickReplyMessage::OpenDeleteConfirm {
                     post_no,
                     board_code: String::new(),
@@ -706,7 +712,7 @@ impl ChanPlugin {
                 },
             ),
             PostStreamMessage::QuickReply(qr_msg) => {
-                self.handle_quick_reply_message(tabs, topo, out, qr_pinned_tab, qr_msg)
+                self.handle_quick_reply_message(tabs, topo, out, qr_msg)
             }
             PostStreamMessage::ToggleSelectPost(post_no) => {
                 if let Some(id) = active_id {

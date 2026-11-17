@@ -75,12 +75,12 @@ This document specifies the two-layer shell + plugin keyboard command registry, 
 | `toggle_video_mute` | `ToggleVideoMute` | `["m"]` | Toggles video audio mute state |
 | `copy_post_text` | `CopyPostText` | `["y"]` | Copies the focused post's (or focused nested reply's) cleaned comment text to the system clipboard |
 | `copy_post_media` | `CopyPostMedia` | `["p"]` | Copies the focused post's (or focused nested reply's) original media to the system clipboard (downloading original media first if not yet cached locally) |
-| `quote_selected_post` | `QuoteSelectedPost` | `["q"]` | Opens the Quick Reply composer and appends `>>post_no` for the currently focused post |
-| `toggle_quick_reply` | `ToggleQuickReply` | `["Q", "Shift+q", "a"]` | Opens or closes the Quick Reply / New Thread composer |
+| `quote_selected_post` | `QuoteSelectedPost` | `["q"]` | Opens/focuses the active tab's Quick Reply composer and quotes the focused post: auto-selects `Reply { board, thread_no }` if the composer was closed or content-empty, or keeps `PostDestination` locked when non-empty (inserting `>>post_no` on the same board or `>>>/board/post_no` cross-board) |
+| `toggle_quick_reply` | `ToggleQuickReply` | `["Q", "Shift+q", "a"]` | Opens or closes the active tab's tab-scoped Quick Reply / New Thread composer (`DockablePanelId::for_tab`) |
 | `toggle_post_preview` | `TogglePostPreview` | `["Ctrl+p"]` | Toggles between Edit and Preview modes in the Quick Reply composer |
-| `load_captcha` | `LoadCaptcha` | `["Ctrl+r"]` | Loads or reloads the CAPTCHA challenge in Quick Reply |
+| `load_captcha` | `LoadCaptcha` | `["Ctrl+r"]` | Loads or reloads the CAPTCHA challenge for the active Quick Reply `PostDestination` |
 | `toggle_captcha_focus` | `ToggleCaptchaFocus` | `["Ctrl+k"]` | Toggles keyboard focus between the comment editor and CAPTCHA challenge |
-| `submit_post` | `SubmitPost` | `["Ctrl+Enter", "Ctrl+s"]` | Submits the active Quick Reply or New Thread draft (fires even when a text input is focused) |
+| `submit_post` | `SubmitPost` | `["Ctrl+Enter", "Ctrl+s"]` | Submits the active tab's Quick Reply or New Thread draft (fires even when a text input is focused; respects `📌 Keep Open` via `Alt+i`, plus composer toggles `Alt+s` Sage, `Alt+p` Spoiler, `Alt+f` Randomize Filename, `Alt+d` Detach/Dock) |
 | `delete_selected_post` | `DeleteSelectedPost` | `["D", "Shift+d", "Delete"]` | Opens the inline post/file deletion confirmation bar (`mode=usrdel`) on the focused `(You)` post, or deletes the focused archived thread in Archive View |
 | `toggle_post_you` | `TogglePostYou` | `["Y", "Shift+y"]` | Toggles `(You)` ownership tracking on the focused post and persists it in `archive.db` (`user_posts` table) |
 | `toggle_post_selection` | `TogglePostSelection` | `["Alt+s"]` (plus `s` in Thread/Container) | Marks or unmarks the currently focused root post in `TabSession::selected_posts` for multi-post screenshot capture |

@@ -1,7 +1,7 @@
 use iced::Widget;
 use iced::widget::{
-    Space, button, checkbox, column, container, image as iced_image, row, scrollable, slider,
-    stack, text, text_editor, text_input,
+    Space, button, checkbox, column, container, image as iced_image, pick_list, row, scrollable,
+    slider, stack, text, text_editor, text_input,
 };
 use iced::{Alignment, Border, Color, Element, Length, Padding};
 
@@ -14,7 +14,9 @@ use bough_iced::{
 use crate::gui::components::rich_comment::{ChanHighlight, ChanHighlighter};
 use bough_iced::theme::{AppPalette, checkbox_style, text_editor_style, text_input_style};
 use crate::model::api::{CaptchaChallenge, PostSubmissionOutcome};
-use crate::model::session::{DeleteConfirmationState, PostDraft};
+use crate::model::session::{
+    DeleteConfirmationState, PostDestination, PostDestinationOption, PostDraft,
+};
 use crate::model::tab::{ChanRoute, TabId, TabKind};
 
 pub const QUICK_REPLY_COMMENT_INPUT_ID: &str = "quick_reply_comment_input";
@@ -321,6 +323,8 @@ pub enum QuickReplyMessage {
     Open,
     ToggleOpen,
     Close,
+    ToggleKeepOpen,
+    DestinationChanged(PostDestination),
     TogglePreviewMode,
     SetPreviewMode(bool),
     ToggleShowSubject,
@@ -334,6 +338,11 @@ pub enum QuickReplyMessage {
     CommentEditorAction(text_editor::Action),
     AppendCommentNewline,
     QuotePost(u64),
+    QuotePostWithContext {
+        board_code: String,
+        thread_no: u64,
+        post_no: u64,
+    },
     FilePathChanged(String),
     BrowseFile,
     FilePicked(Option<std::path::PathBuf>),
@@ -515,7 +524,18 @@ impl QuickReplyComposerCache {
 pub struct QuickReplyPanel;
 
 impl QuickReplyPanel {
-    pub fn header_title(tab_kind: &TabKind) -> String {
+    pub fn header_title(destination: Option<&PostDestination>, tab_kind: &TabKind) -> String {
+        if let Some(dest) = destination {
+            return match dest {
+                PostDestination::Reply {
+                    board_code,
+                    thread_no,
+                } => format!("✏ Reply — /{}/ #{}", board_code.trim_matches('/'), thread_no),
+                PostDestination::NewThread { board_code } => {
+                    format!("✏ New Thread — /{}/", board_code.trim_matches('/'))
+                }
+            };
+        }
         match tab_kind {
             TabKind::View(ChanRoute::Thread {
                 board_code,
@@ -535,6 +555,8 @@ impl QuickReplyPanel {
     #[allow(clippy::too_many_arguments)]
     pub fn view_dockable<'a>(
         draft: &'a PostDraft,
+        destination_options: Vec<PostDestinationOption>,
+        selected_destination: Option<PostDestinationOption>,
         comment_editor: Option<&'a text_editor::Content>,
         you_posts: &'a std::collections::HashMap<u64, String>,
         tab_kind: &TabKind,
@@ -544,10 +566,45 @@ impl QuickReplyPanel {
         palette: &AppPalette,
     ) -> DockablePanelContent<'a, QuickReplyMessage> {
         let p = *palette;
-        let is_new_thread = matches!(
-            tab_kind,
-            TabKind::View(ChanRoute::Board { .. }) | TabKind::View(ChanRoute::Catalog { .. })
-        );
+        let effective_dest = selected_destination
+            .as_ref()
+            .map(|o| &o.destination)
+            .or(draft.destination.as_ref());
+        let is_new_thread = effective_dest
+            .map(|d| d.is_new_thread())
+            .unwrap_or_else(|| {
+                matches!(
+                    tab_kind,
+                    TabKind::View(ChanRoute::Board { .. })
+                        | TabKind::View(ChanRoute::Catalog { .. })
+                )
+            });
+        let is_dead_target = selected_destination.as_ref().is_some_and(|o| o.is_dead);
+        let header_title = Self::header_title(effective_dest, tab_kind);
+
+        let dest_picker = pick_list(selected_destination, destination_options, |opt| {
+            opt.to_string()
+        })
+        .on_select(|opt| QuickReplyMessage::DestinationChanged(opt.destination))
+        .placeholder("Select post destination...")
+        .text_size(12)
+        .padding([5, 8])
+        .width(Length::Fill)
+        .style(move |_theme, _status| iced::widget::pick_list::Style {
+            text_color: if is_dead_target { p.danger } else { p.text_primary },
+            placeholder_color: p.text_muted,
+            handle_color: if is_dead_target { p.danger } else { p.accent },
+            background: p.bg_input.into(),
+            border: Border {
+                color: if is_dead_target {
+                    p.danger
+                } else {
+                    p.border_color
+                },
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+        });
 
         let is_sage = draft
             .options
@@ -589,7 +646,7 @@ impl QuickReplyPanel {
             meta_row = meta_row.push(subj_toggle);
         }
 
-        let mut top_col = column![meta_row].spacing(8);
+        let mut top_col = column![dest_picker.boxed(), meta_row.boxed()].spacing(8);
 
         if is_new_thread || draft.show_subject || !draft.subject.is_empty() {
             let subj_input = text_input("Subject", &draft.subject)
@@ -1475,7 +1532,15 @@ impl QuickReplyPanel {
         )
         .boxed();
 
-        DockablePanelContent::new(Self::header_title(tab_kind), form_layout)
+        let keep_open_badge = toolbar_toggle_button(
+            "📌 Keep Open",
+            draft.keep_open,
+            palette,
+            QuickReplyMessage::ToggleKeepOpen,
+        );
+
+        DockablePanelContent::new(header_title, form_layout)
+            .with_badge(keep_open_badge)
             .with_min_size(320.0, 260.0)
     }
 
@@ -1595,8 +1660,25 @@ mod tests {
 
         for preview_mode in [false, true] {
             draft.preview_mode = preview_mode;
+            let reply_opt = PostDestinationOption {
+                destination: PostDestination::Reply {
+                    board_code: "g".to_string(),
+                    thread_no: 110203754,
+                },
+                label: "Reply — /g/ #110203754".to_string(),
+                is_dead: false,
+            };
+            let new_thread_opt = PostDestinationOption {
+                destination: PostDestination::NewThread {
+                    board_code: "g".to_string(),
+                },
+                label: "New Thread — /g/".to_string(),
+                is_dead: false,
+            };
             let content = QuickReplyPanel::view_dockable(
                 &draft,
+                vec![reply_opt.clone(), new_thread_opt],
+                Some(reply_opt),
                 None,
                 &you_posts,
                 &tab_kind,
@@ -1606,6 +1688,7 @@ mod tests {
                 &DARK_PALETTE,
             );
             assert_eq!(content.title, "✏ Reply — /g/ #110203754");
+            assert_eq!(content.header_badges.len(), 1);
             assert_eq!(content.min_width, 320.0);
             assert_eq!(content.min_height, 260.0);
 

@@ -257,11 +257,23 @@ pub enum PluginPanelAction {
         panel_key: String,
         pin_to_tab: Option<TabId>,
     },
+    OpenForTab {
+        panel_key: String,
+        tab_id: TabId,
+    },
     Toggle {
         panel_key: String,
     },
+    ToggleForTab {
+        panel_key: String,
+        tab_id: TabId,
+    },
     Close {
         panel_key: String,
+    },
+    CloseForTab {
+        panel_key: String,
+        tab_id: TabId,
     },
     SetPin {
         panel_key: String,
@@ -269,10 +281,12 @@ pub enum PluginPanelAction {
     },
     SetDetached {
         panel_key: String,
+        tab_id: Option<TabId>,
         detached: bool,
     },
     ToggleDetach {
         panel_key: String,
+        tab_id: Option<TabId>,
     },
 }
 
@@ -345,7 +359,9 @@ impl<R> Copy for LivePluginTab<'_, R> {}
 pub struct OpenPanelInfo {
     /// Plugin-local panel key (e.g. `"quick_reply"`, `"quick_note"`).
     pub panel_key: String,
-    /// Tab pinned to this panel, if any (`None` means follow active tab).
+    /// Owning tab when this panel is tab-scoped (`None` for workspace-scoped panels).
+    pub tab_id: Option<TabId>,
+    /// Tab pinned to this workspace-scoped panel, if any (`None` means follow active tab).
     pub pinned_tab_id: Option<TabId>,
     /// Whether this panel is currently detached into a separate OS auxiliary window.
     pub is_detached: bool,
@@ -373,20 +389,27 @@ impl<'a> PluginHeaderContext<'a> {
         self.active_route.and_then(|r| r.typed::<R>())
     }
 
-    /// Returns `true` if the plugin's panel `panel_key` is currently open.
+    /// Returns `true` if any open panel matches `panel_key`.
     pub fn is_panel_open(&self, panel_key: &str) -> bool {
         self.open_panels.iter().any(|p| p.panel_key == panel_key)
     }
 
-    /// Returns the pinned `TabId` for the open panel `panel_key`, if pinned.
+    /// Returns `true` if `panel_key` is open for `tab_id` (either tab-scoped to `tab_id` or workspace-scoped).
+    pub fn is_tab_panel_open(&self, panel_key: &str, tab_id: TabId) -> bool {
+        self.open_panels.iter().any(|p| {
+            p.panel_key == panel_key && (p.tab_id == Some(tab_id) || p.tab_id.is_none())
+        })
+    }
+
+    /// Returns the pinned `TabId` for the open workspace-scoped panel `panel_key`, if pinned.
     pub fn panel_pinned_tab(&self, panel_key: &str) -> Option<TabId> {
         self.open_panels
             .iter()
-            .find(|p| p.panel_key == panel_key)
+            .find(|p| p.panel_key == panel_key && p.tab_id.is_none())
             .and_then(|p| p.pinned_tab_id)
     }
 
-    /// Returns `true` if the open panel `panel_key` is currently detached into an auxiliary window.
+    /// Returns `true` if any open panel `panel_key` is currently detached into an auxiliary window.
     pub fn is_panel_detached(&self, panel_key: &str) -> bool {
         self.open_panels
             .iter()
@@ -463,10 +486,24 @@ impl<'a, R> PluginTopology<'a, R> {
         self.open_panels.iter().any(|p| p.panel_key == panel_key)
     }
 
+    pub fn is_tab_panel_open(&self, panel_key: &str, tab_id: TabId) -> bool {
+        self.open_panels.iter().any(|p| {
+            p.panel_key == panel_key && (p.tab_id == Some(tab_id) || p.tab_id.is_none())
+        })
+    }
+
+    pub fn is_tab_panel_detached(&self, panel_key: &str, tab_id: TabId) -> bool {
+        self.open_panels.iter().any(|p| {
+            p.panel_key == panel_key
+                && (p.tab_id == Some(tab_id) || p.tab_id.is_none())
+                && p.is_detached
+        })
+    }
+
     pub fn panel_pinned_tab(&self, panel_key: &str) -> Option<TabId> {
         self.open_panels
             .iter()
-            .find(|p| p.panel_key == panel_key)
+            .find(|p| p.panel_key == panel_key && p.tab_id.is_none())
             .and_then(|p| p.pinned_tab_id)
     }
 

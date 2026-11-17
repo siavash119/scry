@@ -7,7 +7,7 @@ use crate::gui::app::message::Message;
 use crate::gui::app::state::TabSession;
 use crate::gui::app::{ChanOutcome, ChanPlugin, ChanTopology};
 use crate::gui::components::board_view::{BOARD_SCROLLABLE_ID, BoardMessage};
-use crate::model::tab::{ChanRoute, TabId, TabKind};
+use crate::model::tab::{ChanRoute, TabKind};
 
 impl ChanPlugin {
     pub(crate) fn handle_board_message(
@@ -16,7 +16,6 @@ impl ChanPlugin {
         media: &mut bough_iced::MediaCache,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
-        qr_pinned_tab: Option<TabId>,
         msg: BoardMessage,
     ) -> Task<Message> {
         match msg {
@@ -36,20 +35,14 @@ impl ChanPlugin {
                 thread_no,
                 title,
             } => self.open_child_thread_tab_in_background(topo, out, board_code, thread_no, title),
-            BoardMessage::OpenCatalog(board_code) => self.update_inner(
-                tabs,
-                media,
-                topo,
-                out,
-                qr_pinned_tab,
-                Message::OpenCatalog { board_code },
-            ),
+            BoardMessage::OpenCatalog(board_code) => {
+                self.update_inner(tabs, media, topo, out, Message::OpenCatalog { board_code })
+            }
             BoardMessage::OpenArchive(board_code) => self.update_inner(
                 tabs,
                 media,
                 topo,
                 out,
-                qr_pinned_tab,
                 Message::OpenArchive {
                     board_code: Some(board_code),
                 },
@@ -245,16 +238,26 @@ impl ChanPlugin {
                 media,
                 topo,
                 out,
-                qr_pinned_tab,
                 Message::CommandTriggered(crate::model::command::AppCommand::ToggleQuickReply),
             ),
-            BoardMessage::QuotePost { post_no, .. } => self.handle_quick_reply_message(
-                tabs,
-                topo,
-                out,
-                qr_pinned_tab,
-                crate::gui::components::quick_reply::QuickReplyMessage::QuotePost(post_no),
-            ),
+            BoardMessage::QuotePost { thread_no, post_no } => {
+                let board_code = Self::active_tab_kind(topo)
+                    .and_then(|(_, kind)| match kind {
+                        TabKind::View(ChanRoute::Board { board_code, .. }) => Some(board_code),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                self.handle_quick_reply_message(
+                    tabs,
+                    topo,
+                    out,
+                    crate::gui::components::quick_reply::QuickReplyMessage::QuotePostWithContext {
+                        board_code,
+                        thread_no,
+                        post_no,
+                    },
+                )
+            }
             BoardMessage::TogglePostYou(post_no) => {
                 if let Some(id) = topo.active_tab {
                     self.toggle_post_you_on_tab(tabs, topo, out, id, post_no);
@@ -265,7 +268,6 @@ impl ChanPlugin {
                 tabs,
                 topo,
                 out,
-                qr_pinned_tab,
                 crate::gui::components::quick_reply::QuickReplyMessage::OpenDeleteConfirm {
                     post_no,
                     board_code: String::new(),
@@ -273,7 +275,7 @@ impl ChanPlugin {
                 },
             ),
             BoardMessage::QuickReply(qr_msg) => {
-                self.handle_quick_reply_message(tabs, topo, out, qr_pinned_tab, qr_msg)
+                self.handle_quick_reply_message(tabs, topo, out, qr_msg)
             }
         }
     }

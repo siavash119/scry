@@ -1228,7 +1228,11 @@ impl PostStreamView {
             .replies_row(reply_buttons)
             .comment(com_element)
             .delete_bar(delete_bar)
-            .on_number_click(PostStreamMessage::QuotePost(post.no))
+            .on_number_click(PostStreamMessage::QuotePostInThread {
+                board_code: board_code.to_string(),
+                thread_no,
+                post_no: post.no,
+            })
             .on_toggle_you(PostStreamMessage::TogglePostYou(post.no))
             .on_delete_request(PostStreamMessage::OpenDeletePost(post.no))
             .on_press(PostStreamMessage::PostFocused(idx));

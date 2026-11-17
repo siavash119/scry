@@ -19,11 +19,18 @@ pub const DOCKABLE_COLLAPSED_HEIGHT: f32 = 42.0;
 /// Distance past the host window's outer edge at which dragging a docked panel triggers auto-detach.
 pub const DOCKABLE_AUTO_DETACH_MARGIN: f32 = 40.0;
 
-/// Stable compound identifier (`plugin_id` + `panel_key`) for a [`BrowserShell`](crate::BrowserShell) dockable panel.
+/// Stable compound identifier (`plugin_id` + `panel_key` + optional `tab_id`) for a
+/// [`BrowserShell`](crate::BrowserShell) dockable panel.
+///
+/// - **Workspace-scoped (`tab_id: None`):** singleton per `(plugin_id, panel_key)` across the shell.
+/// - **Tab-scoped (`tab_id: Some(TabId)`):** independent panel / detached OS window per tab,
+///   sharing persisted geometry defaults under `"{plugin_id}:{panel_key}"` in `shell.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct DockablePanelId {
     pub plugin_id: String,
     pub panel_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<TabId>,
 }
 
 impl DockablePanelId {
@@ -31,7 +38,24 @@ impl DockablePanelId {
         Self {
             plugin_id: plugin_id.into(),
             panel_key: panel_key.into(),
+            tab_id: None,
         }
+    }
+
+    pub fn for_tab(
+        plugin_id: impl Into<String>,
+        panel_key: impl Into<String>,
+        tab_id: TabId,
+    ) -> Self {
+        Self {
+            plugin_id: plugin_id.into(),
+            panel_key: panel_key.into(),
+            tab_id: Some(tab_id),
+        }
+    }
+
+    pub fn is_tab_scoped(&self) -> bool {
+        self.tab_id.is_some()
     }
 
     pub fn prefs_key(&self) -> String {
@@ -46,6 +70,7 @@ impl DockablePanelId {
         Some(Self {
             plugin_id: plugin_id.to_string(),
             panel_key: panel_key.to_string(),
+            tab_id: None,
         })
     }
 }
@@ -841,6 +866,22 @@ mod tests {
         state.toggle_pin(Some(77));
         assert!(state.clear_if_pinned_to_missing(&live));
         assert_eq!(state.pinned_tab_id, None);
+    }
+
+    #[test]
+    fn test_dockable_panel_id_workspace_vs_tab_scoped_share_prefs_key() {
+        let ws = DockablePanelId::new("notes", "quick_note");
+        assert!(!ws.is_tab_scoped());
+        assert_eq!(ws.tab_id, None);
+        assert_eq!(ws.prefs_key(), "notes:quick_note");
+
+        let t1 = DockablePanelId::for_tab("chan", "quick_reply", 1);
+        let t2 = DockablePanelId::for_tab("chan", "quick_reply", 2);
+        assert!(t1.is_tab_scoped());
+        assert!(t2.is_tab_scoped());
+        assert_ne!(t1, t2);
+        assert_eq!(t1.prefs_key(), "chan:quick_reply");
+        assert_eq!(t2.prefs_key(), "chan:quick_reply");
     }
 
     #[tokio::test]

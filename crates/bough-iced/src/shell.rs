@@ -538,8 +538,13 @@ impl BrowserShell {
     }
 
     pub fn dockable_panel(&self, plugin_id: &str, panel_key: &str) -> Option<&DockablePanelState> {
+        let ws_id = DockablePanelId::new(plugin_id, panel_key);
+        if let Some(st) = self.dockable_panels.get(&ws_id) {
+            return Some(st);
+        }
+        let active_tid = self.focused_tree().and_then(|t| t.active_tab_id)?;
         self.dockable_panels
-            .get(&DockablePanelId::new(plugin_id, panel_key))
+            .get(&DockablePanelId::for_tab(plugin_id, panel_key, active_tid))
     }
 
     pub fn dockable_panel_mut(
@@ -547,12 +552,42 @@ impl BrowserShell {
         plugin_id: &str,
         panel_key: &str,
     ) -> Option<&mut DockablePanelState> {
+        let ws_id = DockablePanelId::new(plugin_id, panel_key);
+        if self.dockable_panels.contains_key(&ws_id) {
+            return self.dockable_panels.get_mut(&ws_id);
+        }
+        let active_tid = self.focused_tree().and_then(|t| t.active_tab_id)?;
         self.dockable_panels
-            .get_mut(&DockablePanelId::new(plugin_id, panel_key))
+            .get_mut(&DockablePanelId::for_tab(plugin_id, panel_key, active_tid))
+    }
+
+    pub fn dockable_panel_for_tab(
+        &self,
+        plugin_id: &str,
+        panel_key: &str,
+        tab_id: TabId,
+    ) -> Option<&DockablePanelState> {
+        self.dockable_panels
+            .get(&DockablePanelId::for_tab(plugin_id, panel_key, tab_id))
+    }
+
+    pub fn dockable_panel_for_tab_mut(
+        &mut self,
+        plugin_id: &str,
+        panel_key: &str,
+        tab_id: TabId,
+    ) -> Option<&mut DockablePanelState> {
+        self.dockable_panels
+            .get_mut(&DockablePanelId::for_tab(plugin_id, panel_key, tab_id))
     }
 
     pub fn is_panel_open(&self, plugin_id: &str, panel_key: &str) -> bool {
         self.dockable_panel(plugin_id, panel_key)
+            .is_some_and(|st| st.is_open)
+    }
+
+    pub fn is_tab_panel_open(&self, plugin_id: &str, panel_key: &str, tab_id: TabId) -> bool {
+        self.dockable_panel_for_tab(plugin_id, panel_key, tab_id)
             .is_some_and(|st| st.is_open)
     }
 
@@ -857,6 +892,16 @@ impl BrowserShell {
         let mut to_close: Vec<DockablePanelId> = Vec::new();
         let mut cleared: Vec<DockablePanelId> = Vec::new();
         for (id, st) in &mut self.dockable_panels {
+            if let Some(tid) = id.tab_id {
+                if st.is_open
+                    && (!live_ids.contains(&tid)
+                        || (all_private_closed
+                            && (st.opened_in_private || private_ids.contains(&tid))))
+                {
+                    to_close.push(id.clone());
+                }
+                continue;
+            }
             if all_private_closed
                 && st.is_open
                 && (st.opened_in_private
@@ -898,6 +943,41 @@ impl BrowserShell {
                 );
                 tasks.push(self.apply_plugin_outcome(Some(&id.plugin_id), out));
             }
+        }
+        Task::batch(tasks)
+    }
+
+    fn close_inactive_tab_scoped_panels(&mut self) -> Task<ShellMessage> {
+        let live_ids = self.workspace.all_live_tab_ids();
+        let inactive_ids: Vec<DockablePanelId> = self
+            .dockable_panels
+            .iter()
+            .filter_map(|(id, st)| {
+                let tid = id.tab_id?;
+                if !st.is_open {
+                    return None;
+                }
+                if !live_ids.contains(&tid) {
+                    return Some(id.clone());
+                }
+                let active = self.router.is_plugin_panel_active(
+                    &self.workspace,
+                    &id.plugin_id,
+                    &id.panel_key,
+                    Some(tid),
+                    &self.media_cache,
+                    &self.settings,
+                    self.settings.profile().is_standalone,
+                );
+                (!active).then(|| id.clone())
+            })
+            .collect();
+        if inactive_ids.is_empty() {
+            return Task::none();
+        }
+        let mut tasks = Vec::new();
+        for id in inactive_ids {
+            tasks.push(self.close_dockable_panel(&id, true));
         }
         Task::batch(tasks)
     }
@@ -1022,6 +1102,9 @@ impl BrowserShell {
             tasks.push(self.apply_plugin_outcome(Some(&pid), pout));
         }
 
+        // 4b. Close any tab-scoped DockablePanels whose tab reset in-place or switched plugin.
+        tasks.push(self.close_inactive_tab_scoped_panels());
+
         // 5. Persist WorkspaceSession when dirty.
         if fx.session_dirty {
             self.persist_session();
@@ -1054,8 +1137,39 @@ impl BrowserShell {
             })
     }
 
+    fn apply_saved_panel_prefs_if_closed(&mut self, panel_id: &DockablePanelId) {
+        let prefs_opt = self
+            .settings
+            .dockable_panels
+            .get(&panel_id.prefs_key())
+            .cloned();
+        let st = self.ensure_dockable_panel(panel_id);
+        if !st.is_open
+            && let Some(prefs) = prefs_opt
+        {
+            st.width = prefs.width.max(st.min_width).max(160.0);
+            st.height = prefs.height.max(st.min_height).max(80.0);
+            st.is_detached = prefs.detached;
+            st.always_on_top = prefs.always_on_top;
+            st.position = prefs.x.zip(prefs.y).map(|(x, y)| iced::Point::new(x, y));
+            st.detached_position = prefs
+                .detached_x
+                .zip(prefs.detached_y)
+                .map(|(x, y)| iced::Point::new(x, y));
+        }
+    }
+
     fn is_panel_private(&self, panel_id: &DockablePanelId) -> bool {
         let private_tabs = self.workspace.all_private_live_tab_ids();
+        if let Some(tid) = panel_id.tab_id {
+            if private_tabs.contains(&tid) {
+                return true;
+            }
+            if let Some(st) = self.dockable_panels.get(panel_id) {
+                return st.opened_in_private;
+            }
+            return false;
+        }
         if let Some(st) = self.dockable_panels.get(panel_id) {
             if st.opened_in_private {
                 return true;
@@ -1100,12 +1214,36 @@ impl BrowserShell {
 
     fn sync_detached_panel_window(&mut self, panel_id: &DockablePanelId) -> Task<ShellMessage> {
         let app_id_base = self.settings.profile().app_id.clone();
+        let occupied_positions: Vec<iced::Point> = self
+            .dockable_panels
+            .iter()
+            .filter_map(|(other_id, other_st)| {
+                (other_id != panel_id
+                    && other_st.is_open
+                    && other_st.is_detached
+                    && other_st.detached_window_id.is_some())
+                .then_some(other_st.detached_position)
+                .flatten()
+            })
+            .collect();
         let Some(st) = self.dockable_panels.get_mut(panel_id) else {
             return Task::none();
         };
         if st.is_open && st.is_detached {
             if let Some(existing_wid) = st.detached_window_id {
                 return iced::window::gain_focus(existing_wid);
+            }
+            if let Some(mut pt) = st.detached_position {
+                for _ in 0..32 {
+                    let collides = occupied_positions
+                        .iter()
+                        .any(|p| (p.x - pt.x).abs() < 8.0 && (p.y - pt.y).abs() < 8.0);
+                    if !collides {
+                        break;
+                    }
+                    pt = iced::Point::new(pt.x + 28.0, pt.y + 28.0);
+                }
+                st.detached_position = Some(pt);
             }
             let w = st.effective_width();
             let h = st.height.max(st.min_height).max(200.0);
@@ -1161,7 +1299,7 @@ impl BrowserShell {
             if !st.is_open && st.detached_window_id.is_none() {
                 return Task::none();
             }
-            target_tab = st.pinned_tab_id.or(active_tab);
+            target_tab = panel_id.tab_id.or(st.pinned_tab_id).or(active_tab);
             had_pin = st.pinned_tab_id.take().is_some();
             st.is_open = false;
             st.opened_in_private = false;
@@ -1228,6 +1366,7 @@ impl BrowserShell {
             } => {
                 let id = DockablePanelId::new(plugin_id, panel_key);
                 let is_priv = self.current_context_is_private(pin_to_tab);
+                self.apply_saved_panel_prefs_if_closed(&id);
                 let st = self.ensure_dockable_panel(&id);
                 st.is_open = true;
                 st.is_collapsed = false;
@@ -1238,6 +1377,17 @@ impl BrowserShell {
                 self.sync_plugins_open_panels();
                 self.sync_detached_panel_window(&id)
             }
+            PluginPanelAction::OpenForTab { panel_key, tab_id } => {
+                let id = DockablePanelId::for_tab(plugin_id, panel_key, tab_id);
+                let is_priv = self.current_context_is_private(Some(tab_id));
+                self.apply_saved_panel_prefs_if_closed(&id);
+                let st = self.ensure_dockable_panel(&id);
+                st.is_open = true;
+                st.is_collapsed = false;
+                st.opened_in_private = is_priv;
+                self.sync_plugins_open_panels();
+                self.sync_detached_panel_window(&id)
+            }
             PluginPanelAction::Toggle { panel_key } => {
                 let id = DockablePanelId::new(plugin_id, panel_key);
                 let already_open = self.dockable_panels.get(&id).is_some_and(|s| s.is_open);
@@ -1245,6 +1395,23 @@ impl BrowserShell {
                     self.close_dockable_panel(&id, true)
                 } else {
                     let is_priv = self.current_context_is_private(None);
+                    self.apply_saved_panel_prefs_if_closed(&id);
+                    let st = self.ensure_dockable_panel(&id);
+                    st.is_open = true;
+                    st.is_collapsed = false;
+                    st.opened_in_private = is_priv;
+                    self.sync_plugins_open_panels();
+                    self.sync_detached_panel_window(&id)
+                }
+            }
+            PluginPanelAction::ToggleForTab { panel_key, tab_id } => {
+                let id = DockablePanelId::for_tab(plugin_id, panel_key, tab_id);
+                let already_open = self.dockable_panels.get(&id).is_some_and(|s| s.is_open);
+                if already_open {
+                    self.close_dockable_panel(&id, true)
+                } else {
+                    let is_priv = self.current_context_is_private(Some(tab_id));
+                    self.apply_saved_panel_prefs_if_closed(&id);
                     let st = self.ensure_dockable_panel(&id);
                     st.is_open = true;
                     st.is_collapsed = false;
@@ -1255,6 +1422,10 @@ impl BrowserShell {
             }
             PluginPanelAction::Close { panel_key } => {
                 let id = DockablePanelId::new(plugin_id, panel_key);
+                self.close_dockable_panel(&id, false)
+            }
+            PluginPanelAction::CloseForTab { panel_key, tab_id } => {
+                let id = DockablePanelId::for_tab(plugin_id, panel_key, tab_id);
                 self.close_dockable_panel(&id, false)
             }
             PluginPanelAction::SetPin {
@@ -1273,9 +1444,13 @@ impl BrowserShell {
             }
             PluginPanelAction::SetDetached {
                 panel_key,
+                tab_id,
                 detached,
             } => {
-                let id = DockablePanelId::new(plugin_id, panel_key);
+                let id = match tab_id {
+                    Some(tid) => DockablePanelId::for_tab(plugin_id, panel_key, tid),
+                    None => DockablePanelId::new(plugin_id, panel_key),
+                };
                 let st = self.ensure_dockable_panel(&id);
                 st.is_detached = detached;
                 st.end_pointer_interaction();
@@ -1283,8 +1458,11 @@ impl BrowserShell {
                 self.persist_dockable_panel_prefs(&id);
                 self.sync_detached_panel_window(&id)
             }
-            PluginPanelAction::ToggleDetach { panel_key } => {
-                let id = DockablePanelId::new(plugin_id, panel_key);
+            PluginPanelAction::ToggleDetach { panel_key, tab_id } => {
+                let id = match tab_id {
+                    Some(tid) => DockablePanelId::for_tab(plugin_id, panel_key, tid),
+                    None => DockablePanelId::new(plugin_id, panel_key),
+                };
                 let st = self.ensure_dockable_panel(&id);
                 st.is_detached = !st.is_detached;
                 st.end_pointer_interaction();
@@ -1295,12 +1473,34 @@ impl BrowserShell {
         }
     }
 
+    fn resolve_ui_panel_id(
+        &self,
+        window_id: Option<iced::window::Id>,
+        panel_id: DockablePanelId,
+    ) -> DockablePanelId {
+        if self.dockable_panels.contains_key(&panel_id) || panel_id.tab_id.is_some() {
+            return panel_id;
+        }
+        let active_tab = window_id
+            .and_then(|wid| self.workspace.window(wid))
+            .or_else(|| self.workspace.focused_window())
+            .and_then(|w| w.active_tab_id());
+        if let Some(tid) = active_tab {
+            let scoped = DockablePanelId::for_tab(&panel_id.plugin_id, &panel_id.panel_key, tid);
+            if self.dockable_panels.contains_key(&scoped) {
+                return scoped;
+            }
+        }
+        panel_id
+    }
+
     fn handle_dockable_panel_ui_action(
         &mut self,
         window_id: Option<iced::window::Id>,
         panel_id: DockablePanelId,
         action: DockablePanelAction,
     ) -> Task<ShellMessage> {
+        let panel_id = self.resolve_ui_panel_id(window_id, panel_id);
         match action {
             DockablePanelAction::StartDrag => {
                 let st = self.ensure_dockable_panel(&panel_id);
@@ -1315,6 +1515,9 @@ impl BrowserShell {
                 Task::none()
             }
             DockablePanelAction::TogglePin => {
+                if panel_id.is_tab_scoped() {
+                    return Task::none();
+                }
                 let active_tab = window_id
                     .and_then(|wid| self.workspace.window(wid))
                     .or_else(|| self.workspace.focused_window())
@@ -1515,8 +1718,9 @@ impl BrowserShell {
             return format!("{app_name} — Settings");
         }
         if let Some((panel_id, panel_state)) = self.find_detached_panel_by_window(window_id) {
-            let target_tab = panel_state
-                .pinned_tab_id
+            let target_tab = panel_id
+                .tab_id
+                .or(panel_state.pinned_tab_id)
                 .or_else(|| self.focused_tree().and_then(|t| t.active_tab_id));
             let pal = self.content_palette_for_plugin(Some(&panel_id.plugin_id));
             if let Some(content) = self.router.view_plugin_panel(
@@ -1572,6 +1776,25 @@ impl BrowserShell {
         &self,
         current_window: Option<iced::window::Id>,
     ) -> PluginUpdateContext {
+        if let Some(wid) = current_window
+            && let Some((panel_id, panel_st)) = self.find_detached_panel_by_window(wid)
+        {
+            let target_tab = panel_id
+                .tab_id
+                .or(panel_st.pinned_tab_id)
+                .or_else(|| self.focused_tree().and_then(|t| t.active_tab_id));
+            let is_priv = panel_st.opened_in_private || self.current_context_is_private(target_tab);
+            let host_win = target_tab
+                .and_then(|t| self.window_owning_tab(t))
+                .or_else(|| self.workspace.focused_id());
+            return PluginUpdateContext {
+                active_tab: target_tab,
+                is_private: is_priv,
+                current_window: host_win,
+                window_size: iced::Size::new(panel_st.width, panel_st.height),
+                modifiers: self.current_modifiers,
+            };
+        }
         let win = current_window
             .and_then(|wid| self.workspace.window(wid))
             .or_else(|| self.workspace.focused_window());
@@ -1727,6 +1950,7 @@ impl BrowserShell {
         if out.activate_current_tab {
             tasks.push(self.activate_current_tab());
         }
+        tasks.push(self.close_inactive_tab_scoped_panels());
         Task::batch(tasks)
     }
 
@@ -2408,8 +2632,9 @@ impl BrowserShell {
                     .find_detached_panel_by_window(window_id)
                     .map(|(id, st)| (id.clone(), st.clone()))
                 {
-                    let target_tab = panel_st
-                        .pinned_tab_id
+                    let target_tab = panel_id
+                        .tab_id
+                        .or(panel_st.pinned_tab_id)
                         .or_else(|| self.focused_tree().and_then(|t| t.active_tab_id));
                     let ctx = self.make_plugin_update_ctx(Some(window_id));
                     let out = self.router.dispatch_event(
@@ -2937,14 +3162,24 @@ impl BrowserShell {
                 continue;
             }
             let has_open_panel_in_focused_window = self.dockable_panels.iter().any(|(id, st)| {
+                let matches_tab = match id.tab_id {
+                    Some(tid) => focused_active_tab == Some(tid),
+                    None => match st.pinned_tab_id {
+                        Some(ptid) => self
+                            .focused_tree()
+                            .is_some_and(|t| t.nodes.contains_key(&ptid)),
+                        None => true,
+                    },
+                };
                 id.plugin_id == reg_pid
                     && st.is_open
                     && !st.is_detached
+                    && matches_tab
                     && self.router.is_plugin_panel_active(
                         &self.workspace,
                         reg_pid,
                         &id.panel_key,
-                        st.pinned_tab_id.or(focused_active_tab),
+                        id.tab_id.or(st.pinned_tab_id).or(focused_active_tab),
                         &self.media_cache,
                         &self.settings,
                         self.settings.profile().is_standalone,
@@ -3027,14 +3262,24 @@ impl BrowserShell {
                         self.settings.profile().is_standalone,
                     )
                     && self.dockable_panels.iter().any(|(id, st)| {
+                        let matches_tab = match id.tab_id {
+                            Some(tid) => focused_active_tab == Some(tid),
+                            None => match st.pinned_tab_id {
+                                Some(ptid) => self
+                                    .focused_tree()
+                                    .is_some_and(|t| t.nodes.contains_key(&ptid)),
+                                None => true,
+                            },
+                        };
                         id.plugin_id == *reg_pid
                             && st.is_open
                             && !st.is_detached
+                            && matches_tab
                             && self.router.is_plugin_panel_active(
                                 &self.workspace,
                                 reg_pid,
                                 &id.panel_key,
-                                st.pinned_tab_id.or(focused_active_tab),
+                                id.tab_id.or(st.pinned_tab_id).or(focused_active_tab),
                                 &self.media_cache,
                                 &self.settings,
                                 self.settings.profile().is_standalone,
@@ -3178,14 +3423,27 @@ impl BrowserShell {
         }
         let visible_docked_panel = if !is_input_focused {
             let is_focused_win = target_wid == self.workspace.focused_id();
+            let target_tree = target_wid
+                .and_then(|wid| self.workspace.window(wid).map(|w| w.tab_tree()))
+                .or_else(|| self.focused_tree());
             let mut candidates: Vec<DockablePanelId> = self
                 .dockable_panels
                 .iter()
                 .filter(|(id, st)| {
-                    if !st.is_open || st.is_detached || !is_focused_win {
+                    if !st.is_open || st.is_detached {
                         return false;
                     }
-                    let panel_target = st.pinned_tab_id.or(active_tab);
+                    let visible_here = if let Some(tid) = id.tab_id {
+                        active_tab == Some(tid)
+                    } else if let Some(ptid) = st.pinned_tab_id {
+                        target_tree.is_some_and(|t| t.nodes.contains_key(&ptid))
+                    } else {
+                        is_focused_win
+                    };
+                    if !visible_here {
+                        return false;
+                    }
+                    let panel_target = id.tab_id.or(st.pinned_tab_id).or(active_tab);
                     self.router.is_plugin_panel_active(
                         &self.workspace,
                         &id.plugin_id,
@@ -3198,7 +3456,9 @@ impl BrowserShell {
                 })
                 .map(|(id, _)| id.clone())
                 .collect();
-            candidates.sort_by(|a, b| (&a.plugin_id, &a.panel_key).cmp(&(&b.plugin_id, &b.panel_key)));
+            candidates.sort_by(|a, b| {
+                (&a.plugin_id, &a.panel_key, a.tab_id).cmp(&(&b.plugin_id, &b.panel_key, b.tab_id))
+            });
             candidates.pop()
         } else {
             None
@@ -4036,8 +4296,9 @@ impl BrowserShell {
         }
         if let Some((panel_id, panel_state)) = self.find_detached_panel_by_window(window_id) {
             let pal = self.content_palette_for_plugin(Some(&panel_id.plugin_id));
-            let target_tab = panel_state
-                .pinned_tab_id
+            let target_tab = panel_id
+                .tab_id
+                .or(panel_state.pinned_tab_id)
                 .or_else(|| self.focused_tree().and_then(|t| t.active_tab_id));
             if let Some(content) = self.router.view_plugin_panel(
                 &self.workspace,
@@ -4053,7 +4314,8 @@ impl BrowserShell {
             ) {
                 let mapped_content = content.map(ShellMessage::Plugin);
                 let pid_owned = panel_id.clone();
-                let allow_pin = target_tab.is_some() || panel_state.pinned_tab_id.is_some();
+                let allow_pin = !panel_id.is_tab_scoped()
+                    && (target_tab.is_some() || panel_state.pinned_tab_id.is_some());
                 let rendered = view_detached_panel(
                     panel_state,
                     mapped_content,
@@ -4341,14 +4603,30 @@ impl BrowserShell {
         let mut candidate_panels: Vec<&DockablePanelId> = self
             .dockable_panels
             .iter()
-            .filter(|(_, st)| st.is_open && !st.is_detached && is_focused_win)
+            .filter(|(id, st)| {
+                if !st.is_open || st.is_detached {
+                    return false;
+                }
+                if let Some(tid) = id.tab_id {
+                    active_tab_id == Some(tid)
+                } else if let Some(ptid) = st.pinned_tab_id {
+                    tab_tree.nodes.contains_key(&ptid)
+                } else {
+                    is_focused_win
+                }
+            })
             .map(|(id, _)| id)
             .collect();
-        candidate_panels.sort_by(|a, b| (&a.plugin_id, &a.panel_key).cmp(&(&b.plugin_id, &b.panel_key)));
+        candidate_panels.sort_by(|a, b| {
+            (&a.plugin_id, &a.panel_key, a.tab_id).cmp(&(&b.plugin_id, &b.panel_key, b.tab_id))
+        });
 
         for panel_id in candidate_panels {
             if let Some(panel_state) = self.dockable_panels.get(panel_id) {
-                let target_tab = panel_state.pinned_tab_id.or(active_tab_id);
+                let target_tab = panel_id
+                    .tab_id
+                    .or(panel_state.pinned_tab_id)
+                    .or(active_tab_id);
                 let panel_pal = self.content_palette_for_plugin(Some(&panel_id.plugin_id));
                 if let Some(content) = self.router.view_plugin_panel(
                     &self.workspace,
@@ -4364,7 +4642,8 @@ impl BrowserShell {
                 ) {
                     let mapped_content = content.map(ShellMessage::Plugin);
                     let pid_owned = panel_id.clone();
-                    let allow_pin = target_tab.is_some() || panel_state.pinned_tab_id.is_some();
+                    let allow_pin = !panel_id.is_tab_scoped()
+                        && (target_tab.is_some() || panel_state.pinned_tab_id.is_some());
                     layers.push(view_docked_panel(
                         panel_state,
                         mapped_content,

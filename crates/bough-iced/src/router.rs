@@ -2118,11 +2118,12 @@ impl ViewRouter {
                 .filter(|(id, st)| id.plugin_id == pid && st.is_open)
                 .map(|(id, st)| OpenPanelInfo {
                     panel_key: id.panel_key.clone(),
+                    tab_id: id.tab_id,
                     pinned_tab_id: st.pinned_tab_id,
                     is_detached: st.is_detached,
                 })
                 .collect();
-            panels.sort_by(|a, b| a.panel_key.cmp(&b.panel_key));
+            panels.sort_by(|a, b| (&a.panel_key, a.tab_id).cmp(&(&b.panel_key, b.tab_id)));
             entry.plugin.sync_open_panels_erased(panels);
         }
     }

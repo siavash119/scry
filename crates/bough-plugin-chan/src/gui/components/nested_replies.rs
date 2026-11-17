@@ -98,7 +98,11 @@ pub fn render_nested_replies_with_width<'a>(
                     .wrapping(Wrapping::None)
                     .color(p.accent),
             )
-            .on_press(PostStreamMessage::QuotePost(quoted_post.no))
+            .on_press(PostStreamMessage::QuotePostInThread {
+                board_code: info.board_code.to_string(),
+                thread_no: info.thread_no,
+                post_no: quoted_post.no,
+            })
             .on_right_press(PostStreamMessage::QuoteRightClicked {
                 target: QuoteTarget::Local(quoted_post.no),
             })

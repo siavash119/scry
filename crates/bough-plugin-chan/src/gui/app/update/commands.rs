@@ -12,7 +12,7 @@ use crate::gui::components::board_view::BoardMessage;
 use crate::gui::components::thread_view::ThreadViewMode;
 use crate::model::command::AppCommand;
 use crate::model::session::NavTarget;
-use crate::model::tab::{ChanRoute, TabId, TabKind};
+use crate::model::tab::{ChanRoute, TabKind};
 
 impl ChanPlugin {
     pub(crate) fn handle_command(
@@ -21,7 +21,6 @@ impl ChanPlugin {
         media: &mut bough_iced::MediaCache,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
-        qr_pinned_tab: Option<TabId>,
         cmd: AppCommand,
     ) -> Task<Message> {
         let active_id = topo.active_tab;
@@ -136,7 +135,6 @@ impl ChanPlugin {
                             media,
                             topo,
                             out,
-                            qr_pinned_tab,
                             Message::PostStream(PostStreamMessage::OpenMediaExternal(p_no)),
                         );
                     }
@@ -253,7 +251,6 @@ impl ChanPlugin {
                             media,
                             topo,
                             out,
-                            qr_pinned_tab,
                             Message::PostStream(PostStreamMessage::SelectPostAndSwitchView {
                                 post_no,
                                 mode: ThreadViewMode::All,
@@ -351,7 +348,6 @@ impl ChanPlugin {
                         media,
                         topo,
                         out,
-                        qr_pinned_tab,
                         Message::PostStream(PostStreamMessage::ViewModeChanged(new_mode)),
                     );
                 }
@@ -368,7 +364,6 @@ impl ChanPlugin {
                         media,
                         topo,
                         out,
-                        qr_pinned_tab,
                         Message::PostStream(PostStreamMessage::ViewModeChanged(new_mode)),
                     );
                 }
@@ -385,7 +380,6 @@ impl ChanPlugin {
                         media,
                         topo,
                         out,
-                        qr_pinned_tab,
                         Message::PostStream(PostStreamMessage::ViewModeChanged(new_mode)),
                     );
                 }
@@ -459,7 +453,6 @@ impl ChanPlugin {
                                 media,
                                 topo,
                                 out,
-                                qr_pinned_tab,
                                 Message::Board(BoardMessage::OpenCatalog(board_code)),
                             );
                         }
@@ -469,7 +462,6 @@ impl ChanPlugin {
                                 media,
                                 topo,
                                 out,
-                                qr_pinned_tab,
                                 Message::Catalog(
                                     crate::gui::components::catalog_view::CatalogMessage::BackToBoard,
                                 ),
@@ -481,7 +473,6 @@ impl ChanPlugin {
                                 media,
                                 topo,
                                 out,
-                                qr_pinned_tab,
                                 Message::PostStream(PostStreamMessage::BackToBoard),
                             );
                         }
@@ -515,24 +506,10 @@ impl ChanPlugin {
                 }
             }
             AppCommand::NextPage => {
-                return self.handle_board_message(
-                    tabs,
-                    media,
-                    topo,
-                    out,
-                    qr_pinned_tab,
-                    BoardMessage::NextPage,
-                );
+                return self.handle_board_message(tabs, media, topo, out, BoardMessage::NextPage);
             }
             AppCommand::PrevPage => {
-                return self.handle_board_message(
-                    tabs,
-                    media,
-                    topo,
-                    out,
-                    qr_pinned_tab,
-                    BoardMessage::PrevPage,
-                );
+                return self.handle_board_message(tabs, media, topo, out, BoardMessage::PrevPage);
             }
             AppCommand::FocusFilterInput => {
                 return focus(Id::new(bough_iced::FILTER_POSTS_INPUT_ID));
@@ -549,7 +526,6 @@ impl ChanPlugin {
                     media,
                     topo,
                     out,
-                    qr_pinned_tab,
                     Message::OpenArchive {
                         board_code: current_board,
                     },
@@ -718,7 +694,6 @@ impl ChanPlugin {
                                 media,
                                 topo,
                                 out,
-                                qr_pinned_tab,
                                 Message::CatalogSortChanged(next_sort),
                             );
                         }
@@ -826,27 +801,28 @@ impl ChanPlugin {
             AppCommand::QuoteSelectedPost => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);
-                    let target_post_no = {
+                    let target_ctx = {
                         let state = tabs.entry_or_default(id, is_priv);
                         state
                             .focused_post_with_context(&tab_kind, &self.compiled_filters)
-                            .map(|(p, _, _)| p.no)
+                            .map(|(p, thread_no, board_code)| (board_code, thread_no, p.no))
                     };
-                    if let Some(post_no) = target_post_no {
+                    if let Some((board_code, thread_no, post_no)) = target_ctx {
                         return self.handle_quick_reply_message(
                             tabs,
                             topo,
                             out,
-                            qr_pinned_tab,
-                            crate::gui::components::quick_reply::QuickReplyMessage::QuotePost(
+                            crate::gui::components::quick_reply::QuickReplyMessage::QuotePostWithContext {
+                                board_code,
+                                thread_no,
                                 post_no,
-                            ),
+                            },
                         );
                     }
                 }
             }
             AppCommand::ToggleQuickReply => {
-                if let Some(target_id) = Self::quick_reply_target_tab_id(topo, qr_pinned_tab) {
+                if let Some(target_id) = Self::quick_reply_target_tab_id(topo) {
                     let is_currently_open = tabs
                         .get(target_id)
                         .map(|s| s.draft.is_open)
@@ -856,7 +832,6 @@ impl ChanPlugin {
                             tabs,
                             topo,
                             out,
-                            qr_pinned_tab,
                             crate::gui::components::quick_reply::QuickReplyMessage::Close,
                         );
                     } else {
@@ -864,14 +839,13 @@ impl ChanPlugin {
                             tabs,
                             topo,
                             out,
-                            qr_pinned_tab,
                             crate::gui::components::quick_reply::QuickReplyMessage::Open,
                         );
                     }
                 }
             }
             AppCommand::LoadCaptcha => {
-                if let Some(target_id) = Self::quick_reply_target_tab_id(topo, qr_pinned_tab)
+                if let Some(target_id) = Self::quick_reply_target_tab_id(topo)
                     && tabs
                         .get(target_id)
                         .map(|s| s.draft.is_open)
@@ -881,13 +855,12 @@ impl ChanPlugin {
                         tabs,
                         topo,
                         out,
-                        qr_pinned_tab,
                         crate::gui::components::quick_reply::QuickReplyMessage::LoadCaptcha,
                     );
                 }
             }
             AppCommand::SubmitPost => {
-                if let Some(target_id) = Self::quick_reply_target_tab_id(topo, qr_pinned_tab)
+                if let Some(target_id) = Self::quick_reply_target_tab_id(topo)
                     && tabs
                         .get(target_id)
                         .map(|s| s.draft.is_open)
@@ -897,7 +870,6 @@ impl ChanPlugin {
                         tabs,
                         topo,
                         out,
-                        qr_pinned_tab,
                         crate::gui::components::quick_reply::QuickReplyMessage::Submit,
                     );
                 }
@@ -938,7 +910,6 @@ impl ChanPlugin {
                             tabs,
                             topo,
                             out,
-                            qr_pinned_tab,
                             crate::gui::components::quick_reply::QuickReplyMessage::OpenDeleteConfirm {
                                 post_no,
                                 board_code,
@@ -963,7 +934,7 @@ impl ChanPlugin {
                 }
             }
             AppCommand::TogglePostPreview => {
-                if let Some(target_id) = Self::quick_reply_target_tab_id(topo, qr_pinned_tab)
+                if let Some(target_id) = Self::quick_reply_target_tab_id(topo)
                     && tabs
                         .get(target_id)
                         .map(|s| s.draft.is_open)
@@ -973,13 +944,12 @@ impl ChanPlugin {
                         tabs,
                         topo,
                         out,
-                        qr_pinned_tab,
                         crate::gui::components::quick_reply::QuickReplyMessage::TogglePreviewMode,
                     );
                 }
             }
             AppCommand::ToggleCaptchaFocus => {
-                if let Some(target_id) = Self::quick_reply_target_tab_id(topo, qr_pinned_tab)
+                if let Some(target_id) = Self::quick_reply_target_tab_id(topo)
                     && tabs
                         .get(target_id)
                         .map(|s| s.draft.is_open)
@@ -989,7 +959,6 @@ impl ChanPlugin {
                         tabs,
                         topo,
                         out,
-                        qr_pinned_tab,
                         crate::gui::components::quick_reply::QuickReplyMessage::ToggleCaptchaFocus,
                     );
                 }
