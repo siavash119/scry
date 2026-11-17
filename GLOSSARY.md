@@ -41,8 +41,12 @@ _Avoid_: CardResizePolicy, HorizontalStretchMode
 ### Composition, Screenshots & Settings
 
 **PostDraft**:
-The per-tab reply or new-thread composition state owning author fields, file attachment options, preview mode, and interactive CAPTCHA challenge progress.
+The per-tab reply or new-thread composition state owning the selected `PostDestination`, keep-open-after-submit preference, author fields, file attachment options, preview mode, and interactive CAPTCHA challenge progress.
 _Avoid_: ReplyForm, ComposerState, DraftModel
+
+**PostDestination**:
+The selected posting target for a `PostDraft` — either a new thread on a specific board or a reply to a specific live thread available from the owning tab's context.
+_Avoid_: ReplyTarget, TargetRoute, PostEndpoint
 
 **PostScreenshot**:
 An offscreen-rendered image of a single focused post (with its inline nested replies), a `PostSelection`, or an entire Thread or Merged Container stream without window chrome or focus borders.

@@ -2047,12 +2047,12 @@ fn test_quick_reply_detached_window_and_auth_settings() {
     use rschan::model::api::PassAuthOutcome;
 
     let mut app = create_test_app();
-    let panel_id = DockablePanelId::new(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY);
     let t_id = app.add_tab(
         None,
         "/g/ - #800".to_string(),
         TabKind::thread("g".to_string(), 800, "Detach Test".to_string(), "4chan".to_string()),
     );
+    let panel_id = DockablePanelId::for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id);
     let _ = app.select_tab(t_id);
 
     // 1. Open Quick Reply and detach into a native OS window
@@ -2060,7 +2060,7 @@ fn test_quick_reply_detached_window_and_auth_settings() {
     assert!(app.tab(t_id).draft.is_open);
     assert!(app.is_quick_reply_panel_open());
     assert!(
-        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        app.dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
             .and_then(|p| p.detached_window_id)
             .is_none()
     );
@@ -2071,7 +2071,7 @@ fn test_quick_reply_detached_window_and_auth_settings() {
         action: DockablePanelAction::ToggleDetach,
     });
     let detached_id = app
-        .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
         .and_then(|p| p.detached_window_id)
         .expect("Should allocate detached window ID");
 
@@ -2082,25 +2082,20 @@ fn test_quick_reply_detached_window_and_auth_settings() {
         "rschan — ✏ Reply — /g/ #800"
     );
 
-    // 2. Pin to tab #800 and switch active tab -> Quick Reply stays locked to #800
-    let _ = app.update(ShellMessage::DockablePanel {
-        window_id: None,
-        panel_id: panel_id.clone(),
-        action: DockablePanelAction::TogglePin,
-    });
-    assert_eq!(app.quick_reply_pinned_tab(), Some(t_id));
-
+    // 2. Switching active tab keeps detached Quick Reply bound to #800 (never blank or hijacked!)
     let other_id = app.add_tab(
         None,
         "/a/ - Anime".to_string(),
         TabKind::board("a", "4chan"),
     );
     let _ = app.select_tab(other_id);
-    let target_tab_id = rschan::ChanPlugin::quick_reply_target_tab_id(
-        app.chan_topology(),
-        app.quick_reply_pinned_tab(),
+    assert_eq!(
+        app.window_title(detached_id),
+        "rschan — ✏ Reply — /g/ #800"
     );
-    assert_eq!(target_tab_id, Some(t_id));
+    assert!(app.is_quick_reply_panel_open_for_tab(t_id));
+    assert!(!app.is_quick_reply_panel_open_for_tab(other_id));
+    let _ = app.select_tab(t_id);
 
     // Toggle AlwaysOnTop and Dock back into main window
     let _ = app.update(ShellMessage::DockablePanel {
@@ -2109,7 +2104,7 @@ fn test_quick_reply_detached_window_and_auth_settings() {
         action: DockablePanelAction::ToggleAlwaysOnTop,
     });
     assert!(
-        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        app.dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
             .unwrap()
             .always_on_top
     );
@@ -2119,7 +2114,7 @@ fn test_quick_reply_detached_window_and_auth_settings() {
         action: DockablePanelAction::ToggleDetach,
     });
     assert!(
-        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        app.dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
             .and_then(|p| p.detached_window_id)
             .is_none()
     );
@@ -2140,7 +2135,7 @@ fn test_quick_reply_detached_window_and_auth_settings() {
         position: iced::Point::new(-200.0, 500.0),
     });
     assert!(
-        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        app.dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
             .and_then(|p| p.detached_window_id)
             .is_some(),
         "Dragging Quick Reply past outer window edge must auto-detach into an OS window"
@@ -2391,12 +2386,12 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
     use rschan::model::command::AppCommand;
 
     let mut app = create_test_app();
-    let panel_id = DockablePanelId::new(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY);
     let t_id = app.add_tab(
         None,
         "/g/ - #1200".to_string(),
         TabKind::thread("g", 1200, "Mouseless Test", "4chan"),
     );
+    let panel_id = DockablePanelId::for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id);
     let _ = app.select_tab(t_id);
 
     // Populate thread with posts: 1200 (OP), 1201 (You), 1202 (normal), 1203 (replies to 1201), 1204 (replies to 1201)
@@ -2493,12 +2488,12 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         action: DockablePanelAction::ToggleDetach,
     });
     assert!(
-        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        app.dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
             .unwrap()
             .is_detached
     );
     assert!(
-        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        app.dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
             .and_then(|p| p.detached_window_id)
             .is_some()
     );
@@ -2511,14 +2506,14 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
     });
     assert!(!app.tab(t_id).draft.is_open);
     assert!(
-        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        app.dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
             .and_then(|p| p.detached_window_id)
             .is_none()
     );
     let _ = app.send(Message::QuickReply(QuickReplyMessage::QuotePost(1201)));
     assert!(app.tab(t_id).draft.is_open);
     assert!(
-        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        app.dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
             .and_then(|p| p.detached_window_id)
             .is_some()
     );
@@ -2530,12 +2525,12 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
         action: DockablePanelAction::ToggleDetach,
     });
     assert!(
-        !app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        !app.dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
             .unwrap()
             .is_detached
     );
     assert!(
-        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        app.dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
             .and_then(|p| p.detached_window_id)
             .is_none()
     );
@@ -2639,14 +2634,15 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
     assert!(app.tab(t_id).draft.captcha_focused);
     assert_eq!(app.tab(t_id).draft.captcha_response, "12");
 
-    // 5. Post submission lifecycle:
-    // (a) When Pinned -> stays open after submit
-    let _ = app.update(ShellMessage::DockablePanel {
-        window_id: None,
-        panel_id: panel_id.clone(),
-        action: DockablePanelAction::TogglePin,
-    });
-    assert_eq!(app.quick_reply_pinned_tab(), Some(t_id));
+    // 5. Post submission lifecycle (`📌 Keep Open` via `Alt+i` / `ToggleKeepOpen`):
+    // (a) When `keep_open == true` -> stays open after submit
+    let _ = app.press_iced_key(
+        &Key::Character("i".into()),
+        &Code::KeyI,
+        &Modifiers::ALT,
+        true,
+    );
+    assert!(app.tab(t_id).draft.keep_open);
     let _ = app.send(Message::QuickReply(QuickReplyMessage::PostSubmitted {
         tab_id: t_id,
         is_new_thread: false,
@@ -2662,17 +2658,13 @@ fn test_mouseless_captcha_wizard_preview_toggle_pin_lifecycle_and_you_nav() {
     }));
     assert!(
         app.tab(t_id).draft.is_open,
-        "Pinned Quick Reply must remain open after post submission"
+        "Keep Open Quick Reply must remain open after post submission"
     );
     assert!(app.is_quick_reply_panel_open());
 
-    // (b) When Unpinned -> auto-closes after submit
-    let _ = app.update(ShellMessage::DockablePanel {
-        window_id: None,
-        panel_id,
-        action: DockablePanelAction::TogglePin,
-    });
-    assert!(app.quick_reply_pinned_tab().is_none());
+    // (b) When `keep_open == false` -> auto-closes after submit
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::ToggleKeepOpen));
+    assert!(!app.tab(t_id).draft.keep_open);
     let _ = app.send(Message::QuickReply(QuickReplyMessage::PostSubmitted {
         tab_id: t_id,
         is_new_thread: false,
@@ -2779,7 +2771,6 @@ fn test_detached_quick_reply_saves_and_restores_window_size() {
     use rschan::gui::components::quick_reply::QuickReplyMessage;
 
     let mut app = create_test_app();
-    let panel_id = DockablePanelId::new(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY);
 
     let t_id = app.add_tab(
         None,
@@ -2791,6 +2782,7 @@ fn test_detached_quick_reply_saves_and_restores_window_size() {
             "4chan".to_string(),
         ),
     );
+    let panel_id = DockablePanelId::for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id);
     let _ = app.select_tab(t_id);
 
     // Open and detach Quick Reply into native OS window
@@ -2801,7 +2793,7 @@ fn test_detached_quick_reply_saves_and_restores_window_size() {
         action: DockablePanelAction::ToggleDetach,
     });
     let detached_id = app
-        .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
         .and_then(|p| p.detached_window_id)
         .expect("Detached window should be open");
 
@@ -2814,7 +2806,7 @@ fn test_detached_quick_reply_saves_and_restores_window_size() {
 
     {
         let panel = app
-            .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
             .unwrap();
         assert_eq!(panel.width, 560.0);
         assert_eq!(panel.height, 620.0);
@@ -2855,14 +2847,14 @@ fn test_detached_quick_reply_saves_and_restores_window_size() {
         action: DockablePanelAction::Close,
     });
     assert!(
-        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        app.dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
             .and_then(|p| p.detached_window_id)
             .is_none()
     );
     let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
     {
         let panel = app
-            .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
             .unwrap();
         assert!(panel.detached_window_id.is_some());
         assert_eq!(panel.width, 560.0);
@@ -2879,7 +2871,6 @@ fn test_quick_reply_comment_minimum_height_and_resize_floor() {
     };
 
     let mut app = create_test_app();
-    let panel_id = DockablePanelId::new(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY);
     let t_id = app.add_tab(
         None,
         "/g/ - #3100".to_string(),
@@ -2890,6 +2881,7 @@ fn test_quick_reply_comment_minimum_height_and_resize_floor() {
             "4chan".to_string(),
         ),
     );
+    let panel_id = DockablePanelId::for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id);
     let _ = app.select_tab(t_id);
 
     let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
@@ -2899,7 +2891,9 @@ fn test_quick_reply_comment_minimum_height_and_resize_floor() {
     );
 
     // Simulate a large minimum panel height (e.g. when CAPTCHA + subject + error are open)
-    if let Some(panel) = app.dockable_panel_mut(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY) {
+    if let Some(panel) =
+        app.dockable_panel_for_tab_mut(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
+    {
         panel.min_height = 560.0;
         panel.height = 560.0;
     }
@@ -2922,7 +2916,7 @@ fn test_quick_reply_comment_minimum_height_and_resize_floor() {
     let _ = app.update(ShellMessage::DockablePanelPointerReleased);
 
     assert_eq!(
-        app.dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        app.dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, t_id)
             .unwrap()
             .height,
         560.0
@@ -4880,5 +4874,596 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
         );
     }
 }
+
+#[test]
+fn test_unified_post_destinations_context_quoting_dead_target_guard_and_multi_tab_reply_refresh() {
+    use rschan::bough_core::TabModifyOp;
+    use rschan::gui::components::PostStreamMessage;
+    use rschan::gui::components::board_view::BoardMessage;
+    use rschan::gui::components::quick_reply::QuickReplyMessage;
+    use rschan::model::api::catalog::CatalogThread;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::posting::{PostSubmissionOutcome, parse_captcha_json};
+    use rschan::model::api::{IndexPage, PageThread, Thread};
+    use rschan::model::command::AppCommand;
+    use rschan::model::session::{CatalogSort, PostDestination};
+
+    let mut app = create_test_app();
+
+    // 1. Thread tab destinations: live thread -> `[Reply, NewThread]` (default `Reply`);
+    //    archived/closed/404 thread -> `[NewThread]` only (default `NewThread`).
+    let live_thread_tab = app.add_tab(
+        None,
+        "/g/ - #5000".to_string(),
+        TabKind::thread(
+            "g".to_string(),
+            5000,
+            "Rust Compiler Thread".to_string(),
+            "4chan".to_string(),
+        ),
+    );
+    app.tab_mut(live_thread_tab).set_thread_data(Some(Thread {
+        posts: vec![
+            Post {
+                no: 5000,
+                sub: Some("Rust Compiler Thread".to_string()),
+                com: Some("OP body".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 5001,
+                com: Some("First reply".to_string()),
+                ..Default::default()
+            },
+        ],
+    }));
+
+    let closed_thread_tab = app.add_tab(
+        None,
+        "/g/ - #5099".to_string(),
+        TabKind::thread(
+            "g".to_string(),
+            5099,
+            "Closed Thread".to_string(),
+            "4chan".to_string(),
+        ),
+    );
+    app.tab_mut(closed_thread_tab).set_thread_data(Some(Thread {
+        posts: vec![Post {
+            no: 5099,
+            closed: Some(1),
+            com: Some("Locked OP".to_string()),
+            ..Default::default()
+        }],
+    }));
+
+    {
+        let topo = app.chan_topology();
+        let live_opts = app
+            .chan()
+            .available_post_destinations(app.tabs(), topo, live_thread_tab);
+        assert_eq!(live_opts.len(), 2);
+        assert_eq!(
+            live_opts[0].destination,
+            PostDestination::Reply {
+                board_code: "g".to_string(),
+                thread_no: 5000,
+            }
+        );
+        assert_eq!(
+            live_opts[1].destination,
+            PostDestination::NewThread {
+                board_code: "g".to_string(),
+            }
+        );
+        assert_eq!(
+            app.chan()
+                .default_post_destination(app.tabs(), topo, live_thread_tab),
+            Some(PostDestination::Reply {
+                board_code: "g".to_string(),
+                thread_no: 5000,
+            })
+        );
+
+        let closed_opts =
+            app.chan()
+                .available_post_destinations(app.tabs(), topo, closed_thread_tab);
+        assert_eq!(closed_opts.len(), 1);
+        assert_eq!(
+            closed_opts[0].destination,
+            PostDestination::NewThread {
+                board_code: "g".to_string(),
+            }
+        );
+    }
+
+    // 2. Board Index & Catalog destinations:
+    //    - Board Index: `[NewThread("/g/"), Reply(#6100)]` (omitting archived #6199); default on open = `NewThread`.
+    //    - Catalog: `[NewThread("/vt/"), Reply(#7200), Reply(#7100)]` in active sort order (omitting closed #7299).
+    let board_tab = app.add_tab(
+        None,
+        "/g/ - Technology".to_string(),
+        TabKind::board("g".to_string(), "4chan".to_string()),
+    );
+    app.tab_mut(board_tab).set_board_data(Some(IndexPage {
+        threads: vec![
+            PageThread {
+                posts: vec![
+                    Post {
+                        no: 6100,
+                        sub: Some("Linux Kernel".to_string()),
+                        com: Some("Board OP".to_string()),
+                        ..Default::default()
+                    },
+                    Post {
+                        no: 6105,
+                        com: Some("Preview reply on board index".to_string()),
+                        ..Default::default()
+                    },
+                ],
+            },
+            PageThread {
+                posts: vec![Post {
+                    no: 6199,
+                    archived: Some(1),
+                    com: Some("Archived board thread".to_string()),
+                    ..Default::default()
+                }],
+            },
+        ],
+    }));
+
+    let _ = app.select_tab(board_tab);
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
+    assert_eq!(
+        app.tab(board_tab).draft.destination,
+        Some(PostDestination::NewThread {
+            board_code: "g".to_string(),
+        }),
+        "Opening Quick Reply on Board Index via `a`/toolbar must default to New Thread"
+    );
+    {
+        let topo = app.chan_topology();
+        let board_opts = app
+            .chan()
+            .available_post_destinations(app.tabs(), topo, board_tab);
+        assert_eq!(
+            board_opts
+                .iter()
+                .map(|o| &o.destination)
+                .collect::<Vec<_>>(),
+            vec![
+                &PostDestination::NewThread {
+                    board_code: "g".to_string(),
+                },
+                &PostDestination::Reply {
+                    board_code: "g".to_string(),
+                    thread_no: 6100,
+                },
+            ]
+        );
+    }
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::Close));
+
+    // Board Index preview reply click-quoting (`BoardMessage::QuotePost` on #6105 inside thread #6100):
+    // Closed/empty composer auto-selects `Reply { board_code: "g", thread_no: 6100 }` and inserts `>>6105`!
+    let _ = app.send(Message::Board(BoardMessage::QuotePost {
+        thread_no: 6100,
+        post_no: 6105,
+    }));
+    assert!(app.tab(board_tab).draft.is_open);
+    assert_eq!(
+        app.tab(board_tab).draft.destination,
+        Some(PostDestination::Reply {
+            board_code: "g".to_string(),
+            thread_no: 6100,
+        })
+    );
+    assert_eq!(app.tab(board_tab).draft.comment.trim(), ">>6105");
+
+    // Catalog tab sorted by Replies descending: #7200 (50 replies) comes before #7100 (10 replies),
+    // and closed #7299 is excluded!
+    let catalog_tab = app.add_tab(
+        None,
+        "/vt/ - Catalog".to_string(),
+        TabKind::catalog("vt".to_string(), "4chan".to_string()),
+    );
+    {
+        let st = app.tab_mut(catalog_tab);
+        st.set_catalog_sort(CatalogSort::Replies);
+        st.set_catalog_data(Some(vec![
+            CatalogThread {
+                no: 7100,
+                sub: Some("Smaller Thread".to_string()),
+                replies: Some(10),
+                ..Default::default()
+            },
+            CatalogThread {
+                no: 7200,
+                sub: Some("Bigger Thread".to_string()),
+                replies: Some(50),
+                ..Default::default()
+            },
+            CatalogThread {
+                no: 7299,
+                closed: Some(1),
+                replies: Some(5),
+                ..Default::default()
+            },
+        ]));
+    }
+    {
+        let topo = app.chan_topology();
+        let cat_opts = app
+            .chan()
+            .available_post_destinations(app.tabs(), topo, catalog_tab);
+        assert_eq!(
+            cat_opts.iter().map(|o| &o.destination).collect::<Vec<_>>(),
+            vec![
+                &PostDestination::NewThread {
+                    board_code: "vt".to_string(),
+                },
+                &PostDestination::Reply {
+                    board_code: "vt".to_string(),
+                    thread_no: 7200,
+                },
+                &PostDestination::Reply {
+                    board_code: "vt".to_string(),
+                    thread_no: 7100,
+                },
+            ]
+        );
+    }
+    // Pressing `q` (`QuoteSelectedPost`) on Catalog auto-sets `Reply` to the focused catalog thread (#7200)
+    let _ = app.select_tab(catalog_tab);
+    let _ = app.cmd(AppCommand::QuoteSelectedPost);
+    assert_eq!(
+        app.tab(catalog_tab).draft.destination,
+        Some(PostDestination::Reply {
+            board_code: "vt".to_string(),
+            thread_no: 7200,
+        })
+    );
+    assert_eq!(app.tab(catalog_tab).draft.comment.trim(), ">>7200");
+
+    // Archive tab remains strictly read-only (`available_post_destinations` is empty, `Open` refuses)
+    let archive_tab = app.add_tab(
+        None,
+        "Local Archives".to_string(),
+        TabKind::archive(None),
+    );
+    let _ = app.select_tab(archive_tab);
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
+    assert!(!app.tab(archive_tab).draft.is_open);
+
+    // 3. Container tab with multi-board child threads (`/g/ #8000`, `/g/ #8100`, `/vt/ #9000`, plus dead `/g/ #8999`):
+    //    - Default on open = focused post's live thread (`/vt/ #9000`)
+    //    - `j`/`k` scrolling does NOT mutate `draft.destination`
+    //    - Container draft is 100% independent of child `Thread` tabs' drafts
+    //    - CAPTCHA state preserved when switching `/g/ #8000` -> `/g/ #8100`, cleared when switching to `/vt/ #9000` or `NewThread("/g/")`
+    //    - Click-quoting when non-empty locks `PostDestination` and uses `>>no` (same board) vs `>>>/vt/9001` (cross-board)!
+    let container_tab = app.add_container(None, "Dev + VT Container");
+    let child_g1 = app.add_tab(
+        Some(container_tab),
+        "/g/ - #8000".to_string(),
+        TabKind::thread(
+            "g".to_string(),
+            8000,
+            "Thread G1".to_string(),
+            "4chan".to_string(),
+        ),
+    );
+    app.tab_mut(child_g1).set_thread_data(Some(Thread {
+        posts: vec![Post {
+            no: 8000,
+            time: 100,
+            sub: Some("Thread G1".to_string()),
+            com: Some("G1 OP".to_string()),
+            ..Default::default()
+        }],
+    }));
+    let child_g2 = app.add_tab(
+        Some(container_tab),
+        "/g/ - #8100".to_string(),
+        TabKind::thread(
+            "g".to_string(),
+            8100,
+            "Thread G2".to_string(),
+            "4chan".to_string(),
+        ),
+    );
+    app.tab_mut(child_g2).set_thread_data(Some(Thread {
+        posts: vec![Post {
+            no: 8100,
+            time: 200,
+            sub: Some("Thread G2".to_string()),
+            com: Some("G2 OP".to_string()),
+            ..Default::default()
+        }],
+    }));
+    let child_vt = app.add_tab(
+        Some(container_tab),
+        "/vt/ - #9000".to_string(),
+        TabKind::thread(
+            "vt".to_string(),
+            9000,
+            "Thread VT".to_string(),
+            "4chan".to_string(),
+        ),
+    );
+    app.tab_mut(child_vt).set_thread_data(Some(Thread {
+        posts: vec![
+            Post {
+                no: 9000,
+                time: 300,
+                sub: Some("Thread VT".to_string()),
+                com: Some("VT OP".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 9001,
+                time: 310,
+                com: Some("VT Reply".to_string()),
+                ..Default::default()
+            },
+        ],
+    }));
+    let child_dead = app.add_tab(
+        Some(container_tab),
+        "/g/ - #8999".to_string(),
+        TabKind::thread(
+            "g".to_string(),
+            8999,
+            "Dead Thread".to_string(),
+            "4chan".to_string(),
+        ),
+    );
+    app.tab_mut(child_dead).mark_dead();
+
+    // Select container_tab (rebuilds `merged_posts`: idx 0=#8000, 1=#8100, 2=#9000, 3=#9001)
+    let _ = app.select_tab(container_tab);
+    app.tab_mut(container_tab).focused_idx = 3; // Focused on #9001 in `/vt/ #9000`
+
+    {
+        let topo = app.chan_topology();
+        let cont_opts =
+            app.chan()
+                .available_post_destinations(app.tabs(), topo, container_tab);
+        assert_eq!(
+            cont_opts.iter().map(|o| &o.destination).collect::<Vec<_>>(),
+            vec![
+                &PostDestination::Reply {
+                    board_code: "g".to_string(),
+                    thread_no: 8000,
+                },
+                &PostDestination::Reply {
+                    board_code: "g".to_string(),
+                    thread_no: 8100,
+                },
+                &PostDestination::Reply {
+                    board_code: "vt".to_string(),
+                    thread_no: 9000,
+                },
+                &PostDestination::NewThread {
+                    board_code: "g".to_string(),
+                },
+                &PostDestination::NewThread {
+                    board_code: "vt".to_string(),
+                },
+            ],
+            "Container destinations must list live child Reply targets in sidebar order followed by distinct-board NewThread options"
+        );
+    }
+
+    // Open Quick Reply on Container -> defaults to focused post's thread (`Reply /vt/ #9000`)
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
+    assert_eq!(
+        app.tab(container_tab).draft.destination,
+        Some(PostDestination::Reply {
+            board_code: "vt".to_string(),
+            thread_no: 9000,
+        })
+    );
+
+    // Scrolling with `k` (`NavigatePrev`) moves focus without silently mutating `draft.destination`!
+    let _ = app.cmd(AppCommand::NavigatePrev);
+    let _ = app.cmd(AppCommand::NavigatePrev);
+    assert_eq!(app.tab(container_tab).focused_idx, 1);
+    assert_eq!(
+        app.tab(container_tab).draft.destination,
+        Some(PostDestination::Reply {
+            board_code: "vt".to_string(),
+            thread_no: 9000,
+        })
+    );
+
+    // Switch destination to `Reply /g/ #8000`, load a CAPTCHA challenge, then verify CAPTCHA scope rules:
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::DestinationChanged(
+        PostDestination::Reply {
+            board_code: "g".to_string(),
+            thread_no: 8000,
+        },
+    )));
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let html = format!(
+        r#"<html><body><script>window.parent.postMessage({{"twister":{{"challenge":"tw_cont","ttl":120,"ticket":"tkt","tasks":[{{"str":"Pick","items":["{0}","{0}"]}}]}}}}, '*');</script></body></html>"#,
+        png_b64
+    );
+    let challenge = parse_captcha_json(&html).unwrap();
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::CaptchaLoaded {
+        tab_id: container_tab,
+        result: Ok(challenge),
+    }));
+    assert!(app.tab(container_tab).draft.captcha_challenge.is_some());
+
+    // Switching between two `Reply` targets on `/g/` (#8000 -> #8100) PRESERVES loaded CAPTCHA!
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::DestinationChanged(
+        PostDestination::Reply {
+            board_code: "g".to_string(),
+            thread_no: 8100,
+        },
+    )));
+    assert!(
+        app.tab(container_tab).draft.captcha_challenge.is_some(),
+        "Switching Reply targets on the same board must preserve CAPTCHA state"
+    );
+
+    // Switching to `NewThread("/g/")` (is_new_thread changes `0` -> `1`) INVALIDATES CAPTCHA!
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::DestinationChanged(
+        PostDestination::NewThread {
+            board_code: "g".to_string(),
+        },
+    )));
+    assert!(
+        app.tab(container_tab).draft.captcha_challenge.is_none(),
+        "Switching Reply -> NewThread must invalidate CAPTCHA challenge"
+    );
+
+    // While container draft is still content-empty, click-quoting `#8000` (`QuotePostInThread`)
+    // auto-switches destination from `NewThread("/g/")` to `Reply("/g/", 8000)` and inserts `>>8000`!
+    let _ = app.send(Message::PostStream(PostStreamMessage::QuotePostInThread {
+        board_code: "g".to_string(),
+        thread_no: 8000,
+        post_no: 8000,
+    }));
+    assert_eq!(
+        app.tab(container_tab).draft.destination,
+        Some(PostDestination::Reply {
+            board_code: "g".to_string(),
+            thread_no: 8000,
+        })
+    );
+    assert_eq!(app.tab(container_tab).draft.comment.trim(), ">>8000");
+    assert_eq!(
+        app.tab(child_g1).draft.comment,
+        "",
+        "Container draft must never mutate child Thread tab's independent PostDraft"
+    );
+
+    // Now that container draft is NON-EMPTY (`">>8000\n"`):
+    // - Click-quoting `#8100` on `/g/` keeps destination locked to `/g/ #8000` and appends same-board `>>8100`
+    // - Click-quoting `#9001` on `/vt/` keeps destination locked to `/g/ #8000` and appends cross-board `>>>/vt/9001`!
+    let _ = app.send(Message::PostStream(PostStreamMessage::QuotePostInThread {
+        board_code: "g".to_string(),
+        thread_no: 8100,
+        post_no: 8100,
+    }));
+    let _ = app.send(Message::PostStream(PostStreamMessage::QuotePostInThread {
+        board_code: "vt".to_string(),
+        thread_no: 9000,
+        post_no: 9001,
+    }));
+    assert_eq!(
+        app.tab(container_tab).draft.destination,
+        Some(PostDestination::Reply {
+            board_code: "g".to_string(),
+            thread_no: 8000,
+        }),
+        "Non-empty composer must keep PostDestination locked on subsequent click-quotes"
+    );
+    let comment_body = app.tab(container_tab).draft.comment.clone();
+    assert!(comment_body.contains(">>8000"));
+    assert!(comment_body.contains(">>8100"));
+    assert!(comment_body.contains(">>>/vt/9001"));
+
+    // 4. Mid-draft dead target guard:
+    //    Mark `child_g1` (`/g/ #8000`) as 404 while `container_tab` has a non-empty draft targeting it:
+    //    - `view_post_destinations` prepends `⚠ [Dead / Closed] /g/ #8000` (`is_dead == true`)
+    //    - `LoadCaptcha` and `Submit` refuse cleanly with `status_error` while preserving draft comment!
+    app.tab_mut(child_g1).mark_dead();
+    let _ = app.shell.modify_focused_tab(TabModifyOp::SetBadge {
+        tab_id: child_g1,
+        badge: rschan::bough_core::TabBadge {
+            alert_label: Some("404".to_string()),
+            ..Default::default()
+        },
+    });
+    {
+        let topo = app.chan_topology();
+        let (view_opts, selected) =
+            app.chan()
+                .view_post_destinations(app.tabs(), topo, container_tab);
+        assert!(view_opts[0].is_dead);
+        assert!(view_opts[0].label.contains("⚠ [Dead / Closed] /g/ #8000"));
+        assert_eq!(selected.as_ref().map(|o| o.is_dead), Some(true));
+    }
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::LoadCaptcha));
+    assert!(!app.tab(container_tab).draft.is_loading_captcha);
+    assert!(
+        app.tab(container_tab)
+            .draft
+            .status_error
+            .as_deref()
+            .is_some_and(|e| e.contains("Target thread is closed or 404"))
+    );
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::Submit));
+    assert!(!app.tab(container_tab).draft.is_submitting);
+    assert_eq!(app.tab(container_tab).draft.comment, comment_body);
+
+    // 5. Switch destination to live `/g/ #8100` and submit Reply from `container_tab`:
+    //    - Focus stays on `container_tab`
+    //    - Both `container_tab` AND matching open `child_g2` (`/g/ #8100`) trigger refresh (resetting `last_refresh_at`)
+    //    - Unrelated `child_vt` (`/vt/ #9000`) does NOT refresh
+    //    - `(You)` post `#8155` is recorded in `child_g2` and `archive.db`!
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::DestinationChanged(
+        PostDestination::Reply {
+            board_code: "g".to_string(),
+            thread_no: 8100,
+        },
+    )));
+    let stale_instant = std::time::Instant::now() - std::time::Duration::from_secs(120);
+    app.tab_mut(child_g2).thread_session_mut().last_refresh_at = stale_instant;
+    app.tab_mut(child_vt).thread_session_mut().last_refresh_at = stale_instant;
+    app.chan_mut().is_refreshing = false;
+
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::PostSubmitted {
+        tab_id: container_tab,
+        is_new_thread: false,
+        password: "pwd_multi".to_string(),
+        subject: String::new(),
+        comment: comment_body,
+        result: Ok(PostSubmissionOutcome {
+            board: "g".to_string(),
+            thread_no: 8100,
+            post_no: 8155,
+            set_cookies: Vec::new(),
+        }),
+    }));
+
+    assert_eq!(
+        app.active_tab_id(),
+        Some(container_tab),
+        "Submitting a Reply from Container must keep focus on the Container tab"
+    );
+    assert!(
+        !app.tab(container_tab).draft.is_open,
+        "Container Quick Reply should close after submit when keep_open is false"
+    );
+    assert!(
+        app.chan().is_refreshing,
+        "Submitting a Reply must initiate background refresh"
+    );
+    assert!(
+        app.tab(child_g2)
+            .thread_session()
+            .unwrap()
+            .last_refresh_at
+            > stale_instant,
+        "Submitting a Reply to /g/ #8100 from Container must also refresh open live Thread tab child_g2"
+    );
+    assert!(
+        app.tab(child_g2).you_posts.contains_key(&8155),
+        "Matching open Thread tab must immediately know about the newly submitted (You) post"
+    );
+    assert_eq!(
+        app.tab(child_vt)
+            .thread_session()
+            .unwrap()
+            .last_refresh_at,
+        stale_instant,
+        "Unrelated Thread tab on /vt/ must not be refreshed"
+    );
+}
+
 
 

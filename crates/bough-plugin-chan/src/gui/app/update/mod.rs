@@ -31,7 +31,6 @@ impl ChanPlugin {
         media: &mut bough_iced::MediaCache,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
-        qr_pinned_tab: Option<TabId>,
         message: Message,
     ) -> Task<Message> {
         match message {
@@ -317,9 +316,7 @@ impl ChanPlugin {
                 }
                 Task::none()
             }
-            Message::CommandTriggered(cmd) => {
-                self.handle_command(tabs, media, topo, out, qr_pinned_tab, cmd)
-            }
+            Message::CommandTriggered(cmd) => self.handle_command(tabs, media, topo, out, cmd),
             Message::Settings(settings_msg) => {
                 self.handle_settings_message(tabs, topo, out, settings_msg)
             }
@@ -547,35 +544,21 @@ impl ChanPlugin {
                 Task::none()
             }
             Message::Catalog(cat_msg) => {
-                self.handle_catalog_message(tabs, media, topo, out, qr_pinned_tab, cat_msg)
+                self.handle_catalog_message(tabs, media, topo, out, cat_msg)
             }
             Message::Archive(archive_msg) => {
                 self.handle_archive_message(tabs, topo, out, archive_msg)
             }
             Message::Board(board_msg) => {
-                self.handle_board_message(tabs, media, topo, out, qr_pinned_tab, board_msg)
+                self.handle_board_message(tabs, media, topo, out, board_msg)
             }
             Message::PostStream(post_stream_msg) => {
-                self.handle_post_stream_message(
-                    tabs,
-                    media,
-                    topo,
-                    out,
-                    qr_pinned_tab,
-                    post_stream_msg,
-                )
+                self.handle_post_stream_message(tabs, media, topo, out, post_stream_msg)
             }
-            Message::QuickReply(qr_msg) => {
-                self.handle_quick_reply_message(tabs, topo, out, qr_pinned_tab, qr_msg)
+            Message::QuickReply(qr_msg) => self.handle_quick_reply_message(tabs, topo, out, qr_msg),
+            Message::QuickReplyForTab(tab_id, qr_msg) => {
+                self.handle_quick_reply_message_for_tab(tabs, topo, out, Some(tab_id), qr_msg)
             }
-            Message::QuickReplyForTab(tab_id, qr_msg) => self.handle_quick_reply_message_for_tab(
-                tabs,
-                topo,
-                out,
-                qr_pinned_tab,
-                Some(tab_id),
-                qr_msg,
-            ),
         }
     }
 
@@ -585,7 +568,6 @@ impl ChanPlugin {
         media: &mut bough_iced::MediaCache,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
-        qr_pinned_tab: Option<TabId>,
         msg: crate::gui::components::catalog_view::CatalogMessage,
     ) -> Task<Message> {
         use crate::gui::components::catalog_view::CatalogMessage;
@@ -606,14 +588,9 @@ impl ChanPlugin {
                 thread_no,
                 title,
             } => self.open_child_thread_tab_in_background(topo, out, board_code, thread_no, title),
-            CatalogMessage::SortChanged(sort) => self.update_inner(
-                tabs,
-                media,
-                topo,
-                out,
-                qr_pinned_tab,
-                Message::CatalogSortChanged(sort),
-            ),
+            CatalogMessage::SortChanged(sort) => {
+                self.update_inner(tabs, media, topo, out, Message::CatalogSortChanged(sort))
+            }
             CatalogMessage::FilterChanged(query) => {
                 if let Some(id) = topo.active_tab {
                     let is_private = self.is_tab_private(tabs, topo, id);
@@ -659,7 +636,6 @@ impl ChanPlugin {
                 media,
                 topo,
                 out,
-                qr_pinned_tab,
                 Message::CommandTriggered(crate::model::command::AppCommand::ToggleQuickReply),
             ),
         }

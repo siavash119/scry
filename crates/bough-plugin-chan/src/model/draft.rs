@@ -1,13 +1,87 @@
+use std::fmt;
 use std::path::PathBuf;
 
 use crate::model::api::CaptchaChallenge;
 use crate::model::api::posting::PostSubmissionRequest;
+
+/// Target board and optional parent thread for a `PostDraft` submission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PostDestination {
+    NewThread { board_code: String },
+    Reply { board_code: String, thread_no: u64 },
+}
+
+impl PostDestination {
+    /// Returns the board code without leading/trailing slashes.
+    pub fn board_code(&self) -> &str {
+        match self {
+            PostDestination::NewThread { board_code }
+            | PostDestination::Reply { board_code, .. } => board_code.trim_matches('/'),
+        }
+    }
+
+    /// Returns `Some(thread_no)` when replying to an existing thread, or `None` for a new thread.
+    pub fn thread_no(&self) -> Option<u64> {
+        match self {
+            PostDestination::NewThread { .. } => None,
+            PostDestination::Reply { thread_no, .. } => Some(*thread_no),
+        }
+    }
+
+    /// Returns `true` when creating a new thread (`resto = 0`).
+    pub fn is_new_thread(&self) -> bool {
+        matches!(self, PostDestination::NewThread { .. })
+    }
+
+    /// Returns `true` when `self` and `other` point to the same destination (case-insensitive board code).
+    pub fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                PostDestination::NewThread { board_code: a },
+                PostDestination::NewThread { board_code: b },
+            ) => a.trim_matches('/').eq_ignore_ascii_case(b.trim_matches('/')),
+            (
+                PostDestination::Reply {
+                    board_code: a,
+                    thread_no: t1,
+                },
+                PostDestination::Reply {
+                    board_code: b,
+                    thread_no: t2,
+                },
+            ) => t1 == t2 && a.trim_matches('/').eq_ignore_ascii_case(b.trim_matches('/')),
+            _ => false,
+        }
+    }
+
+    /// Returns `true` when `self` and `other` share the same 4chan CAPTCHA scope (`(board_lower, is_new_thread)`).
+    pub fn same_captcha_scope(&self, other: &Self) -> bool {
+        self.board_code().eq_ignore_ascii_case(other.board_code())
+            && self.is_new_thread() == other.is_new_thread()
+    }
+}
+
+/// Formatted item in the Quick Reply `PostDestination` dropdown selector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostDestinationOption {
+    pub destination: PostDestination,
+    pub label: String,
+    pub is_dead: bool,
+}
+
+impl fmt::Display for PostDestinationOption {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.label)
+    }
+}
 
 /// Per-tab draft state for the Quick Reply / New Thread composer.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PostDraft {
     pub is_open: bool,
     pub is_collapsed: bool,
+    pub keep_open: bool,
+    pub destination: Option<PostDestination>,
     pub preview_mode: bool,
     pub show_subject: bool,
     pub name: String,
@@ -35,17 +109,15 @@ pub struct PostDraft {
 impl PostDraft {
     pub const CAPTCHA_RELOAD_COOLDOWN_SECS: u64 = 30;
 
-    /// Clears the draft fields after a successful post or thread submission while preserving user name.
-    pub fn clear_after_submit(&mut self) {
-        self.is_open = false;
-        self.is_collapsed = false;
-        self.preview_mode = false;
-        self.options.clear();
-        self.subject.clear();
-        self.comment.clear();
-        self.file_path = None;
-        self.clipboard_image_png = None;
-        self.spoiler = false;
+    /// Returns `true` when no comment text or file/clipboard attachment has been entered.
+    pub fn is_content_empty(&self) -> bool {
+        self.comment.trim().is_empty()
+            && self.file_path.is_none()
+            && self.clipboard_image_png.is_none()
+    }
+
+    /// Resets any loaded or in-flight CAPTCHA challenge state.
+    pub fn clear_captcha_state(&mut self) {
         self.captcha_challenge = None;
         self.captcha_loaded_at = None;
         self.captcha_focused = false;
@@ -55,6 +127,41 @@ impl PostDraft {
         self.captcha_response.clear();
         self.captcha_task_selections.clear();
         self.is_loading_captcha = false;
+    }
+
+    /// Updates `self.destination`, clearing loaded CAPTCHA state only when `(board_code_lower, is_new_thread)` changes.
+    pub fn set_destination(&mut self, next: PostDestination) {
+        if self
+            .destination
+            .as_ref()
+            .is_some_and(|prev| !prev.same_captcha_scope(&next))
+        {
+            self.clear_captcha_state();
+        }
+        if !self
+            .destination
+            .as_ref()
+            .is_some_and(|prev| prev.same_target(&next))
+        {
+            self.status_error = None;
+            self.status_info = None;
+        }
+        self.destination = Some(next);
+    }
+
+    /// Clears the draft fields after a successful post or thread submission while preserving user name,
+    /// `destination`, `keep_open`, and `randomize_filename`.
+    pub fn clear_after_submit(&mut self) {
+        self.is_open = self.keep_open;
+        self.is_collapsed = false;
+        self.preview_mode = false;
+        self.options.clear();
+        self.subject.clear();
+        self.comment.clear();
+        self.file_path = None;
+        self.clipboard_image_png = None;
+        self.spoiler = false;
+        self.clear_captcha_state();
         self.is_submitting = false;
         self.status_error = None;
         self.status_info = None;
@@ -458,6 +565,58 @@ mod tests {
         assert_eq!(
             PostDraft::format_submitted_thread_title("g", 42, "", ""),
             "/g/ - #42"
+        );
+    }
+
+    #[test]
+    fn test_post_destination_captcha_invalidation_and_keep_open() {
+        let mut draft = PostDraft::default();
+        assert!(draft.is_content_empty());
+
+        draft.set_destination(PostDestination::Reply {
+            board_code: "g".to_string(),
+            thread_no: 100,
+        });
+        draft.captcha_challenge = Some(CaptchaChallenge::default());
+        draft.captcha_response = "123".to_string();
+
+        // Switching between two Reply targets on the same board preserves CAPTCHA state
+        draft.set_destination(PostDestination::Reply {
+            board_code: "G".to_string(),
+            thread_no: 200,
+        });
+        assert!(draft.captcha_challenge.is_some());
+        assert_eq!(draft.captcha_response, "123");
+
+        // Switching to NewThread on the same board invalidates CAPTCHA state (`thread_id=0` vs `>0`)
+        draft.set_destination(PostDestination::NewThread {
+            board_code: "g".to_string(),
+        });
+        assert!(draft.captcha_challenge.is_none());
+        assert!(draft.captcha_response.is_empty());
+
+        // Switching across boards invalidates CAPTCHA state
+        draft.captcha_challenge = Some(CaptchaChallenge::default());
+        draft.captcha_response = "456".to_string();
+        draft.set_destination(PostDestination::NewThread {
+            board_code: "a".to_string(),
+        });
+        assert!(draft.captcha_challenge.is_none());
+        assert!(draft.captcha_response.is_empty());
+
+        // keep_open controls post-submit `is_open` while preserving destination
+        draft.is_open = true;
+        draft.keep_open = true;
+        draft.comment = "hello".to_string();
+        assert!(!draft.is_content_empty());
+        draft.clear_after_submit();
+        assert!(draft.is_open);
+        assert!(draft.is_content_empty());
+        assert_eq!(
+            draft.destination,
+            Some(PostDestination::NewThread {
+                board_code: "a".to_string()
+            })
         );
     }
 }

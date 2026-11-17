@@ -629,7 +629,17 @@ impl ChanPlugin {
         thread_no: u64,
         title: String,
     ) -> Task<Message> {
-        let parent_id = topo.active_tab;
+        self.open_child_thread_tab_from(topo.active_tab, out, board_code, thread_no, title)
+    }
+
+    pub(crate) fn open_child_thread_tab_from(
+        &self,
+        parent_id: Option<TabId>,
+        out: &mut ChanOutcome,
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    ) -> Task<Message> {
         let clean_board = board_code.trim_matches('/').to_lowercase();
         out.nav_actions.push((
             parent_id,
@@ -732,7 +742,20 @@ impl ChanPlugin {
         tabs: &mut PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
     ) -> Task<Message> {
-        if let Some((tab_id, tab_kind)) = Self::active_tab_kind(topo) {
+        let Some(tab_id) = topo.active_tab else {
+            return Task::none();
+        };
+        self.manual_refresh_tab(tabs, topo, tab_id)
+    }
+
+    /// Triggers an explicit refresh from the network for `tab_id` regardless of whether it is focused.
+    pub(crate) fn manual_refresh_tab(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+    ) -> Task<Message> {
+        if let Some(tab_kind) = Self::tab_kind(topo, tab_id) {
             let is_private = self.is_tab_private(tabs, topo, tab_id);
             let store_opt = (!is_private).then(|| self.archive.clone());
             match &tab_kind {
@@ -745,11 +768,15 @@ impl ChanPlugin {
                         state.focused_idx = 0;
                     }
                     self.ensure_focused_item_visible_for_kind(tabs, topo, tab_id, &tab_kind);
-                    let scroll_task = scroll_to(
-                        Id::new(BOARD_SCROLLABLE_ID),
-                        AbsoluteOffset { x: 0.0, y: 0.0 },
-                        iced::widget::operation::Animation::Instant,
-                    );
+                    let scroll_task = if topo.active_tab == Some(tab_id) {
+                        scroll_to(
+                            Id::new(BOARD_SCROLLABLE_ID),
+                            AbsoluteOffset { x: 0.0, y: 0.0 },
+                            iced::widget::operation::Animation::Instant,
+                        )
+                    } else {
+                        Task::none()
+                    };
                     let fetch_task =
                         fetch_board(self.client.clone(), store_opt, tab_id, board_code, *page);
                     return Task::batch(vec![scroll_task, fetch_task]);
@@ -778,11 +805,15 @@ impl ChanPlugin {
                         state.focused_idx = 0;
                     }
                     self.ensure_focused_item_visible_for_kind(tabs, topo, tab_id, &tab_kind);
-                    let scroll_task = scroll_to(
-                        Id::new(CATALOG_SCROLLABLE_ID),
-                        AbsoluteOffset { x: 0.0, y: 0.0 },
-                        iced::widget::operation::Animation::Instant,
-                    );
+                    let scroll_task = if topo.active_tab == Some(tab_id) {
+                        scroll_to(
+                            Id::new(CATALOG_SCROLLABLE_ID),
+                            AbsoluteOffset { x: 0.0, y: 0.0 },
+                            iced::widget::operation::Animation::Instant,
+                        )
+                    } else {
+                        Task::none()
+                    };
                     let fetch_task =
                         fetch_catalog(self.client.clone(), store_opt, tab_id, board_code);
                     return Task::batch(vec![scroll_task, fetch_task]);
@@ -806,6 +837,67 @@ impl ChanPlugin {
             }
         }
         Task::none()
+    }
+
+    /// Refreshes any live open `ChanRoute::Thread` tabs matching `(board_code, thread_no)` other than `exclude_tab`,
+    /// returning `(refreshed_count, task)`.
+    pub(crate) fn refresh_matching_open_thread_tabs(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        exclude_tab: TabId,
+        board_code: &str,
+        thread_no: u64,
+    ) -> (usize, Task<Message>) {
+        let target_board = board_code.trim_matches('/');
+        if target_board.is_empty() || thread_no == 0 {
+            return (0, Task::none());
+        }
+        let matching_tabs: Vec<(TabId, String, u64, bool)> = topo
+            .open_tabs()
+            .into_iter()
+            .filter_map(|t| {
+                if t.tab_id == exclude_tab || t.badge.alert_label.as_deref() == Some("404") {
+                    return None;
+                }
+                if let ChanRoute::Thread {
+                    board_code: b,
+                    thread_no: tno,
+                    ..
+                } = t.route
+                    && *tno == thread_no
+                    && b.trim_matches('/').eq_ignore_ascii_case(target_board)
+                {
+                    Some((t.tab_id, b.clone(), *tno, t.is_private))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        let mut tasks = Vec::new();
+        for (other_tid, b, tno, tab_is_priv) in matching_tabs {
+            let is_private = tab_is_priv || self.is_tab_private(tabs, topo, other_tid);
+            let state = tabs.entry_or_default(other_tid, is_private);
+            if state.is_dead() {
+                continue;
+            }
+            state.reset_refresh_timer();
+            state.set_is_auto_updating(false);
+            let store_opt = (!is_private).then(|| self.archive.clone());
+            tasks.push(fetch_thread(
+                self.client.clone(),
+                store_opt,
+                other_tid,
+                &b,
+                tno,
+            ));
+        }
+        let count = tasks.len();
+        if count > 0 {
+            self.is_refreshing = true;
+        }
+        (count, Task::batch(tasks))
     }
 
     /// Triggers an immediate network refresh for all non-dead open `ChanRoute::Thread` tabs (`R` / `RefreshAllThreads`),

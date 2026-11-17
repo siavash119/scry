@@ -87,7 +87,7 @@ The per-plugin tab-state store inside `ViewRouter` owning each tab's live plugin
 _Avoid_: TabStateMap, StashCache
 
 **DockablePanel**:
-A floating, draggable, resizable, tab-pinnable secondary panel hosted by `BrowserShell` on behalf of a `ViewPlugin` that switches seamlessly between an in-window viewport-clamped overlay and a detached operating-system `AuxiliaryWindow`.
+A floating, draggable, resizable secondary panel hosted by `BrowserShell` on behalf of a `ViewPlugin` — either workspace-scoped (a single panel across tabs, optionally pinned to one tab) or tab-scoped (at most one panel per tab, visible inline only on its owning tab when docked and remaining bound to its owning tab when detached) — that switches seamlessly between an in-window viewport-clamped overlay and a detached operating-system `AuxiliaryWindow`.
 _Avoid_: FloatingModal, PopoutWidget
 
 **AuxiliaryWindow**:

@@ -2793,7 +2793,7 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
     assert!(app.is_quick_reply_panel_open());
     assert!(!app.tab(thread_tab_id).draft.spoiler);
     assert!(!app.tab(thread_tab_id).draft.randomize_filename);
-    assert!(app.quick_reply_pinned_tab().is_none());
+    assert!(!app.tab(thread_tab_id).draft.keep_open);
 
     let _ = app.press_iced_key(&Key::Character("s".into()), &Code::KeyS, &Modifiers::ALT, true);
     assert!(app.tab(thread_tab_id).draft.options.contains("sage"));
@@ -2805,7 +2805,7 @@ fn test_keyboard_only_mouseless_workflows_and_vim_keybinds() {
     assert!(app.tab(thread_tab_id).draft.randomize_filename);
 
     let _ = app.press_iced_key(&Key::Character("i".into()), &Code::KeyI, &Modifiers::ALT, true);
-    assert_eq!(app.quick_reply_pinned_tab(), Some(thread_tab_id));
+    assert!(app.tab(thread_tab_id).draft.keep_open);
 
     // Close Quick Reply
     let _ = app.cmd(AppCommand::ToggleQuickReply);

@@ -12,39 +12,398 @@ use crate::gui::components::quick_reply::{
     QUICK_REPLY_CAPTCHA_INPUT_ID, QUICK_REPLY_CAPTCHA_SOLVER_FOCUS_ID,
     QUICK_REPLY_COMMENT_INPUT_ID, QuickReplyMessage,
 };
-use crate::model::session::PostDraft;
+use crate::model::session::{
+    PostDestination, PostDestinationOption, PostDraft, is_thread_visible,
+};
 use crate::model::tab::{ChanRoute, TabId, TabKind};
 
 pub const QUICK_REPLY_PANEL_KEY: &str = "quick_reply";
 
+fn clean_thread_label_suffix(board_code: &str, thread_no: u64, raw: &str) -> String {
+    let b = board_code.trim_matches('/');
+    let trimmed = raw.trim();
+    let prefix = format!("/{}/ - ", b);
+    let stripped = if trimmed.len() >= prefix.len()
+        && trimmed.is_char_boundary(prefix.len())
+        && trimmed[..prefix.len()].eq_ignore_ascii_case(&prefix)
+    {
+        trimmed[prefix.len()..].trim()
+    } else {
+        trimmed
+    };
+    let num_tag = format!("#{}", thread_no);
+    if stripped.is_empty() || stripped == num_tag || stripped == thread_no.to_string() {
+        return String::new();
+    }
+    let single_line: String = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    let max_chars = 44;
+    if single_line.chars().count() > max_chars {
+        let mut s: String = single_line.chars().take(max_chars).collect();
+        s.push('…');
+        s
+    } else {
+        single_line
+    }
+}
+
+fn format_reply_destination_label(board_code: &str, thread_no: u64, raw_title: &str) -> String {
+    let b = board_code.trim_matches('/');
+    let suffix = clean_thread_label_suffix(b, thread_no, raw_title);
+    if suffix.is_empty() {
+        format!("Reply — /{}/ #{}", b, thread_no)
+    } else {
+        format!("Reply — /{}/ #{} — {}", b, thread_no, suffix)
+    }
+}
+
+fn format_new_thread_destination_label(board_code: &str) -> String {
+    format!("New Thread — /{}/", board_code.trim_matches('/'))
+}
+
 impl ChanPlugin {
-    /// Returns the tab ID currently targeted by the Quick Reply composer
-    /// (either the pinned tab if set, or the active tab).
-    pub fn quick_reply_target_tab_id(
-        topo: ChanTopology<'_>,
-        pinned_tab: Option<TabId>,
-    ) -> Option<TabId> {
-        pinned_tab.or(topo.active_tab)
+    /// Returns the tab ID currently targeted by Quick Reply in the active window context.
+    pub fn quick_reply_target_tab_id(topo: ChanTopology<'_>) -> Option<TabId> {
+        topo.active_tab
     }
 
-    fn open_quick_reply_panel_and_focus(out: &mut ChanOutcome) -> Task<Message> {
-        out.panel_actions.push(bough_iced::PluginPanelAction::Open {
-            panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
-            pin_to_tab: None,
-        });
+    fn open_quick_reply_panel_and_focus(out: &mut ChanOutcome, tab_id: TabId) -> Task<Message> {
+        out.panel_actions
+            .push(bough_iced::PluginPanelAction::OpenForTab {
+                panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
+                tab_id,
+            });
         focus(Id::new(QUICK_REPLY_COMMENT_INPUT_ID))
     }
 
-    fn close_quick_reply_panel_if_all_closed(
+    fn close_quick_reply_panel_for_tab(out: &mut ChanOutcome, tab_id: TabId) {
+        out.panel_actions
+            .push(bough_iced::PluginPanelAction::CloseForTab {
+                panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
+                tab_id,
+            });
+    }
+
+    fn is_thread_tab_dead_or_closed(
+        &self,
         tabs: &PluginTabStore<TabSession>,
-        out: &mut ChanOutcome,
-    ) {
-        if !tabs.iter_live().any(|(_, s)| s.draft.is_open) {
-            out.panel_actions
-                .push(bough_iced::PluginPanelAction::Close {
-                    panel_key: QUICK_REPLY_PANEL_KEY.to_string(),
-                });
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+    ) -> bool {
+        if Self::is_tab_dead(topo, tab_id) {
+            return true;
         }
+        let Some(state) = tabs.get(tab_id) else {
+            return false;
+        };
+        if state.is_dead() {
+            return true;
+        }
+        state
+            .thread_data()
+            .and_then(|t| t.op())
+            .is_some_and(|op| op.is_archived() || op.closed == Some(1))
+    }
+
+    fn thread_tab_title_hint(
+        tabs: &PluginTabStore<TabSession>,
+        tab_id: TabId,
+        route_title: &str,
+    ) -> String {
+        if let Some(op) = tabs
+            .get(tab_id)
+            .and_then(|s| s.thread_data())
+            .and_then(|t| t.op())
+        {
+            if let Some(sub) = op.sub.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                return sub.to_string();
+            }
+            let com = op.clean_comment();
+            if !com.trim().is_empty() {
+                return com;
+            }
+        }
+        route_title.to_string()
+    }
+
+    /// Computes all live `PostDestinationOption`s available on `tab_id`.
+    pub fn available_post_destinations(
+        &self,
+        tabs: &PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+    ) -> Vec<PostDestinationOption> {
+        let Some(kind) = Self::tab_kind(topo, tab_id) else {
+            return Vec::new();
+        };
+        match kind {
+            TabKind::View(ChanRoute::Thread {
+                board_code,
+                thread_no,
+                title,
+                ..
+            }) => {
+                let b = board_code.trim_matches('/').to_string();
+                let mut opts = Vec::with_capacity(2);
+                if !self.is_thread_tab_dead_or_closed(tabs, topo, tab_id) {
+                    let hint = Self::thread_tab_title_hint(tabs, tab_id, &title);
+                    opts.push(PostDestinationOption {
+                        destination: PostDestination::Reply {
+                            board_code: b.clone(),
+                            thread_no,
+                        },
+                        label: format_reply_destination_label(&b, thread_no, &hint),
+                        is_dead: false,
+                    });
+                }
+                opts.push(PostDestinationOption {
+                    destination: PostDestination::NewThread {
+                        board_code: b.clone(),
+                    },
+                    label: format_new_thread_destination_label(&b),
+                    is_dead: false,
+                });
+                opts
+            }
+            TabKind::Container => {
+                let container_state = tabs.get(tab_id);
+                let mut reply_opts = Vec::new();
+                let mut seen_threads = std::collections::HashSet::new();
+                let mut seen_boards: Vec<String> = Vec::new();
+                let push_board = |boards: &mut Vec<String>, b: &str| {
+                    let clean = b.trim_matches('/').to_string();
+                    if !clean.is_empty()
+                        && !boards.iter().any(|existing| existing.eq_ignore_ascii_case(&clean))
+                    {
+                        boards.push(clean);
+                    }
+                };
+
+                for (cid, route) in topo.container_children(tab_id) {
+                    match route {
+                        ChanRoute::Thread {
+                            board_code,
+                            thread_no,
+                            title,
+                            ..
+                        } => {
+                            let b = board_code.trim_matches('/').to_string();
+                            push_board(&mut seen_boards, &b);
+
+                            let closed_in_merged = container_state.is_some_and(|cs| {
+                                cs.merged_posts().iter().any(|item| {
+                                    item.thread_no == *thread_no
+                                        && item.post.no == *thread_no
+                                        && item.board_code.trim_matches('/').eq_ignore_ascii_case(&b)
+                                        && (item.post.is_archived() || item.post.closed == Some(1))
+                                })
+                            });
+                            if self.is_thread_tab_dead_or_closed(tabs, topo, cid)
+                                || closed_in_merged
+                            {
+                                continue;
+                            }
+                            if seen_threads.insert((b.to_ascii_lowercase(), *thread_no)) {
+                                let mut hint = Self::thread_tab_title_hint(tabs, cid, title);
+                                if clean_thread_label_suffix(&b, *thread_no, &hint).is_empty()
+                                    && let Some(cs) = container_state
+                                    && let Some(op_item) = cs.merged_posts().iter().find(|i| {
+                                        i.thread_no == *thread_no
+                                            && i.post.no == *thread_no
+                                            && i.board_code
+                                                .trim_matches('/')
+                                                .eq_ignore_ascii_case(&b)
+                                    })
+                                {
+                                    if let Some(sub) = op_item
+                                        .post
+                                        .sub
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|s| !s.is_empty())
+                                    {
+                                        hint = sub.to_string();
+                                    } else {
+                                        let com = op_item.post.clean_comment();
+                                        if !com.trim().is_empty() {
+                                            hint = com;
+                                        }
+                                    }
+                                }
+                                reply_opts.push(PostDestinationOption {
+                                    destination: PostDestination::Reply {
+                                        board_code: b.clone(),
+                                        thread_no: *thread_no,
+                                    },
+                                    label: format_reply_destination_label(&b, *thread_no, &hint),
+                                    is_dead: false,
+                                });
+                            }
+                        }
+                        ChanRoute::Board { board_code, .. }
+                        | ChanRoute::Catalog { board_code, .. } => {
+                            push_board(&mut seen_boards, board_code);
+                        }
+                        _ => {}
+                    }
+                }
+
+                for b in seen_boards {
+                    reply_opts.push(PostDestinationOption {
+                        destination: PostDestination::NewThread {
+                            board_code: b.clone(),
+                        },
+                        label: format_new_thread_destination_label(&b),
+                        is_dead: false,
+                    });
+                }
+                reply_opts
+            }
+            TabKind::View(ChanRoute::Board { board_code, .. }) => {
+                let b = board_code.trim_matches('/').to_string();
+                let mut opts = vec![PostDestinationOption {
+                    destination: PostDestination::NewThread {
+                        board_code: b.clone(),
+                    },
+                    label: format_new_thread_destination_label(&b),
+                    is_dead: false,
+                }];
+                if let Some(state) = tabs.get(tab_id)
+                    && let Some(index) = state.board_data()
+                {
+                    for t in &index.threads {
+                        if !is_thread_visible(t, &b, &state.search_filter, &self.compiled_filters) {
+                            continue;
+                        }
+                        let Some(op) = t.op() else {
+                            continue;
+                        };
+                        if op.is_archived() || op.closed == Some(1) {
+                            continue;
+                        }
+                        let hint = op
+                            .sub
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| op.clean_comment());
+                        opts.push(PostDestinationOption {
+                            destination: PostDestination::Reply {
+                                board_code: b.clone(),
+                                thread_no: op.no,
+                            },
+                            label: format_reply_destination_label(&b, op.no, &hint),
+                            is_dead: false,
+                        });
+                    }
+                }
+                opts
+            }
+            TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
+                let b = board_code.trim_matches('/').to_string();
+                let mut opts = vec![PostDestinationOption {
+                    destination: PostDestination::NewThread {
+                        board_code: b.clone(),
+                    },
+                    label: format_new_thread_destination_label(&b),
+                    is_dead: false,
+                }];
+                if let Some(state) = tabs.get(tab_id) {
+                    for ct in state.visible_catalog_threads(&b, &self.compiled_filters) {
+                        if ct.is_closed() {
+                            continue;
+                        }
+                        let hint = ct
+                            .sub
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| ct.clean_com().to_string());
+                        opts.push(PostDestinationOption {
+                            destination: PostDestination::Reply {
+                                board_code: b.clone(),
+                                thread_no: ct.no,
+                            },
+                            label: format_reply_destination_label(&b, ct.no, &hint),
+                            is_dead: false,
+                        });
+                    }
+                }
+                opts
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Computes the default `PostDestination` when opening Quick Reply on `tab_id`.
+    pub fn default_post_destination(
+        &self,
+        tabs: &PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+    ) -> Option<PostDestination> {
+        let opts = self.available_post_destinations(tabs, topo, tab_id);
+        if opts.is_empty() {
+            return None;
+        }
+        if matches!(Self::tab_kind(topo, tab_id), Some(TabKind::Container))
+            && let Some(state) = tabs.get(tab_id)
+            && let Some((_post, focused_thread_no, focused_board)) =
+                state.focused_post_with_context(&TabKind::Container, &self.compiled_filters)
+        {
+            let target = PostDestination::Reply {
+                board_code: focused_board,
+                thread_no: focused_thread_no,
+            };
+            if let Some(found) = opts.iter().find(|o| o.destination.same_target(&target)) {
+                return Some(found.destination.clone());
+            }
+        }
+        opts.first().map(|o| o.destination.clone())
+    }
+
+    /// Returns `(options, selected_option)` for rendering the `PostDestination` dropdown on `tab_id`,
+    /// synthesizing a leading `⚠ [Dead / Closed]` entry if `draft.destination` points to a thread
+    /// that is no longer live/open.
+    pub fn view_post_destinations(
+        &self,
+        tabs: &PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+    ) -> (Vec<PostDestinationOption>, Option<PostDestinationOption>) {
+        let mut options = self.available_post_destinations(tabs, topo, tab_id);
+        let desired = tabs
+            .get(tab_id)
+            .and_then(|s| s.draft.destination.clone())
+            .or_else(|| self.default_post_destination(tabs, topo, tab_id));
+        let Some(dest) = desired else {
+            return (options, None);
+        };
+        if let Some(found) = options.iter().find(|o| o.destination.same_target(&dest)).cloned() {
+            return (options, Some(found));
+        }
+        let dead_label = match &dest {
+            PostDestination::Reply {
+                board_code,
+                thread_no,
+            } => format!(
+                "⚠ [Dead / Closed] /{}/ #{}",
+                board_code.trim_matches('/'),
+                thread_no
+            ),
+            PostDestination::NewThread { board_code } => format!(
+                "⚠ [Unavailable] New Thread — /{}/",
+                board_code.trim_matches('/')
+            ),
+        };
+        let dead_opt = PostDestinationOption {
+            destination: dest,
+            label: dead_label,
+            is_dead: true,
+        };
+        options.insert(0, dead_opt.clone());
+        (options, Some(dead_opt))
     }
 
     /// Loads persisted `(You)` post numbers and passwords from `archive.db` into `TabSession`
@@ -121,37 +480,68 @@ impl ChanPlugin {
         self.sync_tab_unread_badges(tabs, topo, out, tab_id);
     }
 
-    /// Resolves `(board_code, Option<thread_no>)` for posting on `tab_id`.
-    pub(crate) fn resolve_posting_target(
+    /// Validates that `tab_id`'s effective `PostDestination` is currently live and returns `(board_code, Option<thread_no>)`.
+    pub(crate) fn resolve_live_posting_target(
         &self,
         tabs: &PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
         tab_id: TabId,
-    ) -> Option<(String, Option<u64>)> {
-        match Self::tab_kind(topo, tab_id)? {
-            TabKind::View(ChanRoute::Thread {
-                board_code,
-                thread_no,
-                ..
-            }) => Some((board_code, Some(thread_no))),
-            TabKind::View(ChanRoute::Board { board_code, .. })
-            | TabKind::View(ChanRoute::Catalog { board_code, .. }) => Some((board_code, None)),
-            TabKind::Container => {
-                if let Some(state) = tabs.get(tab_id)
-                    && let Some(item) = state
-                        .merged_posts()
-                        .get(state.focused_idx)
-                        .or_else(|| state.merged_posts().first())
-                {
-                    return Some((item.board_code.clone(), Some(item.thread_no)));
-                }
-                let children = Self::collect_child_threads(topo, tab_id);
-                children
-                    .first()
-                    .map(|c| (c.board_code.clone(), Some(c.thread_no)))
-            }
-            _ => None,
+    ) -> Result<(String, Option<u64>), String> {
+        let options = self.available_post_destinations(tabs, topo, tab_id);
+        if options.is_empty() {
+            return Err("Posting is not available on this tab.".to_string());
         }
+        let desired = tabs
+            .get(tab_id)
+            .and_then(|s| s.draft.destination.clone())
+            .or_else(|| self.default_post_destination(tabs, topo, tab_id));
+        let Some(dest) = desired else {
+            return Err("Select a post destination.".to_string());
+        };
+        if let Some(live_opt) = options
+            .iter()
+            .find(|o| !o.is_dead && o.destination.same_target(&dest))
+        {
+            Ok((
+                live_opt.destination.board_code().to_string(),
+                live_opt.destination.thread_no(),
+            ))
+        } else {
+            Err("Target thread is closed or 404. Select another destination.".to_string())
+        }
+    }
+
+    /// Ensures `tab_id` can open Quick Reply and initializes or refreshes `draft.destination` when opening an empty draft.
+    pub(crate) fn sync_draft_destination_on_open(
+        &self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+        was_open: bool,
+    ) -> bool {
+        let options = self.available_post_destinations(tabs, topo, tab_id);
+        if options.is_empty() {
+            return false;
+        }
+        let default_dest = self.default_post_destination(tabs, topo, tab_id);
+        let is_priv = self.is_tab_private(tabs, topo, tab_id);
+        let state = tabs.entry_or_default(tab_id, is_priv);
+        let needs_default = match &state.draft.destination {
+            None => true,
+            Some(cur) => {
+                if !was_open && state.draft.is_content_empty() {
+                    true
+                } else if state.draft.is_content_empty() {
+                    !options.iter().any(|o| o.destination.same_target(cur))
+                } else {
+                    false
+                }
+            }
+        };
+        if needs_default && let Some(dest) = default_dest {
+            state.draft.set_destination(dest);
+        }
+        true
     }
 
     /// Ensures the target tab's `PostDraft` is initialized with the default post name
@@ -162,7 +552,9 @@ impl ChanPlugin {
         topo: ChanTopology<'_>,
         tab_id: TabId,
     ) -> Task<Message> {
-        if self.resolve_posting_target(tabs, topo, tab_id).is_none() {
+        if self.available_post_destinations(tabs, topo, tab_id).is_empty()
+            && tabs.get(tab_id).is_none_or(|s| s.draft.destination.is_none())
+        {
             return Task::none();
         }
         let default_name = self.settings.default_post_name.clone();
@@ -180,7 +572,6 @@ impl ChanPlugin {
         tabs: &mut PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
-        qr_pinned_tab: Option<TabId>,
         tab_id: TabId,
         focused: bool,
     ) -> Task<Message> {
@@ -214,7 +605,6 @@ impl ChanPlugin {
                 tabs,
                 topo,
                 out,
-                qr_pinned_tab,
                 Some(tab_id),
                 QuickReplyMessage::LoadCaptcha,
             );
@@ -235,11 +625,28 @@ impl ChanPlugin {
         tab_id: TabId,
         post_no: u64,
     ) {
-        let Some((board_code, thread_no_opt)) = self.resolve_posting_target(tabs, topo, tab_id)
-        else {
+        let Some(kind) = Self::tab_kind(topo, tab_id) else {
             return;
         };
-        let thread_no = thread_no_opt.unwrap_or(post_no);
+        let resolved = tabs
+            .get(tab_id)
+            .and_then(|s| s.post_with_context_by_no(&kind, post_no))
+            .map(|(_p, t_no, b_code)| (b_code, t_no))
+            .or(match kind {
+                TabKind::View(ChanRoute::Thread {
+                    board_code,
+                    thread_no,
+                    ..
+                }) => Some((board_code, thread_no)),
+                TabKind::View(ChanRoute::Board { board_code, .. })
+                | TabKind::View(ChanRoute::Catalog { board_code, .. }) => {
+                    Some((board_code, post_no))
+                }
+                _ => None,
+            });
+        let Some((board_code, thread_no)) = resolved else {
+            return;
+        };
         let default_pwd = self.settings.deletion_password.clone();
         let is_private = self.is_tab_private(tabs, topo, tab_id);
         let is_now_you = if is_private {
@@ -266,11 +673,10 @@ impl ChanPlugin {
         tabs: &mut PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
-        qr_pinned_tab: Option<TabId>,
         msg: QuickReplyMessage,
     ) -> Task<Message> {
-        let target_opt = Self::quick_reply_target_tab_id(topo, qr_pinned_tab);
-        self.handle_quick_reply_message_for_tab(tabs, topo, out, qr_pinned_tab, target_opt, msg)
+        let target_opt = Self::quick_reply_target_tab_id(topo);
+        self.handle_quick_reply_message_for_tab(tabs, topo, out, target_opt, msg)
     }
 
     pub(crate) fn handle_quick_reply_message_for_tab(
@@ -278,20 +684,18 @@ impl ChanPlugin {
         tabs: &mut PluginTabStore<TabSession>,
         topo: ChanTopology<'_>,
         out: &mut ChanOutcome,
-        qr_pinned_tab: Option<TabId>,
         target_opt: Option<TabId>,
         msg: QuickReplyMessage,
     ) -> Task<Message> {
-        let Some(target_id) =
-            target_opt.or_else(|| Self::quick_reply_target_tab_id(topo, qr_pinned_tab))
-        else {
+        let Some(target_id) = target_opt.or_else(|| Self::quick_reply_target_tab_id(topo)) else {
             return Task::none();
         };
         let is_priv = self.is_tab_private(tabs, topo, target_id);
 
         match msg {
             QuickReplyMessage::Open => {
-                if self.resolve_posting_target(tabs, topo, target_id).is_none() {
+                let was_open = tabs.get(target_id).is_some_and(|s| s.draft.is_open);
+                if !self.sync_draft_destination_on_open(tabs, topo, target_id, was_open) {
                     return Task::none();
                 }
                 {
@@ -300,11 +704,16 @@ impl ChanPlugin {
                     state.draft.captcha_focused = false;
                 }
                 let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, target_id);
-                let focus_task = Self::open_quick_reply_panel_and_focus(out);
+                let focus_task = Self::open_quick_reply_panel_and_focus(out, target_id);
                 Task::batch(vec![prep_task, focus_task])
             }
             QuickReplyMessage::ToggleOpen => {
-                if self.resolve_posting_target(tabs, topo, target_id).is_none() {
+                let was_open = tabs
+                    .get(target_id)
+                    .is_some_and(|s| s.draft.is_open && !s.draft.is_collapsed);
+                if !was_open
+                    && !self.sync_draft_destination_on_open(tabs, topo, target_id, false)
+                {
                     return Task::none();
                 }
                 let default_name = self.settings.default_post_name.clone();
@@ -316,13 +725,13 @@ impl ChanPlugin {
                         .draft
                         .captcha_focused = false;
                     let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, target_id);
-                    let focus_task = Self::open_quick_reply_panel_and_focus(out);
+                    let focus_task = Self::open_quick_reply_panel_and_focus(out, target_id);
                     Task::batch(vec![prep_task, focus_task])
                 } else {
                     tabs.entry_or_default(target_id, is_priv)
                         .draft
                         .captcha_focused = false;
-                    Self::close_quick_reply_panel_if_all_closed(tabs, out);
+                    Self::close_quick_reply_panel_for_tab(out, target_id);
                     Task::none()
                 }
             }
@@ -330,7 +739,18 @@ impl ChanPlugin {
                 let state = tabs.entry_or_default(target_id, is_priv);
                 state.draft.is_open = false;
                 state.draft.captcha_focused = false;
-                Self::close_quick_reply_panel_if_all_closed(tabs, out);
+                Self::close_quick_reply_panel_for_tab(out, target_id);
+                Task::none()
+            }
+            QuickReplyMessage::ToggleKeepOpen => {
+                let draft = &mut tabs.entry_or_default(target_id, is_priv).draft;
+                draft.keep_open = !draft.keep_open;
+                Task::none()
+            }
+            QuickReplyMessage::DestinationChanged(dest) => {
+                tabs.entry_or_default(target_id, is_priv)
+                    .draft
+                    .set_destination(dest);
                 Task::none()
             }
             QuickReplyMessage::TogglePreviewMode => {
@@ -405,18 +825,61 @@ impl ChanPlugin {
                 focus(Id::new(QUICK_REPLY_COMMENT_INPUT_ID))
             }
             QuickReplyMessage::QuotePost(post_no) => {
-                if self.resolve_posting_target(tabs, topo, target_id).is_none() {
+                let resolved_ctx = Self::tab_kind(topo, target_id).and_then(|kind| {
+                    tabs.get(target_id)
+                        .and_then(|s| s.post_with_context_by_no(&kind, post_no))
+                        .map(|(_p, t_no, b_code)| (b_code, t_no))
+                        .or(match kind {
+                            TabKind::View(ChanRoute::Thread {
+                                board_code,
+                                thread_no,
+                                ..
+                            }) => Some((board_code, thread_no)),
+                            _ => None,
+                        })
+                });
+                let (board_code, thread_no) = resolved_ctx.unwrap_or_default();
+                self.handle_quick_reply_message_for_tab(
+                    tabs,
+                    topo,
+                    out,
+                    Some(target_id),
+                    QuickReplyMessage::QuotePostWithContext {
+                        board_code,
+                        thread_no,
+                        post_no,
+                    },
+                )
+            }
+            QuickReplyMessage::QuotePostWithContext {
+                board_code,
+                thread_no,
+                post_no,
+            } => {
+                if self.available_post_destinations(tabs, topo, target_id).is_empty() {
                     return Task::none();
                 }
+                let default_dest = self.default_post_destination(tabs, topo, target_id);
                 let default_name = self.settings.default_post_name.clone();
                 {
                     let state = tabs.entry_or_default(target_id, is_priv);
-                    state.quote_post_into_draft(post_no, None, &default_name);
+                    state.quote_post_with_context_into_draft(
+                        post_no,
+                        &board_code,
+                        thread_no,
+                        None,
+                        &default_name,
+                    );
+                    if state.draft.destination.is_none()
+                        && let Some(dest) = default_dest
+                    {
+                        state.draft.set_destination(dest);
+                    }
                     state.draft.captcha_focused = false;
                     state.sync_draft_comment_editor();
                 }
                 let prep_task = self.prepare_quick_reply_for_tab(tabs, topo, target_id);
-                let focus_task = Self::open_quick_reply_panel_and_focus(out);
+                let focus_task = Self::open_quick_reply_panel_and_focus(out, target_id);
                 Task::batch(vec![prep_task, focus_task])
             }
             QuickReplyMessage::FilePathChanged(path_str) => {
@@ -502,7 +965,6 @@ impl ChanPlugin {
                                 tabs,
                                 topo,
                                 out,
-                                qr_pinned_tab,
                                 Some(target_id),
                                 QuickReplyMessage::PasteClipboardImage,
                             ),
@@ -526,7 +988,6 @@ impl ChanPlugin {
                         tabs,
                         topo,
                         out,
-                        qr_pinned_tab,
                         Some(target_id),
                         QuickReplyMessage::PasteClipboardImage,
                     );
@@ -534,21 +995,14 @@ impl ChanPlugin {
                 Task::none()
             }
             QuickReplyMessage::SetCaptchaFocus(focused) => {
-                self.set_captcha_focus_for_tab(tabs, topo, out, qr_pinned_tab, target_id, focused)
+                self.set_captcha_focus_for_tab(tabs, topo, out, target_id, focused)
             }
             QuickReplyMessage::ToggleCaptchaFocus => {
                 let is_currently_focused = tabs
                     .get(target_id)
                     .map(|s| s.draft.captcha_focused)
                     .unwrap_or(false);
-                self.set_captcha_focus_for_tab(
-                    tabs,
-                    topo,
-                    out,
-                    qr_pinned_tab,
-                    target_id,
-                    !is_currently_focused,
-                )
+                self.set_captcha_focus_for_tab(tabs, topo, out, target_id, !is_currently_focused)
             }
             QuickReplyMessage::CaptchaPrevTask => {
                 tabs.entry_or_default(target_id, is_priv)
@@ -575,11 +1029,15 @@ impl ChanPlugin {
                 Task::none()
             }
             QuickReplyMessage::LoadCaptcha => {
-                let Some((board_code, thread_no_opt)) =
-                    self.resolve_posting_target(tabs, topo, target_id)
-                else {
-                    return Task::none();
-                };
+                let (board_code, thread_no_opt) =
+                    match self.resolve_live_posting_target(tabs, topo, target_id) {
+                        Ok(target) => target,
+                        Err(err_msg) => {
+                            tabs.entry_or_default(target_id, is_priv).draft.status_error =
+                                Some(err_msg);
+                            return Task::none();
+                        }
+                    };
                 let now = std::time::Instant::now();
                 if tabs
                     .entry_or_default(target_id, is_priv)
@@ -587,14 +1045,7 @@ impl ChanPlugin {
                     .begin_captcha_load(now)
                     .is_err()
                 {
-                    return self.set_captcha_focus_for_tab(
-                        tabs,
-                        topo,
-                        out,
-                        qr_pinned_tab,
-                        target_id,
-                        true,
-                    );
+                    return self.set_captcha_focus_for_tab(tabs, topo, out, target_id, true);
                 }
 
                 let thread_no = thread_no_opt.unwrap_or(0);
@@ -655,9 +1106,7 @@ impl ChanPlugin {
                         },
                         move |_| Message::QuickReplyForTab(tab_id, QuickReplyMessage::LoadCaptcha),
                     ),
-                    Ok(None) => {
-                        self.set_captcha_focus_for_tab(tabs, topo, out, qr_pinned_tab, tab_id, true)
-                    }
+                    Ok(None) => self.set_captcha_focus_for_tab(tabs, topo, out, tab_id, true),
                     _ => Task::none(),
                 }
             }
@@ -680,11 +1129,15 @@ impl ChanPlugin {
                 Task::none()
             }
             QuickReplyMessage::Submit => {
-                let Some((board_code, thread_no_opt)) =
-                    self.resolve_posting_target(tabs, topo, target_id)
-                else {
-                    return Task::none();
-                };
+                let (board_code, thread_no_opt) =
+                    match self.resolve_live_posting_target(tabs, topo, target_id) {
+                        Ok(target) => target,
+                        Err(err_msg) => {
+                            tabs.entry_or_default(target_id, is_priv).draft.status_error =
+                                Some(err_msg);
+                            return Task::none();
+                        }
+                    };
                 let is_new_thread = thread_no_opt.is_none();
                 let pwd = self.settings.deletion_password.clone();
 
@@ -739,31 +1192,63 @@ impl ChanPlugin {
                             self.settings_state.sync_cookies(&self.cookie_store);
                         }
 
-                        if outcome.post_no > 0 && !tab_priv {
+                        if outcome.post_no > 0 {
                             let t_no = if outcome.thread_no > 0 {
                                 outcome.thread_no
                             } else {
                                 outcome.post_no
                             };
-                            self.archive.record_user_post(
-                                &outcome.board,
-                                t_no,
-                                outcome.post_no,
-                                &password,
-                            );
-                            for (other_id, state) in tabs.iter_live_mut() {
-                                if other_id != tab_id {
-                                    state.you_posts_loaded = false;
+                            if !tab_priv {
+                                self.archive.record_user_post(
+                                    &outcome.board,
+                                    t_no,
+                                    outcome.post_no,
+                                    &password,
+                                );
+                            }
+                            let other_ids: Vec<TabId> = tabs
+                                .iter_live_mut()
+                                .filter_map(|(oid, _)| (oid != tab_id).then_some(oid))
+                                .collect();
+                            for other_id in other_ids {
+                                let other_priv = self.is_tab_private(tabs, topo, other_id);
+                                if other_priv != tab_priv {
+                                    continue;
+                                }
+                                let matches_board = match Self::tab_kind(topo, other_id) {
+                                    Some(TabKind::View(ChanRoute::Thread {
+                                        board_code, ..
+                                    }))
+                                    | Some(TabKind::View(ChanRoute::Board {
+                                        board_code, ..
+                                    }))
+                                    | Some(TabKind::View(ChanRoute::Catalog {
+                                        board_code, ..
+                                    })) => board_code.eq_ignore_ascii_case(&outcome.board),
+                                    Some(TabKind::Container) => Self::collect_child_threads(
+                                        topo, other_id,
+                                    )
+                                    .iter()
+                                    .any(|c| c.board_code.eq_ignore_ascii_case(&outcome.board)),
+                                    _ => false,
+                                };
+                                if let Some(state) = tabs.get_mut(other_id) {
+                                    if matches_board {
+                                        state.you_posts.insert(outcome.post_no, password.clone());
+                                    }
+                                    if !tab_priv {
+                                        state.you_posts_loaded = false;
+                                    }
                                 }
                             }
                         }
 
-                        let is_pinned = qr_pinned_tab.is_some();
+                        let keep_open = tabs.get(tab_id).is_some_and(|s| s.draft.keep_open);
                         tabs.entry_or_default(tab_id, tab_priv)
-                            .apply_submission_outcome(Ok(&outcome), &password, is_pinned);
+                            .apply_submission_outcome(Ok(&outcome), &password, keep_open);
 
-                        if !is_pinned {
-                            Self::close_quick_reply_panel_if_all_closed(tabs, out);
+                        if !keep_open {
+                            Self::close_quick_reply_panel_for_tab(out, tab_id);
                         }
 
                         let mut post_tasks = Vec::new();
@@ -774,15 +1259,33 @@ impl ChanPlugin {
                                 &subject,
                                 &comment,
                             );
-                            post_tasks.push(self.open_child_thread_tab(
-                                topo,
+                            post_tasks.push(self.open_child_thread_tab_from(
+                                Some(tab_id),
                                 out,
                                 outcome.board,
                                 outcome.thread_no,
                                 title,
                             ));
                         } else {
-                            post_tasks.push(self.manual_refresh_active_tab(tabs, topo));
+                            let reply_board = outcome.board.clone();
+                            let reply_thread_no = outcome.thread_no;
+                            let is_container =
+                                matches!(Self::tab_kind(topo, tab_id), Some(TabKind::Container));
+                            let mut matched_threads = 0usize;
+                            if reply_thread_no > 0 {
+                                let (count, match_task) = self.refresh_matching_open_thread_tabs(
+                                    tabs,
+                                    topo,
+                                    tab_id,
+                                    &reply_board,
+                                    reply_thread_no,
+                                );
+                                matched_threads = count;
+                                post_tasks.push(match_task);
+                            }
+                            if !is_container || matched_threads == 0 {
+                                post_tasks.push(self.manual_refresh_tab(tabs, topo, tab_id));
+                            }
                         }
                         Task::batch(post_tasks)
                     }
@@ -874,7 +1377,7 @@ impl ChanPlugin {
                     .entry_or_default(tab_id, tab_priv)
                     .apply_delete_outcome(post_no, image_only, result)
                 {
-                    return self.manual_refresh_active_tab(tabs, topo);
+                    return self.manual_refresh_tab(tabs, topo, tab_id);
                 }
                 Task::none()
             }

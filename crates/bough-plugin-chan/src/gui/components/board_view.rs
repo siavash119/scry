@@ -423,7 +423,7 @@ impl BoardView {
                 replies_count: 0,
                 clean_comment: None,
                 number_prefix: "↳ #",
-                has_number_button: false,
+                has_number_button: true,
                 has_select_button: false,
                 has_delete_button: false,
                 is_you: false,
@@ -486,6 +486,10 @@ impl BoardView {
             .file_info(reply_file_info)
             .media(reply_media, should_push_down)
             .comment(reply_comment)
+            .on_number_click(BoardMessage::QuotePost {
+                thread_no,
+                post_no: reply.no,
+            })
             .on_press(BoardMessage::ReplyFocused {
                 thread_idx,
                 path: reply_card_path,

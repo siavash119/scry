@@ -509,15 +509,15 @@ impl TestApp {
         self.press_key(input, is_input_focused)
     }
 
-    pub fn is_quick_reply_panel_open(&self) -> bool {
+    pub fn is_quick_reply_panel_open_for_tab(&self, tab_id: TabId) -> bool {
         self.shell
-            .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, tab_id)
             .is_some_and(|p| p.is_open)
     }
 
-    pub fn quick_reply_pinned_tab(&self) -> Option<TabId> {
-        self.shell
-            .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
-            .and_then(|p| p.pinned_tab_id)
+    pub fn is_quick_reply_panel_open(&self) -> bool {
+        self.tree()
+            .active_tab_id
+            .is_some_and(|tid| self.is_quick_reply_panel_open_for_tab(tid))
     }
 }

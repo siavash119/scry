@@ -7,7 +7,9 @@ use crate::model::api::post::{Post, QuoteTarget};
 use crate::model::api::posting::{DeletePostRequest, PostSubmissionOutcome};
 use crate::model::api::Thread;
 use crate::model::db::ArchivedThreadRecord;
-pub use crate::model::draft::{DeleteConfirmationState, PostDraft};
+pub use crate::model::draft::{
+    DeleteConfirmationState, PostDestination, PostDestinationOption, PostDraft,
+};
 use crate::model::filter::FilterRule;
 pub use crate::model::screenshot_filename::{
     DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE, DEFAULT_SCREENSHOT_TARGET_FULL_STREAM,
@@ -1516,6 +1518,25 @@ impl TabSession {
         selected_text: Option<&str>,
         default_name: &str,
     ) {
+        self.quote_post_with_context_into_draft(post_no, "", 0, selected_text, default_name);
+    }
+
+    /// Context-aware post quoting into `self.draft`:
+    /// - When the composer is closed OR has empty content (`comment.trim().is_empty()` and no file/clipboard attachment),
+    ///   automatically sets `PostDestination::Reply { board_code, thread_no }` (when provided) and inserts `>>{post_no}`.
+    /// - When the composer is already open with non-empty content, keeps `PostDestination` locked and inserts
+    ///   `>>{post_no}` for same-board targets or `>>>/{post_board}/{post_no}` for cross-board targets.
+    pub fn quote_post_with_context_into_draft(
+        &mut self,
+        post_no: u64,
+        post_board: &str,
+        post_thread_no: u64,
+        selected_text: Option<&str>,
+        default_name: &str,
+    ) {
+        let clean_board = post_board.trim_matches('/').to_string();
+        let auto_set_destination = !self.draft.is_open || self.draft.is_content_empty();
+
         self.draft.is_open = true;
         self.draft.is_collapsed = false;
         self.draft.preview_mode = false;
@@ -1523,7 +1544,27 @@ impl TabSession {
         if self.draft.name.is_empty() && !default_name.trim().is_empty() {
             self.draft.name = default_name.to_string();
         }
-        let quote_line = format!(">>{}", post_no);
+
+        if auto_set_destination && !clean_board.is_empty() && post_thread_no > 0 {
+            self.draft.set_destination(PostDestination::Reply {
+                board_code: clean_board.clone(),
+                thread_no: post_thread_no,
+            });
+        }
+
+        let is_cross_board = !auto_set_destination
+            && !clean_board.is_empty()
+            && self
+                .draft
+                .destination
+                .as_ref()
+                .is_some_and(|dest| !dest.board_code().eq_ignore_ascii_case(&clean_board));
+
+        let quote_line = if is_cross_board {
+            format!(">>>/{}/{}", clean_board, post_no)
+        } else {
+            format!(">>{}", post_no)
+        };
         if !self.draft.comment.is_empty() && !self.draft.comment.ends_with('\n') {
             self.draft.comment.push('\n');
         }
@@ -1659,8 +1700,9 @@ impl TabSession {
                     self.you_posts
                         .insert(outcome.post_no, password.to_string());
                 }
+                let stay_open = is_pinned || self.draft.keep_open;
                 self.draft.clear_after_submit();
-                self.draft.is_open = is_pinned;
+                self.draft.is_open = stay_open;
                 self.draft.status_info = if outcome.post_no > 0 {
                     Some(format!("✓ Posted #{}!", outcome.post_no))
                 } else {
@@ -5170,6 +5212,63 @@ mod tests {
             (1..=3).contains(&session.focused_idx),
             "Scrolling up to [0, 600] must clamp to the bottommost substantially visible post in [0, 600], got {}",
             session.focused_idx
+        );
+    }
+
+    #[test]
+    fn test_quote_post_with_context_auto_sets_or_locks_destination_and_cross_board_syntax() {
+        let mut session = TabSession::default();
+
+        // 1. Closed draft -> auto-sets Reply destination and inserts >>post_no
+        session.quote_post_with_context_into_draft(1005, "g", 1000, None, "Anon");
+        assert!(session.draft.is_open);
+        assert_eq!(session.draft.name, "Anon");
+        assert_eq!(
+            session.draft.destination,
+            Some(PostDestination::Reply {
+                board_code: "g".to_string(),
+                thread_no: 1000,
+            })
+        );
+        assert_eq!(session.draft.comment, ">>1005\n");
+
+        // 2. Open with empty content -> still auto-retargets Reply destination
+        session.draft.comment.clear();
+        session.quote_post_with_context_into_draft(2009, "a", 2000, None, "Anon");
+        assert_eq!(
+            session.draft.destination,
+            Some(PostDestination::Reply {
+                board_code: "a".to_string(),
+                thread_no: 2000,
+            })
+        );
+        assert_eq!(session.draft.comment, ">>2009\n");
+
+        // 3. Open with non-empty content -> locks PostDestination!
+        // Same-board quote uses >>no; cross-board quote uses >>>/board/no
+        session.quote_post_with_context_into_draft(2015, "A", 2099, None, "Anon");
+        assert_eq!(
+            session.draft.destination,
+            Some(PostDestination::Reply {
+                board_code: "a".to_string(),
+                thread_no: 2000,
+            }),
+            "Non-empty draft must keep destination locked to #2000"
+        );
+        assert_eq!(session.draft.comment, ">>2009\n>>2015\n");
+
+        session.quote_post_with_context_into_draft(3050, "g", 3000, Some("cross quote"), "Anon");
+        assert_eq!(
+            session.draft.destination,
+            Some(PostDestination::Reply {
+                board_code: "a".to_string(),
+                thread_no: 2000,
+            }),
+            "Non-empty draft must keep destination locked across boards"
+        );
+        assert_eq!(
+            session.draft.comment,
+            ">>2009\n>>2015\n>>>/g/3050\n> cross quote\n"
         );
     }
 }

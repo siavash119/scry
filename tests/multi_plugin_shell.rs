@@ -237,7 +237,7 @@ async fn test_standalone_rschan_browser_shell_tabs_keybinds_stash_and_settings()
     });
     assert!(
         shell
-            .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, reopened_id)
             .is_some_and(|p| p.is_open && p.is_detached && p.detached_window_id.is_some()),
         "Detached Quick Reply must open a detached DockablePanel window in BrowserShell"
     );
@@ -2214,7 +2214,7 @@ async fn test_settings_zero_collisions_shell_close_overlay_editable_profile_path
     }
     assert!(
         shell
-            .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, thread_tab_id)
             .is_some_and(|p| p.is_open)
     );
 
@@ -2232,7 +2232,7 @@ async fn test_settings_zero_collisions_shell_close_overlay_editable_profile_path
         assert!(!st.draft.is_open, "Shell Escape must close Quick Reply");
         assert!(
             !shell
-                .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+                .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, thread_tab_id)
                 .is_some_and(|p| p.is_open),
             "DockablePanel quick_reply must also close on Escape"
         );
@@ -2783,9 +2783,9 @@ async fn test_dockable_panels_pin_collapse_escape_detach_and_prefs_persistence()
         .active_tab_id
         .expect("notes tab");
 
-    // 1. ChanPlugin `"quick_reply"`: toggle open ('q'), pin across tab switches, collapse, Escape dismiss, detach/dock
+    // 1. ChanPlugin `"quick_reply"`: tab-scoped open ('a'), hide on tab switch & reappear intact, collapse, Escape dismiss
     let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(chan_tab)));
-    let qr_id = DockablePanelId::new(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY);
+    let qr_id = DockablePanelId::for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, chan_tab);
 
     let _ = shell.update(ShellMessage::KeyPressed {
         window_id: None,
@@ -2793,39 +2793,24 @@ async fn test_dockable_panels_pin_collapse_escape_detach_and_prefs_persistence()
         is_input_focused: false,
     });
     let qr_state = shell
-        .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, chan_tab)
         .expect("quick_reply state");
     assert!(qr_state.is_open && !qr_state.is_detached && !qr_state.is_collapsed);
+    assert!(shell.is_panel_open(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY));
     assert_shell_renders_headlessly(&shell).await;
 
-    // Pin (`TogglePin`) on chan_tab -> switching to notes_tab keeps quick_reply pinned & visible!
-    let _ = shell.update(ShellMessage::DockablePanel {
-        window_id: None,
-        panel_id: qr_id.clone(),
-        action: DockablePanelAction::TogglePin,
-    });
-    assert_eq!(
-        shell
-            .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
-            .and_then(|p| p.pinned_tab_id),
-        Some(chan_tab)
-    );
-    assert_eq!(
-        shell.panel_pinned_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY),
-        Some(chan_tab)
-    );
-    assert!(shell.is_panel_open(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY));
-
+    // Switching to notes_tab hides chan_tab's docked panel without closing its tab-scoped state
     let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(notes_tab)));
     assert!(
         shell
-            .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
-            .is_some_and(|p| p.is_open && p.pinned_tab_id == Some(chan_tab)),
-        "Pinned quick_reply panel must stay open and pinned to chan_tab when viewing notes_tab"
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, chan_tab)
+            .is_some_and(|p| p.is_open),
+        "Tab-scoped quick_reply panel state stays preserved on chan_tab while viewing notes_tab"
     );
     assert_shell_renders_headlessly(&shell).await;
 
-    // Collapse (`ToggleCollapse`) reduces effective_height to DOCKABLE_COLLAPSED_HEIGHT and renders cleanly
+    // Switch back to chan_tab: collapse (`ToggleCollapse`) reduces effective_height to DOCKABLE_COLLAPSED_HEIGHT and renders cleanly
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(chan_tab)));
     let _ = shell.update(ShellMessage::DockablePanel {
         window_id: None,
         panel_id: qr_id.clone(),
@@ -2833,7 +2818,7 @@ async fn test_dockable_panels_pin_collapse_escape_detach_and_prefs_persistence()
     });
     assert!(
         shell
-            .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, chan_tab)
             .is_some_and(|p| {
                 p.is_collapsed && (p.effective_height() - DOCKABLE_COLLAPSED_HEIGHT).abs() < 0.1
             })
@@ -2845,21 +2830,7 @@ async fn test_dockable_panels_pin_collapse_escape_detach_and_prefs_persistence()
         action: DockablePanelAction::ToggleCollapse,
     });
 
-    // Unpin (`TogglePin` again) clears pinned_tab_id
-    let _ = shell.update(ShellMessage::DockablePanel {
-        window_id: None,
-        panel_id: qr_id.clone(),
-        action: DockablePanelAction::TogglePin,
-    });
-    assert!(
-        shell
-            .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
-            .and_then(|p| p.pinned_tab_id)
-            .is_none()
-    );
-
-    // Switch back to chan_tab and dismiss docked quick_reply via Escape (`CloseOverlay`)
-    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(chan_tab)));
+    // Dismiss docked quick_reply on chan_tab via Escape (`CloseOverlay`)
     let _ = shell.update(ShellMessage::KeyPressed {
         window_id: None,
         input: KeyPressInput::named(DomainNamedKey::Escape, DomainKeyCode::Escape),
@@ -2867,7 +2838,7 @@ async fn test_dockable_panels_pin_collapse_escape_detach_and_prefs_persistence()
     });
     assert!(
         !shell
-            .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, chan_tab)
             .is_some_and(|p| p.is_open)
     );
     assert!(
@@ -3433,7 +3404,7 @@ async fn test_rebound_quick_reply_shortcuts_alt_d_detach_and_detached_panel_keyb
     });
     assert!(
         shell
-            .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, chan_tab)
             .is_some_and(|p| p.is_open && !p.is_detached)
     );
     assert!(
@@ -3470,7 +3441,7 @@ async fn test_rebound_quick_reply_shortcuts_alt_d_detach_and_detached_panel_keyb
         is_input_focused: true,
     });
     let qr_det_wid = shell
-        .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+        .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, chan_tab)
         .filter(|p| p.is_open && p.is_detached)
         .and_then(|p| p.detached_window_id)
         .expect("Alt+d must detach Quick Reply into a standalone OS window");
@@ -3966,7 +3937,7 @@ fn test_panel_visibility_escape_skips_view_panel_and_targeted_raw_keypress_dispa
             .is_active
     );
 
-    // 2. Open a Chan thread tab + pinned Quick Reply, then switch active tab to `notes://welcome`
+    // 2. Open a Chan thread tab + Quick Reply, then switch active tab to `notes://welcome`
     let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewTab));
     let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
         "/g/thread/110203754".to_string(),
@@ -3982,16 +3953,7 @@ fn test_panel_visibility_escape_skips_view_panel_and_targeted_raw_keypress_dispa
         input: KeyPressInput::char("a", DomainKeyCode::KeyA),
         is_input_focused: false,
     });
-    let _ = shell.update(ShellMessage::DockablePanel {
-        window_id: None,
-        panel_id: DockablePanelId::new(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY),
-        action: DockablePanelAction::TogglePin,
-    });
     assert!(shell.is_panel_open(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY));
-    assert_eq!(
-        shell.panel_pinned_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY),
-        Some(chan_tab)
-    );
 
     let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewTab));
     let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
@@ -4002,14 +3964,10 @@ fn test_panel_visibility_escape_skips_view_panel_and_targeted_raw_keypress_dispa
     // Close Quick Reply so ONLY `notes` (active tab) and `spy` (open pinned panel) should receive RawKeyPress
     let _ = shell.update(ShellMessage::DockablePanel {
         window_id: None,
-        panel_id: DockablePanelId::new(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY),
+        panel_id: DockablePanelId::for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, chan_tab),
         action: DockablePanelAction::Close,
     });
     assert!(!shell.is_panel_open(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY));
-    assert_eq!(
-        shell.panel_pinned_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY),
-        None
-    );
 
     raw_keypress_calls.store(0, Ordering::SeqCst);
     let _ = shell.update(ShellMessage::KeyPressed {
@@ -4498,7 +4456,12 @@ async fn test_dockable_panel_docked_drag_persistence_private_close_cross_plugin_
         "https://boards.4chan.org/g/thread/110203754".to_string(),
     )));
     let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
-    let qr_id = DockablePanelId::new(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY);
+    let priv_tab = shell
+        .workspace()
+        .window(priv_win)
+        .and_then(|w| w.tab_tree().active_tab_id)
+        .expect("private tab");
+    let qr_id = DockablePanelId::for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, priv_tab);
     let _ = shell.update(ShellMessage::KeyPressed {
         window_id: Some(priv_win),
         input: KeyPressInput::char("a", DomainKeyCode::KeyA),
@@ -4511,7 +4474,7 @@ async fn test_dockable_panel_docked_drag_persistence_private_close_cross_plugin_
     });
     assert!(
         shell
-            .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, priv_tab)
             .is_some_and(|p| p.is_open && p.is_detached && p.detached_window_id.is_some()),
         "Detached QuickReply window should be open in private session"
     );
@@ -4520,7 +4483,7 @@ async fn test_dockable_panel_docked_drag_persistence_private_close_cross_plugin_
     let _ = shell.update(ShellMessage::WindowClosed(priv_win));
     assert!(
         shell
-            .dockable_panel(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, priv_tab)
             .is_none_or(|p| !p.is_open && p.detached_window_id.is_none()),
         "AllPrivateClosed must close private detached QuickReply panel and its OS window"
     );
@@ -4544,6 +4507,236 @@ async fn test_dockable_panel_docked_drag_persistence_private_close_cross_plugin_
     assert!(standalone_help.contains("rschan download <TARGET> [OPTIONS]"));
     assert!(standalone_help.contains("--profile-dir <DIR>"));
 }
+
+#[tokio::test]
+async fn test_per_tab_quick_reply_concurrent_detached_cascade_tab_close_stash_and_route_reset() {
+    use rschan::bough_core::TabModifyOp;
+    use rschan::gui::app::message::Message as ChanMsg;
+    use rschan::gui::components::quick_reply::QuickReplyMessage;
+
+    let tmp = TestSandbox::new("per_tab_qr_concurrent_cascade");
+    let mut shell = create_multi_plugin_shell(&tmp);
+    let main_wid = shell.focused_window_id().expect("main window");
+
+    // 1. Open Thread Tab A (`/g/110203754`) and Thread Tab B (`/vt/99001122`)
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+        "https://boards.4chan.org/g/thread/110203754".to_string(),
+    )));
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+    let tab_a = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("tab_a");
+
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewTab));
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+        "https://boards.4chan.org/vt/thread/99001122".to_string(),
+    )));
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+    let tab_b = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("tab_b");
+    assert_ne!(tab_a, tab_b);
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::DecreaseIndent(tab_b)));
+
+    let qr_a = DockablePanelId::for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, tab_a);
+    let qr_b = DockablePanelId::for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, tab_b);
+
+    // 2. Open docked Quick Reply on Tab A and write draft text, then switch to Tab B:
+    //    Tab A's docked panel stays `is_open == true` for Tab A while Tab B has NO open panel,
+    //    and Tab B can open its own independent docked Quick Reply without touching Tab A's draft!
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(tab_a)));
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(main_wid),
+        input: KeyPressInput::char("a", DomainKeyCode::KeyA),
+        is_input_focused: false,
+    });
+    let _ = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        ChanMsg::QuickReply(QuickReplyMessage::CommentChanged("Draft for Tab A".to_string())),
+    );
+    assert!(
+        shell
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, tab_a)
+            .is_some_and(|p| p.is_open && !p.is_detached)
+    );
+    assert_shell_renders_headlessly(&shell).await;
+
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(tab_b)));
+    assert!(
+        shell
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, tab_b)
+            .is_none_or(|p| !p.is_open),
+        "Switching to Tab B must not leak Tab A's docked Quick Reply panel onto Tab B"
+    );
+    assert_shell_renders_headlessly(&shell).await;
+
+    // Open Tab B's own Quick Reply and set distinct draft text
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(main_wid),
+        input: KeyPressInput::char("a", DomainKeyCode::KeyA),
+        is_input_focused: false,
+    });
+    let _ = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        ChanMsg::QuickReply(QuickReplyMessage::CommentChanged("Draft for Tab B".to_string())),
+    );
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_a))
+            .map(|s| s.draft.comment.as_str()),
+        Some("Draft for Tab A")
+    );
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_b))
+            .map(|s| s.draft.comment.as_str()),
+        Some("Draft for Tab B")
+    );
+
+    // 3. Detach BOTH Tab A and Tab B into concurrent native AuxiliaryWindows:
+    //    - Fix explicit initial position on Tab A's detached window so Tab B cascades by (+28, +28)
+    //    - Both detached windows render headlessly even while the other tab is active
+    //    - Pressing `Alt+i` (`ToggleKeepOpen`) and `Ctrl+p` (`TogglePreview`) inside `win_a`
+    //      routes strictly to `tab_a` even while `tab_b` is active in `main_wid`!
+    let _ = shell.update(ShellMessage::DockablePanel {
+        window_id: Some(main_wid),
+        panel_id: qr_a.clone(),
+        action: DockablePanelAction::ToggleDetach,
+    });
+    let win_a = shell
+        .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, tab_a)
+        .and_then(|p| p.detached_window_id)
+        .expect("detached win_a");
+    let _ = shell.update(ShellMessage::WindowPositionUpdated {
+        window_id: win_a,
+        position: Some(iced::Point::new(320.0, 240.0)),
+    });
+
+    // Close and re-open Tab B so it initializes from shared `"chan:quick_reply"` prefs and cascades!
+    let _ = shell.update(ShellMessage::DockablePanel {
+        window_id: Some(main_wid),
+        panel_id: qr_b.clone(),
+        action: DockablePanelAction::Close,
+    });
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(main_wid),
+        input: KeyPressInput::char("a", DomainKeyCode::KeyA),
+        is_input_focused: false,
+    });
+    let panel_b = shell
+        .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, tab_b)
+        .expect("reopened panel_b");
+    assert!(
+        panel_b.is_detached && panel_b.detached_window_id.is_some(),
+        "Newly opened tab-scoped panel should inherit detached default from shell.json"
+    );
+    let win_b = panel_b.detached_window_id.expect("detached win_b");
+    assert_ne!(win_a, win_b);
+    assert_eq!(
+        panel_b.detached_position,
+        Some(iced::Point::new(348.0, 268.0)),
+        "Concurrent detached panel must cascade by (+28.0, +28.0) from overlapping open window"
+    );
+
+    // Both detached windows render headlessly without blank fallback regardless of active tab
+    assert_window_renders_headlessly(&shell, win_a).await;
+    assert_window_renders_headlessly(&shell, win_b).await;
+
+    // While `tab_b` is active in `main_wid`, send `Alt+i` (`ToggleKeepOpen`) and `Ctrl+p`
+    // (`TogglePostPreview`) scoped to `win_a` -> mutates ONLY `tab_a`, leaving `tab_b` untouched!
+    assert_eq!(
+        shell.focused_tree().and_then(|t| t.active_tab_id),
+        Some(tab_b)
+    );
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(win_a),
+        input: KeyPressInput::char("i", DomainKeyCode::KeyI).with_alt(),
+        is_input_focused: true,
+    });
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(win_a),
+        input: KeyPressInput::char("p", DomainKeyCode::KeyP).with_ctrl(),
+        is_input_focused: true,
+    });
+    assert!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_a))
+            .is_some_and(|s| s.draft.keep_open && s.draft.preview_mode),
+        "Detached window keyboard events in win_a must target tab_a"
+    );
+    assert!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_b))
+            .is_some_and(|s| !s.draft.keep_open && !s.draft.preview_mode),
+        "Detached window keyboard events in win_a must NOT leak onto tab_b"
+    );
+
+    // 4. Closing Tab A immediately closes `win_a` and stashes `tab_a`'s session with
+    //    `draft.is_open == false` while preserving `draft.comment == "Draft for Tab A"`,
+    //    so `ReopenClosedTab` restores the draft text closed until `a` is pressed!
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::CloseTab(tab_a)));
+    assert!(
+        shell
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, tab_a)
+            .is_none_or(|p| !p.is_open && p.detached_window_id.is_none()),
+        "Closing Tab A must immediately close its detached Quick Reply OS window"
+    );
+    assert!(
+        shell
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, tab_b)
+            .is_some_and(|p| p.is_open && p.detached_window_id == Some(win_b)),
+        "Closing Tab A must leave Tab B's detached Quick Reply untouched"
+    );
+
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::ReopenClosedTab));
+    let reopened_tab_a = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("reopened_tab_a");
+    assert!(
+        shell
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, reopened_tab_a)
+            .is_none_or(|p| !p.is_open),
+        "Reopened tab must NOT auto-pop Quick Reply window open"
+    );
+    let reopened_draft = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(reopened_tab_a))
+        .expect("restored TabSession");
+    assert!(!reopened_draft.draft.is_open);
+    assert_eq!(reopened_draft.draft.comment, "Draft for Tab A");
+
+    // 5. Non-matching `UpdateRouteInPlace` on Tab B (e.g. navigating to NotesPlugin in-place)
+    //    closes Tab B's stale detached Quick Reply OS window automatically!
+    let notes_route = NotesRoute {
+        slug: "switched".to_string(),
+    };
+    let notes_meta = shell
+        .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+        .expect("notes")
+        .route_meta(&notes_route);
+    let _ = shell.modify_focused_tab(TabModifyOp::UpdateRouteInPlace {
+        tab_id: tab_b,
+        title: Some("switched".to_string()),
+        kind: ShellTabKind::View(
+            PluginRoute::from_typed(NOTES_PLUGIN_ID, notes_meta, &notes_route).expect("encoded"),
+        ),
+        record_history: true,
+    });
+    assert!(
+        shell
+            .dockable_panel_for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, tab_b)
+            .is_none_or(|p| !p.is_open && p.detached_window_id.is_none()),
+        "Cross-plugin UpdateRouteInPlace on Tab B must close its stale detached Quick Reply window"
+    );
+}
+
 
 
 
