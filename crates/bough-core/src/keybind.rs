@@ -1474,7 +1474,10 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("focus_url_input".to_string(), vec!["Ctrl+l".to_string()]);
     m.insert("navigate_back".to_string(), vec!["Alt+[".to_string()]);
     m.insert("navigate_forward".to_string(), vec!["Alt+]".to_string()]);
-    m.insert("open_search".to_string(), vec!["/".to_string()]);
+    m.insert(
+        "open_search".to_string(),
+        vec!["/".to_string(), "Ctrl+Shift+f".to_string()],
+    );
     m.insert("find_next".to_string(), vec!["n".to_string()]);
     m.insert(
         "find_prev".to_string(),
@@ -1620,8 +1623,30 @@ impl KeybindAction for ShellCommand {
     }
 }
 
-/// Parses a comma-separated list of [`KeybindSequence`]s (single-stroke like `"Ctrl+t"` or
-/// multi-stroke like `"g t"` / `"Ctrl+k Ctrl+c"`).
+/// Splits `raw_csv` on sequence-separating commas while keeping literal `,` keys intact
+/// (e.g. `"Ctrl+,"`, `"Ctrl+,, F2"`, `","`, `", , F2"`, or `"F2, ,"`).
+fn split_keybind_sequence_csv(raw_csv: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut current = String::new();
+    for ch in raw_csv.chars() {
+        if ch == ',' {
+            let is_literal_comma_key = current.trim().is_empty()
+                || (current.ends_with('+') && !current.ends_with("++"));
+            if is_literal_comma_key {
+                current.push(ch);
+            } else {
+                segments.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(ch);
+        }
+    }
+    segments.push(current);
+    segments
+}
+
+/// Parses a comma-separated list of [`KeybindSequence`]s (single-stroke like `"Ctrl+t"` / `"Ctrl+,"`
+/// or multi-stroke like `"g t"` / `"Ctrl+k Ctrl+c"`).
 /// An empty/whitespace-only string returns `Ok(Vec::new())` (cleanly unbinding the action);
 /// any empty comma segment or unparseable sequence returns `Err`.
 pub fn parse_keybind_sequence_csv(raw_csv: &str) -> Result<Vec<String>, String> {
@@ -1629,7 +1654,7 @@ pub fn parse_keybind_sequence_csv(raw_csv: &str) -> Result<Vec<String>, String> 
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    for seg in raw_csv.split(',') {
+    for seg in split_keybind_sequence_csv(raw_csv) {
         let trimmed = seg.trim();
         if trimmed.is_empty() {
             return Err("Incomplete comma-separated sequence".to_string());
@@ -1752,5 +1777,93 @@ mod tests {
         assert_eq!(collisions.len(), 1);
         assert_eq!(collisions[0].shell_command, ShellCommand::NewTab);
         assert_eq!(collisions[0].plugin_action_id, "jump_top");
+    }
+
+    #[test]
+    fn test_open_search_default_chords_and_input_focus_behavior() {
+        let compiled = CompiledKeybinds::<ShellCommand>::default();
+        let mut seq_state = KeySequenceState::default();
+
+        let slash = KeyPressInput::char("/", DomainKeyCode::Slash);
+        let ctrl_shift_f_lower = KeyPressInput::char("f", DomainKeyCode::KeyF)
+            .with_ctrl()
+            .with_shift();
+        let ctrl_shift_f_upper = KeyPressInput::char("F", DomainKeyCode::KeyF)
+            .with_ctrl()
+            .with_shift();
+        let ctrl_l = KeyPressInput::char("l", DomainKeyCode::KeyL).with_ctrl();
+
+        assert_eq!(
+            compiled.match_input(&slash, false, &mut seq_state),
+            SequenceMatchOutcome::Matched(ShellCommand::OpenSearch)
+        );
+        assert_eq!(
+            compiled.match_input(&slash, true, &mut seq_state),
+            SequenceMatchOutcome::None,
+            "Unmodified '/' must not intercept typing while an input is focused"
+        );
+        assert_eq!(
+            compiled.match_input(&ctrl_shift_f_lower, true, &mut seq_state),
+            SequenceMatchOutcome::Matched(ShellCommand::OpenSearch),
+            "Ctrl+Shift+f must open/focus search even while another input is focused"
+        );
+        assert_eq!(
+            compiled.match_input(&ctrl_shift_f_upper, true, &mut seq_state),
+            SequenceMatchOutcome::Matched(ShellCommand::OpenSearch),
+            "Ctrl+Shift+F (uppercase key character) must also resolve to OpenSearch"
+        );
+        assert_eq!(
+            compiled.match_input(&ctrl_l, true, &mut seq_state),
+            SequenceMatchOutcome::Matched(ShellCommand::FocusUrlInput)
+        );
+    }
+
+    #[test]
+    fn test_parse_keybind_sequence_csv_preserves_literal_comma_chords_and_all_shell_defaults() {
+        let defaults = default_shell_keybinds();
+        for &cmd in ShellCommand::ALL {
+            let act = cmd.action_name();
+            let seqs = defaults.get(act).cloned().unwrap_or_default();
+            let csv = seqs.join(", ");
+            assert_eq!(
+                parse_keybind_sequence_csv(&csv),
+                Ok(seqs),
+                "Default keybind CSV '{csv}' for '{act}' must validate cleanly without error"
+            );
+        }
+
+        assert_eq!(
+            parse_keybind_sequence_csv("Ctrl+,"),
+            Ok(vec!["Ctrl+,".to_string()])
+        );
+        assert_eq!(
+            parse_keybind_sequence_csv("Ctrl+,, F2"),
+            Ok(vec!["Ctrl+,".to_string(), "F2".to_string()])
+        );
+        assert_eq!(
+            parse_keybind_sequence_csv("Ctrl+,, Alt+,"),
+            Ok(vec!["Ctrl+,".to_string(), "Alt+,".to_string()])
+        );
+        assert_eq!(parse_keybind_sequence_csv(","), Ok(vec![",".to_string()]));
+        assert_eq!(
+            parse_keybind_sequence_csv(", , F2"),
+            Ok(vec![",".to_string(), "F2".to_string()])
+        );
+        assert_eq!(
+            parse_keybind_sequence_csv("F2, ,"),
+            Ok(vec!["F2".to_string(), ",".to_string()])
+        );
+        assert_eq!(
+            parse_keybind_sequence_csv("Ctrl++, Ctrl+-"),
+            Ok(vec!["Ctrl++".to_string(), "Ctrl+-".to_string()])
+        );
+        assert_eq!(
+            parse_keybind_sequence_csv("g Ctrl+,"),
+            Ok(vec!["g Ctrl+,".to_string()])
+        );
+
+        assert!(parse_keybind_sequence_csv("Ctrl+,, ").is_err());
+        assert!(parse_keybind_sequence_csv(", , ").is_err());
+        assert!(parse_keybind_sequence_csv("Ctrl+").is_err());
     }
 }

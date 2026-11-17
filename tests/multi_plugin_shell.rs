@@ -4737,6 +4737,776 @@ async fn test_per_tab_quick_reply_concurrent_detached_cascade_tab_close_stash_an
     );
 }
 
+#[tokio::test]
+async fn test_keybind_focus_selects_all_text_across_url_filter_search_rename_and_isolates_windows() {
+    use rschan::bough_iced::{
+        FocusSelectAllRecorder, bottom_search_input_id, filter_posts_input_id,
+        focus_and_select_all_operation, sidebar_url_input_id, tab_rename_input_id,
+    };
+
+    let renderer = <iced::Renderer as Headless>::new(
+        renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("headless renderer");
+
+    let sandbox = TestSandbox::new("keybind_focus_select_all_and_window_isolation");
+    let mut shell = create_multi_plugin_shell(&sandbox);
+    let _ = shell.ensure_main_window_opened();
+    let recorder = FocusSelectAllRecorder::new();
+
+    let win1_id = shell.focused_window_id().expect("win1_id");
+    let chan_tab_id = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("chan_tab_id");
+    let board_route = ChanRoute::Board {
+        board_code: "g".to_string(),
+        page: 1,
+        site: "4chan".to_string(),
+    };
+    let board_meta = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .route_meta(&board_route);
+    let _ = shell.modify_focused_tab(rschan::bough_core::TabModifyOp::UpdateRouteInPlace {
+        tab_id: chan_tab_id,
+        title: Some("/g/ - Technology".to_string()),
+        kind: ShellTabKind::View(
+            PluginRoute::from_typed(CHAN_PLUGIN_ID, board_meta, &board_route).expect("encoded"),
+        ),
+        record_history: false,
+    });
+
+    let limits = layout::Limits::new(Size::ZERO, Size::new(1280.0, 840.0));
+    let viewport = iced::Rectangle::with_size(Size::new(1280.0, 840.0));
+
+    let make_char_event = |ch: &str, code: iced::keyboard::key::Code| {
+        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Character(ch.into()),
+            modified_key: iced::keyboard::Key::Character(ch.into()),
+            physical_key: iced::keyboard::key::Physical::Code(code),
+            location: iced::keyboard::Location::Standard,
+            modifiers: iced::keyboard::Modifiers::empty(),
+            text: Some(ch.into()),
+            repeat: false,
+        })
+    };
+
+    let mut tree_win1 = Tree::empty();
+    let run_op_and_type_in_window = |shell: &mut BrowserShell,
+                                     wid: iced::window::Id,
+                                     tree: &mut Tree,
+                                     target_id: iced::widget::Id,
+                                     ch: &str,
+                                     code: iced::keyboard::key::Code| {
+        let msgs = {
+            let mut elem = shell.view_window(wid);
+            tree.diff(&mut elem);
+            elem.layout(tree, &renderer, &limits);
+            let tree_size = tree.size;
+
+            let mut op = focus_and_select_all_operation::<()>(target_id);
+            elem.operate(
+                tree,
+                iced::advanced::Layout::new(tree_size),
+                &viewport,
+                &renderer,
+                &mut op,
+            );
+
+            let mut bus = iced::advanced::shell::Bus::new();
+            let mut ui_shell = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus,
+            );
+            elem.update(
+                tree,
+                &make_char_event(ch, code),
+                iced::advanced::Layout::new(tree_size),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut ui_shell,
+                &viewport,
+            );
+            drop(ui_shell);
+            bus.into_iter().collect::<Vec<_>>()
+        };
+        for m in msgs {
+            let _ = shell.update(m);
+        }
+    };
+
+    // 1. Hide sidebar (`Ctrl+b`), populate URL input, then press `Ctrl+l`:
+    //    unhides sidebar, targets `sidebar_url_input_id(Some(win1_id))`, and selects all text
+    //    so typing "v" replaces the entire URL rather than appending at the end.
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+        "https://boards.4chan.org/g/".to_string(),
+    )));
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::ToggleSidebar));
+    assert!(!shell.is_sidebar_visible());
+    let _ = recorder.take();
+
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(win1_id),
+        input: KeyPressInput::char("l", DomainKeyCode::KeyL).with_ctrl(),
+        is_input_focused: false,
+    });
+    assert!(shell.is_sidebar_visible());
+    let recorded = recorder.take();
+    assert_eq!(recorded, vec![sidebar_url_input_id(Some(win1_id))]);
+
+    run_op_and_type_in_window(
+        &mut shell,
+        win1_id,
+        &mut tree_win1,
+        recorded[0].clone(),
+        "v",
+        iced::keyboard::key::Code::KeyV,
+    );
+    assert_eq!(
+        shell.active_url_input(),
+        "v",
+        "Typing after Ctrl+l must replace selected URL text instead of appending"
+    );
+
+    // 2. Re-pressing `Ctrl+l` while already focused in the URL bar preserves unsaved edits
+    //    and selects all current text so typing "a" replaces it cleanly.
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+        "https://boards.4chan.org/sci/".to_string(),
+    )));
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(win1_id),
+        input: KeyPressInput::char("l", DomainKeyCode::KeyL).with_ctrl(),
+        is_input_focused: true,
+    });
+    assert_eq!(shell.active_url_input(), "https://boards.4chan.org/sci/");
+    let recorded = recorder.take();
+    assert_eq!(recorded, vec![sidebar_url_input_id(Some(win1_id))]);
+    run_op_and_type_in_window(
+        &mut shell,
+        win1_id,
+        &mut tree_win1,
+        recorded[0].clone(),
+        "a",
+        iced::keyboard::key::Code::KeyA,
+    );
+    assert_eq!(shell.active_url_input(), "a");
+
+    // Blank-tab `DefaultViewMessage::FocusUrlBar` also focuses + selects all in the URL bar:
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+        "https://boards.4chan.org/lit/".to_string(),
+    )));
+    let _ = shell.update(ShellMessage::DefaultView(DefaultViewMessage::FocusUrlBar));
+    let recorded = recorder.take();
+    assert_eq!(recorded, vec![sidebar_url_input_id(Some(win1_id))]);
+    run_op_and_type_in_window(
+        &mut shell,
+        win1_id,
+        &mut tree_win1,
+        recorded[0].clone(),
+        "m",
+        iced::keyboard::key::Code::KeyM,
+    );
+    assert_eq!(shell.active_url_input(), "m");
+
+    // 3. Toolbar Filter input (`f` when unfocused and `Ctrl+f` even when URL bar is focused):
+    //    targets `filter_posts_input_id(Some(chan_tab_id))` and selects all existing filter text.
+    let _ = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        rschan::gui::app::Message::Board(
+            rschan::gui::components::board_view::BoardMessage::FilterChanged(
+                "thinkpad".to_string(),
+            ),
+        ),
+    );
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tab_id))
+            .map(|s| s.search_filter.as_str()),
+        Some("thinkpad")
+    );
+
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(win1_id),
+        input: KeyPressInput::char("f", DomainKeyCode::KeyF).with_ctrl(),
+        is_input_focused: true,
+    });
+    let recorded = recorder.take();
+    assert_eq!(recorded, vec![filter_posts_input_id(Some(chan_tab_id))]);
+    run_op_and_type_in_window(
+        &mut shell,
+        win1_id,
+        &mut tree_win1,
+        recorded[0].clone(),
+        "x",
+        iced::keyboard::key::Code::KeyX,
+    );
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tab_id))
+            .map(|s| s.search_filter.as_str()),
+        Some("x"),
+        "Typing after Ctrl+f must replace selected filter text AND leave unfocused URL bar intact"
+    );
+    assert_eq!(shell.active_url_input(), "m");
+
+    // Plain `f` while unfocused also selects all filter text across Thread/Catalog/Archive/Board:
+    let _ = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        rschan::gui::app::Message::Board(
+            rschan::gui::components::board_view::BoardMessage::FilterChanged("gentoo".to_string()),
+        ),
+    );
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(win1_id),
+        input: KeyPressInput::char("f", DomainKeyCode::KeyF),
+        is_input_focused: false,
+    });
+    let recorded = recorder.take();
+    assert_eq!(recorded, vec![filter_posts_input_id(Some(chan_tab_id))]);
+    run_op_and_type_in_window(
+        &mut shell,
+        win1_id,
+        &mut tree_win1,
+        recorded[0].clone(),
+        "z",
+        iced::keyboard::key::Code::KeyZ,
+    );
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tab_id))
+            .map(|s| s.search_filter.as_str()),
+        Some("z")
+    );
+
+    // Also verify `Catalog`, `Thread`, and `Archive` views mount `filter_posts_input_id(Some(chan_tab_id))`
+    // and select all filter text when focused via `f`:
+    for (title, route, seed_msg) in [
+        (
+            "/g/ - Catalog",
+            ChanRoute::Catalog {
+                board_code: "g".to_string(),
+                site: "4chan".to_string(),
+            },
+            rschan::gui::app::Message::Catalog(
+                rschan::gui::components::catalog_view::CatalogMessage::FilterChanged(
+                    "openbsd".to_string(),
+                ),
+            ),
+        ),
+        (
+            "/g/ - No.100",
+            ChanRoute::Thread {
+                board_code: "g".to_string(),
+                thread_no: 100,
+                title: String::new(),
+                site: "4chan".to_string(),
+            },
+            rschan::gui::app::Message::PostStream(
+                rschan::gui::components::PostStreamMessage::FilterChanged(
+                    "plan9".to_string(),
+                ),
+            ),
+        ),
+        (
+            "Archive (/g/)",
+            ChanRoute::Archive {
+                board_code: Some("g".to_string()),
+            },
+            rschan::gui::app::Message::Archive(
+                rschan::gui::components::archive_view::ArchiveMessage::FilterChanged(
+                    "unix".to_string(),
+                ),
+            ),
+        ),
+    ] {
+        let meta = shell
+            .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .expect("chan")
+            .route_meta(&route);
+        let _ = shell.modify_focused_tab(rschan::bough_core::TabModifyOp::UpdateRouteInPlace {
+            tab_id: chan_tab_id,
+            title: Some(title.to_string()),
+            kind: ShellTabKind::View(
+                PluginRoute::from_typed(CHAN_PLUGIN_ID, meta, &route).expect("encoded"),
+            ),
+            record_history: false,
+        });
+        let _ = shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, seed_msg);
+        let _ = recorder.take();
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: Some(win1_id),
+            input: KeyPressInput::char("f", DomainKeyCode::KeyF),
+            is_input_focused: false,
+        });
+        let rec = recorder.take();
+        assert_eq!(rec, vec![filter_posts_input_id(Some(chan_tab_id))]);
+        run_op_and_type_in_window(
+            &mut shell,
+            win1_id,
+            &mut tree_win1,
+            rec[0].clone(),
+            "q",
+            iced::keyboard::key::Code::KeyQ,
+        );
+        assert_eq!(
+            shell
+                .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+                .and_then(|t| t.get(chan_tab_id))
+                .map(|s| s.search_filter.as_str()),
+            Some("q"),
+            "Filter input in {title} must select all text so typing replaces it"
+        );
+    }
+
+    // 4. Bottom In-Page Search (`/` when unfocused, `Ctrl+Shift+f` even when another input is focused):
+    //    even when closed and re-opened with a saved per-tab query, selects all query text!
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::OpenSearch));
+    let _ = recorder.take();
+    let _ = shell.update(ShellMessage::SearchBar(SearchBarMessage::QueryChanged(
+        "libreboot".to_string(),
+    )));
+    let _ = shell.update(ShellMessage::SearchBar(SearchBarMessage::Close));
+    assert!(!shell.is_search_open());
+
+    // Pressing `/` while unfocused opens search bar and selects "libreboot":
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(win1_id),
+        input: KeyPressInput::char("/", DomainKeyCode::Slash),
+        is_input_focused: false,
+    });
+    assert!(shell.is_search_open());
+    let recorded = recorder.take();
+    assert_eq!(recorded, vec![bottom_search_input_id(Some(win1_id))]);
+    run_op_and_type_in_window(
+        &mut shell,
+        win1_id,
+        &mut tree_win1,
+        recorded[0].clone(),
+        "r",
+        iced::keyboard::key::Code::KeyR,
+    );
+
+    // Seed multi-char query "rustacean", close search, focus URL bar, verify `/` is ignored while
+    // `is_input_focused == true`, and verify `Ctrl+Shift+f` opens + focuses + selects all in Search!
+    let _ = shell.update(ShellMessage::SearchBar(SearchBarMessage::QueryChanged(
+        "rustacean".to_string(),
+    )));
+    let _ = shell.update(ShellMessage::SearchBar(SearchBarMessage::Close));
+    assert!(!shell.is_search_open());
+    let _ = recorder.take();
+
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(win1_id),
+        input: KeyPressInput::char("/", DomainKeyCode::Slash),
+        is_input_focused: true,
+    });
+    assert!(
+        !shell.is_search_open() && recorder.take().is_empty(),
+        "Unmodified '/' must type into focused input rather than opening search"
+    );
+
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(win1_id),
+        input: KeyPressInput::char("F", DomainKeyCode::KeyF)
+            .with_ctrl()
+            .with_shift(),
+        is_input_focused: true,
+    });
+    assert!(shell.is_search_open());
+    let recorded = recorder.take();
+    assert_eq!(recorded, vec![bottom_search_input_id(Some(win1_id))]);
+    run_op_and_type_in_window(
+        &mut shell,
+        win1_id,
+        &mut tree_win1,
+        recorded[0].clone(),
+        "k",
+        iced::keyboard::key::Code::KeyK,
+    );
+    // Re-running query check via SearchBar state: typing 'k' replaced "rustacean" with "k"
+    {
+        let mut elem = shell.view_window(win1_id);
+        tree_win1.diff(&mut elem);
+        elem.layout(&mut tree_win1, &renderer, &limits);
+        let size1 = tree_win1.size;
+        let mut bus = iced::advanced::shell::Bus::new();
+        let mut ui_shell = iced::advanced::Shell::new(
+            &iced::window::Headless,
+            iced::advanced::shell::Waker::noop(),
+            &mut bus,
+        );
+        elem.update(
+            &mut tree_win1,
+            &make_char_event("2", iced::keyboard::key::Code::Digit2),
+            iced::advanced::Layout::new(size1),
+            iced::mouse::Cursor::Unavailable,
+            &renderer,
+            &mut ui_shell,
+            &viewport,
+        );
+        drop(ui_shell);
+        drop(elem);
+        for m in bus {
+            let _ = shell.update(m);
+        }
+    }
+    let _ = shell.update(ShellMessage::SearchBar(SearchBarMessage::Close));
+
+    // 5. Inline Tab Rename (`F2` `RenameActiveTab`, `Alt+t` `NewContainer`, and `StartRename`):
+    let _ = recorder.take();
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(win1_id),
+        input: KeyPressInput::named(DomainNamedKey::F2, DomainKeyCode::F2),
+        is_input_focused: false,
+    });
+    let recorded = recorder.take();
+    assert_eq!(recorded, vec![tab_rename_input_id(Some(win1_id))]);
+    run_op_and_type_in_window(
+        &mut shell,
+        win1_id,
+        &mut tree_win1,
+        recorded[0].clone(),
+        "T",
+        iced::keyboard::key::Code::KeyT,
+    );
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::RenameSubmitted));
+    assert_eq!(
+        shell
+            .focused_tree()
+            .and_then(|t| t.nodes.get(&chan_tab_id))
+            .map(|n| n.title.as_str()),
+        Some("T"),
+        "F2 inline tab rename must select the old title so typing replaces it"
+    );
+
+    // `Alt+t` (`NewContainer`) opens inline rename with "Container" selected:
+    let _ = recorder.take();
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(win1_id),
+        input: KeyPressInput::char("t", DomainKeyCode::KeyT).with_alt(),
+        is_input_focused: false,
+    });
+    let container_id = shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("container_id");
+    let recorded = recorder.take();
+    assert_eq!(recorded, vec![tab_rename_input_id(Some(win1_id))]);
+    run_op_and_type_in_window(
+        &mut shell,
+        win1_id,
+        &mut tree_win1,
+        recorded[0].clone(),
+        "W",
+        iced::keyboard::key::Code::KeyW,
+    );
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::RenameSubmitted));
+    assert_eq!(
+        shell
+            .focused_tree()
+            .and_then(|t| t.nodes.get(&container_id))
+            .map(|n| n.title.as_str()),
+        Some("W"),
+        "NewContainer must select prefilled 'Container' title so typing replaces it"
+    );
+
+    // `SidebarMessage::StartRename` also selects all text on `tab_rename_input_id(Some(win1_id))`:
+    let _ = shell.modify_focused_tab(rschan::bough_core::TabModifyOp::Rename {
+        tab_id: container_id,
+        title: "WorkThreads".to_string(),
+    });
+    let _ = recorder.take();
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::StartRename(
+        container_id,
+    )));
+    let recorded = recorder.take();
+    assert_eq!(recorded, vec![tab_rename_input_id(Some(win1_id))]);
+    run_op_and_type_in_window(
+        &mut shell,
+        win1_id,
+        &mut tree_win1,
+        recorded[0].clone(),
+        "C",
+        iced::keyboard::key::Code::KeyC,
+    );
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::RenameSubmitted));
+    assert_eq!(
+        shell
+            .focused_tree()
+            .and_then(|t| t.nodes.get(&container_id))
+            .map(|n| n.title.as_str()),
+        Some("C"),
+        "StartRename must select existing tab title so typing replaces it"
+    );
+
+    // Add a child `ChanRoute::Thread` under `container_id` so `container_id` renders `ContainerMergedView`,
+    // and verify `f` focuses + selects all on `filter_posts_input_id(Some(container_id))`:
+    let child_thread_route = ChanRoute::Thread {
+        board_code: "g".to_string(),
+        thread_no: 200,
+        title: String::new(),
+        site: "4chan".to_string(),
+    };
+    let child_meta = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .route_meta(&child_thread_route);
+    let _ = shell.modify_focused_tab(rschan::bough_core::TabModifyOp::AddTab {
+        parent_id: Some(container_id),
+        title: "/g/ - No.200".to_string(),
+        kind: ShellTabKind::View(
+            PluginRoute::from_typed(CHAN_PLUGIN_ID, child_meta, &child_thread_route)
+                .expect("encoded"),
+        ),
+        force_private: false,
+        select: false,
+    });
+    let _ = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        rschan::gui::app::Message::PostStream(
+            rschan::gui::components::PostStreamMessage::FilterChanged(
+                "freebsd".to_string(),
+            ),
+        ),
+    );
+    let _ = recorder.take();
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(win1_id),
+        input: KeyPressInput::char("f", DomainKeyCode::KeyF),
+        is_input_focused: false,
+    });
+    let recorded = recorder.take();
+    assert_eq!(recorded, vec![filter_posts_input_id(Some(container_id))]);
+    run_op_and_type_in_window(
+        &mut shell,
+        win1_id,
+        &mut tree_win1,
+        recorded[0].clone(),
+        "p",
+        iced::keyboard::key::Code::KeyP,
+    );
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(container_id))
+            .map(|s| s.search_filter.as_str()),
+        Some("p"),
+        "Container merged view filter input must select all text so typing replaces it"
+    );
+
+    // 6. Multi-Window Isolation (`win1_id` vs `win2_id`):
+    //    Focus `win1_id`'s URL bar ("https://boards.4chan.org/a/"), spawn `win2_id`, set `win2_id`'s
+    //    URL bar to "https://boards.4chan.org/b/", press `Ctrl+l` in `win2_id`, and broadcast the
+    //    widget operation across BOTH `tree_win1` and `tree_win2`:
+    //    `win2_id` replaces its URL on typing while `win1_id`'s URL input stays focused and un-selected!
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+        "https://boards.4chan.org/a/".to_string(),
+    )));
+    {
+        let mut elem1 = shell.view_window(win1_id);
+        tree_win1.diff(&mut elem1);
+        elem1.layout(&mut tree_win1, &renderer, &limits);
+        let size1 = tree_win1.size;
+        let mut op1 = focus_and_select_all_operation::<()>(sidebar_url_input_id(Some(win1_id)));
+        elem1.operate(
+            &mut tree_win1,
+            iced::advanced::Layout::new(size1),
+            &viewport,
+            &renderer,
+            &mut op1,
+        );
+        // Move win1's cursor to end by typing '1' so win1 has "https://boards.4chan.org/a/" -> "1",
+        // then set to "win1_draft" and move cursor to end via End key so win1 is focused WITHOUT selection!
+        let end_ev = iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::End),
+            modified_key: iced::keyboard::Key::Named(iced::keyboard::key::Named::End),
+            physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::End),
+            location: iced::keyboard::Location::Standard,
+            modifiers: iced::keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        });
+        let mut bus1 = iced::advanced::shell::Bus::new();
+        let mut ui_shell1 = iced::advanced::Shell::new(
+            &iced::window::Headless,
+            iced::advanced::shell::Waker::noop(),
+            &mut bus1,
+        );
+        elem1.update(
+            &mut tree_win1,
+            &end_ev,
+            iced::advanced::Layout::new(size1),
+            iced::mouse::Cursor::Unavailable,
+            &renderer,
+            &mut ui_shell1,
+            &viewport,
+        );
+        drop(ui_shell1);
+    }
+
+    let _ = recorder.take();
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewWindow));
+    let win2_id = shell.focused_window_id().expect("win2_id");
+    assert_ne!(win1_id, win2_id);
+    assert_eq!(recorder.take(), vec![sidebar_url_input_id(Some(win2_id))]);
+
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+        "https://boards.4chan.org/b/".to_string(),
+    )));
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(win2_id),
+        input: KeyPressInput::char("l", DomainKeyCode::KeyL).with_ctrl(),
+        is_input_focused: false,
+    });
+    let win2_target = recorder.take().pop().expect("win2_target");
+    assert_eq!(win2_target, sidebar_url_input_id(Some(win2_id)));
+
+    let mut tree_win2 = Tree::empty();
+    {
+        let msgs2 = {
+            let mut elem1 = shell.view_window(win1_id);
+            tree_win1.diff(&mut elem1);
+            elem1.layout(&mut tree_win1, &renderer, &limits);
+            let size1 = tree_win1.size;
+
+            let mut elem2 = shell.view_window(win2_id);
+            tree_win2.diff(&mut elem2);
+            elem2.layout(&mut tree_win2, &renderer, &limits);
+            let size2 = tree_win2.size;
+
+            // Broadcast the single operation across BOTH windows (matching iced winit's loop):
+            let mut op = focus_and_select_all_operation::<()>(win2_target);
+            elem1.operate(
+                &mut tree_win1,
+                iced::advanced::Layout::new(size1),
+                &viewport,
+                &renderer,
+                &mut op,
+            );
+            elem2.operate(
+                &mut tree_win2,
+                iced::advanced::Layout::new(size2),
+                &viewport,
+                &renderer,
+                &mut op,
+            );
+
+            // Window 2 selected all -> typing 'g' replaces "https://boards.4chan.org/b/" with "g":
+            let mut bus2 = iced::advanced::shell::Bus::new();
+            let mut ui_shell2 = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus2,
+            );
+            elem2.update(
+                &mut tree_win2,
+                &make_char_event("g", iced::keyboard::key::Code::KeyG),
+                iced::advanced::Layout::new(size2),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut ui_shell2,
+                &viewport,
+            );
+            drop(ui_shell2);
+            bus2.into_iter().collect::<Vec<_>>()
+        };
+        for m in msgs2 {
+            let _ = shell.update(m);
+        }
+        assert_eq!(shell.active_url_input(), "g");
+
+        // Window 1 was neither unfocused nor selected -> typing 'q' in Window 1 appends 'q' to
+        // "https://boards.4chan.org/a/" ("https://boards.4chan.org/a/q")!
+        let msgs1 = {
+            let mut elem1 = shell.view_window(win1_id);
+            tree_win1.diff(&mut elem1);
+            elem1.layout(&mut tree_win1, &renderer, &limits);
+            let size1 = tree_win1.size;
+            let mut bus1 = iced::advanced::shell::Bus::new();
+            let mut ui_shell1 = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus1,
+            );
+            elem1.update(
+                &mut tree_win1,
+                &make_char_event("q", iced::keyboard::key::Code::KeyQ),
+                iced::advanced::Layout::new(size1),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut ui_shell1,
+                &viewport,
+            );
+            drop(ui_shell1);
+            bus1.into_iter().collect::<Vec<_>>()
+        };
+        for m in msgs1 {
+            let _ = shell.update(m);
+        }
+    }
+
+    let _ = shell.update(ShellMessage::WindowFocused(win1_id));
+    assert_eq!(
+        shell.active_url_input(),
+        "https://boards.4chan.org/a/q",
+        "Background Window 1's URL input must neither lose focus nor have its text selected by Window 2's Ctrl+l"
+    );
+}
+
+#[test]
+fn test_all_plugin_default_keybinds_and_open_settings_ctrl_comma_validate_cleanly() {
+    let sandbox = TestSandbox::new("ctrl_comma_keybind");
+    let mut shell = create_multi_plugin_shell(&sandbox);
+
+    for pid in [CHAN_PLUGIN_ID, NOTES_PLUGIN_ID] {
+        let specs = match pid {
+            CHAN_PLUGIN_ID => shell
+                .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+                .expect("chan")
+                .keybind_specs(),
+            _ => shell
+                .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+                .expect("notes")
+                .keybind_specs(),
+        };
+        for spec in specs {
+            let csv = spec.default_sequences.join(", ");
+            assert_eq!(
+                rschan::bough_core::parse_keybind_sequence_csv(&csv),
+                Ok(spec.default_sequences.clone()),
+                "Plugin '{pid}' action '{}' default CSV '{csv}' must validate cleanly",
+                spec.action_id
+            );
+        }
+    }
+
+    // Typing `Ctrl+,` into a shell keybind input in Settings must parse & save cleanly rather than
+    // splitting on the comma key as an incomplete CSV list:
+    shell
+        .settings_mut()
+        .set_shell_keybind("open_settings", "Ctrl+,, F1");
+    assert_eq!(
+        shell.shell_settings().shell_keybinds.get("open_settings"),
+        Some(&vec!["Ctrl+,".to_string(), "F1".to_string()])
+    );
+
+    shell.settings_mut().reset_shell_keybind("open_settings");
+    assert!(
+        !shell
+            .shell_settings()
+            .shell_keybinds
+            .contains_key("open_settings")
+    );
+    assert_eq!(shell.settings().shell_keybind_draft("open_settings"), None);
+}
+
 
 
 

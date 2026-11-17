@@ -120,7 +120,7 @@ impl BoardView {
             .push_left(catalog_btn)
             .push_left(archive_btn)
             .push_left(new_thread_btn)
-            .search("Filter", search_filter, BoardMessage::FilterChanged)
+            .search_for_tab(ctx.tab_id, "Filter", search_filter, BoardMessage::FilterChanged)
             .push_right(prev_btn)
             .push_right(next_btn)
             .refresh(ctx.is_refreshing, BoardMessage::Refresh)

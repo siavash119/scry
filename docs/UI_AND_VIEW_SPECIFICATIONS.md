@@ -51,7 +51,7 @@ Every main view (`BoardView`, `CatalogView`, `ThreadView`, `ContainerMergedView`
 
 - **Left Items:** Navigation back buttons, View Title (`18px`, `text_primary`), Pill Badges (`12px`, `text_secondary`, `bg_input`, `1px` `border_color`, `4px` radius, `[4, 8]` padding), and view-switcher buttons.
 - **Spacer:** Flexible horizontal fill (`Length::Fill`).
-- **Right Items:** View mode / sort toggle buttons, Filter Input (`240px` fixed width, ID `"filter_posts_input"`, focused via `Ctrl+f`), Refresh button, and Auto-Update toggle.
+- **Right Items:** View mode / sort toggle buttons, Filter Input (`180px` fixed width, tab-scoped ID `filter_posts_input_id(Some(tab_id))`, focused with all text selected via `f` / `Ctrl+f`), Refresh button, and Auto-Update toggle.
 
 ### Standard Toolbar Button Styles
 All toolbar buttons use `[4, 8]` padding, `12px` font size, `1px` border width, and `4px` border radius:
@@ -71,9 +71,9 @@ All toolbar buttons use `[4, 8]` padding, `12px` font size, `1px` border width, 
 ## 4. Tree Style Tab Sidebar (`bough_iced::Sidebar`)
 
 ### Header Controls
-1. **Navigation & URL Bar (`28px` `NAV_BOX_HEIGHT`, `SIDEBAR_URL_INPUT_ID`):** Compact horizontal bar `[◀][▶][URL input…][→]`:
+1. **Navigation & URL Bar (`28px` `NAV_BOX_HEIGHT`, window-scoped `sidebar_url_input_id`):** Compact horizontal bar `[◀][▶][URL input…][→]`:
    - `◀` Back (`SidebarMessage::NavigateBack`, `Alt+[`) and `▶` Forward (`SidebarMessage::NavigateForward`, `Alt+]`) buttons step through the active tab's per-tab `RouteHistory` (disabled via `toolbar_disabled_button_style` when `can_go_back` / `can_go_forward` is false).
-   - URL / Shorthand input focused via `Ctrl+l` (or `Ctrl+t` / `Ctrl+Alt+t` / `Ctrl+n` / `Ctrl+Alt+n`), paired with a `"→"` submit button (`accent` background). Submitting a URL routes through `ViewRouter` in `ShellSettings::plugin_priority` order (`bough://settings[/<section>]` opens/focuses the Settings tab) and pushes the prior route onto that tab's `RouteHistory`.
+   - URL / Shorthand input focused with all text selected via `Ctrl+l` or Blank-tab `"Open URL Bar"` (or focused empty via `Ctrl+t` / `Ctrl+Alt+t` / `Ctrl+n` / `Ctrl+Alt+n`), paired with a `"→"` submit button (`accent` background). Submitting a URL routes through `ViewRouter` in `ShellSettings::plugin_priority` order (`bough://settings[/<section>]` opens/focuses the Settings tab) and pushes the prior route onto that tab's `RouteHistory`.
 2. **Quick Action Row:** Equal-width (`FillPortion(1)`) buttons directly below the URL input configured via plugin `header_buttons()` plus built-in `🕓 History` and `⚙ Settings` controls:
    - Plugin quick actions (e.g. `💾 Archive` from `ChanPlugin` opening the Local Archive Explorer tab)
    - `🕓 History` (`SidebarMessage::ToggleHistory` — toggles the inline `"RECENTLY CLOSED"` or `"🕶️ RECENTLY CLOSED PRIVATE"` panel listing up to 100 closed windows and 100 closed tabs with one-click reopen, per-entry `✕` delete, and `Clear` / `Clear All` buttons)
@@ -90,7 +90,7 @@ Rendered from `tab_tree.flatten_visible()` inside a vertical scrollable (headed 
   - **Left-click:** Selects tab (without resetting scroll position or triggering an automatic network refresh). Dragging `>= 5px` while holding the left mouse button initiates tab drag-and-drop.
   - **Middle-click:** Closes tab immediately (selecting next sibling, or parent if no siblings remain).
   - **Right-click:** Opens inline context menu (`Rename Tab (F2)`, `Move Up`/`Move Down`, `Indent`/`Outdent`, `🕶️ New Private Tab`, `🕶️ New Private Window`, `↗ Move to New Window`, `Close Tab`).
-  - **Inline Rename (`F2`):** Replaces title with focused text input (`TAB_RENAME_INPUT_ID`); commits on `Enter`, cancels on `Escape`.
+  - **Inline Rename (`F2`):** Replaces title with a focused, fully selected text input (window-scoped `tab_rename_input_id`); commits on `Enter`, cancels on `Escape`.
   - **Intra-Window & Cross-Window Drag-and-Drop / Tear-Off:** Shows visual drop indicators (`▲ Insert before`, `▼ Insert after`, `■ Move into folder`), a top drag banner with `"↗ New Win"` and `"Cancel ✕"`, and a root drop zone at the bottom of the list. Dropping onto another open window's sidebar merges the dragged tab subtree into that window's `TabTree`; releasing a dragged tab outside the sidebar tears the subtree off into a newly spawned application window.
   - **Hover Tooltip:** Only displayed when the tab title exceeds available character capacity (calculated from sidebar width minus depth indent and badges).
   - **Duplicate Tab Blink:** Attempting to open an already-open thread in the background triggers a 700ms (3-cycle) visual blink on that tab row (`accent` / `match_highlight`).
@@ -167,8 +167,8 @@ All content view scrollables enable **native middle-click autoscrolling** (`.aut
 
 ## 6. Overlays & Modals
 
-### 6.1 Bottom In-Page Search Bar (`SearchBar`, key `/`)
-- Floating bottom bar with regex query input (`BOTTOM_SEARCH_INPUT_ID`), match counter (`"{current}/{total}"` or `"No matches"` in `danger`), `▲` Prev (`N`), `▼` Next (`n`), `Highlight` toggle, and `✕` Close (`Escape`).
+### 6.1 Bottom In-Page Search Bar (`SearchBar`, keys `/` & `Ctrl+Shift+f`)
+- Floating bottom bar with regex query input (window-scoped `bottom_search_input_id`, focused with all current query text selected via `/` or `Ctrl+Shift+f`), match counter (`"{current}/{total}"` or `"No matches"` in `danger`), `▲` Prev (`N`), `▼` Next (`n`), `Highlight` toggle, and `✕` Close (`Escape`).
 
 ### 6.2 Standalone `SettingsWindow` & Deep-Linkable `bough://settings` `SettingsTab` (`bough_iced::view_settings_tab`, key `Ctrl+,`)
 Settings supports both a dedicated standalone OS window (`SettingsWindow`) and an inline browser tab (`SettingsTab`):

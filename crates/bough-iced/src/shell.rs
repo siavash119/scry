@@ -9,7 +9,7 @@ use bough_core::{
     TreeArrange, WindowGeometry, WorkspaceEffects, WorkspaceWindow, parse_shell_cli_args,
     sort_feed_items_chronologically, strip_profile_dir_args,
 };
-use iced::widget::{Id, Space, column, container, mouse_area, operation, row};
+use iced::widget::{Space, column, container, mouse_area, row};
 use iced::{Element, Length, Subscription, Task, Widget};
 
 use crate::default_views::{
@@ -20,7 +20,9 @@ use crate::dockable_panel::{
     DockableDragOutcome, DockablePanelAction, DockablePanelId, DockablePanelState,
     view_detached_panel, view_docked_panel,
 };
-use crate::input_capture::{capture_focused_keyboard, key_press_input_from_iced};
+use crate::input_capture::{
+    capture_focused_keyboard, focus_and_select_all, key_press_input_from_iced,
+};
 use crate::ipc::{ipc_listener_subscription, send_external_open_if_running};
 use crate::media::MediaCache;
 use crate::plugin::{
@@ -30,14 +32,14 @@ use crate::plugin::{
 };
 use crate::profile::ShellProfile;
 use crate::router::{RouterHeaderAction, RouterMessage, ViewRouter};
-use crate::search_bar::{BOTTOM_SEARCH_INPUT_ID, SearchBar, SearchBarMessage, TabSearchState};
+use crate::search_bar::{SearchBar, SearchBarMessage, TabSearchState, bottom_search_input_id};
 use crate::settings_controller::{
     SettingsController, SettingsEvent, SettingsOutcome, SettingsSurface,
 };
 use crate::settings_view::PendingSettingsReset;
 use crate::sidebar::{
-    DropPosition, DropTarget, SIDEBAR_URL_INPUT_ID, Sidebar, SidebarMessage, SidebarViewParams,
-    TAB_RENAME_INPUT_ID, TabBlinkState,
+    DropPosition, DropTarget, Sidebar, SidebarMessage, SidebarViewParams, TabBlinkState,
+    sidebar_url_input_id, tab_rename_input_id,
 };
 use crate::theme::{AppPalette, palette_to_iced_theme};
 use crate::workspace::{ShellWorkspace, WindowChrome};
@@ -2806,7 +2808,7 @@ impl BrowserShell {
                     let commit_task = self.commit(fx);
                     return Task::batch(vec![
                         commit_task,
-                        operation::focus(Id::new(SIDEBAR_URL_INPUT_ID)),
+                        focus_and_select_all(sidebar_url_input_id(Some(wid))),
                     ]);
                 }
                 Task::none()
@@ -2817,10 +2819,10 @@ impl BrowserShell {
                     let commit_task = self.commit(fx);
                     return Task::batch(vec![
                         commit_task,
-                        operation::focus(Id::new(SIDEBAR_URL_INPUT_ID)),
+                        focus_and_select_all(sidebar_url_input_id(Some(wid))),
                     ]);
                 }
-                operation::focus(Id::new(SIDEBAR_URL_INPUT_ID))
+                focus_and_select_all(sidebar_url_input_id(None))
             }
             DefaultViewMessage::SetContainerMode(cid, mode) => {
                 if let Some(wid) = self.workspace.focused_id() {
@@ -3530,7 +3532,7 @@ impl BrowserShell {
                     let commit_task = self.commit(fx);
                     return Task::batch(vec![
                         commit_task,
-                        operation::focus(Id::new(SIDEBAR_URL_INPUT_ID)),
+                        focus_and_select_all(sidebar_url_input_id(Some(wid))),
                     ]);
                 }
                 Task::none()
@@ -3556,7 +3558,7 @@ impl BrowserShell {
                     let commit_task = self.commit(fx);
                     return Task::batch(vec![
                         commit_task,
-                        operation::focus(Id::new(TAB_RENAME_INPUT_ID)),
+                        focus_and_select_all(tab_rename_input_id(Some(wid))),
                     ]);
                 }
                 Task::none()
@@ -3577,7 +3579,7 @@ impl BrowserShell {
                     let commit_task = self.commit(fx);
                     return Task::batch(vec![
                         commit_task,
-                        operation::focus(Id::new(SIDEBAR_URL_INPUT_ID)),
+                        focus_and_select_all(sidebar_url_input_id(Some(wid))),
                     ]);
                 }
                 Task::none()
@@ -3591,8 +3593,11 @@ impl BrowserShell {
                 let mut tree = TabTree::new();
                 tree.bump_next_id(self.workspace.next_tab_id());
                 tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
-                let (_id, task) = self.spawn_new_window_with_tree(tree, w, h, true);
-                Task::batch(vec![task, operation::focus(Id::new(SIDEBAR_URL_INPUT_ID))])
+                let (new_wid, task) = self.spawn_new_window_with_tree(tree, w, h, true);
+                Task::batch(vec![
+                    task,
+                    focus_and_select_all(sidebar_url_input_id(Some(new_wid))),
+                ])
             }
             ShellCommand::NewPrivateWindow => {
                 let (w, h) = self
@@ -3603,8 +3608,11 @@ impl BrowserShell {
                 let mut tree = TabTree::new_private_window();
                 tree.bump_next_id(self.workspace.next_tab_id());
                 tree.add_private_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
-                let (_id, task) = self.spawn_new_window_with_tree(tree, w, h, true);
-                Task::batch(vec![task, operation::focus(Id::new(SIDEBAR_URL_INPUT_ID))])
+                let (new_wid, task) = self.spawn_new_window_with_tree(tree, w, h, true);
+                Task::batch(vec![
+                    task,
+                    focus_and_select_all(sidebar_url_input_id(Some(new_wid))),
+                ])
             }
             ShellCommand::MoveTabToNewWindow => {
                 if let Some(active_id) = self.focused_tree().and_then(|t| t.active_tab_id) {
@@ -3716,16 +3724,17 @@ impl BrowserShell {
                     let commit_task = self.commit(fx);
                     return Task::batch(vec![
                         commit_task,
-                        operation::focus(Id::new(SIDEBAR_URL_INPUT_ID)),
+                        focus_and_select_all(sidebar_url_input_id(Some(wid))),
                     ]);
                 }
-                operation::focus(Id::new(SIDEBAR_URL_INPUT_ID))
+                focus_and_select_all(sidebar_url_input_id(None))
             }
             ShellCommand::OpenSearch => {
-                if let Some(wid) = self.workspace.focused_id() {
+                let wid = self.workspace.focused_id();
+                if let Some(wid) = wid {
                     self.chrome.entry(wid).or_default().is_search_open = true;
                 }
-                operation::focus(Id::new(BOTTOM_SEARCH_INPUT_ID))
+                focus_and_select_all(bottom_search_input_id(wid))
             }
             ShellCommand::FindNext => self.handle_search_bar_message(SearchBarMessage::Next),
             ShellCommand::FindPrev => self.handle_search_bar_message(SearchBarMessage::Prev),
@@ -3740,7 +3749,7 @@ impl BrowserShell {
                     let ch = self.chrome.entry(wid).or_default();
                     ch.renaming_tab = Some(tid);
                     ch.renaming_title = title;
-                    return operation::focus(Id::new(TAB_RENAME_INPUT_ID));
+                    return focus_and_select_all(tab_rename_input_id(Some(wid)));
                 }
                 Task::none()
             }
@@ -3875,7 +3884,7 @@ impl BrowserShell {
                     let commit_task = self.commit(fx);
                     return Task::batch(vec![
                         commit_task,
-                        operation::focus(Id::new(SIDEBAR_URL_INPUT_ID)),
+                        focus_and_select_all(sidebar_url_input_id(Some(wid))),
                     ]);
                 }
                 Task::none()
@@ -4020,7 +4029,7 @@ impl BrowserShell {
                         let ch = self.chrome.entry(wid).or_default();
                         ch.renaming_tab = Some(id);
                         ch.renaming_title = title;
-                        return operation::focus(Id::new(TAB_RENAME_INPUT_ID));
+                        return focus_and_select_all(tab_rename_input_id(Some(wid)));
                     }
                 }
                 Task::none()
@@ -4398,6 +4407,7 @@ impl BrowserShell {
                 None
             };
             let params = SidebarViewParams {
+                window_id,
                 tab_tree,
                 closed_history: self.workspace.closed_history(window_id),
                 url_input,
@@ -4548,7 +4558,8 @@ impl BrowserShell {
                     ("", true, Default::default())
                 };
             let bar = capture_focused_keyboard(
-                SearchBar::view(
+                SearchBar::view_for_window(
+                    window_id,
                     query,
                     status.match_count,
                     status.current_match_idx,

@@ -5,6 +5,13 @@ use crate::theme::{text_input_style, AppPalette};
 
 pub const BOTTOM_SEARCH_INPUT_ID: &str = "bottom_search_input";
 
+pub fn bottom_search_input_id(window_id: Option<iced::window::Id>) -> Id {
+    match window_id {
+        Some(wid) => Id::from(format!("{BOTTOM_SEARCH_INPUT_ID}_{wid}")),
+        None => Id::new(BOTTOM_SEARCH_INPUT_ID),
+    }
+}
+
 /// In-page search match counter and active match index reported by a view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SearchStatus {
@@ -39,11 +46,29 @@ impl SearchBar {
         highlight_enabled: bool,
         palette: &AppPalette,
     ) -> Element<'a, SearchBarMessage> {
+        Self::view_for_window(
+            None,
+            query,
+            match_count,
+            current_match_idx,
+            highlight_enabled,
+            palette,
+        )
+    }
+
+    pub fn view_for_window<'a>(
+        window_id: Option<iced::window::Id>,
+        query: &'a str,
+        match_count: usize,
+        current_match_idx: Option<usize>,
+        highlight_enabled: bool,
+        palette: &AppPalette,
+    ) -> Element<'a, SearchBarMessage> {
         let p = *palette;
         let icon = text("🔍").size(14).color(p.text_muted);
 
         let input = text_input("Search", query)
-            .id(Id::new(BOTTOM_SEARCH_INPUT_ID))
+            .id(bottom_search_input_id(window_id))
             .on_input(SearchBarMessage::QueryChanged)
             .on_submit(SearchBarMessage::Submit)
             .padding([4, 8])

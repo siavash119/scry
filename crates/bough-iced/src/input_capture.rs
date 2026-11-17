@@ -291,3 +291,338 @@ pub fn key_press_input_from_iced(
         command: modifiers.command(),
     }
 }
+
+std::thread_local! {
+    static FOCUS_SELECT_ALL_RECORDER: std::cell::RefCell<Option<Vec<iced::widget::Id>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Scoped recorder for testing which widget [`iced::widget::Id`]s were passed to
+/// [`focus_and_select_all`]. Has zero runtime cost when no guard is active.
+pub struct FocusSelectAllRecorder;
+
+impl Default for FocusSelectAllRecorder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FocusSelectAllRecorder {
+    pub fn new() -> Self {
+        FOCUS_SELECT_ALL_RECORDER.with(|cell| {
+            *cell.borrow_mut() = Some(Vec::new());
+        });
+        Self
+    }
+
+    pub fn take(&self) -> Vec<iced::widget::Id> {
+        FOCUS_SELECT_ALL_RECORDER.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if let Some(ref mut vec) = *slot {
+                std::mem::take(vec)
+            } else {
+                Vec::new()
+            }
+        })
+    }
+}
+
+impl Drop for FocusSelectAllRecorder {
+    fn drop(&mut self) {
+        FOCUS_SELECT_ALL_RECORDER.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+    }
+}
+
+struct ContainsFocusable<'a> {
+    target: &'a iced::widget::Id,
+    found: bool,
+}
+
+impl<T> iced::advanced::widget::Operation<T> for ContainsFocusable<'_> {
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<T>),
+    ) {
+        if !self.found {
+            operate(self);
+        }
+    }
+
+    fn focusable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        _bounds: iced::Rectangle,
+        _state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        if id == Some(self.target) {
+            self.found = true;
+        }
+    }
+}
+
+struct FocusAndSelectAll {
+    target: iced::widget::Id,
+    depth: usize,
+    last_root_matched: bool,
+}
+
+impl<T> iced::advanced::widget::Operation<T> for FocusAndSelectAll {
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<T>),
+    ) {
+        if self.depth == 0 {
+            let mut probe = ContainsFocusable {
+                target: &self.target,
+                found: false,
+            };
+            operate(&mut probe);
+            self.last_root_matched = probe.found;
+            if !probe.found {
+                return;
+            }
+        }
+        self.depth = self.depth.saturating_add(1);
+        operate(self);
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    fn text_input(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        _bounds: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::TextInput,
+    ) {
+        if self.last_root_matched && id == Some(&self.target) {
+            state.select_all();
+        }
+    }
+
+    fn focusable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        _bounds: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        if !self.last_root_matched {
+            return;
+        }
+        if id == Some(&self.target) {
+            state.focus();
+        } else {
+            state.unfocus();
+        }
+    }
+}
+
+/// Builds a widget [`iced::advanced::widget::Operation`] that focuses `target`, selects all of
+/// its current text, unfocuses sibling inputs in the same window tree, and leaves other window
+/// trees that do not contain `target` untouched.
+pub fn focus_and_select_all_operation<T>(
+    target: impl Into<iced::widget::Id>,
+) -> impl iced::advanced::widget::Operation<T> {
+    FocusAndSelectAll {
+        target: target.into(),
+        depth: 0,
+        last_root_matched: true,
+    }
+}
+
+/// Focuses the `TextInput` widget with `target` and selects all of its current text.
+pub fn focus_and_select_all<T: Send + 'static>(
+    target: impl Into<iced::widget::Id>,
+) -> iced::Task<T> {
+    let id = target.into();
+    FOCUS_SELECT_ALL_RECORDER.with(|cell| {
+        if let Some(ref mut vec) = *cell.borrow_mut() {
+            vec.push(id.clone());
+        }
+    });
+    iced::advanced::widget::operate(focus_and_select_all_operation(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::advanced::Widget as _;
+    use iced::advanced::layout;
+    use iced::advanced::renderer::{self, Headless};
+    use iced::advanced::widget::Tree;
+    use iced::widget::{Id, column, text_input};
+    use iced::{Event, Rectangle, Size};
+
+    #[tokio::test]
+    async fn test_focus_and_select_all_operation_selects_full_text_and_isolates_windows() {
+        let Some(renderer) = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        else {
+            return;
+        };
+
+        let limits = layout::Limits::new(Size::ZERO, Size::new(800.0, 600.0));
+        let viewport = Rectangle::with_size(Size::new(800.0, 600.0));
+
+        fn build_win_a(url: &str) -> Element<'_, String> {
+            column![
+                text_input("URL", url)
+                    .id(Id::new("url_win_a"))
+                    .on_input(|s| format!("win_a_url:{s}")),
+            ]
+            .boxed()
+        }
+        fn build_win_b<'a>(url: &'a str, filter: &'a str) -> Element<'a, String> {
+            column![
+                text_input("URL", url)
+                    .id(Id::new("url_win_b"))
+                    .on_input(|s| format!("win_b_url:{s}")),
+                text_input("Filter", filter)
+                    .id(Id::new("filter_win_b"))
+                    .on_input(|s| format!("win_b_filter:{s}")),
+            ]
+            .boxed()
+        }
+
+        let mut tree_a = Tree::empty();
+        let mut tree_b = Tree::empty();
+
+        {
+            let mut el_a = build_win_a("https://boards.4chan.org/a/");
+            tree_a.diff(&mut el_a);
+            el_a.layout(&mut tree_a, &renderer, &limits);
+            let size_a = tree_a.size;
+            let mut op_a = focus_and_select_all_operation::<()>(Id::new("url_win_a"));
+            el_a.operate(
+                &mut tree_a,
+                iced::advanced::Layout::new(size_a),
+                &viewport,
+                &renderer,
+                &mut op_a,
+            );
+        }
+
+        {
+            let mut el_b = build_win_b("https://boards.4chan.org/g/", "thinkpad");
+            tree_b.diff(&mut el_b);
+            el_b.layout(&mut tree_b, &renderer, &limits);
+            let size_b = tree_b.size;
+
+            // Simulate multi-window broadcast of focusing url_win_b across both Window A and Window B:
+            let mut op_b = focus_and_select_all_operation::<()>(Id::new("url_win_b"));
+            let mut el_a = build_win_a("https://boards.4chan.org/a/");
+            el_a.layout(&mut tree_a, &renderer, &limits);
+            let size_a = tree_a.size;
+            el_a.operate(
+                &mut tree_a,
+                iced::advanced::Layout::new(size_a),
+                &viewport,
+                &renderer,
+                &mut op_b,
+            );
+            el_b.operate(
+                &mut tree_b,
+                iced::advanced::Layout::new(size_b),
+                &viewport,
+                &renderer,
+                &mut op_b,
+            );
+
+            // Typing a single character 'x' in Window B replaces the entire selected URL rather than appending:
+            let type_x = Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Character("x".into()),
+                modified_key: iced::keyboard::Key::Character("x".into()),
+                physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyX),
+                location: iced::keyboard::Location::Standard,
+                modifiers: iced::keyboard::Modifiers::empty(),
+                text: Some("x".into()),
+                repeat: false,
+            });
+            let mut bus_b = iced::advanced::shell::Bus::new();
+            let mut shell_b = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus_b,
+            );
+            el_b.update(
+                &mut tree_b,
+                &type_x,
+                iced::advanced::Layout::new(size_b),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut shell_b,
+                &viewport,
+            );
+            drop(shell_b);
+            let msgs_b: Vec<String> = bus_b.into_iter().collect();
+            assert_eq!(msgs_b, vec!["win_b_url:x".to_string()]);
+
+            // Meanwhile Window A's focused URL input was NOT unfocused by Window B's operation:
+            let mut bus_a = iced::advanced::shell::Bus::new();
+            let mut shell_a = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus_a,
+            );
+            el_a.update(
+                &mut tree_a,
+                &type_x,
+                iced::advanced::Layout::new(size_a),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut shell_a,
+                &viewport,
+            );
+            drop(shell_a);
+            let msgs_a: Vec<String> = bus_a.into_iter().collect();
+            assert_eq!(msgs_a, vec!["win_a_url:x".to_string()]);
+        }
+
+        // Switching focus inside Window B from url_win_b to filter_win_b unfocuses url_win_b and selects all in filter_win_b:
+        {
+            let mut el_b = build_win_b("x", "thinkpad");
+            tree_b.diff(&mut el_b);
+            el_b.layout(&mut tree_b, &renderer, &limits);
+            let size_b = tree_b.size;
+            let mut op_filter = focus_and_select_all_operation::<()>(Id::new("filter_win_b"));
+            el_b.operate(
+                &mut tree_b,
+                iced::advanced::Layout::new(size_b),
+                &viewport,
+                &renderer,
+                &mut op_filter,
+            );
+
+            let type_z = Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Character("z".into()),
+                modified_key: iced::keyboard::Key::Character("z".into()),
+                physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyZ),
+                location: iced::keyboard::Location::Standard,
+                modifiers: iced::keyboard::Modifiers::empty(),
+                text: Some("z".into()),
+                repeat: false,
+            });
+            let mut bus_b = iced::advanced::shell::Bus::new();
+            let mut shell_b = iced::advanced::Shell::new(
+                &iced::window::Headless,
+                iced::advanced::shell::Waker::noop(),
+                &mut bus_b,
+            );
+            el_b.update(
+                &mut tree_b,
+                &type_z,
+                iced::advanced::Layout::new(size_b),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut shell_b,
+                &viewport,
+            );
+            drop(shell_b);
+            let msgs_b: Vec<String> = bus_b.into_iter().collect();
+            assert_eq!(msgs_b, vec!["win_b_filter:z".to_string()]);
+        }
+    }
+}

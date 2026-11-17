@@ -337,7 +337,7 @@ impl PostStreamView {
             .push_right(images_btn)
             .push_right(gallery_btn)
             .push_right(selected_btn)
-            .search("Filter", search_filter, PostStreamMessage::FilterChanged)
+            .search_for_tab(ctx.tab_id, "Filter", search_filter, PostStreamMessage::FilterChanged)
             .refresh(ctx.is_refreshing, PostStreamMessage::Refresh);
 
         if let Some(auto_btn) = auto_btn_opt {

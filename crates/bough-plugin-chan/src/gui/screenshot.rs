@@ -308,6 +308,7 @@ impl ScreenshotRenderJob {
         let media =
             bough_iced::MediaCache::with_shared_private_bytes(self.client.private_bytes().clone());
         let ctx = ViewContext {
+            tab_id: 0,
             tab_state: &session,
             client: &self.client,
             archive: self.archive.as_ref(),

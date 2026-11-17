@@ -84,7 +84,7 @@ impl CatalogView {
             .push_right(sort_btn(CatalogSort::Date, "Creation Date"))
             .push_right(sort_btn(CatalogSort::Replies, "Reply Count"))
             .push_right(sort_btn(CatalogSort::Images, "Image Count"))
-            .search("Filter", search_filter, CatalogMessage::FilterChanged)
+            .search_for_tab(ctx.tab_id, "Filter", search_filter, CatalogMessage::FilterChanged)
             .refresh(is_refreshing, CatalogMessage::Refresh)
             .view();
 

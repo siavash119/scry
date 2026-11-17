@@ -1,6 +1,4 @@
 use bough_core::PluginTabStore;
-use iced::widget::Id;
-use iced::widget::operation::focus;
 use iced::Task;
 
 use crate::gui::app::message::Message;
@@ -512,7 +510,9 @@ impl ChanPlugin {
                 return self.handle_board_message(tabs, media, topo, out, BoardMessage::PrevPage);
             }
             AppCommand::FocusFilterInput => {
-                return focus(Id::new(bough_iced::FILTER_POSTS_INPUT_ID));
+                return bough_iced::focus_and_select_all(bough_iced::filter_posts_input_id(
+                    active_id,
+                ));
             }
             AppCommand::OpenArchive => {
                 let current_board = active_kind.and_then(|k| match k {
