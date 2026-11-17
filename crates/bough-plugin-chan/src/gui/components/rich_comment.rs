@@ -1,6 +1,8 @@
 use iced::Widget;
 use iced::advanced::text::highlighter;
-use iced::widget::{button, column, container, mouse_area, row, text, text_editor, Space};
+use iced::widget::{
+    button, column, container, mouse_area, rich_text, row, span, text, text_editor, Space,
+};
 use iced::{Element, Length};
 use bough_iced::theme::{AppPalette, ACCENT, ACCENT_GREEN, text_selection_color};
 use crate::gui::components::{PostStreamMessage, ViewContext};
@@ -33,6 +35,26 @@ impl ChanHighlighter {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (content as *const text_editor::Content as usize).hash(&mut hasher);
         content.line_count().hash(&mut hasher);
+        for line in content.lines() {
+            line.text.hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    /// Computes a settings fingerprint incorporating `settings_for_content`, an optional
+    /// per-buffer monotonic `generation` ID (distinguishing fresh `Content` allocations placed
+    /// at reused `HashMap` bucket addresses), and active `AppPalette` highlight tokens.
+    pub fn settings_for_comment(
+        content: &text_editor::Content,
+        generation: Option<u64>,
+        palette: &AppPalette,
+    ) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        Self::settings_for_content(content).hash(&mut hasher);
+        generation.hash(&mut hasher);
+        palette.accent.into_rgba8().hash(&mut hasher);
+        palette.accent_green.into_rgba8().hash(&mut hasher);
         hasher.finish()
     }
 
@@ -91,16 +113,26 @@ impl iced::advanced::text::parser::Parser for ChanHighlighter {
     fn parse_line(&mut self, line: &str) -> Self::Iterator<'_> {
         self.current_line += 1;
         let trimmed = line.trim();
-        let mut ranges = Vec::new();
+        let is_greentext = trimmed.starts_with('>') && !trimmed.starts_with(">>");
+        let mut ranges: Vec<(std::ops::Range<usize>, ChanHighlight)> = Vec::new();
 
-        if trimmed.starts_with('>') && !trimmed.starts_with(">>") {
-            ranges.push((0..line.len(), ChanHighlight::Greentext));
-        } else {
-            for span in tokenize_comment_spans(line) {
-                match span.token {
-                    CommentToken::Quote { .. } => ranges.push((span.range, ChanHighlight::Quote)),
-                    CommentToken::Url { .. } => ranges.push((span.range, ChanHighlight::Url)),
-                    CommentToken::Text(_) => {}
+        for s in tokenize_comment_spans(line) {
+            let highlight = match s.token {
+                CommentToken::Quote { .. } => Some(ChanHighlight::Quote),
+                CommentToken::Url { .. } => Some(ChanHighlight::Url),
+                CommentToken::Text(_) if is_greentext => Some(ChanHighlight::Greentext),
+                CommentToken::Text(_) => None,
+            };
+            if let Some(kind) = highlight
+                && !s.range.is_empty()
+            {
+                if let Some((prev_range, prev_kind)) = ranges.last_mut()
+                    && *prev_kind == kind
+                    && prev_range.end == s.range.start
+                {
+                    prev_range.end = s.range.end;
+                } else {
+                    ranges.push((s.range, kind));
                 }
             }
         }
@@ -319,6 +351,7 @@ where
 
 fn build_comment_editor<'a, Message: 'a + Clone>(
     content: &'a text_editor::Content,
+    generation: Option<u64>,
     palette: &AppPalette,
     font_scale: f32,
     base_font_size: f32,
@@ -328,7 +361,7 @@ fn build_comment_editor<'a, Message: 'a + Clone>(
     let scale = font_scale.clamp(0.5, 3.0);
     let s_body = (base_font_size * scale).round();
 
-    let settings = ChanHighlighter::settings_for_content(content);
+    let settings = ChanHighlighter::settings_for_comment(content, generation, palette);
 
     text_editor(content)
         .size(s_body)
@@ -368,10 +401,12 @@ pub fn render_selectable_comment<'a>(
     base_font_size: f32,
 ) -> Element<'a, PostStreamMessage> {
     if let Some(content) = ctx.tab_state.comment_contents.get(current_path) {
+        let generation = ctx.tab_state.comment_generation(current_path);
         let path_for_action = current_path.to_vec();
         let path_for_right = current_path.to_vec();
         let editor = build_comment_editor(
             content,
+            generation,
             ctx.palette,
             ctx.font_scale,
             base_font_size,
@@ -423,9 +458,11 @@ pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
     on_action: impl Fn(Vec<u64>, u64, text_editor::Action) -> Message + 'a,
 ) -> Element<'a, Message> {
     if let Some(content) = ctx.tab_state.comment_contents.get(current_path) {
+        let generation = ctx.tab_state.comment_generation(current_path);
         let path_for_action = current_path.to_vec();
         let editor = build_comment_editor(
             content,
+            generation,
             ctx.palette,
             ctx.font_scale,
             base_font_size,
@@ -949,6 +986,47 @@ pub fn render_cleaned_comment_with_clickable_quotes<'a, Message: 'a + Clone>(
     com_column.boxed()
 }
 
+/// Builds syntax-highlighted [`iced::widget::text::Span`] fragments for a cleaned post comment,
+/// coloring quote tokens (`>>123456`, `>>>/board/thread`) and URLs in `palette.accent`,
+/// greentext text segments in `palette.accent_green`, and normal text in `default_text_color`.
+pub fn build_highlighted_comment_spans<'a, Link>(
+    clean: &str,
+    default_text_color: iced::Color,
+    palette: &AppPalette,
+) -> Vec<iced::widget::text::Span<'a, Link>> {
+    let mut spans = Vec::new();
+    for (idx, line) in clean.split('\n').enumerate() {
+        if idx > 0 {
+            spans.push(span("\n").color(default_text_color));
+        }
+        if line.is_empty() {
+            continue;
+        }
+        let trimmed = line.trim();
+        let is_greentext = trimmed.starts_with('>') && !trimmed.starts_with(">>");
+        let line_default_color = if is_greentext {
+            palette.accent_green
+        } else {
+            default_text_color
+        };
+        for tok in tokenize_comment_line(line) {
+            match tok {
+                CommentToken::Text(t) => {
+                    if !t.is_empty() {
+                        spans.push(span(t.to_string()).color(line_default_color));
+                    }
+                }
+                CommentToken::Quote { text: qt, .. } | CommentToken::Url { text: qt, .. } => {
+                    if !qt.is_empty() {
+                        spans.push(span(qt.to_string()).color(palette.accent));
+                    }
+                }
+            }
+        }
+    }
+    spans
+}
+
 /// Renders formatted comment text without interactive quote click actions.
 /// Useful for board index previews or static contexts where quote nesting is not supported.
 pub fn render_comment_static<'a, Message: 'a>(
@@ -959,43 +1037,21 @@ pub fn render_comment_static<'a, Message: 'a>(
     let scale = font_scale.clamp(0.5, 3.0);
     let s_body = (13.0 * scale).round();
     let clean = crate::model::api::clean_html_comment(raw_com);
-    let mut com_column = column![].spacing(2);
-
-    for line in clean.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            com_column = com_column.push(Space::new().height(Length::Fixed(4.0)).boxed());
-            continue;
-        }
-
-        if trimmed.starts_with('>') && !trimmed.starts_with(">>") {
-            com_column = com_column.push(
-                text(line.to_string())
-                    .size(s_body)
-                    .color(palette.accent_green)
-                    .selectable(true)
-                    .boxed(),
-            );
-        } else if trimmed.starts_with(">>") {
-            com_column = com_column.push(
-                text(line.to_string())
-                    .size(s_body)
-                    .color(palette.accent)
-                    .selectable(true)
-                    .boxed(),
-            );
-        } else {
-            com_column = com_column.push(
-                text(line.to_string())
-                    .size(s_body)
-                    .color(palette.text_primary)
-                    .selectable(true)
-                    .boxed(),
-            );
-        }
+    if clean.is_empty() {
+        return Space::new().boxed();
     }
-
-    com_column.boxed()
+    let spans = build_highlighted_comment_spans::<std::convert::Infallible>(
+        &clean,
+        palette.text_primary,
+        palette,
+    );
+    rich_text(spans)
+        .on_link_click(iced::never)
+        .size(s_body)
+        .color(palette.text_primary)
+        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+        .selectable(true)
+        .boxed()
 }
 
 /// Renders reply backlinks row with clickable mouse areas.
@@ -1154,5 +1210,45 @@ mod tests {
 
         let line4_spans: Vec<_> = highlighter.parse_line(&lines[4]).collect();
         assert_eq!(line4_spans, vec![(0..lines[4].len(), ChanHighlight::Greentext)]);
+    }
+
+    #[test]
+    fn test_chan_highlighter_in_place_slot_replacement_and_greentext_quotes() {
+        use iced::advanced::text::parser::Parser;
+
+        // 1. Overwriting a HashMap slot in-place preserves `&Content` address and `line_count`;
+        // `settings_for_content` must still distinguish differing text, and `settings_for_comment`
+        // must distinguish a fresh `ContentGeneration` even when text is identical.
+        let mut map = std::collections::HashMap::new();
+        map.insert(1u64, text_editor::Content::with_text("plain line"));
+        let ptr_before = map.get(&1).unwrap() as *const text_editor::Content as usize;
+        let settings_before = ChanHighlighter::settings_for_content(map.get(&1).unwrap());
+
+        map.insert(1u64, text_editor::Content::with_text(">>123456"));
+        let ptr_after = map.get(&1).unwrap() as *const text_editor::Content as usize;
+        let settings_after = ChanHighlighter::settings_for_content(map.get(&1).unwrap());
+        assert_eq!(ptr_before, ptr_after, "in-place HashMap replacement reuses bucket slot");
+        assert_ne!(settings_before, settings_after);
+
+        let palette = AppPalette::default();
+        let s_gen1 = ChanHighlighter::settings_for_comment(map.get(&1).unwrap(), Some(1), &palette);
+        let s_gen2 = ChanHighlighter::settings_for_comment(map.get(&1).unwrap(), Some(2), &palette);
+        assert_ne!(s_gen1, s_gen2);
+
+        // 2. Quotes and URLs embedded inside greentext lines receive `Quote` / `Url` highlights
+        // while surrounding greentext text segments stay `Greentext`.
+        let mut hl = <ChanHighlighter as Parser>::new(&0);
+        let line = ">implying >>123456 is https://example.com real";
+        let spans: Vec<_> = hl.parse_line(line).collect();
+        assert_eq!(
+            spans,
+            vec![
+                (0..10, ChanHighlight::Greentext),
+                (10..18, ChanHighlight::Quote),
+                (18..22, ChanHighlight::Greentext),
+                (22..41, ChanHighlight::Url),
+                (41..46, ChanHighlight::Greentext),
+            ]
+        );
     }
 }
