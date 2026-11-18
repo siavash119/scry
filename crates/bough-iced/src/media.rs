@@ -192,6 +192,26 @@ pub fn compute_fitted_expanded_image_dims(
     ((wf * scale).round().max(1.0), (hf * scale).round().max(1.0))
 }
 
+/// Base minimum horizontal width (`300.0`px at `1.0x` font scale) required to keep card body text
+/// side-by-side to the right of an inline-expanded image.
+pub const MIN_SIDE_BY_SIDE_TEXT_WIDTH: f32 = 300.0;
+
+/// Effective minimum horizontal width required to keep card body text side-by-side next to an
+/// inline-expanded image, scaling upward when `font_scale > 1.0` and never shrinking below `300.0`px.
+pub fn min_side_by_side_text_width(font_scale: f32) -> f32 {
+    MIN_SIDE_BY_SIDE_TEXT_WIDTH * font_scale.clamp(0.5, 3.0).max(1.0)
+}
+
+/// Canonical widget [`iced::widget::Id`] for a stream item's inline media slot so
+/// [`crate::virtual_stream::VirtualStreamController`] can stabilize viewport scroll position
+/// automatically on media expand and collapse.
+pub fn stream_media_id(item_key: u64) -> iced::widget::Id {
+    iced::widget::Id::from(format!(
+        "vs_media_{}",
+        bough_core::clamp_stream_item_key(item_key)
+    ))
+}
+
 /// Returns `true` when an inline-expanded image of width `expanded_w` should stack vertically above
 /// the card's text column rather than squeezing side-by-side text below readable minimum width.
 pub fn should_push_down_expanded_media(
@@ -201,8 +221,7 @@ pub fn should_push_down_expanded_media(
     font_scale: f32,
     extra_min_text_w: f32,
 ) -> bool {
-    let scale = font_scale.clamp(0.5, 3.0);
-    let min_text_w = (300.0 * scale).max(extra_min_text_w);
+    let min_text_w = min_side_by_side_text_width(font_scale).max(extra_min_text_w);
     avail_content_w - expanded_w - col_gap < min_text_w
 }
 
@@ -848,6 +867,425 @@ pub fn open_native_media_player(path_or_url: &str, is_sandboxed: bool) -> Result
     }
 
     Ok(())
+}
+
+/// Kind of attachment rendered inside [`CardMedia`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum CardMediaKind {
+    #[default]
+    StaticImage,
+    AnimatedGif,
+    Video {
+        badge_label: String,
+    },
+}
+
+/// Output of [`CardMedia::build`], pairing the interactive media widget with its `should_push_down`
+/// flag, [`crate::universal_card::CardMediaSpec`], and resolved natural dimensions.
+pub struct BuiltCardMedia<'a, Message> {
+    pub element: iced::Element<'a, Message>,
+    pub should_push_down: bool,
+    pub spec: crate::universal_card::CardMediaSpec,
+    pub resolved_dims: Option<(u32, u32)>,
+}
+
+/// Batteries-included interactive media builder for [`crate::universal_card::UniversalCard`],
+/// supporting pixel-exact thumbnails, click-to-expand inline [`AspectFittedImage`] and
+/// [`GifAnimation`] playback, video badges, optional secondary-click external actions, wide-image
+/// vertical push-down, and deterministic media widget IDs for viewport scroll stabilization.
+#[derive(Debug, Clone)]
+pub struct CardMedia<Message> {
+    media_id: Option<iced::widget::Id>,
+    thumbnail_key: Option<MediaKey>,
+    full_key: Option<MediaKey>,
+    thumbnail_dims: Option<(u32, u32)>,
+    natural_dims: Option<(u32, u32)>,
+    kind: CardMediaKind,
+    is_expanded: bool,
+    max_thumbnail_box: f32,
+    max_inner_width: f32,
+    max_expanded_height: f32,
+    col_gap: f32,
+    font_scale: f32,
+    extra_min_text_width: f32,
+    on_toggle: Option<Message>,
+    on_secondary_press: Option<Message>,
+}
+
+impl<Message> Default for CardMedia<Message> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<Message> CardMedia<Message> {
+    pub fn new() -> Self {
+        Self {
+            media_id: None,
+            thumbnail_key: None,
+            full_key: None,
+            thumbnail_dims: None,
+            natural_dims: None,
+            kind: CardMediaKind::StaticImage,
+            is_expanded: false,
+            max_thumbnail_box: 125.0,
+            max_inner_width: 700.0,
+            max_expanded_height: 560.0,
+            col_gap: 12.0,
+            font_scale: 1.0,
+            extra_min_text_width: 0.0,
+            on_toggle: None,
+            on_secondary_press: None,
+        }
+    }
+
+    /// Creates a [`CardMedia`] pre-tagged with [`stream_media_id`]`(item_key)` for automatic
+    /// [`crate::virtual_stream::VirtualStreamController`] post-expand/collapse scroll stabilization.
+    pub fn for_item(item_key: u64) -> Self {
+        Self::new().id(stream_media_id(item_key))
+    }
+
+    pub fn id(mut self, id: impl Into<iced::widget::Id>) -> Self {
+        self.media_id = Some(id.into());
+        self
+    }
+
+    pub fn thumbnail(mut self, key: impl Into<MediaKey>) -> Self {
+        self.thumbnail_key = Some(key.into());
+        self
+    }
+
+    pub fn thumbnail_maybe(mut self, key: Option<MediaKey>) -> Self {
+        self.thumbnail_key = key;
+        self
+    }
+
+    pub fn full_media(mut self, key: impl Into<MediaKey>) -> Self {
+        self.full_key = Some(key.into());
+        self
+    }
+
+    pub fn full_media_maybe(mut self, key: Option<MediaKey>) -> Self {
+        self.full_key = key;
+        self
+    }
+
+    pub fn thumbnail_dims(mut self, dims: Option<(u32, u32)>) -> Self {
+        self.thumbnail_dims = dims.filter(|&(w, h)| w > 0 && h > 0);
+        self
+    }
+
+    pub fn natural_dims(mut self, dims: Option<(u32, u32)>) -> Self {
+        self.natural_dims = dims.filter(|&(w, h)| w > 0 && h > 0);
+        self
+    }
+
+    pub fn kind(mut self, kind: CardMediaKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    pub fn expanded(mut self, is_expanded: bool) -> Self {
+        self.is_expanded = is_expanded;
+        self
+    }
+
+    pub fn max_thumbnail_box(mut self, max_box: f32) -> Self {
+        self.max_thumbnail_box = max_box.max(35.0);
+        self
+    }
+
+    pub fn layout_bounds(mut self, max_inner_width: f32, max_expanded_height: f32) -> Self {
+        self.max_inner_width = max_inner_width.max(120.0);
+        self.max_expanded_height = max_expanded_height.max(200.0);
+        self
+    }
+
+    pub fn col_gap(mut self, col_gap: f32) -> Self {
+        self.col_gap = col_gap.max(0.0);
+        self
+    }
+
+    pub fn font_scale(mut self, font_scale: f32) -> Self {
+        self.font_scale = font_scale.clamp(0.5, 3.0);
+        self
+    }
+
+    pub fn extra_min_text_width(mut self, extra_min_text_width: f32) -> Self {
+        self.extra_min_text_width = extra_min_text_width.max(0.0);
+        self
+    }
+
+    pub fn on_toggle(mut self, msg: Message) -> Self {
+        self.on_toggle = Some(msg);
+        self
+    }
+
+    pub fn on_toggle_maybe(mut self, msg: Option<Message>) -> Self {
+        self.on_toggle = msg;
+        self
+    }
+
+    pub fn on_secondary_press(mut self, msg: Message) -> Self {
+        self.on_secondary_press = Some(msg);
+        self
+    }
+
+    pub fn on_secondary_press_maybe(mut self, msg: Option<Message>) -> Self {
+        self.on_secondary_press = msg;
+        self
+    }
+
+    fn resolve_natural_dims(&self, cache: &MediaCache) -> Option<(u32, u32)> {
+        if let Some(dims) = self.natural_dims {
+            return Some(dims);
+        }
+        if matches!(self.kind, CardMediaKind::AnimatedGif)
+            && let Some(ref fk) = self.full_key
+            && let Some(handle) = cache.gif_frame_handle(fk.clone())
+            && let Some(dims) = handle_pixel_dimensions(&handle)
+        {
+            return Some(dims);
+        }
+        if let Some(ref fk) = self.full_key {
+            let handle = cache.resolve_handle(fk.clone());
+            if let Some(dims) = handle_pixel_dimensions(&handle) {
+                return Some(dims);
+            }
+        }
+        if let Some(ref tk) = self.thumbnail_key {
+            let handle = cache.resolve_handle(tk.clone());
+            if let Some(dims) = handle_pixel_dimensions(&handle) {
+                return Some(dims);
+            }
+        }
+        self.thumbnail_dims
+    }
+
+    /// Computes the declarative [`crate::universal_card::CardMediaSpec`] matching [`Self::build`]
+    /// to the pixel so [`crate::universal_card::UniversalCardSpec`] and layout never drift.
+    pub fn resolve_spec(&self, cache: &MediaCache) -> crate::universal_card::CardMediaSpec {
+        use crate::universal_card::CardMediaSpec;
+        let (tn_w, tn_h) = match self.thumbnail_dims {
+            Some((w, h)) => (Some(w), Some(h)),
+            None => (None, None),
+        };
+        let resolved_nat = self.resolve_natural_dims(cache);
+        let (orig_w, orig_h) = match resolved_nat {
+            Some((w, h)) => (Some(w), Some(h)),
+            None => (None, None),
+        };
+
+        if matches!(self.kind, CardMediaKind::Video { .. }) {
+            CardMediaSpec::Thumbnail {
+                tn_w,
+                tn_h,
+                orig_w,
+                orig_h,
+                max_box: self.max_thumbnail_box,
+                extra_height: 24.0,
+            }
+        } else if self.is_expanded {
+            let (ow, oh) = resolved_nat.unwrap_or((125, 125));
+            CardMediaSpec::ExpandedImage {
+                orig_w: ow,
+                orig_h: oh,
+                max_expanded_height: self.max_expanded_height,
+            }
+        } else {
+            CardMediaSpec::Thumbnail {
+                tn_w,
+                tn_h,
+                orig_w,
+                orig_h,
+                max_box: self.max_thumbnail_box,
+                extra_height: 0.0,
+            }
+        }
+    }
+
+    /// Builds the interactive media element and returns [`BuiltCardMedia`] ready to attach via
+    /// [`crate::universal_card::UniversalCard::card_media`].
+    pub fn build<'a>(
+        self,
+        cache: &MediaCache,
+        palette: &crate::theme::AppPalette,
+    ) -> BuiltCardMedia<'a, Message>
+    where
+        Message: Clone + 'a,
+    {
+        use iced::Widget as _;
+        use iced::widget::{button, column, container, image, mouse_area, text};
+
+        let p = *palette;
+        let spec = self.resolve_spec(cache);
+        let resolved_dims = self.resolve_natural_dims(cache);
+        let (tn_w, tn_h) = match self.thumbnail_dims {
+            Some((w, h)) => (Some(w), Some(h)),
+            None => (None, None),
+        };
+        let (orig_w, orig_h) = match resolved_dims {
+            Some((w, h)) => (Some(w), Some(h)),
+            None => (None, None),
+        };
+        let (thumb_px_w, thumb_px_h) =
+            compute_thumbnail_pixel_dims(tn_w, tn_h, orig_w, orig_h, self.max_thumbnail_box);
+
+        let wrap_button = |content: iced::Element<'a, Message>,
+                           toggle_msg: Option<Message>,
+                           sec_msg: Option<Message>|
+         -> iced::Element<'a, Message> {
+            if toggle_msg.is_none() && sec_msg.is_none() {
+                return content;
+            }
+            let mut btn = button(content)
+                .padding(0)
+                .style(|_theme, _status| iced::widget::button::Style {
+                    background: None,
+                    border: iced::Border::default(),
+                    ..Default::default()
+                });
+            if let Some(msg) = toggle_msg {
+                btn = btn.on_press(msg);
+            }
+            if let Some(sec) = sec_msg {
+                mouse_area(btn)
+                    .on_right_press(sec)
+                    .interaction(iced::mouse::Interaction::Pointer)
+                    .boxed()
+            } else {
+                btn.boxed()
+            }
+        };
+
+        let is_video = matches!(self.kind, CardMediaKind::Video { .. });
+        let media_inner: iced::Element<'a, Message> = match &self.kind {
+            CardMediaKind::Video { badge_label } => {
+                let thumb_el: iced::Element<'a, Message> = if let Some(ref tk) = self.thumbnail_key {
+                    let handle = cache.resolve_handle(tk.clone());
+                    image(handle)
+                        .width(Length::Fixed(thumb_px_w))
+                        .height(Length::Fixed(thumb_px_h))
+                        .content_fit(iced::ContentFit::Contain)
+                        .boxed()
+                } else {
+                    container(text("▶ Video").size(12).color(p.text_muted))
+                        .width(Length::Fixed(thumb_px_w))
+                        .height(Length::Fixed(thumb_px_h))
+                        .center_x(Length::Fixed(thumb_px_w))
+                        .center_y(Length::Fixed(thumb_px_h))
+                        .boxed()
+                };
+                let interactive =
+                    wrap_button(thumb_el, self.on_toggle.clone(), self.on_secondary_press.clone());
+                let lbl = if badge_label.is_empty() {
+                    "▶ VIDEO".to_string()
+                } else {
+                    badge_label.clone()
+                };
+                let tag = container(text(lbl).size(11).color(p.text_primary))
+                    .padding([2, 6])
+                    .style(move |_theme| iced::widget::container::Style {
+                        background: Some(p.accent.into()),
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    });
+                column![interactive, tag].spacing(4).boxed()
+            }
+            CardMediaKind::AnimatedGif | CardMediaKind::StaticImage if self.is_expanded => {
+                let avail_w = self.max_inner_width.max(120.0);
+                let avail_h = self.max_expanded_height.max(200.0);
+                let (handle, is_thumb_fallback) = if matches!(self.kind, CardMediaKind::AnimatedGif)
+                    && let Some(ref fk) = self.full_key
+                    && let Some(gif_h) = cache.gif_frame_handle(fk.clone())
+                {
+                    (gif_h, false)
+                } else if let Some(ref fk) = self.full_key {
+                    let full_h = cache.resolve_handle(fk.clone());
+                    if handle_pixel_dimensions(&full_h).is_some() {
+                        (full_h, false)
+                    } else if let Some(ref tk) = self.thumbnail_key {
+                        (cache.resolve_handle(tk.clone()), true)
+                    } else {
+                        (fallback_transparent_handle(), true)
+                    }
+                } else if let Some(ref tk) = self.thumbnail_key {
+                    (cache.resolve_handle(tk.clone()), true)
+                } else {
+                    (fallback_transparent_handle(), true)
+                };
+
+                let fitted = AspectFittedImage::new(handle, avail_w, Some(avail_h))
+                    .natural_size(resolved_dims)
+                    .thumbnail_fallback(is_thumb_fallback)
+                    .boxed();
+                wrap_button(fitted, self.on_toggle, self.on_secondary_press)
+            }
+            CardMediaKind::AnimatedGif | CardMediaKind::StaticImage => {
+                if let Some(ref tk) = self.thumbnail_key {
+                    let handle = cache.resolve_handle(tk.clone());
+                    if handle_pixel_dimensions(&handle).is_some() {
+                        let thumb_img = image(handle)
+                            .width(Length::Fixed(thumb_px_w))
+                            .height(Length::Fixed(thumb_px_h))
+                            .content_fit(iced::ContentFit::Contain)
+                            .boxed();
+                        wrap_button(thumb_img, self.on_toggle, self.on_secondary_press)
+                    } else {
+                        let loading = container(text("📷 Loading...").size(11).color(p.text_muted))
+                            .width(Length::Fixed(thumb_px_w))
+                            .height(Length::Fixed(thumb_px_h))
+                            .center_x(Length::Fixed(thumb_px_w))
+                            .center_y(Length::Fixed(thumb_px_h))
+                            .boxed();
+                        wrap_button(loading, self.on_toggle, self.on_secondary_press)
+                    }
+                } else {
+                    container(text("📷 Loading...").size(11).color(p.text_muted))
+                        .width(Length::Fixed(thumb_px_w))
+                        .height(Length::Fixed(thumb_px_h))
+                        .center_x(Length::Fixed(thumb_px_w))
+                        .center_y(Length::Fixed(thumb_px_h))
+                        .boxed()
+                }
+            }
+        };
+
+        let should_push_down = if self.is_expanded && !is_video {
+            let (ow, oh) = resolved_dims.unwrap_or((125, 125));
+            let (ew, _) = compute_fitted_expanded_image_dims(
+                ow,
+                oh,
+                self.max_inner_width,
+                self.max_expanded_height,
+            );
+            should_push_down_expanded_media(
+                self.max_inner_width,
+                ew,
+                self.col_gap,
+                self.font_scale,
+                self.extra_min_text_width,
+            )
+        } else {
+            false
+        };
+
+        let element = if let Some(id) = self.media_id {
+            container(media_inner).id(id).boxed()
+        } else {
+            media_inner
+        };
+
+        BuiltCardMedia {
+            element,
+            should_push_down,
+            spec,
+            resolved_dims,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,889 @@
+//! Window-hydrated, read-only selectable card body text widget (`SelectableBody`), monotonic
+//! `ContentGeneration` tracking, default clickable URL scanner/highlighter, and pluggable
+//! `BodyLineHighlighter` strategy.
+
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use bough_core::{
+    StreamItemKey, VIRTUAL_STREAM_THRESHOLD, VirtualStreamPlan, clamp_stream_item_key,
+};
+use iced::advanced::text::highlighter;
+use iced::widget::{mouse_area, text, text_editor};
+use iced::{Color, Element, Length, Point, Rectangle, Size, Vector, Widget};
+
+use crate::theme::{AppPalette, text_selection_color};
+
+static NEXT_CONTENT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+/// Monotonically increasing generation tag attached to each [`text_editor::Content`] slot (and
+/// refreshed automatically on [`Clone`]) so Iced's line highlighter always resets `current_line`
+/// to `0` when a buffer is replaced or a stashed tab state is cloned.
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct ContentGeneration(u64);
+
+impl ContentGeneration {
+    pub fn next() -> Self {
+        Self(NEXT_CONTENT_GENERATION.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub fn get(&self) -> u64 {
+        self.0
+    }
+}
+
+impl Default for ContentGeneration {
+    fn default() -> Self {
+        Self::next()
+    }
+}
+
+impl Clone for ContentGeneration {
+    fn clone(&self) -> Self {
+        Self::next()
+    }
+}
+
+/// Semantic or explicit color token applied to a byte range by a [`BodyLineHighlighter`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BodyHighlight {
+    Accent,
+    AccentGreen,
+    AccentOrange,
+    Muted,
+    CustomColor(Color),
+}
+
+/// Resolved clickable token emitted when single-clicking or secondary-clicking inside a
+/// [`SelectableBody`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BodyClickedToken {
+    Url(String),
+    Custom { kind: String, value: String },
+}
+
+/// Scans `line` for `http://` and `https://` URLs without regular expressions, trimming trailing
+/// sentence punctuation while preserving balanced parentheses inside URLs.
+pub fn scan_url_spans(line: &str) -> Vec<(Range<usize>, String)> {
+    let mut spans = Vec::new();
+    let mut offset = 0usize;
+
+    while offset < line.len() {
+        let rem = &line[offset..];
+        let http_pos = rem.find("http://");
+        let https_pos = rem.find("https://");
+        let next = match (http_pos, https_pos) {
+            (Some(a), Some(b)) => {
+                if a <= b {
+                    Some((a, "http://"))
+                } else {
+                    Some((b, "https://"))
+                }
+            }
+            (Some(a), None) => Some((a, "http://")),
+            (None, Some(b)) => Some((b, "https://")),
+            (None, None) => None,
+        };
+        let Some((rel, scheme)) = next else {
+            break;
+        };
+        let start = offset + rel;
+        let match_str = &line[start..];
+        let raw_len: usize = match_str
+            .chars()
+            .take_while(|c| {
+                !c.is_whitespace() && *c != '"' && *c != '\'' && *c != '<' && *c != '>'
+            })
+            .map(char::len_utf8)
+            .sum();
+
+        let mut clean = &match_str[..raw_len];
+        loop {
+            if let Some(stripped) = clean.strip_suffix(['.', ',', ';', ':', '!', '?', ']', '"', '\''])
+            {
+                clean = stripped;
+                continue;
+            }
+            if let Some(stripped) = clean.strip_suffix(')') {
+                let opens = stripped.chars().filter(|&c| c == '(').count();
+                let closes = stripped.chars().filter(|&c| c == ')').count();
+                if closes >= opens {
+                    clean = stripped;
+                    continue;
+                }
+            }
+            break;
+        }
+
+        if clean.len() > scheme.len() {
+            let end = start + clean.len();
+            spans.push((start..end, clean.to_string()));
+            offset = end;
+        } else {
+            offset = start + scheme.len();
+        }
+    }
+
+    spans
+}
+
+/// Resolves an `http://` or `https://` URL at character column `char_col` in `line`, if any.
+pub fn url_at_char_col(line: &str, char_col: usize) -> Option<String> {
+    let (byte_idx, ch) = line.char_indices().nth(char_col)?;
+    if ch.is_whitespace() {
+        return None;
+    }
+    for (range, url) in scan_url_spans(line) {
+        if range.contains(&byte_idx) {
+            return Some(url);
+        }
+    }
+    None
+}
+
+/// Pluggable line-highlighting and token hit-testing strategy for [`SelectableBody`].
+pub trait BodyLineHighlighter: Send + Sync + 'static {
+    /// Optional state hash mixed into highlighter settings when highlight rules depend on runtime
+    /// configuration.
+    fn config_hash(&self) -> u64 {
+        0
+    }
+
+    /// Returns byte-indexed `(Range<usize>, BodyHighlight)` spans for `line`.
+    fn highlight_line(&self, line: &str) -> Vec<(Range<usize>, BodyHighlight)>;
+
+    /// Resolves an optional clickable token at character column `char_col` in `line`.
+    fn token_at_col(&self, line: &str, char_col: usize) -> Option<BodyClickedToken> {
+        url_at_char_col(line, char_col).map(BodyClickedToken::Url)
+    }
+}
+
+/// Built-in default [`BodyLineHighlighter`] coloring and activating `http://` and `https://` URLs.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UrlLineHighlighter;
+
+impl BodyLineHighlighter for UrlLineHighlighter {
+    fn highlight_line(&self, line: &str) -> Vec<(Range<usize>, BodyHighlight)> {
+        scan_url_spans(line)
+            .into_iter()
+            .map(|(range, _)| (range, BodyHighlight::Accent))
+            .collect()
+    }
+}
+
+/// Returns the shared zero-allocation default [`UrlLineHighlighter`].
+pub fn default_url_highlighter() -> Arc<dyn BodyLineHighlighter> {
+    static DEFAULT_HL: OnceLock<Arc<dyn BodyLineHighlighter>> = OnceLock::new();
+    Arc::clone(DEFAULT_HL.get_or_init(|| Arc::new(UrlLineHighlighter)))
+}
+
+/// Computes a deterministic `u64` settings fingerprint combining buffer address, line count, full
+/// line text, monotonic [`ContentGeneration`], active [`AppPalette`] highlight colors, and custom
+/// highlighter `config_hash` so Iced's `TextEditor` resets `current_line` to `0` whenever a slot
+/// is replaced or re-themed.
+pub fn compute_body_highlighter_fingerprint(
+    content: &text_editor::Content,
+    generation: Option<u64>,
+    palette: &AppPalette,
+    extra_config_hash: u64,
+) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (content as *const text_editor::Content as usize).hash(&mut hasher);
+    content.line_count().hash(&mut hasher);
+    for line in content.lines() {
+        line.text.hash(&mut hasher);
+    }
+    generation.hash(&mut hasher);
+    palette.accent.into_rgba8().hash(&mut hasher);
+    palette.accent_green.into_rgba8().hash(&mut hasher);
+    palette.accent_orange.into_rgba8().hash(&mut hasher);
+    palette.text_muted.into_rgba8().hash(&mut hasher);
+    palette.text_primary.into_rgba8().hash(&mut hasher);
+    extra_config_hash.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Settings passed to [`BodyTextParser`] inside `TextEditor::highlight_with`.
+#[derive(Clone)]
+pub struct BodyHighlighterSettings {
+    pub fingerprint: u64,
+    pub highlighter: Arc<dyn BodyLineHighlighter>,
+}
+
+impl PartialEq for BodyHighlighterSettings {
+    fn eq(&self, other: &Self) -> bool {
+        self.fingerprint == other.fingerprint
+            && Arc::ptr_eq(&self.highlighter, &other.highlighter)
+    }
+}
+
+/// Iced [`iced::advanced::text::parser::Parser`] adapter delegating line spans to a pluggable
+/// [`BodyLineHighlighter`].
+pub struct BodyTextParser {
+    current_line: usize,
+    highlighter: Arc<dyn BodyLineHighlighter>,
+}
+
+impl iced::advanced::text::parser::Parser for BodyTextParser {
+    type Settings = BodyHighlighterSettings;
+    type Output = BodyHighlight;
+    type Iterator<'a> = std::vec::IntoIter<(Range<usize>, BodyHighlight)>;
+
+    fn new(settings: &Self::Settings) -> Self {
+        Self {
+            current_line: 0,
+            highlighter: Arc::clone(&settings.highlighter),
+        }
+    }
+
+    fn update(&mut self, new_settings: &Self::Settings) {
+        self.current_line = 0;
+        self.highlighter = Arc::clone(&new_settings.highlighter);
+    }
+
+    fn change_line(&mut self, line: usize) {
+        self.current_line = line;
+    }
+
+    fn parse_line(&mut self, line: &str) -> Self::Iterator<'_> {
+        self.current_line += 1;
+        let len = line.len();
+        let valid_spans: Vec<(Range<usize>, BodyHighlight)> = self
+            .highlighter
+            .highlight_line(line)
+            .into_iter()
+            .filter(|(r, _)| {
+                r.start < r.end
+                    && r.end <= len
+                    && line.is_char_boundary(r.start)
+                    && line.is_char_boundary(r.end)
+            })
+            .collect();
+        valid_spans.into_iter()
+    }
+
+    fn current_line(&self) -> usize {
+        self.current_line
+    }
+}
+
+/// Maps a [`BodyHighlight`] token onto an [`AppPalette`] [`highlighter::Style`].
+pub fn format_body_highlight(highlight: BodyHighlight, palette: &AppPalette) -> highlighter::Style {
+    let color = match highlight {
+        BodyHighlight::Accent => palette.accent,
+        BodyHighlight::AccentGreen => palette.accent_green,
+        BodyHighlight::AccentOrange => palette.accent_orange,
+        BodyHighlight::Muted => palette.text_muted,
+        BodyHighlight::CustomColor(c) => c,
+    };
+    highlighter::Style {
+        color: Some(color),
+        style: None,
+    }
+}
+
+/// Key-binding filter for read-only selectable body editors: permits `Copy`, `SelectAll`,
+/// keyboard `Select` motions, and `Unfocus`, while returning `None` for all editing and navigation
+/// keys so single-key Vim stream shortcuts remain active.
+pub fn read_only_body_key_binding<Message>(
+    key_press: text_editor::KeyPress,
+) -> Option<text_editor::Binding<Message>> {
+    if !key_press.is_focused {
+        return None;
+    }
+    match text_editor::Binding::<Message>::from_key_press(key_press) {
+        Some(text_editor::Binding::Copy) => Some(text_editor::Binding::Copy),
+        Some(text_editor::Binding::SelectAll) => Some(text_editor::Binding::SelectAll),
+        Some(text_editor::Binding::Select(motion)) => Some(text_editor::Binding::Select(motion)),
+        Some(text_editor::Binding::Unfocus) => Some(text_editor::Binding::Unfocus),
+        _ => None,
+    }
+}
+
+/// Low-level interaction event emitted by [`SelectableBody`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum SelectableBodyEvent {
+    EditorAction(text_editor::Action),
+    PrimaryReleased,
+    SecondaryPressed(Point),
+}
+
+#[derive(Default)]
+struct ReadOnlyEditorGuardState {
+    pending_press: Option<Point>,
+    dragged: bool,
+}
+
+/// Read-only wrapper around [`text_editor::TextEditor`] that suppresses `Focusable`/`TextInput`
+/// registration in `Widget::operate`, keeps `is_window_focused = false` so no blinking caret or
+/// 500ms redraw timer runs, distinguishes single-click release from drag-selection, and forwards
+/// optional secondary-button clicks with local coordinates.
+pub struct ReadOnlyEditorGuard<'a, Message> {
+    children: [Element<'a, Message>; 1],
+    on_primary_release: Option<Box<dyn Fn() -> Message + 'a>>,
+    on_secondary_press: Option<Box<dyn Fn(Point) -> Message + 'a>>,
+}
+
+impl<'a, Message> ReadOnlyEditorGuard<'a, Message> {
+    pub fn new(editor: Element<'a, Message>) -> Self {
+        Self {
+            children: [editor],
+            on_primary_release: None,
+            on_secondary_press: None,
+        }
+    }
+
+    pub fn on_primary_release(mut self, callback: impl Fn() -> Message + 'a) -> Self {
+        self.on_primary_release = Some(Box::new(callback));
+        self
+    }
+
+    pub fn on_secondary_press(mut self, callback: impl Fn(Point) -> Message + 'a) -> Self {
+        self.on_secondary_press = Some(Box::new(callback));
+        self
+    }
+
+    pub fn into_element(self) -> Element<'a, Message>
+    where
+        Message: 'a,
+    {
+        self.boxed()
+    }
+}
+
+impl<Message> iced::advanced::widget::Meta for ReadOnlyEditorGuard<'_, Message> {}
+
+impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for ReadOnlyEditorGuard<'_, Message>
+{
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<ReadOnlyEditorGuardState>()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(ReadOnlyEditorGuardState::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        iced::advanced::Widget::size(&self.children[0])
+    }
+
+    fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
+        tree.diff_children(&mut self.children);
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) {
+        if let Some(child_tree) = tree.children.first_mut() {
+            self.children[0].layout(child_tree, renderer, limits);
+            tree.size = child_tree.size;
+        }
+    }
+
+    fn operate(
+        &mut self,
+        _tree: &mut iced::advanced::widget::Tree,
+        _layout: iced::advanced::Layout,
+        _viewport: &Rectangle,
+        _renderer: &iced::Renderer,
+        _operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        // Intentionally empty: read-only card bodies must never register as Focusable or TextInput
+        // targets so clicking or selecting card text never blocks single-key stream shortcuts.
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        let state = tree.state.downcast_mut::<ReadOnlyEditorGuardState>();
+        let Some((child_layout, child_tree)) = layout.iter_mut(&mut tree.children).next() else {
+            return;
+        };
+
+        match event {
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)) => {
+                if let Some(pt) = cursor.position_in(layout.bounds()) {
+                    state.pending_press = Some(pt);
+                    state.dragged = false;
+                } else {
+                    state.pending_press = None;
+                    state.dragged = false;
+                }
+            }
+            iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => {
+                if let Some(origin) = state.pending_press
+                    && let Some(cur) = cursor.position_from(layout.bounds().position())
+                    && (cur.x - origin.x).hypot(cur.y - origin.y) >= 3.0
+                {
+                    state.dragged = true;
+                }
+            }
+            _ => {}
+        }
+
+        if !matches!(event, iced::Event::Window(iced::window::Event::Focused)) {
+            self.children[0].update(
+                child_tree,
+                event,
+                child_layout,
+                cursor,
+                renderer,
+                shell,
+                viewport,
+            );
+        }
+
+        if matches!(
+            event,
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left))
+                | iced::Event::Touch(iced::touch::Event::FingerPressed { .. })
+        ) {
+            self.children[0].update(
+                child_tree,
+                &iced::Event::Window(iced::window::Event::Unfocused),
+                child_layout,
+                cursor,
+                renderer,
+                shell,
+                viewport,
+            );
+        }
+
+        if matches!(
+            event,
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))
+        ) {
+            let had_press = state.pending_press.take().is_some();
+            let was_dragged = std::mem::replace(&mut state.dragged, false);
+            if had_press
+                && !was_dragged
+                && cursor.is_over(layout.bounds())
+                && let Some(ref on_rel) = self.on_primary_release
+            {
+                shell.publish(on_rel());
+                shell.capture_event();
+                return;
+            }
+        }
+
+        if shell.is_event_captured() {
+            return;
+        }
+
+        if matches!(
+            event,
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Right))
+        ) && let Some(ref on_sec) = self.on_secondary_press
+            && let Some(pt) = cursor.position_in(layout.bounds())
+        {
+            shell.publish(on_sec(pt));
+            shell.capture_event();
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        let Some((child_layout, child_tree)) = layout.iter(&tree.children).next() else {
+            return iced::advanced::mouse::Interaction::default();
+        };
+        self.children[0].mouse_interaction(child_tree, child_layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        if let Some((child_layout, child_tree)) = layout.iter(&tree.children).next() {
+            self.children[0].draw(
+                child_tree,
+                renderer,
+                theme,
+                style,
+                child_layout,
+                cursor,
+                viewport,
+            );
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+        window: Size,
+    ) -> Vec<iced::advanced::overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        iced::advanced::overlay::from_children(
+            &mut self.children,
+            tree,
+            layout,
+            renderer,
+            viewport,
+            translation,
+            window,
+        )
+    }
+}
+
+/// Builds a borderless, read-only selectable body text widget backed by `content` with syntax
+/// highlighting, drag-selection, clipboard copy, single-click token activation, and optional
+/// secondary-click token activation.
+#[allow(clippy::too_many_arguments)]
+pub fn build_selectable_body<'a, Message: Clone + 'a>(
+    content: &'a text_editor::Content,
+    generation: Option<u64>,
+    highlighter: Arc<dyn BodyLineHighlighter>,
+    palette: &AppPalette,
+    font_scale: f32,
+    base_font_size: f32,
+    on_event: impl Fn(SelectableBodyEvent) -> Message + Clone + 'a,
+) -> Element<'a, Message> {
+    let p = *palette;
+    let scale = font_scale.clamp(0.5, 3.0);
+    let s_body = (base_font_size * scale).round().max(8.0);
+    let fingerprint = compute_body_highlighter_fingerprint(
+        content,
+        generation,
+        palette,
+        highlighter.config_hash(),
+    );
+    let settings = BodyHighlighterSettings {
+        fingerprint,
+        highlighter,
+    };
+
+    let on_action_cb = on_event.clone();
+    let on_rel_cb = on_event.clone();
+    let editor = text_editor(content)
+        .size(s_body)
+        .padding(0)
+        .key_binding(read_only_body_key_binding)
+        .highlight_with::<BodyTextParser>(
+            settings,
+            move |hl: BodyHighlight, _theme: &iced::Theme| format_body_highlight(hl, &p),
+        )
+        .style(move |_theme, _status| text_editor::Style {
+            background: iced::Background::Color(Color::TRANSPARENT),
+            border: iced::Border::default(),
+            placeholder: p.text_muted,
+            value: p.text_primary,
+            selection: text_selection_color(&p),
+        })
+        .on_action(move |action| on_action_cb(SelectableBodyEvent::EditorAction(action)))
+        .boxed();
+
+    ReadOnlyEditorGuard::new(editor)
+        .on_primary_release(move || on_rel_cb(SelectableBodyEvent::PrimaryReleased))
+        .on_secondary_press(move |pt| on_event(SelectableBodyEvent::SecondaryPressed(pt)))
+        .into_element()
+}
+
+/// Renders an unhydrated fallback body element when a card lies outside the hydrated buffer pool.
+pub fn build_unhydrated_body_fallback<'a, Message: Clone + 'a>(
+    body_str: &str,
+    palette: &AppPalette,
+    font_scale: f32,
+    base_font_size: f32,
+    on_focus: Option<Message>,
+) -> Element<'a, Message> {
+    let scale = font_scale.clamp(0.5, 3.0);
+    let s_body = (base_font_size * scale).round().max(8.0);
+    let txt = text(body_str.to_string())
+        .size(s_body)
+        .color(palette.text_primary);
+    if let Some(msg) = on_focus {
+        mouse_area(txt).on_press(msg).boxed()
+    } else {
+        txt.boxed()
+    }
+}
+
+/// Outcome of processing a [`SelectableBodyEvent`] or `text_editor::Action` inside [`HydratedBodyPool`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum BodyInteractionOutcome {
+    None,
+    Focused,
+    ScrollDelta(f32),
+    TokenClicked(BodyClickedToken),
+    TokenSecondaryClicked(BodyClickedToken),
+}
+
+/// Hydrated read-only [`text_editor::Content`] buffer paired with its [`ContentGeneration`].
+#[derive(Debug, Clone)]
+pub struct HydratedBodyEntry {
+    pub content: text_editor::Content,
+    pub generation: ContentGeneration,
+    pending_single_click: bool,
+}
+
+impl HydratedBodyEntry {
+    pub fn new(text: &str) -> Self {
+        Self {
+            content: text_editor::Content::with_text(text),
+            generation: ContentGeneration::next(),
+            pending_single_click: false,
+        }
+    }
+}
+
+/// Window-hydrated pool of read-only [`text_editor::Content`] buffers keyed by [`StreamItemKey`].
+#[derive(Debug, Clone)]
+pub struct HydratedBodyPool<SubKey = ()> {
+    entries: HashMap<StreamItemKey<SubKey>, HydratedBodyEntry>,
+}
+
+impl<SubKey> Default for HydratedBodyPool<SubKey> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<SubKey> HydratedBodyPool<SubKey> {
+    pub fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+impl<SubKey: Clone + Eq + Hash> HydratedBodyPool<SubKey> {
+    pub fn contains(&self, item_key: u64, sub_key: Option<&SubKey>) -> bool {
+        let key = StreamItemKey::new(item_key, sub_key.cloned());
+        self.entries.contains_key(&key)
+    }
+
+    pub fn get(&self, item_key: u64, sub_key: Option<&SubKey>) -> Option<&HydratedBodyEntry> {
+        let key = StreamItemKey::new(item_key, sub_key.cloned());
+        self.entries.get(&key)
+    }
+
+    pub fn get_mut(
+        &mut self,
+        item_key: u64,
+        sub_key: Option<&SubKey>,
+    ) -> Option<&mut HydratedBodyEntry> {
+        let key = StreamItemKey::new(item_key, sub_key.cloned());
+        self.entries.get_mut(&key)
+    }
+
+    /// Ensures a hydrated [`HydratedBodyEntry`] exists for `(item_key, sub_key)` with `text`,
+    /// preserving any existing up-to-date buffer so active selections and laid-out line coordinates
+    /// remain intact, and minting a fresh [`ContentGeneration`] when text changes.
+    pub fn ensure_entry(&mut self, item_key: u64, sub_key: Option<SubKey>, text: &str) {
+        let key = StreamItemKey::new(item_key, sub_key);
+        let up_to_date = self
+            .entries
+            .get(&key)
+            .is_some_and(|existing| existing.content.text() == text);
+        if !up_to_date {
+            self.entries.insert(key, HydratedBodyEntry::new(text));
+        }
+    }
+
+    /// Unconditionally replaces `(item_key, sub_key)` with a newly allocated [`text_editor::Content`]
+    /// and a fresh monotonic [`ContentGeneration`].
+    pub fn replace_entry(&mut self, item_key: u64, sub_key: Option<SubKey>, text: &str) {
+        let key = StreamItemKey::new(item_key, sub_key);
+        self.entries.insert(key, HydratedBodyEntry::new(text));
+    }
+
+    /// Synchronizes hydrated root buffers strictly to `plan.hydration_indices()` (plus any
+    /// `extra_retained` keys such as expanded nested sub-items), pruning unmounted buffers when
+    /// `total_len > VIRTUAL_STREAM_THRESHOLD`.
+    pub fn sync_with_plan<'b>(
+        &mut self,
+        total_len: usize,
+        plan: &VirtualStreamPlan,
+        extra_retained: &[StreamItemKey<SubKey>],
+        mut item_body: impl FnMut(usize) -> Option<(u64, Cow<'b, str>)>,
+    ) {
+        let mut active_keys: HashSet<StreamItemKey<SubKey>> =
+            HashSet::with_capacity(plan.mounted_count() + extra_retained.len());
+        for k in extra_retained {
+            active_keys.insert(k.clone());
+        }
+
+        for idx in plan.hydration_indices() {
+            if let Some((raw_key, body)) = item_body(idx) {
+                let safe_key = clamp_stream_item_key(raw_key);
+                if !body.is_empty() {
+                    self.ensure_entry(safe_key, None, &body);
+                    active_keys.insert(StreamItemKey::root(safe_key));
+                }
+            }
+        }
+
+        if total_len > VIRTUAL_STREAM_THRESHOLD {
+            self.entries.retain(|k, _| active_keys.contains(k));
+        }
+    }
+
+    /// Processes a [`SelectableBodyEvent`] from [`build_selectable_body`], blocking edit mutations,
+    /// forwarding mouse-wheel `Action::Scroll` deltas, preserving drag-selections, and resolving
+    /// single-click or secondary-click tokens through `highlighter`.
+    pub fn apply_event(
+        &mut self,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        fallback_text: Option<&str>,
+        event: SelectableBodyEvent,
+        highlighter: &dyn BodyLineHighlighter,
+    ) -> BodyInteractionOutcome {
+        let key = StreamItemKey::new(item_key, sub_key);
+        if !self.entries.contains_key(&key)
+            && let Some(txt) = fallback_text
+        {
+            self.entries.insert(key.clone(), HydratedBodyEntry::new(txt));
+        }
+
+        match event {
+            SelectableBodyEvent::EditorAction(text_editor::Action::Edit(_)) => {
+                BodyInteractionOutcome::None
+            }
+            SelectableBodyEvent::EditorAction(text_editor::Action::Scroll { lines }) => {
+                BodyInteractionOutcome::ScrollDelta((lines as f32) * 24.0)
+            }
+            SelectableBodyEvent::EditorAction(text_editor::Action::Click(pos, kind)) => {
+                let Some(entry) = self.entries.get_mut(&key) else {
+                    return BodyInteractionOutcome::Focused;
+                };
+                entry.content.perform(text_editor::Action::Click(pos, kind));
+                entry.pending_single_click = kind == iced::advanced::mouse::click::Kind::Single
+                    && entry.content.selection().is_none();
+                BodyInteractionOutcome::Focused
+            }
+            SelectableBodyEvent::EditorAction(text_editor::Action::Drag(pos)) => {
+                if let Some(entry) = self.entries.get_mut(&key) {
+                    entry.pending_single_click = false;
+                    entry.content.perform(text_editor::Action::Drag(pos));
+                }
+                BodyInteractionOutcome::None
+            }
+            SelectableBodyEvent::EditorAction(action) => {
+                if let Some(entry) = self.entries.get_mut(&key) {
+                    entry.pending_single_click = false;
+                    entry.content.perform(action);
+                }
+                BodyInteractionOutcome::None
+            }
+            SelectableBodyEvent::PrimaryReleased => {
+                let Some(entry) = self.entries.get_mut(&key) else {
+                    return BodyInteractionOutcome::None;
+                };
+                let was_single = std::mem::replace(&mut entry.pending_single_click, false);
+                if was_single && entry.content.selection().is_none() {
+                    let cursor = entry.content.cursor();
+                    if let Some(line) = entry.content.line(cursor.position.line)
+                        && let Some(token) =
+                            highlighter.token_at_col(&line.text, cursor.position.index)
+                    {
+                        return BodyInteractionOutcome::TokenClicked(token);
+                    }
+                }
+                BodyInteractionOutcome::None
+            }
+            SelectableBodyEvent::SecondaryPressed(point) => {
+                let Some(entry) = self.entries.get_mut(&key) else {
+                    return BodyInteractionOutcome::None;
+                };
+                entry.pending_single_click = false;
+                entry.content.perform(text_editor::Action::Click(
+                    point,
+                    iced::advanced::mouse::click::Kind::Single,
+                ));
+                let cursor = entry.content.cursor();
+                if let Some(line) = entry.content.line(cursor.position.line)
+                    && let Some(token) =
+                        highlighter.token_at_col(&line.text, cursor.position.index)
+                {
+                    return BodyInteractionOutcome::TokenSecondaryClicked(token);
+                }
+                BodyInteractionOutcome::None
+            }
+        }
+    }
+
+    /// Direct programmatic `text_editor::Action` handler that resolves single-click tokens
+    /// immediately without waiting for a separate mouse-release event.
+    pub fn apply_direct_action(
+        &mut self,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        fallback_text: Option<&str>,
+        action: text_editor::Action,
+        highlighter: &dyn BodyLineHighlighter,
+    ) -> BodyInteractionOutcome {
+        match action {
+            text_editor::Action::Click(pos, kind) => {
+                let _ = self.apply_event(
+                    item_key,
+                    sub_key.clone(),
+                    fallback_text,
+                    SelectableBodyEvent::EditorAction(text_editor::Action::Click(pos, kind)),
+                    highlighter,
+                );
+                if kind == iced::advanced::mouse::click::Kind::Single {
+                    let out = self.apply_event(
+                        item_key,
+                        sub_key,
+                        None,
+                        SelectableBodyEvent::PrimaryReleased,
+                        highlighter,
+                    );
+                    if !matches!(out, BodyInteractionOutcome::None) {
+                        return out;
+                    }
+                }
+                BodyInteractionOutcome::Focused
+            }
+            other => self.apply_event(
+                item_key,
+                sub_key,
+                fallback_text,
+                SelectableBodyEvent::EditorAction(other),
+                highlighter,
+            ),
+        }
+    }
+}

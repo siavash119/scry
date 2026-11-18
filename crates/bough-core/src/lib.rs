@@ -1,6 +1,7 @@
 //! Toolkit-independent Tree Style Tab browser model (`TabTree<R>`), per-tab `RouteHistory<R>`,
 //! `TabBadge` rollups, private-browsing history isolation, session persistence, `FeedItem`
-//! unified feed projections, `ShellSettings`, CLI/IPC open requests, and keybinding sequence compilation.
+//! unified feed projections, `VirtualStream` window/hydration planning, `ShellSettings`,
+//! CLI/IPC open requests, and keybinding sequence compilation.
 
 pub mod feed;
 pub mod keybind;
@@ -13,10 +14,11 @@ pub mod workspace;
 
 pub use feed::{ContainerViewMode, FeedItem, MediaKey, sort_feed_items_chronologically};
 pub use virtual_stream::{
-    CardWidthMode, DEFAULT_CARD_MAX_WIDTH, ScrollUpdateOutcome, StreamScrollTarget,
-    VIRTUAL_STREAM_CARD_SPACING, VIRTUAL_STREAM_CHUNK_SIZE, VIRTUAL_STREAM_SENTINEL_START,
-    VIRTUAL_STREAM_THRESHOLD, VirtualStream, VirtualStreamPlan, clamp_stream_item_key,
-    compute_virtual_stream_plan, compute_virtual_stream_plan_with_spacing,
+    CardWidthMode, DEFAULT_CARD_MAX_WIDTH, ScrollUpdateOutcome, StreamItemKey,
+    StreamPostLayoutCheck, StreamScrollTarget, VIRTUAL_STREAM_CARD_SPACING,
+    VIRTUAL_STREAM_CHUNK_SIZE, VIRTUAL_STREAM_SENTINEL_START, VIRTUAL_STREAM_THRESHOLD,
+    VirtualStream, VirtualStreamPlan, clamp_stream_item_key, compute_virtual_stream_plan,
+    compute_virtual_stream_plan_with_spacing, is_within_geometry_lookahead,
 };
 pub use keybind::{
     CompiledKeybinds, CompiledPluginKeybinds, CompiledSequenceMap, DomainKey, DomainKeyCode,
@@ -900,5 +902,81 @@ mod tests {
         assert!(!out.focus_clamped);
         assert_eq!(stream.focused_idx, 35);
         assert!(!stream.suppress_next_scroll_focus_clamp);
+    }
+
+    #[test]
+    fn test_virtual_stream_item_expansion_state_and_plan_hydration_ranges() {
+        // 1. StreamItemKey clamps raw item keys below VIRTUAL_STREAM_SENTINEL_START
+        let sentinel_key = StreamItemKey::<Vec<u64>>::root(u64::MAX);
+        assert_eq!(sentinel_key.item_key, VIRTUAL_STREAM_SENTINEL_START - 1);
+        assert_eq!(sentinel_key.sub_key, None);
+
+        // 2. Per-item root and intra-card SubKey media & tall-body expansion state + deterministic hash
+        let mut stream = VirtualStream::<Vec<u64>>::new();
+        let initial_hash = stream.expansion_state_hash();
+        assert!(!stream.is_root_media_expanded(101));
+        assert!(!stream.is_root_body_expanded(101));
+
+        // Toggle root media on item 101 and sub-item media on (101, [101, 205])
+        assert!(stream.toggle_media_expanded(101, None));
+        assert!(stream.is_root_media_expanded(101));
+        assert!(!stream.is_media_expanded(101, Some(&vec![101, 205])));
+
+        assert!(stream.toggle_media_expanded(101, Some(vec![101, 205])));
+        assert!(stream.is_media_expanded(101, Some(&vec![101, 205])));
+        let media_hash = stream.expansion_state_hash();
+        assert_ne!(media_hash, initial_hash);
+
+        // Toggle tall-body expansion on item 102
+        assert!(stream.toggle_body_expanded(102, None));
+        assert!(stream.is_root_body_expanded(102));
+        let both_hash = stream.expansion_state_hash();
+        assert_ne!(both_hash, media_hash);
+
+        // Order-independent hash: a second stream expanding in reverse order yields the identical hash
+        let mut stream_rev = VirtualStream::<Vec<u64>>::new();
+        assert!(stream_rev.toggle_body_expanded(102, None));
+        assert!(stream_rev.toggle_media_expanded(101, Some(vec![101, 205])));
+        assert!(stream_rev.toggle_media_expanded(101, None));
+        assert_eq!(stream_rev.expansion_state_hash(), both_hash);
+
+        // Collapsing all expanded items restores initial hash
+        assert!(!stream.toggle_media_expanded(101, None));
+        assert!(!stream.toggle_media_expanded(101, Some(vec![101, 205])));
+        assert!(!stream.toggle_body_expanded(102, None));
+        assert_eq!(stream.expansion_state_hash(), initial_hash);
+
+        // Bulk body expand/collapse helper
+        stream.set_all_bodies_expanded([201, 202, 203], true);
+        assert!(stream.is_root_body_expanded(201));
+        assert!(stream.is_root_body_expanded(203));
+        stream.set_all_bodies_expanded([201, 202], false);
+        assert!(!stream.is_root_body_expanded(201));
+        assert!(stream.is_root_body_expanded(203));
+
+        // 3. Unified buffer-hydration ranges match VirtualStreamPlan's mounted slices 1:1
+        let small_heights = vec![96.0; 50];
+        let small_plan = compute_virtual_stream_plan(&small_heights, 0.0, 700.0, Some(5));
+        assert_eq!(small_plan.hydration_ranges(), [Some(0..50), None]);
+        let small_hydrated: Vec<usize> = small_plan.hydration_indices().collect();
+        let small_mounted: Vec<usize> = small_plan.mounted_indices().collect();
+        assert_eq!(small_hydrated, small_mounted);
+
+        let large_heights = vec![100.0; 320];
+        let split_plan = compute_virtual_stream_plan(&large_heights, 0.0, 700.0, Some(290));
+        let [first_hyd, second_hyd] = split_plan.hydration_ranges();
+        assert_eq!(first_hyd, Some(split_plan.first_range.clone()));
+        assert_eq!(second_hyd, split_plan.second_range.clone());
+        let split_hydrated: Vec<usize> = split_plan.hydration_indices().collect();
+        let split_mounted: Vec<usize> = split_plan.mounted_indices().collect();
+        assert_eq!(split_hydrated, split_mounted);
+        assert!(split_plan.is_hydrated(0));
+        assert!(split_plan.is_hydrated(290));
+        assert!(!split_plan.is_hydrated(150));
+
+        // Geometry lookahead covers focus +/- 64, scroll-ratio +/- 64, and tail 48 items
+        assert!(is_within_geometry_lookahead(290, 400, Some(290), 0.0, 40_000.0));
+        assert!(is_within_geometry_lookahead(380, 400, Some(10), 0.0, 40_000.0));
+        assert!(!is_within_geometry_lookahead(180, 400, Some(10), 0.0, 40_000.0));
     }
 }

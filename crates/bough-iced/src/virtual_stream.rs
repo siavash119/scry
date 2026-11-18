@@ -2,23 +2,36 @@
 //! `CursorMoved`/`RedrawRequested` event culling, geometry-keyed `MeasuredLayoutCache`, and
 //! composable `VirtualStreamController` with two-phase post-layout scroll stabilization.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, RwLock};
 
 use bough_core::{
-    CardWidthMode, DEFAULT_CARD_MAX_WIDTH, StreamScrollTarget, VIRTUAL_STREAM_CARD_SPACING,
-    VIRTUAL_STREAM_SENTINEL_START, VIRTUAL_STREAM_THRESHOLD, VirtualStream, VirtualStreamPlan,
-    clamp_stream_item_key, compute_virtual_stream_plan_with_spacing,
+    CardWidthMode, DEFAULT_CARD_MAX_WIDTH, StreamPostLayoutCheck, StreamScrollTarget,
+    VIRTUAL_STREAM_CARD_SPACING, VIRTUAL_STREAM_SENTINEL_START, VIRTUAL_STREAM_THRESHOLD,
+    VirtualStream, VirtualStreamPlan, clamp_stream_item_key,
+    compute_virtual_stream_plan_with_spacing,
 };
 use iced::advanced::widget::Id;
-use iced::widget::operation::scrollable::{AbsoluteOffset, RelativeOffset, scroll_by, scroll_to, snap_to};
+use iced::widget::operation::scrollable::{
+    AbsoluteOffset, RelativeOffset, scroll_by, scroll_to, snap_to,
+};
 use iced::widget::{Space, scrollable};
 use iced::{Alignment, Element, Length, Padding, Rectangle, Size, Task, Widget};
 
+use crate::media::stream_media_id;
 use crate::scroll_ops::{
-    MaybeSend, ScrollAlignmentMode, WidgetPlacement, compute_placement_scroll_delta, find_bounds,
+    ExpandedMediaPlacement, MaybeSend, ScrollAlignmentMode, WidgetPlacement,
+    compute_expanded_media_scroll_delta, compute_placement_scroll_delta, find_bounds,
+    find_expanded_media_bounds,
 };
+use crate::selectable_text::{
+    BodyClickedToken, BodyInteractionOutcome, BodyLineHighlighter, HydratedBodyPool,
+    SelectableBodyEvent, build_selectable_body, build_unhydrated_body_fallback,
+    default_url_highlighter,
+};
+use crate::theme::AppPalette;
 use crate::universal_card::{UniversalCardSpec, compute_universal_card_geometry};
 
 /// Reserved `u64` key for the top virtualization spacer inside [`KeyedVirtualColumn`].
@@ -112,6 +125,7 @@ pub struct KeyedVirtualColumn<'a, Message> {
     padding: Padding,
     measured_cache: Arc<RwLock<MeasuredLayoutCache>>,
     geometry_key: u64,
+    on_post_layout: Option<Message>,
 }
 
 impl<'a, Message> KeyedVirtualColumn<'a, Message> {
@@ -123,6 +137,7 @@ impl<'a, Message> KeyedVirtualColumn<'a, Message> {
             padding: 16.0.into(),
             measured_cache,
             geometry_key,
+            on_post_layout: None,
         }
     }
 
@@ -133,6 +148,11 @@ impl<'a, Message> KeyedVirtualColumn<'a, Message> {
 
     pub fn padding(mut self, padding: impl Into<Padding>) -> Self {
         self.padding = padding.into();
+        self
+    }
+
+    pub fn on_post_layout_maybe(mut self, msg: Option<Message>) -> Self {
+        self.on_post_layout = msg;
         self
     }
 
@@ -258,11 +278,18 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
         shell: &mut iced::advanced::Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        let cull_offscreen = matches!(
+        let is_redraw = matches!(
             event,
-            iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. })
-                | iced::Event::Window(iced::window::Event::RedrawRequested(_))
+            iced::Event::Window(iced::window::Event::RedrawRequested(_))
         );
+        if is_redraw && let Some(msg) = self.on_post_layout.take() {
+            shell.publish(msg);
+        }
+        let cull_offscreen = is_redraw
+            || matches!(
+                event,
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. })
+            );
         for (child, (child_layout, child_tree)) in self
             .children
             .iter_mut()
@@ -394,8 +421,8 @@ impl VirtualStreamConfig {
     }
 }
 
-/// Messages emitted by [`VirtualStreamController`] for scroll tracking, focus selection, and
-/// two-phase post-layout bounds resolution.
+/// Messages emitted by [`VirtualStreamController`] for scroll tracking, focus selection,
+/// inline media/body expansion toggles, and post-layout bounds resolution.
 #[derive(Debug, Clone)]
 pub enum VirtualStreamMessage<SubKey = ()> {
     Scrolled(iced::widget::scrollable::Viewport),
@@ -403,10 +430,32 @@ pub enum VirtualStreamMessage<SubKey = ()> {
         index: usize,
         sub_key: Option<SubKey>,
     },
+    ToggleMedia {
+        index: usize,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+    },
+    ToggleBody {
+        index: usize,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+    },
+    BodyEvent {
+        index: usize,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        event: SelectableBodyEvent,
+    },
+    PostLayoutCheck,
     BoundsResolved {
         placement: Option<WidgetPlacement>,
         mode: ScrollAlignmentMode,
         clear_realign: bool,
+    },
+    ExpandedMediaBoundsResolved {
+        placement: Option<ExpandedMediaPlacement>,
+        is_expanded: bool,
+        is_selected: bool,
     },
 }
 
@@ -418,14 +467,46 @@ pub enum VirtualStreamOutcome<SubKey = ()> {
         index: usize,
         sub_key: Option<SubKey>,
     },
+    MediaToggled {
+        index: usize,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        is_expanded: bool,
+    },
+    BodyToggled {
+        index: usize,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        is_expanded: bool,
+    },
+    LinkClicked(String),
+    TokenClicked {
+        index: usize,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        token: BodyClickedToken,
+        is_secondary: bool,
+    },
 }
 
 /// Embeddable per-tab controller driving [`VirtualStream`], [`KeyedVirtualColumn`],
-/// [`MeasuredLayoutCache`], and two-phase post-layout scroll stabilization.
-#[derive(Debug)]
+/// [`MeasuredLayoutCache`], window-hydrated [`HydratedBodyPool`] selectable body text, and
+/// two-phase post-layout scroll stabilization.
 pub struct VirtualStreamController<SubKey = ()> {
     pub stream: VirtualStream<SubKey>,
     pub measured_cache: Arc<RwLock<MeasuredLayoutCache>>,
+    pub body_pool: HydratedBodyPool<SubKey>,
+    pub highlighter: Arc<dyn BodyLineHighlighter>,
+}
+
+impl<SubKey: std::fmt::Debug> std::fmt::Debug for VirtualStreamController<SubKey> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VirtualStreamController")
+            .field("stream", &self.stream)
+            .field("measured_cache", &self.measured_cache)
+            .field("body_pool", &self.body_pool)
+            .finish()
+    }
 }
 
 impl<SubKey> Default for VirtualStreamController<SubKey> {
@@ -445,6 +526,8 @@ impl<SubKey: Clone> Clone for VirtualStreamController<SubKey> {
         Self {
             stream: self.stream.clone(),
             measured_cache: Arc::new(RwLock::new(cloned_cache)),
+            body_pool: self.body_pool.clone(),
+            highlighter: Arc::clone(&self.highlighter),
         }
     }
 }
@@ -454,11 +537,107 @@ impl<SubKey> VirtualStreamController<SubKey> {
         Self {
             stream: VirtualStream::new(),
             measured_cache: Arc::new(RwLock::new(MeasuredLayoutCache::default())),
+            body_pool: HydratedBodyPool::new(),
+            highlighter: default_url_highlighter(),
         }
+    }
+
+    pub fn with_highlighter(mut self, highlighter: Arc<dyn BodyLineHighlighter>) -> Self {
+        self.highlighter = highlighter;
+        self
+    }
+
+    pub fn set_highlighter(&mut self, highlighter: Arc<dyn BodyLineHighlighter>) {
+        self.highlighter = highlighter;
     }
 
     pub fn focused_idx(&self) -> usize {
         self.stream.focused_idx
+    }
+
+    /// Hydrates selectable body text buffers strictly for the active [`VirtualStreamPlan`] window
+    /// (pruning offscreen buffers when `len > VIRTUAL_STREAM_THRESHOLD`).
+    pub fn hydrate_bodies<'b>(
+        &mut self,
+        len: usize,
+        mut item_body: impl FnMut(usize) -> Option<(u64, Cow<'b, str>)>,
+    ) where
+        SubKey: Clone + Eq + Hash,
+    {
+        if len == 0 {
+            self.body_pool.clear();
+            return;
+        }
+        let mut est_heights = Vec::with_capacity(len);
+        let mut texts: Vec<Option<(u64, Cow<'b, str>)>> = Vec::with_capacity(len);
+        for i in 0..len {
+            let entry = item_body(i);
+            let h = if let Some((raw_k, _)) = &entry {
+                let safe_k = clamp_stream_item_key(*raw_k);
+                self.measured_cache
+                    .read()
+                    .ok()
+                    .and_then(|g| g.card_heights.get(&safe_k).copied())
+                    .unwrap_or(96.0)
+            } else {
+                96.0
+            };
+            est_heights.push(h.max(24.0));
+            texts.push(entry);
+        }
+        let focused = Some(self.stream.focused_idx.min(len - 1));
+        let plan = self.stream.plan(&est_heights, focused);
+        self.body_pool
+            .sync_with_plan(len, &plan, &[], |idx| texts.get_mut(idx).and_then(Option::take));
+    }
+
+    /// Renders a window-hydrated, read-only selectable body widget for `(index, item_key, sub_key)`
+    /// using this controller's [`BodyLineHighlighter`] and [`HydratedBodyPool`], falling back to
+    /// clickable static text when outside the hydrated window.
+    #[allow(clippy::too_many_arguments)]
+    pub fn selectable_body<'a, Message: Clone + 'a>(
+        &'a self,
+        index: usize,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        fallback_text: &str,
+        palette: &AppPalette,
+        font_scale: f32,
+        base_font_size: f32,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + Clone + 'a,
+    ) -> Element<'a, Message>
+    where
+        SubKey: Clone + Eq + Hash + 'a,
+    {
+        let safe_key = clamp_stream_item_key(item_key);
+        if let Some(entry) = self.body_pool.get(safe_key, sub_key.as_ref()) {
+            let hl = Arc::clone(&self.highlighter);
+            build_selectable_body(
+                &entry.content,
+                Some(entry.generation.get()),
+                hl,
+                palette,
+                font_scale,
+                base_font_size,
+                move |event| {
+                    map_msg(VirtualStreamMessage::BodyEvent {
+                        index,
+                        item_key: safe_key,
+                        sub_key: sub_key.clone(),
+                        event,
+                    })
+                },
+            )
+        } else {
+            let focus_msg = map_msg(VirtualStreamMessage::FocusItem { index, sub_key });
+            build_unhydrated_body_fallback(
+                fallback_text,
+                palette,
+                font_scale,
+                base_font_size,
+                Some(focus_msg),
+            )
+        }
     }
 
     /// Syncs `stream.content_height` from [`MeasuredLayoutCache`] when available.
@@ -576,8 +755,7 @@ impl<SubKey> VirtualStreamController<SubKey> {
         )
     }
 
-    /// Processes a [`VirtualStreamMessage`], handling deadband-filtered viewport scroll updates,
-    /// symmetrical focus clamping, card click-focus, and Phase-1 / Phase-2 bounds stabilization.
+    /// Processes a [`VirtualStreamMessage`] using default [`stream_media_id`] media-slot IDs.
     #[allow(clippy::too_many_arguments)]
     pub fn update<Message: MaybeSend + 'static>(
         &mut self,
@@ -590,18 +768,326 @@ impl<SubKey> VirtualStreamController<SubKey> {
         map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
     ) -> (VirtualStreamOutcome<SubKey>, Task<Message>)
     where
-        SubKey: Clone + PartialEq + MaybeSend + 'static,
+        SubKey: Clone + Eq + Hash + MaybeSend + 'static,
+    {
+        self.update_with_media_id(
+            msg,
+            scroller_id,
+            est_heights,
+            card_spacing,
+            vertical_padding,
+            resolve_card_id,
+            |_idx, item_key, _sub| stream_media_id(item_key),
+            map_msg,
+        )
+    }
+
+    /// Processes a [`VirtualStreamMessage`] with custom card and media widget ID resolvers,
+    /// handling deadband-filtered viewport scroll updates, symmetrical focus clamping, card
+    /// click-focus, inline media expansion, and post-layout scroll stabilization.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_with_media_id<Message: MaybeSend + 'static>(
+        &mut self,
+        msg: VirtualStreamMessage<SubKey>,
+        scroller_id: impl Into<Id>,
+        est_heights: &[f32],
+        card_spacing: f32,
+        vertical_padding: f32,
+        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        resolve_media_id: impl Fn(usize, u64, Option<&SubKey>) -> Id,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
+    ) -> (VirtualStreamOutcome<SubKey>, Task<Message>)
+    where
+        SubKey: Clone + Eq + Hash + MaybeSend + 'static,
+    {
+        self.update_inner(
+            msg,
+            scroller_id,
+            est_heights,
+            card_spacing,
+            vertical_padding,
+            resolve_card_id,
+            resolve_media_id,
+            None::<fn(usize) -> Option<(u64, Cow<'static, str>)>>,
+            map_msg,
+        )
+    }
+
+    /// Processes a [`VirtualStreamMessage`] while keeping [`Self::body_pool`] automatically
+    /// synchronized with [`VirtualStreamPlan`]'s mounted hydration ranges on scroll and focus moves.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_with_bodies<'b, Message: MaybeSend + 'static>(
+        &mut self,
+        msg: VirtualStreamMessage<SubKey>,
+        scroller_id: impl Into<Id>,
+        est_heights: &[f32],
+        card_spacing: f32,
+        vertical_padding: f32,
+        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        resolve_media_id: impl Fn(usize, u64, Option<&SubKey>) -> Id,
+        item_body: impl FnMut(usize) -> Option<(u64, Cow<'b, str>)>,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
+    ) -> (VirtualStreamOutcome<SubKey>, Task<Message>)
+    where
+        SubKey: Clone + Eq + Hash + MaybeSend + 'static,
+    {
+        self.update_inner(
+            msg,
+            scroller_id,
+            est_heights,
+            card_spacing,
+            vertical_padding,
+            resolve_card_id,
+            resolve_media_id,
+            Some(item_body),
+            map_msg,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_inner<'b, Message: MaybeSend + 'static>(
+        &mut self,
+        msg: VirtualStreamMessage<SubKey>,
+        scroller_id: impl Into<Id>,
+        est_heights: &[f32],
+        card_spacing: f32,
+        vertical_padding: f32,
+        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        resolve_media_id: impl Fn(usize, u64, Option<&SubKey>) -> Id,
+        mut item_body: Option<impl FnMut(usize) -> Option<(u64, Cow<'b, str>)>>,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
+    ) -> (VirtualStreamOutcome<SubKey>, Task<Message>)
+    where
+        SubKey: Clone + Eq + Hash + MaybeSend + 'static,
     {
         let scroller = scroller_id.into();
+        let sync_pool = |this: &mut Self,
+                         body_fn: &mut Option<_>| {
+            if let Some(f) = body_fn.as_mut()
+                && !est_heights.is_empty()
+            {
+                let focused = Some(this.stream.focused_idx.min(est_heights.len() - 1));
+                let plan = compute_virtual_stream_plan_with_spacing(
+                    est_heights,
+                    this.stream.effective_plan_scroll_y(),
+                    this.stream.viewport_height,
+                    focused,
+                    card_spacing,
+                );
+                this.body_pool
+                    .sync_with_plan(est_heights.len(), &plan, &[], f);
+            }
+        };
+
         match msg {
             VirtualStreamMessage::FocusItem { index, sub_key } => {
                 let changed = self.stream.set_focus(index, sub_key.clone());
+                sync_pool(self, &mut item_body);
                 let out = if changed {
                     VirtualStreamOutcome::FocusChanged { index, sub_key }
                 } else {
                     VirtualStreamOutcome::None
                 };
                 (out, Task::none())
+            }
+            VirtualStreamMessage::BodyEvent {
+                index,
+                item_key,
+                sub_key,
+                event,
+            } => {
+                let safe_key = clamp_stream_item_key(item_key);
+                let fallback = item_body
+                    .as_mut()
+                    .and_then(|f| f(index).map(|(_, s)| s));
+                let is_click = matches!(
+                    event,
+                    SelectableBodyEvent::EditorAction(iced::widget::text_editor::Action::Click(..))
+                );
+                if is_click {
+                    let _ = self.stream.set_focus(index, sub_key.clone());
+                }
+                let hl = Arc::clone(&self.highlighter);
+                let out = self.body_pool.apply_event(
+                    safe_key,
+                    sub_key.clone(),
+                    fallback.as_deref(),
+                    event,
+                    hl.as_ref(),
+                );
+                match out {
+                    BodyInteractionOutcome::ScrollDelta(delta) => {
+                        self.sync_content_height_from_cache();
+                        let max_scroll =
+                            (self.stream.content_height - self.stream.viewport_height).max(0.0);
+                        self.stream.scroll_y = if max_scroll > 0.0 {
+                            (self.stream.scroll_y + delta).clamp(0.0, max_scroll)
+                        } else {
+                            (self.stream.scroll_y + delta).max(0.0)
+                        };
+                        (
+                            VirtualStreamOutcome::None,
+                            scroll_by(
+                                scroller,
+                                AbsoluteOffset { x: 0.0, y: delta },
+                                iced::widget::operation::Animation::Instant,
+                            ),
+                        )
+                    }
+                    BodyInteractionOutcome::TokenClicked(BodyClickedToken::Url(url)) => {
+                        (VirtualStreamOutcome::LinkClicked(url), Task::none())
+                    }
+                    BodyInteractionOutcome::TokenClicked(token) => (
+                        VirtualStreamOutcome::TokenClicked {
+                            index,
+                            item_key: safe_key,
+                            sub_key,
+                            token,
+                            is_secondary: false,
+                        },
+                        Task::none(),
+                    ),
+                    BodyInteractionOutcome::TokenSecondaryClicked(token) => (
+                        VirtualStreamOutcome::TokenClicked {
+                            index,
+                            item_key: safe_key,
+                            sub_key,
+                            token,
+                            is_secondary: true,
+                        },
+                        Task::none(),
+                    ),
+                    BodyInteractionOutcome::Focused | BodyInteractionOutcome::None => {
+                        (VirtualStreamOutcome::None, Task::none())
+                    }
+                }
+            }
+            VirtualStreamMessage::ToggleMedia {
+                index,
+                item_key,
+                sub_key,
+            } => {
+                let safe_key = clamp_stream_item_key(item_key);
+                let is_expanded = self.stream.toggle_media_expanded(safe_key, sub_key.clone());
+                self.stream.pending_post_layout_check = Some(StreamPostLayoutCheck::ExpandedMedia {
+                    index,
+                    item_key: safe_key,
+                    sub_key: sub_key.clone(),
+                    is_expanded,
+                });
+                self.stream.suppress_next_scroll_focus_clamp = true;
+                (
+                    VirtualStreamOutcome::MediaToggled {
+                        index,
+                        item_key: safe_key,
+                        sub_key,
+                        is_expanded,
+                    },
+                    Task::none(),
+                )
+            }
+            VirtualStreamMessage::ToggleBody {
+                index,
+                item_key,
+                sub_key,
+            } => {
+                let safe_key = clamp_stream_item_key(item_key);
+                let is_expanded = self.stream.toggle_body_expanded(safe_key, sub_key.clone());
+                self.stream.pending_post_layout_check = Some(if is_expanded {
+                    StreamPostLayoutCheck::ExpandedCard {
+                        index,
+                        item_key: safe_key,
+                        sub_key: sub_key.clone(),
+                    }
+                } else {
+                    StreamPostLayoutCheck::CollapsedCard {
+                        index,
+                        item_key: safe_key,
+                        sub_key: sub_key.clone(),
+                    }
+                });
+                self.stream.suppress_next_scroll_focus_clamp = true;
+                (
+                    VirtualStreamOutcome::BodyToggled {
+                        index,
+                        item_key: safe_key,
+                        sub_key,
+                        is_expanded,
+                    },
+                    Task::none(),
+                )
+            }
+            VirtualStreamMessage::PostLayoutCheck => {
+                self.sync_content_height_from_cache();
+                if self.stream.content_height > 0.0
+                    && self.stream.content_height <= self.stream.viewport_height
+                {
+                    self.stream.scroll_y = 0.0;
+                }
+                let Some(check) = self.stream.pending_post_layout_check.take() else {
+                    return (VirtualStreamOutcome::None, Task::none());
+                };
+                match check {
+                    StreamPostLayoutCheck::ExpandedMedia {
+                        index,
+                        item_key,
+                        sub_key,
+                        is_expanded,
+                    } => {
+                        let is_selected = self.stream.focused_idx == index
+                            && self.stream.sub_focus == sub_key;
+                        let media_id = resolve_media_id(index, item_key, sub_key.as_ref());
+                        let card_id = resolve_card_id(index, sub_key.as_ref());
+                        let task = iced::advanced::widget::operate(find_expanded_media_bounds(
+                            media_id,
+                            Some(card_id),
+                        ))
+                        .map(move |placement| {
+                            map_msg(VirtualStreamMessage::ExpandedMediaBoundsResolved {
+                                placement,
+                                is_expanded,
+                                is_selected,
+                            })
+                        });
+                        (VirtualStreamOutcome::None, task)
+                    }
+                    StreamPostLayoutCheck::ExpandedCard {
+                        index,
+                        sub_key,
+                        ..
+                    } => {
+                        let card_id = resolve_card_id(index, sub_key.as_ref());
+                        let task =
+                            iced::advanced::widget::operate(find_bounds(card_id)).map(
+                                move |placement| {
+                                    map_msg(VirtualStreamMessage::BoundsResolved {
+                                        placement,
+                                        mode: ScrollAlignmentMode::ExpandedCard,
+                                        clear_realign: false,
+                                    })
+                                },
+                            );
+                        (VirtualStreamOutcome::None, task)
+                    }
+                    StreamPostLayoutCheck::CollapsedCard {
+                        index,
+                        sub_key,
+                        ..
+                    } => {
+                        let card_id = resolve_card_id(index, sub_key.as_ref());
+                        let task =
+                            iced::advanced::widget::operate(find_bounds(card_id)).map(
+                                move |placement| {
+                                    map_msg(VirtualStreamMessage::BoundsResolved {
+                                        placement,
+                                        mode: ScrollAlignmentMode::CollapsedCard,
+                                        clear_realign: false,
+                                    })
+                                },
+                            );
+                        (VirtualStreamOutcome::None, task)
+                    }
+                }
             }
             VirtualStreamMessage::Scrolled(vp) => {
                 let prev_focus = self.stream.focused_idx;
@@ -618,6 +1104,7 @@ impl<SubKey> VirtualStreamController<SubKey> {
                 if !scroll_out.accepted {
                     return (VirtualStreamOutcome::None, Task::none());
                 }
+                sync_pool(self, &mut item_body);
                 let out = if scroll_out.focus_clamped && self.stream.focused_idx != prev_focus {
                     VirtualStreamOutcome::FocusChanged {
                         index: self.stream.focused_idx,
@@ -691,6 +1178,7 @@ impl<SubKey> VirtualStreamController<SubKey> {
                     if clear_realign {
                         self.stream.pending_scroll_realign = None;
                     }
+                    sync_pool(self, &mut item_body);
                     self.stream.suppress_next_scroll_focus_clamp = true;
                     return (
                         VirtualStreamOutcome::None,
@@ -707,7 +1195,80 @@ impl<SubKey> VirtualStreamController<SubKey> {
                 }
                 (VirtualStreamOutcome::None, Task::none())
             }
+            VirtualStreamMessage::ExpandedMediaBoundsResolved {
+                placement,
+                is_expanded,
+                is_selected,
+            } => {
+                if let Some(placement) = placement
+                    && let Some(delta) =
+                        compute_expanded_media_scroll_delta(&placement, is_expanded, is_selected)
+                {
+                    if let Some(live_h) = placement.content_height.filter(|&h| h > 0.0) {
+                        self.stream.content_height = live_h;
+                    } else {
+                        self.sync_content_height_from_cache();
+                    }
+                    if placement.viewport_screen_bounds.height > 0.0 {
+                        self.stream.viewport_height = placement.viewport_screen_bounds.height;
+                    }
+                    let max_scroll =
+                        (self.stream.content_height - self.stream.viewport_height).max(0.0);
+                    let base_y = if self.stream.content_height > 0.0
+                        && self.stream.scroll_y >= self.stream.content_height
+                    {
+                        max_scroll
+                    } else {
+                        self.stream.scroll_y
+                    };
+                    self.stream.scroll_y = if max_scroll > 0.0 && delta > 0.0 {
+                        (base_y + delta).clamp(0.0, max_scroll)
+                    } else {
+                        (base_y + delta).max(0.0)
+                    };
+                    self.stream.suppress_next_scroll_focus_clamp = true;
+                    return (
+                        VirtualStreamOutcome::None,
+                        scroll_by(
+                            scroller,
+                            AbsoluteOffset { x: 0.0, y: delta },
+                            iced::widget::operation::Animation::Instant,
+                        ),
+                    );
+                }
+                self.stream.suppress_next_scroll_focus_clamp = false;
+                (VirtualStreamOutcome::None, Task::none())
+            }
         }
+    }
+
+    pub fn effective_geometry_key(
+        &self,
+        config: &VirtualStreamConfig,
+        vp_w: f32,
+        vp_h: f32,
+    ) -> u64
+    where
+        SubKey: Eq + Hash,
+    {
+        let exp_hash = self.stream.expansion_state_hash();
+        if exp_hash == 0 {
+            return config.geometry_key(vp_w, vp_h);
+        }
+        let mut combined = std::collections::hash_map::DefaultHasher::new();
+        config.state_hash.hash(&mut combined);
+        exp_hash.hash(&mut combined);
+        let include_vh =
+            config.include_viewport_height_in_key || !self.stream.expanded_media.is_empty();
+        compute_stream_geometry_key(
+            vp_w,
+            vp_h,
+            config.font_scale,
+            config.width_mode,
+            config.max_card_width,
+            combined.finish(),
+            include_vh,
+        )
     }
 
     fn should_use_exact_shaping(
@@ -717,21 +1278,13 @@ impl<SubKey> VirtualStreamController<SubKey> {
         scroll_y: f32,
         content_height: f32,
     ) -> bool {
-        if len <= 220 || index + 48 >= len {
-            return true;
-        }
-        if let Some(f) = focused_vis_idx
-            && index.abs_diff(f) <= 64
-        {
-            return true;
-        }
-        let ratio = if content_height > 1.0 {
-            (scroll_y / content_height).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let approx_scroll_idx = ((ratio * (len as f32)).round() as usize).min(len.saturating_sub(1));
-        index.abs_diff(approx_scroll_idx) <= 64
+        bough_core::is_within_geometry_lookahead(
+            index,
+            len,
+            focused_vis_idx,
+            scroll_y,
+            content_height,
+        )
     }
 
     /// Renders a virtualized stream of arbitrary custom Iced elements backed by [`KeyedVirtualColumn`],
@@ -746,11 +1299,11 @@ impl<SubKey> VirtualStreamController<SubKey> {
         map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + 'a,
     ) -> Element<'a, Message>
     where
-        SubKey: 'a,
+        SubKey: Eq + Hash + 'a,
     {
         let vp_w = self.stream.viewport_width.max(320.0);
         let vp_h = self.stream.viewport_height.max(240.0);
-        let geometry_key = config.geometry_key(vp_w, vp_h);
+        let geometry_key = self.effective_geometry_key(&config, vp_w, vp_h);
 
         let mut est_heights = Vec::with_capacity(len);
         for i in 0..len {
@@ -791,6 +1344,15 @@ impl<SubKey> VirtualStreamController<SubKey> {
             );
             let mut refined = false;
             for vis_i in initial_plan.mounted_indices() {
+                if Self::should_use_exact_shaping(
+                    vis_i,
+                    len,
+                    focused_vis_idx,
+                    self.stream.scroll_y,
+                    self.stream.content_height,
+                ) {
+                    continue;
+                }
                 let (raw_key, exact_h) = estimate_item(vis_i, true);
                 let safe_key = clamp_stream_item_key(raw_key);
                 let resolved_h = self
@@ -818,9 +1380,15 @@ impl<SubKey> VirtualStreamController<SubKey> {
             }
         };
 
+        let post_layout_msg = self
+            .stream
+            .pending_post_layout_check
+            .is_some()
+            .then(|| map_msg(VirtualStreamMessage::PostLayoutCheck));
         let mut col = KeyedVirtualColumn::new(Arc::clone(&self.measured_cache), geometry_key)
             .spacing(config.spacing)
-            .padding(config.padding);
+            .padding(config.padding)
+            .on_post_layout_maybe(post_layout_msg);
 
         if vplan.top_spacer_px > 0.0 {
             col.push(
@@ -905,14 +1473,14 @@ impl<SubKey> VirtualStreamController<SubKey> {
         map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + 'a,
     ) -> Element<'a, Message>
     where
-        SubKey: 'a,
+        SubKey: Eq + Hash + 'a,
     {
         let vp_w = self.stream.viewport_width.max(320.0);
         let vp_h = self.stream.viewport_height.max(240.0);
         let h_stream_pad = (config.padding.left + config.padding.right).max(0.0);
         let width_mode = config.width_mode;
         let max_card_width = config.max_card_width;
-        let geometry_key = config.geometry_key(vp_w, vp_h);
+        let geometry_key = self.effective_geometry_key(&config, vp_w, vp_h);
 
         self.view_custom(
             len,
@@ -943,14 +1511,6 @@ impl<SubKey> VirtualStreamController<SubKey> {
                 (safe_key, outer_h)
             },
             |idx| {
-                let (raw_key, spec) = spec_for_item(idx);
-                let safe_key = clamp_stream_item_key(raw_key);
-                let cached_w = self
-                    .measured_cache
-                    .read()
-                    .ok()
-                    .and_then(|g| g.get_dims(geometry_key, safe_key).map(|(w, _)| w))
-                    .filter(|&w| w > 0.0);
                 let (width_len, outer_w) = match width_mode {
                     CardWidthMode::Expand => (
                         Length::Fill,
@@ -966,6 +1526,14 @@ impl<SubKey> VirtualStreamController<SubKey> {
                         (Length::Fixed(fw), fw)
                     }
                     CardWidthMode::Tight => {
+                        let (raw_key, spec) = spec_for_item(idx);
+                        let safe_key = clamp_stream_item_key(raw_key);
+                        let cached_w = self
+                            .measured_cache
+                            .read()
+                            .ok()
+                            .and_then(|g| g.get_dims(geometry_key, safe_key).map(|(w, _)| w))
+                            .filter(|&w| w > 0.0);
                         if let Some(w) = cached_w {
                             (Length::Fixed(w), w)
                         } else {
