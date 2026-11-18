@@ -45,6 +45,8 @@ pub struct ViewContext<'a, 'h> {
     pub palette: &'h AppPalette,
     pub filters: &'a [FilterRule],
     pub is_refreshing: bool,
+    pub image_scaling_mode: bough_core::ImageScalingMode,
+    pub scale_factor: f32,
 }
 
 impl<'a, 'h> ViewContext<'a, 'h> {

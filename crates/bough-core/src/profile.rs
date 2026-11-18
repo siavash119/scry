@@ -121,6 +121,37 @@ impl DockablePanelPrefs {
     }
 }
 
+/// Backend strategy for rendering expanded static images in [`ShellSettings`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageScalingMode {
+    /// Resample static expanded images in a single `CatmullRom` bicubic pass to exact physical
+    /// pixels (`fitted * scale_factor` or `1:1`) and slice outputs exceeding synchronous GPU
+    /// upload limits into seamless edge-to-edge tiles.
+    #[default]
+    TiledCpu,
+    /// Upload uncapped full-resolution RGBA handles directly to the GPU.
+    DirectGpu,
+}
+
+impl ImageScalingMode {
+    pub const ALL: &'static [Self] = &[Self::TiledCpu, Self::DirectGpu];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::TiledCpu => "tiled_cpu",
+            Self::DirectGpu => "direct_gpu",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TiledCpu => "Tiled CPU (Catmull-Rom)",
+            Self::DirectGpu => "Direct GPU (Uncapped)",
+        }
+    }
+}
+
 /// Global browser shell configuration persisted at `<config_dir>/shell.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShellSettings {
@@ -130,6 +161,8 @@ pub struct ShellSettings {
     pub custom_colors: Option<CustomColors>,
     #[serde(default)]
     pub keep_sidebar_global_theme: bool,
+    #[serde(default)]
+    pub image_scaling_mode: ImageScalingMode,
     #[serde(default)]
     pub plugin_themes: HashMap<String, PluginThemeOverride>,
     #[serde(default)]
@@ -170,6 +203,7 @@ impl Default for ShellSettings {
             theme: default_theme_name(),
             custom_colors: None,
             keep_sidebar_global_theme: false,
+            image_scaling_mode: ImageScalingMode::default(),
             plugin_themes: HashMap::new(),
             shell_keybinds: HashMap::new(),
             plugin_keybinds: HashMap::new(),
@@ -834,5 +868,39 @@ mod tests {
 
         let no_sub_help = format_shell_help("notes-app", "Notes App", true, &[("notes", &[])]);
         assert!(!no_sub_help.contains("SUBCOMMANDS:"));
+    }
+
+    #[test]
+    fn test_image_scaling_mode_defaults_backwards_compat_and_bundle_roundtrip() {
+        let def = ShellSettings::default();
+        assert_eq!(def.image_scaling_mode, ImageScalingMode::TiledCpu);
+
+        // Legacy shell.json without `image_scaling_mode` deserializes cleanly to TiledCpu
+        let legacy: ShellSettings = serde_json::from_str(r#"{"theme":"tomorrow"}"#)
+            .expect("deserialize legacy shell settings");
+        assert_eq!(legacy.theme, "tomorrow");
+        assert_eq!(legacy.image_scaling_mode, ImageScalingMode::TiledCpu);
+
+        // Save/load to sandboxed disk and portable SettingsBundle export/import preserve DirectGpu
+        let sandbox = TestSandbox::new("image_scaling_mode_prefs");
+        let shell_path = sandbox.join("shell.json");
+        let settings = ShellSettings {
+            image_scaling_mode: ImageScalingMode::DirectGpu,
+            custom_config_dir: Some(PathBuf::from("/tmp/local-machine-only")),
+            ..ShellSettings::default()
+        };
+        settings.save_to(&shell_path).expect("save shell.json");
+        let loaded = ShellSettings::load_from(&shell_path).expect("load shell.json");
+        assert_eq!(loaded.image_scaling_mode, ImageScalingMode::DirectGpu);
+
+        let portable = settings.for_portable_export();
+        assert_eq!(portable.image_scaling_mode, ImageScalingMode::DirectGpu);
+        assert!(portable.custom_config_dir.is_none());
+
+        let bundle = SettingsBundle::new(portable, HashMap::new());
+        let bundle_json = bundle.to_json_pretty().expect("serialize bundle");
+        assert!(bundle_json.contains("\"direct_gpu\""));
+        let imported = SettingsBundle::from_json_str(&bundle_json).expect("import bundle");
+        assert_eq!(imported.shell.image_scaling_mode, ImageScalingMode::DirectGpu);
     }
 }

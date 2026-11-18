@@ -323,6 +323,9 @@ pub struct PluginViewContext<'a> {
     pub palette: AppPalette,
     pub window_size: iced::Size,
     pub sidebar_width: f32,
+    pub scale_factor: f32,
+    pub image_scaling_mode: bough_core::ImageScalingMode,
+    pub modifiers: iced::keyboard::Modifiers,
 }
 
 /// Context supplied to [`ViewPlugin::update`], [`ViewPlugin::on_event`], and [`ViewPlugin::on_input`].

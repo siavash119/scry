@@ -324,6 +324,8 @@ impl ScreenshotRenderJob {
             palette: &self.palette,
             filters: &self.compiled_filters,
             is_refreshing: false,
+            image_scaling_mode: bough_core::ImageScalingMode::TiledCpu,
+            scale_factor: 1.0,
         };
 
         let element = match &self.tab_kind {
@@ -575,5 +577,78 @@ mod tests {
         let decoded = image::open(&custom_out).unwrap();
         assert_eq!(decoded.width(), 800);
         assert!(decoded.height() > 40);
+    }
+
+    #[tokio::test]
+    async fn test_post_screenshot_tiled_cpu_preserves_sharp_high_frequency_expanded_image() {
+        let sandbox = TestSandbox::new("cli_screenshot_sharp_tiled_cpu");
+        let store = ArchiveStore::new(&sandbox);
+        let op_time = 1700000000;
+        let tim = 1700000000123u64;
+        let thread = Thread {
+            posts: vec![Post {
+                no: 9100,
+                time: op_time,
+                name: "Anonymous".to_string(),
+                com: Some("Sharp chart screenshot".to_string()),
+                tim: Some(tim),
+                filename: Some("chart".to_string()),
+                ext: Some(".png".to_string()),
+                fsize: Some(64_000),
+                w: Some(3600),
+                h: Some(1800),
+                tn_w: Some(250),
+                tn_h: Some(125),
+                ..Default::default()
+            }],
+        };
+        store.save_thread("g", 9100, &thread).unwrap();
+
+        let thread_dir = store.thread_dir("g", op_time, 9100);
+        let mut src_img = image::RgbaImage::new(3600, 1800);
+        for (x, _y, px) in src_img.enumerate_pixels_mut() {
+            // 4px period half on 3600x1800 rendered at ~1440x720 (> 1.0 MP, 2x > 512k cap):
+            // legacy 512k crushes to ~1011x505 (blurring 4px stripes), while TiledCpu preserves crisp contrast!
+            let v = if (x / 4).is_multiple_of(2) { 255u8 } else { 0u8 };
+            *px = image::Rgba([v, v, v, 255]);
+        }
+        let mut png_buf = Vec::new();
+        image::DynamicImage::ImageRgba8(src_img)
+            .write_to(&mut std::io::Cursor::new(&mut png_buf), image::ImageFormat::Png)
+            .unwrap();
+        store
+            .write_media_file(&thread_dir.join(format!("{tim}.png")), &png_buf)
+            .unwrap();
+
+        let shot_out = sandbox.join("sharp_shot.png");
+        let args = CliArgs {
+            command: Some(CliCommand::Screenshot {
+                target: "/g/9100".to_string(),
+                posts: vec![9100],
+                mode: ThreadViewMode::All,
+                expand_images: true,
+                width: 1500,
+                output: Some(shot_out.clone()),
+                clipboard: false,
+            }),
+            config_file: None,
+            directory: Some(sandbox.path().to_path_buf()),
+            private: false,
+        };
+
+        let _ = execute_cli_screenshot(args).await.expect("CLI screenshot");
+        let rendered = image::open(&shot_out).unwrap().into_rgba8();
+        let mid_y = rendered.height() / 2;
+        let mut min_luma = 255u8;
+        let mut max_luma = 0u8;
+        for x in 200..600 {
+            let v = rendered.get_pixel(x, mid_y).0[0];
+            min_luma = min_luma.min(v);
+            max_luma = max_luma.max(v);
+        }
+        assert!(
+            max_luma.saturating_sub(min_luma) >= 220,
+            "Offscreen PostScreenshot must preserve sharp high-frequency contrast via TiledCpu, got min={min_luma} max={max_luma}"
+        );
     }
 }

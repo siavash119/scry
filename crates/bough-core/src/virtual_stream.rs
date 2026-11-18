@@ -62,6 +62,26 @@ pub enum CardWidthMode {
     Expand,
 }
 
+/// Inline media expansion state for an item inside a [`VirtualStream`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaExpansionMode {
+    #[default]
+    Thumbnail,
+    Fit,
+    FullResolution,
+}
+
+impl MediaExpansionMode {
+    pub fn is_expanded(self) -> bool {
+        !matches!(self, Self::Thumbnail)
+    }
+
+    pub fn is_full_resolution(self) -> bool {
+        matches!(self, Self::FullResolution)
+    }
+}
+
 /// Describes up to two contiguous non-overlapping index ranges of visible items to mount in a
 /// virtualized stream, along with exact pixel heights for top, middle, and bottom spacers.
 #[derive(Debug, Clone, PartialEq)]
@@ -218,6 +238,7 @@ pub struct VirtualStream<SubKey = ()> {
     pub pending_scroll_realign: Option<StreamScrollTarget<SubKey>>,
     pub pending_post_layout_check: Option<StreamPostLayoutCheck<SubKey>>,
     pub expanded_media: HashSet<StreamItemKey<SubKey>>,
+    pub zoomed_media: HashSet<StreamItemKey<SubKey>>,
     pub expanded_bodies: HashSet<StreamItemKey<SubKey>>,
 }
 
@@ -234,6 +255,7 @@ impl<SubKey: Eq + Hash> PartialEq for VirtualStream<SubKey> {
             && self.pending_scroll_realign == other.pending_scroll_realign
             && self.pending_post_layout_check == other.pending_post_layout_check
             && self.expanded_media == other.expanded_media
+            && self.zoomed_media == other.zoomed_media
             && self.expanded_bodies == other.expanded_bodies
     }
 }
@@ -258,6 +280,7 @@ impl<SubKey> VirtualStream<SubKey> {
             pending_scroll_realign: None,
             pending_post_layout_check: None,
             expanded_media: HashSet::new(),
+            zoomed_media: HashSet::new(),
             expanded_bodies: HashSet::new(),
         }
     }
@@ -277,15 +300,103 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
         self.expanded_media.contains(&StreamItemKey::root(item_key))
     }
 
-    /// Toggles inline media expansion for `(item_key, sub_key)`, returning `true` when now expanded
-    /// and `false` when collapsed.
+    pub fn is_media_zoomed(&self, item_key: u64, sub_key: Option<&SubKey>) -> bool
+    where
+        SubKey: Clone,
+    {
+        let key = StreamItemKey::new(item_key, sub_key.cloned());
+        self.zoomed_media.contains(&key)
+    }
+
+    pub fn is_root_media_zoomed(&self, item_key: u64) -> bool {
+        self.zoomed_media.contains(&StreamItemKey::root(item_key))
+    }
+
+    pub fn media_expansion_mode(&self, item_key: u64, sub_key: Option<&SubKey>) -> MediaExpansionMode
+    where
+        SubKey: Clone,
+    {
+        let key = StreamItemKey::new(item_key, sub_key.cloned());
+        if !self.expanded_media.contains(&key) {
+            MediaExpansionMode::Thumbnail
+        } else if self.zoomed_media.contains(&key) {
+            MediaExpansionMode::FullResolution
+        } else {
+            MediaExpansionMode::Fit
+        }
+    }
+
+    pub fn root_media_expansion_mode(&self, item_key: u64) -> MediaExpansionMode {
+        let key = StreamItemKey::root(item_key);
+        if !self.expanded_media.contains(&key) {
+            MediaExpansionMode::Thumbnail
+        } else if self.zoomed_media.contains(&key) {
+            MediaExpansionMode::FullResolution
+        } else {
+            MediaExpansionMode::Fit
+        }
+    }
+
+    /// Toggles inline media expansion (`Thumbnail ↔ Fit`, or collapsing `FullResolution` back to
+    /// `Thumbnail`), returning `true` when now expanded (`Fit`) and `false` when collapsed.
     pub fn toggle_media_expanded(&mut self, item_key: u64, sub_key: Option<SubKey>) -> bool {
         let key = StreamItemKey::new(item_key, sub_key);
+        self.zoomed_media.remove(&key);
         if self.expanded_media.remove(&key) {
             false
         } else {
             self.expanded_media.insert(key);
             true
+        }
+    }
+
+    /// Toggles `Fit ↔ FullResolution` (`1:1`) zoom for `(item_key, sub_key)` (expanding directly to
+    /// `FullResolution` if currently a `Thumbnail`), returning the new [`MediaExpansionMode`].
+    pub fn toggle_media_zoom(
+        &mut self,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+    ) -> MediaExpansionMode
+    where
+        SubKey: Clone,
+    {
+        let key = StreamItemKey::new(item_key, sub_key);
+        if self.expanded_media.contains(&key) {
+            if self.zoomed_media.remove(&key) {
+                MediaExpansionMode::Fit
+            } else {
+                self.zoomed_media.insert(key);
+                MediaExpansionMode::FullResolution
+            }
+        } else {
+            self.expanded_media.insert(key.clone());
+            self.zoomed_media.insert(key);
+            MediaExpansionMode::FullResolution
+        }
+    }
+
+    pub fn set_media_expansion_mode(
+        &mut self,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        mode: MediaExpansionMode,
+    ) where
+        SubKey: Clone,
+    {
+        let key = StreamItemKey::new(item_key, sub_key);
+        match mode {
+            MediaExpansionMode::Thumbnail => {
+                self.expanded_media.remove(&key);
+                self.zoomed_media.remove(&key);
+            }
+            MediaExpansionMode::Fit => {
+                self.expanded_media.insert(key.clone());
+                self.zoomed_media.remove(&key);
+            }
+            MediaExpansionMode::FullResolution => {
+                self.expanded_media.insert(key.clone());
+                self.zoomed_media.insert(key);
+            }
         }
     }
 
@@ -299,12 +410,14 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
         if expanded {
             self.expanded_media.insert(key)
         } else {
+            self.zoomed_media.remove(&key);
             self.expanded_media.remove(&key)
         }
     }
 
     pub fn clear_expanded_media(&mut self) {
         self.expanded_media.clear();
+        self.zoomed_media.clear();
     }
 
     pub fn is_body_expanded(&self, item_key: u64, sub_key: Option<&SubKey>) -> bool
@@ -359,10 +472,14 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
         self.expanded_bodies.clear();
     }
 
-    /// Computes a deterministic, order-independent `u64` fingerprint of `expanded_media` and
-    /// `expanded_bodies` suitable for geometry cache invalidation (`0` when nothing is expanded).
+    /// Computes a deterministic, order-independent `u64` fingerprint of `expanded_media`,
+    /// `zoomed_media`, and `expanded_bodies` suitable for geometry cache invalidation (`0` when
+    /// nothing is expanded).
     pub fn expansion_state_hash(&self) -> u64 {
-        if self.expanded_media.is_empty() && self.expanded_bodies.is_empty() {
+        if self.expanded_media.is_empty()
+            && self.zoomed_media.is_empty()
+            && self.expanded_bodies.is_empty()
+        {
             return 0;
         }
         fn hash_set_order_independent<K: Hash>(tag: u8, set: &HashSet<K>) -> u64 {
@@ -386,9 +503,11 @@ impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
 
         let media_h = hash_set_order_independent(1, &self.expanded_media);
         let body_h = hash_set_order_independent(2, &self.expanded_bodies);
+        let zoom_h = hash_set_order_independent(3, &self.zoomed_media);
         let mut combined = std::collections::hash_map::DefaultHasher::new();
         media_h.hash(&mut combined);
         body_h.hash(&mut combined);
+        zoom_h.hash(&mut combined);
         combined.finish()
     }
 }

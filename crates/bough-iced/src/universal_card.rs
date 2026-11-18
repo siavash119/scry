@@ -76,6 +76,11 @@ pub enum CardMediaSpec {
         orig_h: u32,
         max_expanded_height: f32,
     },
+    FullResImage {
+        orig_w: u32,
+        orig_h: u32,
+        scrollbar_allowance: f32,
+    },
 }
 
 /// Declarative wrapped-pill row descriptor (e.g. reply backlinks or tag chips) for [`UniversalCardSpec`].
@@ -184,6 +189,31 @@ fn resolve_media_dims(
                 min_inner_w,
             );
             (true, ew, eh, push_down)
+        }
+        CardMediaSpec::FullResImage {
+            orig_w,
+            orig_h,
+            scrollbar_allowance,
+        } => {
+            let nat_w = (orig_w.max(1)) as f32;
+            let nat_h = (orig_h.max(1)) as f32;
+            if nat_w > max_inner_w + 0.5 {
+                (
+                    true,
+                    max_inner_w,
+                    nat_h + scrollbar_allowance.max(0.0),
+                    true,
+                )
+            } else {
+                let push_down = should_push_down_expanded_media(
+                    max_inner_w,
+                    nat_w,
+                    col_gap,
+                    font_scale,
+                    min_inner_w,
+                );
+                (true, nat_w, nat_h, push_down)
+            }
         }
     }
 }

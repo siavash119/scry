@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex};
 
 use bough_core::{
     CompiledKeybinds, CustomColors, DockablePanelPrefs, DomainKey, DomainKeyCode, DomainNamedKey,
-    KeyPressInput, KeySequenceState, MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH,
-    PluginThemeOverride, SequenceMatchOutcome, SettingsBundle, ShellCommand, ShellSettings,
-    ThemePreset, assign_plugin_keybind_exclusive, assign_shell_keybind_exclusive,
-    parse_keybind_sequence_csv,
+    ImageScalingMode, KeyPressInput, KeySequenceState, MIN_SETTINGS_WINDOW_HEIGHT,
+    MIN_SETTINGS_WINDOW_WIDTH, PluginThemeOverride, SequenceMatchOutcome, SettingsBundle,
+    ShellCommand, ShellSettings, ThemePreset, assign_plugin_keybind_exclusive,
+    assign_shell_keybind_exclusive, parse_keybind_sequence_csv,
 };
 use iced::{Element, Size, Task, Widget};
 
@@ -1151,6 +1151,11 @@ impl SettingsController {
         self.persist_shell_settings();
     }
 
+    pub fn set_image_scaling_mode(&mut self, mode: ImageScalingMode) {
+        self.settings.image_scaling_mode = mode;
+        self.persist_shell_settings();
+    }
+
     pub fn set_plugin_theme_override(
         &mut self,
         plugin_id: impl Into<String>,
@@ -1825,6 +1830,10 @@ impl SettingsController {
             }
             ShellSettingsMessage::ToggleKeepSidebarGlobal(val) => {
                 self.set_keep_sidebar_global(val);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::SetImageScalingMode(mode) => {
+                self.set_image_scaling_mode(mode);
                 SettingsOutcome::none()
             }
             ShellSettingsMessage::SetPluginThemeOverride { plugin_id, theme } => {
