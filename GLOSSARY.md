@@ -11,8 +11,12 @@ The per-tab imageboard browsing state holding loaded board, thread, catalog, or 
 _Avoid_: TabViewState, TabContext, ViewModel
 
 **PostStream**:
-A scrollable sequence of post cards (Thread, Merged Container, Board Index preview, or Archive Explorer) sharing focus navigation, selectable comments, inline quote nesting, and media expansion.
+An imageboard specialization of Bough's `VirtualStream` over `PostCard`s (Thread, Merged Container, Board Index preview, or Archive Explorer) sharing `PostFocus` navigation, selectable comments, inline quote nesting, and media expansion.
 _Avoid_: PostList, FeedView
+
+**PostCard**:
+An imageboard specialization of Bough's `UniversalCard` presenting post numbers, `(You)` and reply-to-`(You)` indicators, thread status badges, country flags, `>>quote` backlinks, inline nested replies, and highlighted comments.
+_Avoid_: ChanCard, PostBox
 
 **MergedPostItem**:
 A post from a child thread tab projected into a parent Container folder's chronological stream, tagged with its originating board code and thread number.
@@ -33,10 +37,6 @@ _Avoid_: QuoteChain, ReplyTreeKey
 **JumpList**:
 A per-tab bounded stack of prior `PostFocus` positions within a thread stream recorded before quote-jump navigation (`Ctrl+o` / `Ctrl+i`), distinct from Bough's route-level `RouteHistory`.
 _Avoid_: ScrollHistory, BackStack
-
-**PostCardWidthMode**:
-The user-configurable horizontal sizing rule for post cards across streams (`Tight` shrink-to-fit up to an optional maximum width, `Fixed` pixel width, or `Expand` full stream width).
-_Avoid_: CardResizePolicy, HorizontalStretchMode
 
 ### Composition, Screenshots & Settings
 

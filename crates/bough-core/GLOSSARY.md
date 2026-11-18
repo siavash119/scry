@@ -108,7 +108,19 @@ _Avoid_: DynamicLibraryPlugin, UserScript
 
 **FeedItem**:
 A domain-neutral chronological stream entry (source badge, author, timestamp, title/body summary, media preview, unread state, and target `NavAction`) optionally projected by a `ViewPlugin` so `Container` folders spanning multiple plugins can render a `UnifiedFeed`.
-_Avoid_: GenericPost, UniversalCard
+_Avoid_: GenericPost, FeedEntry
+
+**VirtualStream**:
+A windowed vertical sequence of cards or items that mounts only the active viewport slice and focused item while preserving continuous scroll positioning, viewport-clamped keyboard focus, and optional intra-card sub-item focus.
+_Avoid_: VirtualList, InfiniteScroller
+
+**UniversalCard**:
+A domain-neutral structured card surface arranging header metadata, right-aligned actions, optional media, body content, and optional nested child cards with consistent width sizing, alternating row backgrounds, and semantic focus or highlight borders across plugins and built-in feeds.
+_Avoid_: GenericPost, BaseCard
+
+**CardWidthMode**:
+A horizontal sizing rule for stream cards specifying shrink-to-fit width up to an optional cap (`Tight`), a fixed pixel width (`Fixed`), or full stream width (`Expand`).
+_Avoid_: CardResizePolicy, HorizontalStretchMode
 
 **ThemePreset**:
 A named built-in color palette selectable globally for the browser shell or as a `PluginThemeOverride`, and usable as a starting seed for custom semantic color overrides.
