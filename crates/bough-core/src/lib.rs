@@ -1272,4 +1272,149 @@ mod tests {
         );
         assert_eq!(stream.expansion_state_hash(), 0);
     }
+
+    #[test]
+    fn test_virtual_stream_subkey_dfs_sibling_cycling_align_body_and_bounds_clamping() {
+        type Path = Vec<u64>;
+        let mut stream: VirtualStream<Path> = VirtualStream::new();
+
+        let sub_tree = |idx: usize| -> Vec<Path> {
+            match idx {
+                0 => vec![vec![100, 101], vec![100, 101, 102], vec![100, 103]],
+                2 => vec![vec![300, 301]],
+                _ => Vec::new(),
+            }
+        };
+
+        // 1. Pre-order DFS j/k traversal across multi-level SubKey children
+        let mut forward_visited = Vec::new();
+        for _ in 0..6 {
+            let target = stream
+                .navigate_next(3, Some(&sub_tree))
+                .expect("forward step target");
+            forward_visited.push((stream.focused_idx, stream.sub_focus.clone(), target));
+        }
+        assert_eq!(
+            forward_visited
+                .iter()
+                .map(|(i, s, _)| (*i, s.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, Some(vec![100, 101])),
+                (0, Some(vec![100, 101, 102])),
+                (0, Some(vec![100, 103])),
+                (1, None),
+                (2, None),
+                (2, Some(vec![300, 301])),
+            ]
+        );
+        assert_eq!(
+            stream.navigate_next(3, Some(&sub_tree)),
+            Some(StreamScrollTarget::SnapEnd)
+        );
+
+        let mut backward_visited = Vec::new();
+        for _ in 0..6 {
+            let target = stream
+                .navigate_prev(3, Some(&sub_tree))
+                .expect("backward step target");
+            backward_visited.push((stream.focused_idx, stream.sub_focus.clone(), target));
+        }
+        assert_eq!(
+            backward_visited
+                .iter()
+                .map(|(i, s, _)| (*i, s.clone()))
+                .collect::<Vec<_>>(),
+            vec![
+                (2, None),
+                (1, None),
+                (0, Some(vec![100, 103])),
+                (0, Some(vec![100, 101, 102])),
+                (0, Some(vec![100, 101])),
+                (0, None),
+            ]
+        );
+        assert_eq!(
+            stream.navigate_prev(3, Some(&sub_tree)),
+            Some(StreamScrollTarget::SnapStart)
+        );
+
+        // 2. Intra-card sub-focus cycling (`navigate_sub_focus`) wraps None <-> children within focused_idx
+        assert_eq!(stream.navigate_sub_focus(&[], true), None);
+        let subs0 = sub_tree(0);
+        assert_eq!(
+            stream.navigate_sub_focus(&subs0, true),
+            Some(StreamScrollTarget::FocusStep {
+                index: 0,
+                sub_key: Some(vec![100, 101]),
+                is_down: true,
+            })
+        );
+        assert_eq!(
+            stream.navigate_sub_focus(&subs0, true),
+            Some(StreamScrollTarget::FocusStep {
+                index: 0,
+                sub_key: Some(vec![100, 101, 102]),
+                is_down: true,
+            })
+        );
+        assert_eq!(
+            stream.navigate_sub_focus(&subs0, true),
+            Some(StreamScrollTarget::FocusStep {
+                index: 0,
+                sub_key: Some(vec![100, 103]),
+                is_down: true,
+            })
+        );
+        // Wrap back to root (None)
+        assert_eq!(
+            stream.navigate_sub_focus(&subs0, true),
+            Some(StreamScrollTarget::FocusStep {
+                index: 0,
+                sub_key: None,
+                is_down: true,
+            })
+        );
+        // Reverse wrap from None -> last child
+        assert_eq!(
+            stream.navigate_sub_focus(&subs0, false),
+            Some(StreamScrollTarget::FocusStep {
+                index: 0,
+                sub_key: Some(vec![100, 103]),
+                is_down: false,
+            })
+        );
+
+        // 3. Sub-card edge & body scroll alignment targets preserve active sub_focus
+        assert_eq!(
+            stream.align_focused(true),
+            StreamScrollTarget::AlignEdge {
+                index: 0,
+                sub_key: Some(vec![100, 103]),
+                align_top: true,
+            }
+        );
+        assert_eq!(
+            stream.align_focused_body(false),
+            StreamScrollTarget::AlignBody {
+                index: 0,
+                sub_key: Some(vec![100, 103]),
+                align_top: false,
+            }
+        );
+
+        // 4. Sparse/filtered viewport bounds clamping (`clamp_focus_to_viewport_bounds`) clears sub_focus
+        let sparse_bounds = vec![
+            (0usize, 12.0f32, 312.0f32),
+            (5usize, 324.0f32, 524.0f32),
+            (12usize, 536.0f32, 736.0f32),
+            (20usize, 748.0f32, 1048.0f32),
+        ];
+        stream.viewport_height = 400.0;
+        stream.content_height = 1060.0;
+        stream.scroll_y = 600.0; // viewport [600..1000]: card 0 is offscreen, card 12 [536..736] overlaps 136px >= 100px
+        assert!(stream.clamp_focus_to_viewport_bounds(&sparse_bounds, 1060.0));
+        assert_eq!(stream.focused_idx, 12);
+        assert_eq!(stream.sub_focus, None);
+    }
 }

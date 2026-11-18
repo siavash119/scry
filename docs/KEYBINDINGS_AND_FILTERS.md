@@ -66,6 +66,7 @@ This document specifies the two-layer shell + plugin keyboard command registry, 
 | `open_selected` | `OpenSelected` | `["o", "Enter"]` | Opens selected thread (Board/Catalog/Archive); in Thread/Container, downloads & expands image inline (or launches video externally) |
 | `open_thread_background` | `OpenThreadBackground` | `["Alt+o"]` | Opens selected thread in a background child/sibling tab (or blinks existing tab if already open) |
 | `toggle_inline_expand` | `ToggleInlineExpand` | `["e"]` | Toggles inline image/GIF expansion on focused post (or focused nested reply); skips videos |
+| `toggle_media_zoom` | `ToggleMediaZoom` | `["z"]` | Toggles `Fit ↔ 1:1` (`FullResolution`) media zoom on the focused inline-expanded image in Thread, Merged Container, Inline Nested Replies, and Archive Explorer views |
 | `toggle_all_inline_expand` | `ToggleAllInlineExpand` | `["E", "Shift+e"]` | Expands all images in thread/container if any are unexpanded; otherwise collapses all |
 | `open_image_external` | `OpenImageExternal` | `["O", "Shift+o"]` | Downloads original media (if needed) and opens in OS default viewer (`xdg-open`/`open`/`start`); if focused on a nested reply, jumps to that reply's root post |
 | `open_file_explorer` | `OpenFileExplorer` | `["Ctrl+e"]` | Opens the active thread/board local archive folder in the system file manager |
@@ -99,6 +100,12 @@ This document specifies the two-layer shell + plugin keyboard command registry, 
 | `toggle_auto_update` | `ToggleAutoUpdate` | `["u"]` | Toggles periodic background auto-updating (`auto_update_interval_secs`, default `30s`) for the active Thread tab |
 | `next_page` | `NextPage` | `["L", "Shift+l"]` | Advances to next board index page |
 | `prev_page` | `PrevPage` | `["H", "Shift+h"]` | Returns to previous board index page |
+
+### Reusable `VirtualStream` & `UnifiedFeed` Keybind Pack (`bough_core::default_stream_keybind_specs()`)
+Plugins using `VirtualStreamController` (and Bough's built-in `ContainerViewMode::UnifiedFeed`, scoped strictly to active `UnifiedFeed` container tabs so plugin tabs are never intercepted) can register `default_stream_keybind_specs()` with zero `ShellCommand` collisions:
+- `stream_next` (`["j"]`), `stream_prev` (`["k"]`), `stream_top` (`["g g"]`), `stream_bottom` (`["G", "Shift+g"]`)
+- `stream_align_top` (`["t"]`), `stream_align_bottom` (`["b"]`), `stream_scroll_up` (`["ArrowUp"]`), `stream_scroll_down` (`["ArrowDown"]`), `stream_page_up` (`["Ctrl+u", "PageUp"]`), `stream_page_down` (`["Ctrl+d", "PageDown"]`)
+- `stream_open` (`["o", "Enter"]`), `stream_open_background` (`["Alt+o"]`), `stream_expand_media` (`["e"]`), `stream_zoom_media` (`["z"]`), `stream_expand_body` (`["c"]`)
 
 ### Tab Tree, Multi-Window & Hierarchy Management (`bough_core::ShellCommand`)
 > Note: Tab tree, multi-window, `RouteHistory` Back/Forward, in-page search, sidebar, and Settings shortcuts live exclusively on `bough_core::ShellCommand` (`ShellSettings::shell_keybinds`) and are never duplicated in `AppCommand`.

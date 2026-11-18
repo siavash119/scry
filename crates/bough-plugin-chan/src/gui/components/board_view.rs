@@ -45,6 +45,11 @@ pub enum BoardMessage {
         post_no: u64,
         action: iced::widget::text_editor::Action,
     },
+    CommentBodyEvent {
+        path: Vec<u64>,
+        post_no: u64,
+        event: bough_iced::SelectableBodyEvent,
+    },
     Scrolled(iced::widget::scrollable::Viewport),
     ToggleQuickReply,
     QuotePost {
@@ -297,10 +302,10 @@ impl BoardView {
                                 13.0,
                                 is_comment_expanded,
                                 BoardMessage::ToggleExpandComment(op.no),
-                                |path, post_no, action| BoardMessage::CommentAction {
+                                |path, post_no, event| BoardMessage::CommentBodyEvent {
                                     path,
                                     post_no,
-                                    action,
+                                    event,
                                 },
                             )
                         });
@@ -464,10 +469,10 @@ impl BoardView {
                 &reply_path,
                 reply.no,
                 11.0,
-                |path, post_no, action| BoardMessage::CommentAction {
+                |path, post_no, event| BoardMessage::CommentBodyEvent {
                     path,
                     post_no,
-                    action,
+                    event,
                 },
             )
         });

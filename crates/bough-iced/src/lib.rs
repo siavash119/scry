@@ -4242,4 +4242,438 @@ mod tests {
             MediaExpansionMode::Thumbnail
         );
     }
+
+    #[tokio::test]
+    async fn test_virtual_stream_controller_subkey_dfs_child_alignment_and_scroll_clamping() {
+        use bough_core::{
+            DomainKeyCode, KeyPressInput, STREAM_ACTION_NEXT, STREAM_ACTION_PREV,
+            default_stream_keybind_specs,
+        };
+        use iced::Length;
+        use iced::advanced::Shell;
+        use iced::advanced::layout::Layout;
+        use iced::advanced::shell::{Bus, Waker};
+        use iced::advanced::widget::Operation;
+        use iced::advanced::widget::operation::Outcome;
+        use iced::widget::operation::scrollable::AbsoluteOffset;
+
+        type SubPath = Vec<u64>;
+
+        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        struct NestedFeedRoute;
+
+        #[derive(Debug, Clone)]
+        enum NestedFeedMsg {
+            Stream(TabId, VirtualStreamMessage<SubPath>),
+        }
+
+        struct NestedFeedPlugin {
+            fallback: VirtualStreamController<SubPath>,
+        }
+
+        impl NestedFeedPlugin {
+            fn sub_paths_for(idx: usize) -> Vec<SubPath> {
+                match idx {
+                    0 => vec![vec![0, 1], vec![0, 2]],
+                    _ => Vec::new(),
+                }
+            }
+
+            fn card_id(idx: usize, sub: Option<&SubPath>) -> iced::widget::Id {
+                match sub {
+                    Some(p) => iced::widget::Id::from(format!(
+                        "nf_sub_{}_{}",
+                        idx,
+                        p.iter().map(u64::to_string).collect::<Vec<_>>().join("_")
+                    )),
+                    None => iced::widget::Id::from(format!("nf_card_{idx}")),
+                }
+            }
+
+            fn body_id(idx: usize, sub: Option<&SubPath>) -> iced::widget::Id {
+                match sub {
+                    Some(p) => Self::card_id(idx, Some(p)),
+                    None => iced::widget::Id::from(format!("nf_body_{idx}")),
+                }
+            }
+        }
+
+        impl ViewPlugin for NestedFeedPlugin {
+            type Route = NestedFeedRoute;
+            type Settings = ();
+            type Message = NestedFeedMsg;
+            type TabState = VirtualStreamController<SubPath>;
+
+            fn id(&self) -> &'static str {
+                "nestedfeed"
+            }
+            fn name(&self) -> &'static str {
+                "Nested Feed"
+            }
+            fn keybind_specs(&self) -> Vec<bough_core::PluginKeybindSpec> {
+                default_stream_keybind_specs()
+            }
+            fn parse_url(
+                &mut self,
+                raw: &str,
+                _active_route: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+                raw.trim().eq_ignore_ascii_case("nestedfeed://main").then(|| {
+                    (
+                        NavAction::FocusOrOpen {
+                            title: "Nested Feed".to_string(),
+                            route: NestedFeedRoute,
+                            focus: true,
+                        },
+                        Task::none(),
+                    )
+                })
+            }
+            fn route_meta(&self, _route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some("nestedfeed://main".to_string()),
+                    default_title: "Nested Feed".to_string(),
+                    icon: "🌳".to_string(),
+                    display_type: "Nested Feed".to_string(),
+                }
+            }
+            fn on_event(
+                &mut self,
+                ctx: PluginUpdateContext,
+                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                event: PluginEvent<Self::Route>,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                if let PluginEvent::KeybindAction(action_id) = event
+                    && let Some(tid) = ctx.active_tab
+                {
+                    let is_priv = state.is_tab_private(tid);
+                    let ctrl = state.tab_or_default(tid, is_priv);
+                    let subs_fn = Self::sub_paths_for;
+                    let task = match action_id.as_str() {
+                        STREAM_ACTION_NEXT => ctrl.step_next(
+                            20,
+                            Some(&subs_fn),
+                            "nf_scroller",
+                            Self::card_id,
+                            move |m| NestedFeedMsg::Stream(tid, m),
+                        ),
+                        STREAM_ACTION_PREV => ctrl.step_prev(
+                            20,
+                            Some(&subs_fn),
+                            "nf_scroller",
+                            Self::card_id,
+                            move |m| NestedFeedMsg::Stream(tid, m),
+                        ),
+                        _ => Task::none(),
+                    };
+                    return PluginOutcome::from_task(task);
+                }
+                PluginOutcome::none()
+            }
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                match msg {
+                    NestedFeedMsg::Stream(tid, smsg) => {
+                        let is_priv = state.is_tab_private(tid);
+                        let ctrl = state.tab_or_default(tid, is_priv);
+                        let mut heights = vec![160.0f32; 20];
+                        heights[0] = 680.0;
+                        let (_, task) = ctrl.update(
+                            smsg,
+                            "nf_scroller",
+                            &heights,
+                            12.0,
+                            16.0,
+                            Self::card_id,
+                            move |m| NestedFeedMsg::Stream(tid, m),
+                        );
+                        PluginOutcome::from_task(task)
+                    }
+                }
+            }
+            fn view<'a>(
+                &'a self,
+                tab_id: TabId,
+                _route: &Self::Route,
+                snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                ctx: PluginViewContext<'a>,
+            ) -> Element<'a, Self::Message> {
+                let p = ctx.palette;
+                let ctrl = snap.tab(tab_id).unwrap_or(&self.fallback);
+                let mut cfg = VirtualStreamConfig::new("nf_scroller");
+                cfg.width_mode = CardWidthMode::Expand;
+                ctrl.view_cards_with_keys(
+                    20,
+                    Some(ctrl.focused_idx()),
+                    cfg,
+                    |i| 1000 + i as u64,
+                    |i| UniversalCardSpec {
+                        extra_children_height: if i == 0 { 480.0 } else { 0.0 },
+                        ..UniversalCardSpec::default()
+                    },
+                    |i, width_len, _| {
+                        let is_root_focused =
+                            ctrl.stream.focused_idx == i && ctrl.stream.sub_focus.is_none();
+                        let mut card = UniversalCard::new(i, &p)
+                            .id(Self::card_id(i, None))
+                            .body_id(Self::body_id(i, None))
+                            .width(width_len)
+                            .focused(is_root_focused)
+                            .push_header_item(
+                                iced::widget::text(format!("Root #{i}")).size(13).boxed(),
+                            )
+                            .body(
+                                iced::widget::Space::new()
+                                    .width(Length::Fill)
+                                    .height(Length::Fixed(100.0))
+                                    .boxed(),
+                            );
+                        for sub in Self::sub_paths_for(i) {
+                            let is_sub_focused = ctrl.stream.focused_idx == i
+                                && ctrl.stream.sub_focus.as_ref() == Some(&sub);
+                            let sub_card = UniversalCard::new(1, &p)
+                                .id(Self::card_id(i, Some(&sub)))
+                                .compact(true)
+                                .focused(is_sub_focused)
+                                .push_header_item(
+                                    iced::widget::text(format!("Child {:?}", sub))
+                                        .size(11)
+                                        .boxed(),
+                                )
+                                .body(
+                                    iced::widget::Space::new()
+                                        .width(Length::Fill)
+                                        .height(Length::Fixed(210.0))
+                                        .boxed(),
+                                )
+                                .into_element();
+                            card = card.push_extra_child(sub_card);
+                        }
+                        card.into_element()
+                    },
+                    move |m| NestedFeedMsg::Stream(tab_id, m),
+                )
+            }
+        }
+
+        let renderer =
+            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+                .await
+                .expect("tiny-skia renderer");
+        let sandbox = TestSandbox::new("bough_iced_subkey_dfs_test");
+        let profile =
+            ShellProfile::sandboxed("bough-subkey-test", "SubKey Test", true, &sandbox);
+        let router = ViewRouter::new()
+            .with_plugin(NestedFeedPlugin {
+                fallback: VirtualStreamController::new(),
+            })
+            .with_initial_typed_tab::<NestedFeedPlugin>("nestedfeed", None, &NestedFeedRoute);
+
+        let (mut shell, _) = BrowserShell::new(profile, router);
+        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::ToggleSidebar));
+        let win_id = shell.focused_window_id();
+        let active_tid = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("active tab");
+        let win_size = Size::new(900.0, 420.0);
+        let limits = layout::Limits::new(Size::ZERO, win_size);
+        let vp = iced::Rectangle::with_size(win_size);
+        let mut ui_tree = Tree::empty();
+
+        let try_bounds = |shell: &mut BrowserShell,
+                          tree: &mut Tree,
+                          id: iced::widget::Id|
+         -> Option<crate::scroll_ops::WidgetPlacement> {
+            let mut root = shell.view();
+            tree.diff(&mut root);
+            root.layout(tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut op = crate::scroll_ops::find_bounds(id);
+            root.operate(
+                tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            match op.finish() {
+                Outcome::Some(res) => res,
+                _ => None,
+            }
+        };
+
+        let pump = |shell: &mut BrowserShell, tree: &mut Tree| {
+            let mut root = shell.view();
+            tree.diff(&mut root);
+            root.layout(tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+            root.update(
+                tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(
+                    std::time::Instant::now(),
+                )),
+                Layout::new(sz),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut ui_shell,
+                &vp,
+            );
+            drop(ui_shell);
+            drop(root);
+            for m in bus {
+                let _ = shell.update(m);
+            }
+        };
+
+        pump(&mut shell, &mut ui_tree);
+
+        // 1. Child [0, 2] starts below the 420px viewport; pressing 'j' twice focuses [0, 2] and resolves sub-card bounds!
+        let sub2_id = NestedFeedPlugin::card_id(0, Some(&vec![0, 2]));
+        let sub2_initial = try_bounds(&mut shell, &mut ui_tree, sub2_id.clone())
+            .expect("sub2 initial bounds");
+        assert!(
+            sub2_initial.card_screen_bounds.y + sub2_initial.card_screen_bounds.height > 420.0,
+            "Second nested child must initially extend below the 420px viewport"
+        );
+
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+            is_input_focused: false,
+        });
+        assert_eq!(
+            shell
+                .plugin_tabs::<NestedFeedPlugin>("nestedfeed")
+                .and_then(|s| s.get(active_tid))
+                .map(|c| (c.stream.focused_idx, c.stream.sub_focus.clone())),
+            Some((0, Some(vec![0, 1])))
+        );
+
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+            is_input_focused: false,
+        });
+        assert_eq!(
+            shell
+                .plugin_tabs::<NestedFeedPlugin>("nestedfeed")
+                .and_then(|s| s.get(active_tid))
+                .map(|c| (c.stream.focused_idx, c.stream.sub_focus.clone())),
+            Some((0, Some(vec![0, 2])))
+        );
+
+        // Resolve sub-card bounds & scroll sub-card [0, 2] into view
+        let sub2_pl = try_bounds(&mut shell, &mut ui_tree, sub2_id.clone());
+        let sub2_delta = sub2_pl.as_ref().and_then(|pl| {
+            crate::scroll_ops::compute_placement_scroll_delta(
+                pl,
+                crate::scroll_ops::ScrollAlignmentMode::FocusStep { is_down: true },
+            )
+        });
+        assert!(
+            sub2_delta.is_some_and(|dy| dy > 50.0),
+            "Sub-card FocusStep must compute positive scroll delta to bring child [0, 2] into view, got {sub2_delta:?}"
+        );
+        let _ = shell.send_plugin_message::<NestedFeedPlugin>(
+            "nestedfeed",
+            NestedFeedMsg::Stream(
+                active_tid,
+                VirtualStreamMessage::BoundsResolved {
+                    placement: sub2_pl,
+                    mode: crate::scroll_ops::ScrollAlignmentMode::FocusStep { is_down: true },
+                    clear_realign: true,
+                },
+            ),
+        );
+        if let Some(dy) = sub2_delta {
+            let mut root = shell.view();
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+            let sz = ui_tree.size;
+            let mut op = scroll_by_offset_op("nf_scroller", AbsoluteOffset { x: 0.0, y: dy });
+            root.operate(
+                &mut ui_tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            drop(root);
+            pump(&mut shell, &mut ui_tree);
+        }
+        assert_eq!(
+            shell
+                .plugin_tabs::<NestedFeedPlugin>("nestedfeed")
+                .and_then(|s| s.get(active_tid))
+                .map(|c| (c.stream.focused_idx, c.stream.sub_focus.clone())),
+            Some((0, Some(vec![0, 2]))),
+            "Programmatic FocusStep scroll onto child [0, 2] must preserve sub_focus"
+        );
+
+        // 2. AlignBody (`nf_body_0`) measures ONLY the root card body (excluding nested children)!
+        let outer_root_b = try_bounds(
+            &mut shell,
+            &mut ui_tree,
+            NestedFeedPlugin::card_id(0, None),
+        )
+        .expect("outer root bounds");
+        let body_only_b = try_bounds(
+            &mut shell,
+            &mut ui_tree,
+            NestedFeedPlugin::body_id(0, None),
+        )
+        .expect("body_id bounds");
+        assert!(
+            outer_root_b.card_screen_bounds.height > body_only_b.card_screen_bounds.height + 350.0,
+            "UniversalCard body_id ({:.1}px) must exclude nested extra_children included in outer card_id ({:.1}px)",
+            body_only_b.card_screen_bounds.height,
+            outer_root_b.card_screen_bounds.height
+        );
+
+        // 3. Mouse-wheel / page scroll down past Card 0 clamps focused_idx into viewport and clears sub_focus!
+        {
+            let mut root = shell.view();
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+            let sz = ui_tree.size;
+            let mut op = scroll_by_offset_op("nf_scroller", AbsoluteOffset { x: 0.0, y: 1200.0 });
+            root.operate(
+                &mut ui_tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+        }
+        pump(&mut shell, &mut ui_tree);
+        let (clamped_idx, clamped_sub, sy, vph, ch) = shell
+            .plugin_tabs::<NestedFeedPlugin>("nestedfeed")
+            .and_then(|s| s.get(active_tid))
+            .map(|c| {
+                (
+                    c.stream.focused_idx,
+                    c.stream.sub_focus.clone(),
+                    c.stream.scroll_y,
+                    c.stream.viewport_height,
+                    c.stream.content_height,
+                )
+            })
+            .expect("tab state after scroll");
+        assert!(
+            clamped_idx >= 2,
+            "Scrolling 1200px down must clamp focused_idx into visible viewport, got idx={clamped_idx} (sy={sy}, vph={vph}, ch={ch})"
+        );
+        assert_eq!(
+            clamped_sub, None,
+            "Viewport focus clamping on scroll must automatically clear intra-card sub_focus"
+        );
+    }
 }

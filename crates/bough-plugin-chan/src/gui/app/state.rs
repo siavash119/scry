@@ -1,22 +1,30 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, RwLock};
 
-use crate::gui::components::post_card::{
-    estimate_post_card_height, layout_geometry_key_with_card_width, MeasuredPostLayoutCache,
+use bough_core::StreamItemKey;
+use bough_iced::{
+    BodyInteractionOutcome, ContentGeneration, HydratedBodyEntry, HydratedBodyPool,
+    MeasuredLayoutCache, SelectableBodyEvent,
 };
+
+use crate::gui::components::post_card::{
+    estimate_post_card_height, layout_geometry_key_with_card_width, stream_item_cache_key,
+};
+use crate::gui::components::rich_comment::{chan_body_highlighter, chan_token_to_quote_target};
 use crate::model::api::index::IndexPage;
 use crate::model::api::post::QuoteTarget;
 use crate::model::api::{PostSubmissionOutcome, Thread};
 use crate::model::db::ArchivedThreadRecord;
 use crate::model::filter::FilterRule;
 pub use crate::model::session::{
-    is_catalog_thread_visible, is_post_visible, is_thread_visible, matches_filter, ArchiveSession,
-    BoardSession, CatalogSession, CatalogSort, CommentContent, ContainerMergedSession,
-    ExternalAction, JumpList, JumpPosition, MediaToggleOutcome, MergedPostItem, NavTarget,
-    NestedReplyPath, PendingFrameRequest, PostStream, RouteSession, ScreenshotPlan,
-    ScreenshotScope, SelectionAction, StreamIndexData, StreamPostRef, ThreadSession,
-    ThreadViewMode,
+    ArchiveSession, BoardSession, CatalogSession, CatalogSort, CommentContent,
+    ContainerMergedSession, ExternalAction, JumpList, JumpPosition, MediaToggleOutcome,
+    MergedPostItem, NavTarget, NestedReplyPath, PendingFrameRequest, PostStream, RouteSession,
+    ScreenshotPlan, ScreenshotScope, SelectionAction, StreamIndexData, StreamPostRef,
+    ThreadSession, ThreadViewMode, is_catalog_thread_visible, is_post_visible, is_thread_visible,
+    matches_filter,
 };
 use crate::model::settings::PostCardWidthMode;
 use crate::model::tab::TabKind;
@@ -27,56 +35,92 @@ impl CommentContent for iced::widget::text_editor::Content {
     }
 }
 
-/// Outcome of a read-only `text_editor::Action` performed on a post comment buffer.
+/// Outcome of a read-only `SelectableBodyEvent` or `text_editor::Action` on a post comment buffer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CommentInteractionOutcome {
     None,
     ScrollDelta(f32),
     QuoteClicked(QuoteTarget),
+    QuoteSecondaryClicked(QuoteTarget),
 }
 
-static NEXT_COMMENT_GENERATION: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(1);
+/// Path-addressed adapter over Bough's window-hydrated [`HydratedBodyPool`] mapping root post
+/// paths (`&[post_no]`) to `StreamItemKey::root(post_no)` and inline nested reply paths
+/// (`&[root_no, ..., child_no]`) to `StreamItemKey::sub(root_no, path)`.
+#[derive(Debug, Clone, Default)]
+pub struct ChanBodyPool(pub HydratedBodyPool<NestedReplyPath>);
 
-/// Monotonically increasing generation tag attached to each `text_editor::Content` instance
-/// (and refreshed on `Clone`) so `ChanHighlighter` always resets `current_line` to `0` when
-/// an unhighlighted `Content` buffer is placed at a reused memory address.
-#[derive(Debug)]
-pub struct ContentGeneration(u64);
-
-impl ContentGeneration {
-    pub fn next() -> Self {
-        Self(NEXT_COMMENT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+impl ChanBodyPool {
+    pub fn new() -> Self {
+        Self(HydratedBodyPool::new())
     }
 
-    pub fn get(&self) -> u64 {
-        self.0
+    pub fn split_path(path: &[u64]) -> Option<(u64, Option<NestedReplyPath>)> {
+        let &root = path.first()?;
+        if path.len() == 1 {
+            Some((root, None))
+        } else {
+            Some((root, Some(path.to_vec())))
+        }
     }
-}
 
-impl Default for ContentGeneration {
-    fn default() -> Self {
-        Self::next()
+    pub fn pool(&self) -> &HydratedBodyPool<NestedReplyPath> {
+        &self.0
     }
-}
 
-impl Clone for ContentGeneration {
-    fn clone(&self) -> Self {
-        Self::next()
+    pub fn pool_mut(&mut self) -> &mut HydratedBodyPool<NestedReplyPath> {
+        &mut self.0
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn contains_key(&self, path: &[u64]) -> bool {
+        Self::split_path(path).is_some_and(|(root, sub)| self.0.contains(root, sub.as_ref()))
+    }
+
+    pub fn entry(&self, path: &[u64]) -> Option<&HydratedBodyEntry> {
+        let (root, sub) = Self::split_path(path)?;
+        self.0.get(root, sub.as_ref())
+    }
+
+    pub fn get(&self, path: &[u64]) -> Option<&iced::widget::text_editor::Content> {
+        self.entry(path).map(|e| &e.content)
+    }
+
+    pub fn ensure(&mut self, path: &[u64], text: &str) {
+        if let Some((root, sub)) = Self::split_path(path) {
+            self.0.ensure_entry(root, sub, text);
+        }
+    }
+
+    pub fn retain_paths(&mut self, mut keep: impl FnMut(&[u64]) -> bool) {
+        self.0.retain(|root, sub| match sub {
+            Some(path) => keep(path.as_slice()),
+            None => keep(&[root]),
+        });
     }
 }
 
 /// GUI-layer per-tab viewing state wrapping the toolkit-free [`crate::model::session::TabSession`]
-/// with Iced `text_editor::Content` comment buffers, Quick Reply editor state, and layout-measured
-/// `PostCard` height caches.
+/// with Bough's window-hydrated [`HydratedBodyPool`], Quick Reply editor state, and shared
+/// [`MeasuredLayoutCache`].
 #[derive(Debug, Clone, Default)]
 pub struct TabSession {
     pub inner: crate::model::session::TabSession,
-    pub comment_contents: HashMap<NestedReplyPath, iced::widget::text_editor::Content>,
-    pub comment_generations: HashMap<NestedReplyPath, ContentGeneration>,
+    pub comment_contents: ChanBodyPool,
     pub draft_comment_content: Option<iced::widget::text_editor::Content>,
     pub draft_comment_generation: ContentGeneration,
-    pub measured_layout_cache: Arc<RwLock<MeasuredPostLayoutCache>>,
+    pub measured_layout_cache: Arc<RwLock<MeasuredLayoutCache>>,
 }
 
 impl Deref for TabSession {
@@ -98,24 +142,311 @@ impl TabSession {
     pub fn from_model(inner: crate::model::session::TabSession) -> Self {
         Self {
             inner,
-            comment_contents: HashMap::new(),
-            comment_generations: HashMap::new(),
+            comment_contents: ChanBodyPool::new(),
             draft_comment_content: None,
             draft_comment_generation: ContentGeneration::next(),
-            measured_layout_cache: Arc::new(RwLock::new(MeasuredPostLayoutCache::default())),
+            measured_layout_cache: Arc::new(RwLock::new(MeasuredLayoutCache::default())),
         }
     }
 
-    /// Returns the monotonic generation tag associated with `path`'s `comment_contents` entry, if tracked.
+    /// Returns the monotonic generation tag associated with `path`'s hydrated body entry, if tracked.
     pub fn comment_generation(&self, path: &[u64]) -> Option<u64> {
-        self.comment_generations.get(path).map(ContentGeneration::get)
+        self.comment_contents.entry(path).map(|e| e.generation.get())
     }
 
-    fn insert_comment_content(&mut self, path: NestedReplyPath, text: &str) {
-        self.comment_generations
-            .insert(path.clone(), ContentGeneration::next());
+    /// Synchronizes [`Self::comment_contents`] with the active [`bough_core::VirtualStreamPlan`]
+    /// hydration window (plus any active inline nested reply paths), returning `true` if any new
+    /// comment buffer was newly hydrated.
+    pub fn sync_body_pool(&mut self) -> bool {
+        if self.inner.post_stream_with_board("").is_some() {
+            return self.sync_post_stream_body_pool();
+        }
+        if self.inner.archive_threads().is_some() {
+            return self.sync_archive_body_pool();
+        }
+        if let Some(index) = self.inner.board_data() {
+            let mut to_ensure = Vec::new();
+            for thread in &index.threads {
+                if let Some(op) = thread.op()
+                    && let Some(clean) = op.clean_com()
+                    && !clean.is_empty()
+                {
+                    to_ensure.push((op.no, self.inner.annotate_clean_com(clean)));
+                }
+                for reply in thread.replies() {
+                    if let Some(clean) = reply.clean_com()
+                        && !clean.is_empty()
+                    {
+                        to_ensure.push((reply.no, self.inner.annotate_clean_com(clean)));
+                    }
+                }
+            }
+            let mut inserted = false;
+            for (no, text) in to_ensure {
+                if !self.comment_contents.contains_key(&[no]) {
+                    inserted = true;
+                }
+                self.comment_contents.ensure(&[no], &text);
+            }
+            return inserted;
+        }
+        if let Some(catalog) = self.inner.catalog_data() {
+            let total = catalog.len();
+            let (s, e) = if total <= 80 {
+                (0, total)
+            } else {
+                (
+                    self.inner.focused_idx.saturating_sub(16),
+                    (self.inner.focused_idx + 32).min(total),
+                )
+            };
+            let items: Vec<(u64, String)> = catalog[s..e]
+                .iter()
+                .filter_map(|t| {
+                    let clean = crate::model::api::clean_html_comment(t.com.as_deref()?);
+                    (!clean.is_empty()).then_some((t.no, clean))
+                })
+                .collect();
+            let mut inserted = false;
+            for (no, text) in items {
+                if !self.comment_contents.contains_key(&[no]) {
+                    inserted = true;
+                }
+                self.comment_contents.ensure(&[no], &text);
+            }
+            return inserted;
+        }
+        false
+    }
+
+    fn sync_post_stream_body_pool(&mut self) -> bool {
+        let is_container = !self.inner.merged_posts().is_empty() && self.inner.thread_data().is_none();
+        let vis = self.inner.stream_visibility("", &[]);
+        let idx_cache = self.inner.stream_index();
+
+        let focused_vis_idx = vis
+            .visible_indices
+            .binary_search(&self.inner.focused_idx)
+            .ok()
+            .or_else(|| {
+                (!vis.visible_indices.is_empty()).then(|| {
+                    vis.visible_indices
+                        .partition_point(|&i| i < self.inner.focused_idx)
+                        .min(vis.visible_indices.len() - 1)
+                })
+            });
+
+        let (total_vis, plan, hydrated_items, nested_entries, focused_root_entry) = {
+            let Some(stream) = self.inner.post_stream_with_board("") else {
+                return false;
+            };
+            if stream.is_empty() || vis.visible_indices.is_empty() {
+                self.comment_contents.clear();
+                return false;
+            }
+            let vis_len = vis.visible_indices.len();
+            let cached_heights: Vec<Option<f32>> = {
+                let guard = self.measured_layout_cache.read().ok();
+                vis.visible_indices
+                    .iter()
+                    .map(|&orig_idx| {
+                        let item = stream.get(orig_idx)?;
+                        let cache_k =
+                            stream_item_cache_key(is_container, item.board_code, item.post.no);
+                        guard.as_ref().and_then(|g| {
+                            g.card_heights
+                                .get(&cache_k)
+                                .or_else(|| g.estimated_heights.get(&cache_k))
+                                .copied()
+                        })
+                    })
+                    .collect()
+            };
+            let mut heights: Vec<f32> = Vec::with_capacity(vis_len);
+            for (slot_i, &orig_idx) in vis.visible_indices.iter().enumerate() {
+                let h = if let Some(Some(cached)) = cached_heights.get(slot_i) {
+                    *cached
+                } else if let Some(item) = stream.get(orig_idx) {
+                    if vis_len <= 220 {
+                        self.estimate_stream_post_height(&item, is_container, &idx_cache, 1.0)
+                    } else {
+                        let approx_lines = item
+                            .post
+                            .com
+                            .as_ref()
+                            .map_or(1, |c| (c.len() / 72).max(1))
+                            as f32;
+                        let media_h = if item.post.has_file() { 96.0 } else { 0.0 };
+                        56.0 + (approx_lines * 18.2).max(media_h)
+                    }
+                } else {
+                    120.0
+                };
+                heights.push(h);
+            }
+
+            let vstream = self
+                .inner
+                .post_virtual_stream(self.inner.viewport_width, self.inner.viewport_height);
+            let plan = vstream.plan(&heights, focused_vis_idx);
+
+            let mut hydrated: HashMap<usize, (u64, String)> =
+                HashMap::with_capacity(plan.mounted_count());
+            for vis_i in plan.hydration_indices() {
+                if let Some(&orig_idx) = vis.visible_indices.get(vis_i)
+                    && let Some(item) = stream.get(orig_idx)
+                {
+                    let text = idx_cache
+                        .clean_comments
+                        .get(&item.post.no)
+                        .cloned()
+                        .or_else(|| item.post.clean_com())
+                        .map(|c| self.inner.annotate_clean_com(c))
+                        .unwrap_or_default();
+                    hydrated.insert(vis_i, (item.post.no, text));
+                }
+            }
+
+            let mut nested = Vec::with_capacity(self.inner.nested_quotes.len());
+            for (parent_path, quoted_no) in &self.inner.nested_quotes {
+                let mut child_path = parent_path.clone();
+                child_path.push(*quoted_no);
+                if let Some(clean) = idx_cache
+                    .clean_comments
+                    .get(quoted_no)
+                    .cloned()
+                    .or_else(|| stream.find_by_no(*quoted_no).and_then(|i| i.post.clean_com()))
+                {
+                    let annotated = self.inner.annotate_clean_com(clean);
+                    if !annotated.is_empty() {
+                        nested.push((child_path, annotated));
+                    }
+                }
+            }
+
+            let focused_extra = stream.get(self.inner.focused_idx).and_then(|item| {
+                let text = idx_cache
+                    .clean_comments
+                    .get(&item.post.no)
+                    .cloned()
+                    .or_else(|| item.post.clean_com())
+                    .map(|c| self.inner.annotate_clean_com(c))?;
+                (!text.is_empty()).then_some((item.post.no, text))
+            });
+
+            (vis_len, plan, hydrated, nested, focused_extra)
+        };
+
+        let mut inserted_new = false;
+        let mut extra_retained: Vec<StreamItemKey<NestedReplyPath>> =
+            Vec::with_capacity(nested_entries.len() + 1);
+
+        for (child_path, text) in nested_entries {
+            if let Some(&root_no) = child_path.first() {
+                if !self.comment_contents.contains_key(&child_path) {
+                    inserted_new = true;
+                }
+                self.comment_contents.ensure(&child_path, &text);
+                extra_retained.push(StreamItemKey::sub(root_no, child_path));
+            }
+        }
+
+        if let Some((f_no, f_text)) = focused_root_entry {
+            if !self.comment_contents.contains_key(&[f_no]) {
+                inserted_new = true;
+            }
+            self.comment_contents.ensure(&[f_no], &f_text);
+            extra_retained.push(StreamItemKey::root(f_no));
+        }
+
+        for vis_i in plan.hydration_indices() {
+            if let Some((post_no, text)) = hydrated_items.get(&vis_i)
+                && !text.is_empty()
+                && !self.comment_contents.contains_key(&[*post_no])
+            {
+                inserted_new = true;
+            }
+        }
+
         self.comment_contents
-            .insert(path, iced::widget::text_editor::Content::with_text(text));
+            .0
+            .sync_with_plan(total_vis, &plan, &extra_retained, |vis_i| {
+                let (post_no, text) = hydrated_items.get(&vis_i)?;
+                Some((*post_no, Cow::Borrowed(text.as_str())))
+            });
+
+        inserted_new
+    }
+
+    fn sync_archive_body_pool(&mut self) -> bool {
+        let vstream = self
+            .inner
+            .archive_virtual_stream(self.inner.viewport_width, self.inner.viewport_height);
+        let vis_records: Vec<(u64, u64, String)> = {
+            let Some(records) = self.inner.archive_threads() else {
+                return false;
+            };
+            records
+                .iter()
+                .filter(|r| self.inner.is_archive_record_visible_in_view(r))
+                .map(|r| {
+                    let cache_k =
+                        crate::gui::components::archive_view::archive_card_cache_key(&r.board, r.thread_no);
+                    let clean = r
+                        .comment
+                        .as_deref()
+                        .map(crate::model::api::clean_html_comment)
+                        .unwrap_or_default();
+                    (r.thread_no, cache_k, clean)
+                })
+                .collect()
+        };
+
+        if vis_records.is_empty() {
+            self.comment_contents.clear();
+            return false;
+        }
+
+        let est_heights: Vec<f32> = {
+            let guard = self.measured_layout_cache.read().ok();
+            vis_records
+                .iter()
+                .map(|&(_, cache_k, _)| {
+                    guard
+                        .as_ref()
+                        .and_then(|g| {
+                            g.card_heights
+                                .get(&cache_k)
+                                .or_else(|| g.estimated_heights.get(&cache_k))
+                                .copied()
+                        })
+                        .unwrap_or(180.0)
+                })
+                .collect()
+        };
+
+        let total_vis = vis_records.len();
+        let focused_vis = Some(vstream.focused_idx.min(total_vis - 1));
+        let plan = vstream.plan(&est_heights, focused_vis);
+
+        let mut inserted_new = false;
+        for vis_i in plan.hydration_indices() {
+            if let Some((t_no, _, text)) = vis_records.get(vis_i)
+                && !text.is_empty()
+                && !self.comment_contents.contains_key(&[*t_no])
+            {
+                inserted_new = true;
+            }
+        }
+
+        self.comment_contents
+            .0
+            .sync_with_plan(total_vis, &plan, &[], |vis_i| {
+                let (t_no, _, text) = vis_records.get(vis_i)?;
+                Some((*t_no, Cow::Borrowed(text.as_str())))
+            });
+
+        inserted_new
     }
 
     /// Computes the `u64` geometry cache key with `Expand` width mode.
@@ -175,7 +506,7 @@ impl TabSession {
         )
     }
 
-    /// Estimates (or reads from `measured_layout_cache` when the full 4-tuple `geometry_key` matches)
+    /// Estimates (or reads from `measured_layout_cache` when `geometry_key` matches)
     /// the outer height of `item`, honoring `width_mode` and `max_card_width`.
     pub fn estimate_stream_post_height_with_card_width(
         &self,
@@ -217,7 +548,7 @@ impl TabSession {
     }
 
     /// Clamps `focused_idx` into the visible scroll viewport using `PostCard` height estimation,
-    /// hydrating comment buffers around the newly clamped post when `focused_idx` moves.
+    /// synchronizing window-hydrated comment buffers when `focused_idx` moves.
     pub fn clamp_focus_to_viewport_with_card_width(
         &mut self,
         tab_kind: &TabKind,
@@ -246,89 +577,67 @@ impl TabSession {
             },
         );
         if changed {
-            self.ensure_comment_content_at(self.inner.focused_idx);
+            let _ = self.sync_body_pool();
         }
         changed
     }
 
-    /// Rebuilds the initial `comment_contents` window from scratch (clearing stale buffers).
+    /// Rebuilds the window-hydrated `comment_contents` pool from scratch (clearing stale buffers).
     pub fn rebuild_comment_contents(&mut self) {
         self.comment_contents.clear();
-        self.comment_generations.clear();
-        for (path, text) in self.inner.collect_initial_comment_texts() {
-            self.insert_comment_content(path, &text);
-        }
+        let _ = self.sync_body_pool();
     }
 
     /// Hydrates a single nested reply comment buffer if missing.
     pub fn ensure_comment_for_nested_path(&mut self, path: &[u64], post_no: u64) {
-        let key = path.to_vec();
-        if self.comment_contents.contains_key(&key) {
+        if self.comment_contents.contains_key(path) {
             return;
         }
         let text = self.inner.clean_comment_for_post(None, post_no);
         if !text.is_empty() {
-            self.insert_comment_content(key, &text);
+            self.comment_contents.ensure(path, &text);
         }
     }
 
-    /// Ensures the initial comment window is hydrated without clearing existing buffers.
+    /// Ensures the active window of comment buffers is hydrated without clearing existing buffers.
     pub fn ensure_comment_contents(&mut self) {
-        for (path, text) in self.inner.collect_initial_comment_texts() {
-            if !self.comment_contents.contains_key(&path) {
-                self.insert_comment_content(path, &text);
-            }
-        }
+        let _ = self.sync_body_pool();
     }
 
-    /// Hydrates `comment_contents` within a window around `center_idx`.
+    /// Hydrates `comment_contents` for the active window around `center_idx`.
     pub fn ensure_comment_content_at(&mut self, center_idx: usize) {
-        let existing = &self.comment_contents;
-        let to_insert = self
+        let _ = self.sync_body_pool();
+        if let Some(post_no) = self
             .inner
-            .collect_comment_texts_around_index(center_idx, |k| existing.contains_key(k));
-        for (key, text) in to_insert {
-            self.insert_comment_content(key, &text);
+            .post_stream_with_board("")
+            .and_then(|s| s.get(center_idx).map(|r| r.post.no))
+        {
+            self.ensure_comment_content_for_post_no(post_no);
         }
     }
 
-    /// Hydrates `comment_contents` around the current scroll ratio and returns `true` if any new buffer was inserted.
+    /// Synchronizes `comment_contents` with the active scroll window and returns `true` if any new buffer was hydrated.
     pub fn ensure_comment_contents_for_scroll(&mut self) -> bool {
-        let existing = &self.comment_contents;
-        let to_insert = self
-            .inner
-            .collect_comment_texts_for_scroll(|k| existing.contains_key(k));
-        let inserted = !to_insert.is_empty();
-        for (key, text) in to_insert {
-            self.insert_comment_content(key, &text);
-        }
-        inserted
+        self.sync_body_pool()
     }
 
     /// Ensures the root comment buffer for `post_no` is populated and matches current cleaned/annotated text,
-    /// without destroying an already up-to-date `Content` buffer (preserving highlighting and selection).
+    /// preserving any existing up-to-date buffer (and minting a fresh `ContentGeneration` if changed).
     pub fn ensure_comment_content_for_post_no(&mut self, post_no: u64) {
         let text = self.inner.clean_comment_for_post(None, post_no);
         if !text.is_empty() {
-            let key = vec![post_no];
-            let up_to_date = self
-                .comment_contents
-                .get(&key)
-                .is_some_and(|existing| existing.text() == text);
-            if !up_to_date {
-                self.insert_comment_content(key, &text);
-            }
+            self.comment_contents.ensure(&[post_no], &text);
         }
     }
 
-    /// Ensures comment buffers are populated for every root post in `post_nos` plus any expanded nested replies.
+    /// Ensures comment buffers are populated for every root post in `post_nos` plus any expanded nested replies
+    /// (used for unvirtualized offscreen `PostScreenshot` rendering and incremental thread appends).
     pub fn ensure_comment_contents_for_posts(&mut self, post_nos: &[u64]) {
         for &no in post_nos {
-            let key = vec![no];
-            if !self.comment_contents.contains_key(&key) {
+            if !self.comment_contents.contains_key(&[no]) {
                 let text = self.inner.clean_comment_for_post(None, no);
                 if !text.is_empty() {
-                    self.insert_comment_content(key, &text);
+                    self.comment_contents.ensure(&[no], &text);
                 }
             }
         }
@@ -349,19 +658,11 @@ impl TabSession {
     }
 
     /// Hydrates comment buffers around `target` so offscreen/virtualized destinations render immediately.
-    pub fn hydrate_nav_target(&mut self, tab_kind: &TabKind, target: &NavTarget) {
+    pub fn hydrate_nav_target(&mut self, _tab_kind: &TabKind, target: &NavTarget) {
         match target {
             NavTarget::None => {}
-            NavTarget::SnapStart => {
-                self.ensure_comment_content_at(0);
-                self.ensure_comment_content_at(self.inner.focused_idx);
-            }
-            NavTarget::SnapEnd => {
-                let total = self.inner.post_stream(tab_kind).map_or(0, |s| s.len());
-                if total > 0 {
-                    self.ensure_comment_content_at(total - 1);
-                }
-                self.ensure_comment_content_at(self.inner.focused_idx);
+            NavTarget::SnapStart | NavTarget::SnapEnd => {
+                let _ = self.sync_body_pool();
             }
             NavTarget::FocusCard {
                 item_no,
@@ -378,7 +679,7 @@ impl TabSession {
                 nested_path,
                 ..
             } => {
-                self.ensure_comment_content_at(self.inner.focused_idx);
+                let _ = self.sync_body_pool();
                 self.ensure_comment_content_for_post_no(*item_no);
                 if let Some(path) = nested_path
                     && let Some(&target_no) = path.last()
@@ -487,9 +788,7 @@ impl TabSession {
             self.ensure_comment_for_nested_path(&child_prefix, target_no);
         } else {
             self.comment_contents
-                .retain(|path, _| !path.starts_with(&child_prefix));
-            self.comment_generations
-                .retain(|path, _| !path.starts_with(&child_prefix));
+                .retain_paths(|path| !path.starts_with(&child_prefix));
         }
         expanded
     }
@@ -518,9 +817,7 @@ impl TabSession {
                 }
             } else {
                 self.comment_contents
-                    .retain(|path, _| !(path.len() > 1 && path[0] == root));
-                self.comment_generations
-                    .retain(|path, _| !(path.len() > 1 && path[0] == root));
+                    .retain_paths(|path| !(path.len() > 1 && path[0] == root));
             }
         }
         expanded
@@ -546,10 +843,7 @@ impl TabSession {
                     self.ensure_comment_for_nested_path(&cp, tgt);
                 }
             } else {
-                self.comment_contents.retain(|path, _| {
-                    !(path.len() > parent_path.len() && path.starts_with(&parent_path))
-                });
-                self.comment_generations.retain(|path, _| {
+                self.comment_contents.retain_paths(|path| {
                     !(path.len() > parent_path.len() && path.starts_with(&parent_path))
                 });
             }
@@ -654,22 +948,67 @@ impl TabSession {
         if res.3 || prev_len == 0 {
             self.rebuild_comment_contents();
         } else {
-            if let Some(new_nos) = self.inner.thread_data().and_then(|t| {
-                (t.posts.len() > prev_len)
-                    .then(|| t.posts[prev_len..].iter().map(|p| p.no).collect::<Vec<_>>())
-            }) {
-                self.ensure_comment_contents_for_posts(&new_nos);
-            }
-            self.ensure_comment_content_at(self.inner.focused_idx);
+            let _ = self.sync_body_pool();
         }
         res
     }
 
-    // --- Iced text_editor::Content interaction helpers ---
+    // --- Bough SelectableBody / HydratedBodyPool interaction helpers ---
 
-    /// Processes a read-only `text_editor::Action` on a comment buffer, updating focus,
-    /// ignoring mutating edits, forwarding mouse-wheel scroll deltas, and hit-testing
-    /// single-click quote/URL activations.
+    fn map_body_outcome(outcome: BodyInteractionOutcome) -> CommentInteractionOutcome {
+        match outcome {
+            BodyInteractionOutcome::ScrollDelta(dy) => CommentInteractionOutcome::ScrollDelta(dy),
+            BodyInteractionOutcome::TokenClicked(token) => chan_token_to_quote_target(&token)
+                .map_or(
+                    CommentInteractionOutcome::None,
+                    CommentInteractionOutcome::QuoteClicked,
+                ),
+            BodyInteractionOutcome::TokenSecondaryClicked(token) => {
+                chan_token_to_quote_target(&token).map_or(
+                    CommentInteractionOutcome::None,
+                    CommentInteractionOutcome::QuoteSecondaryClicked,
+                )
+            }
+            BodyInteractionOutcome::Focused | BodyInteractionOutcome::None => {
+                CommentInteractionOutcome::None
+            }
+        }
+    }
+
+    /// Processes a [`SelectableBodyEvent`] from [`bough_iced::build_selectable_body`] via
+    /// [`HydratedBodyPool::apply_event`], preserving drag-selections without firing quote/URL clicks
+    /// and forwarding mouse-wheel scroll deltas.
+    pub fn apply_comment_body_event(
+        &mut self,
+        tab_kind: Option<&TabKind>,
+        path: NestedReplyPath,
+        post_no: u64,
+        event: SelectableBodyEvent,
+    ) -> CommentInteractionOutcome {
+        let Some((root_no, sub_opt)) = ChanBodyPool::split_path(&path) else {
+            return CommentInteractionOutcome::None;
+        };
+        if matches!(
+            event,
+            SelectableBodyEvent::EditorAction(iced::widget::text_editor::Action::Click(..))
+        ) {
+            self.focus_comment_path(tab_kind, &path, post_no);
+        }
+        let fallback = (!self.comment_contents.contains_key(&path))
+            .then(|| self.inner.clean_comment_for_post(tab_kind, post_no))
+            .filter(|s| !s.is_empty());
+        let hl = chan_body_highlighter();
+        let out = self.comment_contents.0.apply_event(
+            root_no,
+            sub_opt,
+            fallback.as_deref(),
+            event,
+            hl.as_ref(),
+        );
+        Self::map_body_outcome(out)
+    }
+
+    /// Processes a direct programmatic `text_editor::Action` via [`HydratedBodyPool::apply_direct_action`].
     pub fn apply_comment_action(
         &mut self,
         tab_kind: Option<&TabKind>,
@@ -677,46 +1016,27 @@ impl TabSession {
         post_no: u64,
         action: iced::widget::text_editor::Action,
     ) -> CommentInteractionOutcome {
-        match action {
-            iced::widget::text_editor::Action::Click(_, kind) => {
-                self.focus_comment_path(tab_kind, &path, post_no);
-                let clean = self.inner.clean_comment_for_post(tab_kind, post_no);
-                if !self.comment_contents.contains_key(&path) {
-                    self.insert_comment_content(path.clone(), &clean);
-                }
-                let Some(content) = self.comment_contents.get_mut(&path) else {
-                    return CommentInteractionOutcome::None;
-                };
-                content.perform(action);
-                if kind == iced::advanced::mouse::click::Kind::Single {
-                    let cursor = content.cursor();
-                    if let Some(line) = content.line(cursor.position.line)
-                        && let Some(target) =
-                            crate::model::api::quote_target_at_col(&line.text, cursor.position.index)
-                    {
-                        return CommentInteractionOutcome::QuoteClicked(target);
-                    }
-                }
-                CommentInteractionOutcome::None
-            }
-            iced::widget::text_editor::Action::Scroll { lines } => {
-                CommentInteractionOutcome::ScrollDelta((lines as f32) * 24.0)
-            }
-            iced::widget::text_editor::Action::Edit(_) => CommentInteractionOutcome::None,
-            action => {
-                let clean = self.inner.clean_comment_for_post(tab_kind, post_no);
-                if !self.comment_contents.contains_key(&path) {
-                    self.insert_comment_content(path.clone(), &clean);
-                }
-                if let Some(content) = self.comment_contents.get_mut(&path) {
-                    content.perform(action);
-                }
-                CommentInteractionOutcome::None
-            }
+        let Some((root_no, sub_opt)) = ChanBodyPool::split_path(&path) else {
+            return CommentInteractionOutcome::None;
+        };
+        if matches!(action, iced::widget::text_editor::Action::Click(..)) {
+            self.focus_comment_path(tab_kind, &path, post_no);
         }
+        let fallback = (!self.comment_contents.contains_key(&path))
+            .then(|| self.inner.clean_comment_for_post(tab_kind, post_no))
+            .filter(|s| !s.is_empty());
+        let hl = chan_body_highlighter();
+        let out = self.comment_contents.0.apply_direct_action(
+            root_no,
+            sub_opt,
+            fallback.as_deref(),
+            action,
+            hl.as_ref(),
+        );
+        Self::map_body_outcome(out)
     }
 
-    /// Hit-tests a right-click point inside a comment buffer and returns the `QuoteTarget` at the cursor.
+    /// Hit-tests a secondary-click point inside a comment buffer via [`HydratedBodyPool::apply_event`].
     pub fn apply_comment_right_click(
         &mut self,
         tab_kind: Option<&TabKind>,
@@ -724,19 +1044,16 @@ impl TabSession {
         post_no: u64,
         point: iced::Point,
     ) -> Option<QuoteTarget> {
-        let clean = self.inner.clean_comment_for_post(tab_kind, post_no);
-        if !self.comment_contents.contains_key(&path) {
-            self.insert_comment_content(path.clone(), &clean);
+        match self.apply_comment_body_event(
+            tab_kind,
+            path,
+            post_no,
+            SelectableBodyEvent::SecondaryPressed(point),
+        ) {
+            CommentInteractionOutcome::QuoteSecondaryClicked(target)
+            | CommentInteractionOutcome::QuoteClicked(target) => Some(target),
+            _ => None,
         }
-        let content = self.comment_contents.get_mut(&path)?;
-        content.perform(iced::widget::text_editor::Action::Click(
-            point,
-            iced::advanced::mouse::click::Kind::Single,
-        ));
-        let cursor = content.cursor();
-        content
-            .line(cursor.position.line)
-            .and_then(|line| crate::model::api::quote_target_at_col(&line.text, cursor.position.index))
     }
 
     /// Synchronizes the Quick Reply `draft_comment_content` (`text_editor::Content`) with `self.draft.comment`
@@ -819,7 +1136,7 @@ mod tests {
         assert_eq!(
             session
                 .comment_contents
-                .get(&vec![100])
+                .get(&[100])
                 .map(|c| c.text())
                 .as_deref()
                 .map(str::trim_end),
@@ -829,18 +1146,18 @@ mod tests {
         session.comment_contents.clear();
         session.navigate_next(&kind, &[]);
         assert_eq!(session.focused_idx, 1);
-        assert!(session.comment_contents.contains_key(&vec![101]));
+        assert!(session.comment_contents.contains_key(&[101]));
 
         session.focused_idx = 0;
         session.comment_contents.clear();
         assert!(session.toggle_root_post_nesting(&kind));
-        assert!(session.comment_contents.contains_key(&vec![100, 101]));
+        assert!(session.comment_contents.contains_key(&[100, 101]));
         assert!(session.toggle_quote_at_path(vec![100, 101], 102));
-        assert!(session.comment_contents.contains_key(&vec![100, 101, 102]));
+        assert!(session.comment_contents.contains_key(&[100, 101, 102]));
 
         assert!(!session.toggle_quote_at_path(vec![100], 101));
-        assert!(!session.comment_contents.contains_key(&vec![100, 101]));
-        assert!(!session.comment_contents.contains_key(&vec![100, 101, 102]));
+        assert!(!session.comment_contents.contains_key(&[100, 101]));
+        assert!(!session.comment_contents.contains_key(&[100, 101, 102]));
     }
 
     #[test]
@@ -867,7 +1184,6 @@ mod tests {
         };
         assert_eq!(cached_h, 180.0);
 
-        // Expanding inline media changes state_hash while viewport_width & font_scale stay identical:
         session.expanded_media.push(vec![100]);
         let invalidated_h = {
             let stream = session.post_stream(&kind).unwrap();

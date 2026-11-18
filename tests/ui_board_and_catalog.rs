@@ -552,16 +552,16 @@ fn test_board_view_selectable_post_text() {
     // 1. Verify text_editor content is initialized for both OP and reply
     {
         let state = app.tab(board_tab_id);
-        assert!(state.comment_contents.contains_key(&vec![1000]));
-        assert!(state.comment_contents.contains_key(&vec![1001]));
+        assert!(state.comment_contents.contains_key(&[1000]));
+        assert!(state.comment_contents.contains_key(&[1001]));
 
-        let op_content = &state.comment_contents[&vec![1000]];
+        let op_content = state.comment_contents.get(&[1000]).unwrap();
         assert_eq!(
             op_content.text(),
             ">greentext on board\nHello selectable board text"
         );
 
-        let reply_content = &state.comment_contents[&vec![1001]];
+        let reply_content = state.comment_contents.get(&[1001]).unwrap();
         assert_eq!(reply_content.text(), "Selectable reply preview text");
     }
 

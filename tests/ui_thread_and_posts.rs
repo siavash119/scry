@@ -490,7 +490,7 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
     assert_eq!(thread.replies_to(10), vec![20, 30]);
 
     // 2. Both posts have selectable comment content in comment_contents
-    let content_10 = app.tab(t1).comment_contents.get(&vec![10]).unwrap();
+    let content_10 = app.tab(t1).comment_contents.get(&[10]).unwrap();
     assert_eq!(content_10.text(), "Original post text that must never disappear");
 
     // Select text on Post 10: selection is active and copyable
@@ -499,7 +499,7 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
         post_no: 10,
         action: iced::widget::text_editor::Action::SelectAll,
     }));
-    let content_10_selected = app.tab(t1).comment_contents.get(&vec![10]).unwrap();
+    let content_10_selected = app.tab(t1).comment_contents.get(&[10]).unwrap();
     assert_eq!(content_10_selected.selection(), Some("Original post text that must never disappear".to_string()));
 
     // 3. Click the reply button for >>20 on Post 10 to nest it
@@ -510,8 +510,8 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
     assert!(app.tab(t1).nested_quotes.contains(&(vec![10], 20)));
 
     // Both top-level Post 10 and nested Post 20 have distinct comment contents!
-    assert!(app.tab(t1).comment_contents.contains_key(&vec![10]));
-    assert!(app.tab(t1).comment_contents.contains_key(&vec![10, 20]));
+    assert!(app.tab(t1).comment_contents.contains_key(&[10]));
+    assert!(app.tab(t1).comment_contents.contains_key(&[10, 20]));
 
     // 4. Render view: original post text must remain intact alongside nested reply (never disappears)
     let _ = app.view();
@@ -1122,17 +1122,18 @@ fn test_pol_545472844_render_speed() {
 
 #[test]
 fn test_clickable_url_highlighting_and_actions() {
-    use rschan::gui::components::rich_comment::{ChanHighlight, ChanHighlighter};
+    use rschan::bough_iced::{BodyHighlight, BodyLineHighlighter};
+    use rschan::gui::components::rich_comment::ChanLineHighlighter;
     use rschan::model::api::post::{quote_target_at_col, QuoteTarget};
 
-    // 1. Verify ChanHighlighter produces ChanHighlight::Url
-    let mut highlighter = ChanHighlighter::new(&());
+    // 1. Verify ChanLineHighlighter produces BodyHighlight::Accent for URLs
+    let highlighter = ChanLineHighlighter;
     let line = "Visit https://crates.io or http://example.com for packages.";
-    let ranges: Vec<_> = highlighter.highlight_line(line).collect();
+    let ranges = highlighter.highlight_line(line);
     assert_eq!(ranges.len(), 2);
-    assert_eq!(ranges[0].1, ChanHighlight::Url);
+    assert_eq!(ranges[0].1, BodyHighlight::Accent);
     assert_eq!(&line[ranges[0].0.clone()], "https://crates.io");
-    assert_eq!(ranges[1].1, ChanHighlight::Url);
+    assert_eq!(ranges[1].1, BodyHighlight::Accent);
     assert_eq!(&line[ranges[1].0.clone()], "http://example.com");
 
     // 2. Verify quote_target_at_col extracts the exact URL target
@@ -1601,8 +1602,8 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
     });
 
     // Both root comments are pre-populated in comment_contents
-    assert!(app.tab(t_id).comment_contents.contains_key(&vec![100]));
-    assert!(app.tab(t_id).comment_contents.contains_key(&vec![105]));
+    assert!(app.tab(t_id).comment_contents.contains_key(&[100]));
+    assert!(app.tab(t_id).comment_contents.contains_key(&[105]));
 
     // Perform SelectAll on OP comment [100] and verify selection text matches
     let _ = app.send(Message::PostStream(PostStreamMessage::CommentAction {
@@ -1610,7 +1611,12 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
         post_no: 100,
         action: Action::SelectAll,
     }));
-    let selected = app.tab(t_id).comment_contents[&vec![100]].selection();
+    let selected = app
+        .tab(t_id)
+        .comment_contents
+        .get(&[100])
+        .unwrap()
+        .selection();
     assert_eq!(
         selected.as_deref(),
         Some("Selectable OP comment line one\nSecond line of text")
@@ -1662,21 +1668,35 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
         post_no: 100,
         action: Action::SelectWord,
     }));
-    assert!(app.tab(t_id).comment_contents.contains_key(&vec![100]));
+    assert!(app.tab(t_id).comment_contents.contains_key(&[100]));
 
     let _ = app.send(Message::Board(BoardMessage::CommentAction {
         path: vec![100],
         post_no: 100,
         action: Action::SelectAll,
     }));
-    assert!(app.tab(t_id).comment_contents[&vec![100]].selection().is_some());
+    assert!(
+        app.tab(t_id)
+            .comment_contents
+            .get(&[100])
+            .unwrap()
+            .selection()
+            .is_some()
+    );
 
     let _ = app.send(Message::Archive(ArchiveMessage::CommentAction {
         path: vec![100],
         thread_no: 100,
         action: Action::SelectAll,
     }));
-    assert!(app.tab(t_id).comment_contents[&vec![100]].selection().is_some());
+    assert!(
+        app.tab(t_id)
+            .comment_contents
+            .get(&[100])
+            .unwrap()
+            .selection()
+            .is_some()
+    );
 }
 
 #[test]
@@ -1974,7 +1994,7 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
         assert!(state.quotes_you_post(&state.thread_data().unwrap().posts[3]));
         assert_eq!(state.unread_you_count, 1);
         assert_eq!(app.tree().nodes[&t_id].badge.highlight_count, 1);
-        let rendered_703 = state.comment_contents.get(&vec![703]).unwrap().text();
+        let rendered_703 = state.comment_contents.get(&[703]).unwrap().text();
         assert!(
             rendered_703.contains(">>702 (You)"),
             "Comment quoting a (You) post must annotate >>702 (You), got: {}",
@@ -2728,7 +2748,7 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
         state.focused_idx = 0;
         state.ensure_comment_contents();
         // Before pressing `]`, post #2200 (idx 200) is NOT yet populated in comment_contents
-        assert!(!state.comment_contents.contains_key(&vec![2200]));
+        assert!(!state.comment_contents.contains_key(&[2200]));
     }
 
     // First time pressing `]` (`NavigateNextYouReply`) jumps to idx 5 (post #2005 `(You)`)
@@ -2742,13 +2762,13 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
     assert!(
         app.tab(t_id)
             .comment_contents
-            .contains_key(&vec![2200]),
+            .contains_key(&[2200]),
         "Target post and surrounding window must be populated in comment_contents before find_bounds"
     );
     assert!(
         app.tab(t_id)
             .comment_contents
-            .get(&vec![2200])
+            .get(&[2200])
             .unwrap()
             .text()
             .contains(">>2005 (You)"),
@@ -3879,14 +3899,16 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
             state.scroll_y >= state.content_height,
             "NavigateBottom must immediately advance scroll_y to the bottom before AboutToWait builds the UI"
         );
-        // All bottom-window posts [152..200] must already be hydrated before RedrawRequested Pass 1
-        for post_no in 9152..9200 {
-            assert!(
-                state.comment_contents.contains_key(&vec![post_no]),
-                "Post #{post_no} must be pre-hydrated during NavigateBottom so Scrolled does not swap text->text_editor"
-            );
-        }
-        let est_heights: Vec<f32> = (0..200).map(|_| 120.0).collect();
+        let est_heights: Vec<f32> = {
+            let idx_cache = state.stream_index();
+            let stream = state.post_stream_with_board("g").unwrap();
+            (0..200)
+                .map(|i| {
+                    let item = stream.get(i).unwrap();
+                    state.estimate_stream_post_height(&item, false, &idx_cache, 1.0)
+                })
+                .collect()
+        };
         let eff_scroll = if state.content_height > 0.0
             && state.scroll_y + state.viewport_height + 60.0 >= state.content_height
         {
@@ -3894,15 +3916,21 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
         } else {
             state.scroll_y
         };
-        (
-            state.comment_contents.len(),
-            compute_virtual_stream_plan(
-                &est_heights,
-                eff_scroll,
-                state.viewport_height,
-                Some(state.focused_idx),
-            ),
-        )
+        let vplan = compute_virtual_stream_plan(
+            &est_heights,
+            eff_scroll,
+            state.viewport_height,
+            Some(state.focused_idx),
+        );
+        // Every bottom-window post mounted by VirtualStreamPlan must already be hydrated before RedrawRequested Pass 1
+        for vis_i in vplan.hydration_indices() {
+            let post_no = 9000 + vis_i as u64;
+            assert!(
+                state.comment_contents.contains_key(&[post_no]),
+                "Post #{post_no} must be pre-hydrated during NavigateBottom so Scrolled does not swap text->text_editor"
+            );
+        }
+        (state.comment_contents.len(), vplan)
     };
     let _ = app.view();
 
@@ -3923,7 +3951,16 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
 
     let (comment_count_after_scroll, vplan_after_scroll) = {
         let state = app.tab(thread_tab);
-        let est_heights: Vec<f32> = (0..200).map(|_| 120.0).collect();
+        let est_heights: Vec<f32> = {
+            let idx_cache = state.stream_index();
+            let stream = state.post_stream_with_board("g").unwrap();
+            (0..200)
+                .map(|i| {
+                    let item = stream.get(i).unwrap();
+                    state.estimate_stream_post_height(&item, false, &idx_cache, 1.0)
+                })
+                .collect()
+        };
         let eff_scroll = if state.content_height > 0.0
             && state.scroll_y + state.viewport_height + 60.0 >= state.content_height
         {
@@ -5532,6 +5569,7 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
     {
         let mut app = create_test_app();
         app.chan_mut().settings.post_card_width_mode = PostCardWidthMode::Expand;
+        app.chan_mut().settings.auto_update_threads = false;
         let mut tree = iced::advanced::widget::Tree::empty();
         let t = app.add_tab(None, "/g/ - #100", TabKind::thread("g", 100, "T", "4chan"));
         let _ = app.select_tab(t);
@@ -5559,6 +5597,7 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
     {
         let mut app = create_test_app();
         app.chan_mut().settings.post_card_width_mode = PostCardWidthMode::Expand;
+        app.chan_mut().settings.auto_update_threads = false;
         let mut tree = iced::advanced::widget::Tree::empty();
         let t = app.add_tab(None, "/g/ - #100", TabKind::thread("g", 100, "T", "4chan"));
         let _ = app.select_tab(t);
@@ -6139,6 +6178,706 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
         "Laid-out PostCard height ({}) must match UniversalCardSpec ({univ_h})",
         content_vp_w.card_screen_bounds.height
     );
+}
+
+#[test]
+fn test_post_stream_thread_container_and_nested_reply_full_resolution_zoom() {
+    use iced::advanced::layout::{Layout, Limits};
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::shell::{Bus, Waker};
+    use iced::advanced::widget::Operation;
+    use iced::advanced::widget::operation::Outcome;
+    use iced::advanced::{Shell, Widget};
+    use iced::{Point, Rectangle, Size};
+    use rschan::bough_core::{CardWidthMode, MediaExpansionMode};
+    use rschan::bough_iced::HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE;
+    use rschan::bough_iced::scroll_ops::{WidgetPlacement, find_bounds};
+    use rschan::gui::components::container_merged_view::container_post_card_id;
+    use rschan::gui::components::post_card::{
+        post_media_hscroll_id, post_media_id, post_media_zoom_id,
+    };
+    use rschan::gui::components::thread_view::post_card_id;
+    use rschan::model::api::Thread;
+    use rschan::model::api::post::Post;
+    use rschan::model::command::AppCommand;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let renderer = rt
+        .block_on(<iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        ))
+        .expect("tiny-skia renderer");
+
+    let win_size = Size::new(1024.0, 760.0);
+    let viewport = Rectangle::with_size(win_size);
+    let limits = Limits::new(Size::ZERO, win_size);
+
+    let find_id = |app: &TestApp,
+                   tree: &mut iced::advanced::widget::Tree,
+                   id: iced::widget::Id|
+     -> Option<WidgetPlacement> {
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(tree, &renderer, &limits);
+        let sz = tree.size;
+        let mut op = find_bounds(id);
+        root.operate(
+            tree,
+            Layout::new(sz),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+        match op.finish() {
+            Outcome::Some(res) => res,
+            _ => None,
+        }
+    };
+
+    let click_at = |app: &mut TestApp,
+                    tree: &mut iced::advanced::widget::Tree,
+                    pt: Point,
+                    shift: bool| {
+        let msgs = {
+            let mut root = app.view();
+            tree.diff(&mut root);
+            root.layout(tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+            let mods = if shift {
+                iced::keyboard::Modifiers::SHIFT
+            } else {
+                iced::keyboard::Modifiers::empty()
+            };
+            root.update(
+                tree,
+                &iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(mods)),
+                Layout::new(sz),
+                iced::mouse::Cursor::Available(pt),
+                &renderer,
+                &mut ui_shell,
+                &viewport,
+            );
+            root.update(
+                tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                Layout::new(sz),
+                iced::mouse::Cursor::Available(pt),
+                &renderer,
+                &mut ui_shell,
+                &viewport,
+            );
+            root.update(
+                tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )),
+                Layout::new(sz),
+                iced::mouse::Cursor::Available(pt),
+                &renderer,
+                &mut ui_shell,
+                &viewport,
+            );
+            drop(ui_shell);
+            bus.into_iter().collect::<Vec<_>>()
+        };
+        for m in msgs {
+            let _ = app.shell.update(m);
+        }
+    };
+
+    for is_container in [false, true] {
+        let mut app = create_test_app();
+        app.chan_mut().settings.post_card_width_mode = CardWidthMode::Tight;
+        let posts = vec![
+            Post {
+                no: 960_000,
+                resto: 0,
+                sub: Some("Panorama Thread".to_string()),
+                com: Some("OP body text that must stay cleanly wrapped inside card width.".to_string()),
+                tim: Some(9_600_000_001),
+                filename: Some("pano".to_string()),
+                ext: Some(".png".to_string()),
+                w: Some(1800),
+                h: Some(900),
+                tn_w: Some(250),
+                tn_h: Some(125),
+                fsize: Some(512_000),
+                ..Default::default()
+            },
+            Post {
+                no: 960_001,
+                resto: 960_000,
+                com: Some("&gt;&gt;960000<br>Nested reply with wide diagram.".to_string()),
+                tim: Some(9_600_000_002),
+                filename: Some("diagram".to_string()),
+                ext: Some(".png".to_string()),
+                w: Some(1600),
+                h: Some(800),
+                tn_w: Some(125),
+                tn_h: Some(63),
+                fsize: Some(256_000),
+                ..Default::default()
+            },
+        ];
+
+        // Seed valid local PNG files in sandboxed archive so inline expansion resolves immediately
+        let mut png_bytes = Vec::new();
+        image::RgbaImage::from_pixel(64, 32, image::Rgba([40, 120, 200, 255]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        let store = app.chan().archive.clone();
+        let _ = store.write_media_file(
+            &store
+                .thread_dir("g", 0, 960_000)
+                .join("9600000001.png"),
+            &png_bytes,
+        );
+        let _ = store.write_media_file(
+            &store
+                .thread_dir("g", 0, 960_000)
+                .join("9600000002.png"),
+            &png_bytes,
+        );
+
+        let active_tab = if is_container {
+            let folder = app.add_container(None, "Zoom Container");
+            let t1 = app.add_tab(
+                Some(folder),
+                "/g/ - #960000",
+                TabKind::thread("g", 960_000, "Pano", "4chan"),
+            );
+            let _ = app.send(Message::ThreadLoaded {
+                tab_id: t1,
+                result: Ok(Thread { posts }),
+            });
+            let _ = app.select_tab(folder);
+            folder
+        } else {
+            let t1 = app.add_tab(
+                None,
+                "/g/ - #960000",
+                TabKind::thread("g", 960_000, "Pano", "4chan"),
+            );
+            let _ = app.select_tab(t1);
+            let _ = app.send(Message::ThreadLoaded {
+                tab_id: t1,
+                result: Ok(Thread { posts }),
+            });
+            t1
+        };
+
+        let mut tree = iced::advanced::widget::Tree::empty();
+
+        // 1. Expand OP #960000 ('e') -> Fit mode with [1:1] button visible!
+        let _ = app.cmd(AppCommand::ToggleInlineExpand);
+        assert_eq!(
+            app.tab(active_tab).media_expansion_mode_at_path(&[960_000]),
+            MediaExpansionMode::Fit
+        );
+        let zoom_btn_fit = find_id(&app, &mut tree, post_media_zoom_id(&[960_000])).unwrap_or_else(
+            || panic!("is_container={is_container}: [1:1] zoom button must appear on expanded oversized PostStream image"),
+        );
+
+        // 2. Click [1:1] button -> FullResolution mode, horizontal scroller mounted, card width bounded, estimator <= 4px!
+        click_at(
+            &mut app,
+            &mut tree,
+            Point::new(
+                zoom_btn_fit.card_screen_bounds.center_x(),
+                zoom_btn_fit.card_screen_bounds.center_y(),
+            ),
+            false,
+        );
+        assert_eq!(
+            app.tab(active_tab).media_expansion_mode_at_path(&[960_000]),
+            MediaExpansionMode::FullResolution
+        );
+        assert!(
+            find_id(&app, &mut tree, post_media_hscroll_id(&[960_000])).is_some(),
+            "is_container={is_container}: 1:1 wide media must wrap in scoped horizontal scroller"
+        );
+        let root_cid = if is_container {
+            container_post_card_id(960_000)
+        } else {
+            post_card_id(960_000)
+        };
+        let laid_out_card = find_id(&app, &mut tree, root_cid).expect("laid out root card in 1:1");
+        let laid_out_media =
+            find_id(&app, &mut tree, post_media_id(&[960_000])).expect("laid out media in 1:1");
+        assert!(
+            (laid_out_media.card_screen_bounds.height
+                - (900.0 + HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE))
+                .abs()
+                <= 2.0,
+            "is_container={is_container}: 1:1 media height must equal 900 + scrollbar allowance, got {}",
+            laid_out_media.card_screen_bounds.height
+        );
+        assert!(
+            laid_out_card.card_screen_bounds.width
+                <= laid_out_card.viewport_screen_bounds.width + 1.0,
+            "is_container={is_container}: 1:1 card outer width must stay bounded within stream viewport"
+        );
+
+        // Verify uncached height estimator matches 1:1 laid-out card height within <= 4px!
+        app.tab_mut(active_tab)
+            .measured_layout_cache
+            .write()
+            .unwrap()
+            .card_heights
+            .clear();
+        {
+            let st = app.tab_mut(active_tab);
+            st.viewport_width = laid_out_card.viewport_screen_bounds.width;
+            st.viewport_height = laid_out_card.viewport_screen_bounds.height;
+        }
+        let est_1to1_h = {
+            let st = app.tab(active_tab);
+            let idx_data = st.stream_index();
+            let kind = app.chan_kind_of(active_tab).unwrap();
+            let stream = st.post_stream(&kind).unwrap();
+            let item0 = stream.get(0).unwrap();
+            st.estimate_stream_post_height_with_card_width(
+                &item0,
+                is_container,
+                &idx_data,
+                1.0,
+                CardWidthMode::Tight,
+                0.0,
+            )
+        };
+        assert!(
+            (est_1to1_h - laid_out_card.card_screen_bounds.height).abs() <= 4.0,
+            "is_container={is_container}: 1:1 estimator ({est_1to1_h:.1}px) must match actual height ({:.1}px) within <= 4px",
+            laid_out_card.card_screen_bounds.height
+        );
+
+        // 3. Shift+LeftClick toggles 1:1 -> Fit, 'z' toggles Fit -> 1:1, and normal LeftClick collapses 1:1 -> Thumbnail!
+        click_at(
+            &mut app,
+            &mut tree,
+            Point::new(
+                laid_out_media.card_screen_bounds.x + 30.0,
+                laid_out_media.card_screen_bounds.y + 30.0,
+            ),
+            true,
+        );
+        assert_eq!(
+            app.tab(active_tab).media_expansion_mode_at_path(&[960_000]),
+            MediaExpansionMode::Fit
+        );
+        let _ = app.cmd(AppCommand::ToggleMediaZoom);
+        assert_eq!(
+            app.tab(active_tab).media_expansion_mode_at_path(&[960_000]),
+            MediaExpansionMode::FullResolution
+        );
+        let media_again =
+            find_id(&app, &mut tree, post_media_id(&[960_000])).expect("media before collapse");
+        click_at(
+            &mut app,
+            &mut tree,
+            Point::new(
+                media_again.card_screen_bounds.x + 30.0,
+                media_again.card_screen_bounds.y + 30.0,
+            ),
+            false,
+        );
+        assert_eq!(
+            app.tab(active_tab).media_expansion_mode_at_path(&[960_000]),
+            MediaExpansionMode::Thumbnail
+        );
+
+        // 4. Inline nested reply ([960000, 960001]): 'c' -> 'J' -> 'e' -> click [1:1] button!
+        let _ = app.cmd(AppCommand::TogglePostNesting);
+        let _ = app.cmd(AppCommand::NavigateNextNested);
+        assert_eq!(
+            app.tab(active_tab).focused_nested_path,
+            Some(vec![960_000, 960_001])
+        );
+        let _ = app.cmd(AppCommand::ToggleInlineExpand);
+        assert_eq!(
+            app.tab(active_tab)
+                .media_expansion_mode_at_path(&[960_000, 960_001]),
+            MediaExpansionMode::Fit
+        );
+        let nested_zoom_btn = find_id(&app, &mut tree, post_media_zoom_id(&[960_000, 960_001]))
+            .expect("nested reply [1:1] zoom button");
+        click_at(
+            &mut app,
+            &mut tree,
+            Point::new(
+                nested_zoom_btn.card_screen_bounds.center_x(),
+                nested_zoom_btn.card_screen_bounds.center_y(),
+            ),
+            false,
+        );
+        assert_eq!(
+            app.tab(active_tab)
+                .media_expansion_mode_at_path(&[960_000, 960_001]),
+            MediaExpansionMode::FullResolution
+        );
+    }
+}
+
+#[test]
+fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
+    use iced::advanced::layout::{Layout, Limits};
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::shell::{Bus, Waker};
+    use iced::advanced::widget::Operation;
+    use iced::advanced::widget::operation::Outcome;
+    use iced::advanced::{Shell, Widget};
+    use iced::{Point, Rectangle, Size};
+    use rschan::bough_iced::{BodyClickedToken, BodyHighlight, BodyLineHighlighter, find_bounds};
+    use rschan::gui::components::rich_comment::{
+        ChanLineHighlighter, chan_body_highlighter, chan_token_to_quote_target,
+    };
+    use rschan::gui::components::thread_view::post_card_id;
+    use rschan::model::api::Thread;
+    use rschan::model::api::post::{Post, QuoteTarget};
+    use rschan::model::command::AppCommand;
+
+    // 1. ChanLineHighlighter plugs >>quote, >>>/board/thread, URL, and >greentext into BodyLineHighlighter
+    let hl = ChanLineHighlighter;
+    let line = ">implying >>123456 and >>>/g/999999 at https://crates.io real";
+    let spans = hl.highlight_line(line);
+    assert_eq!(
+        spans,
+        vec![
+            (0..10, BodyHighlight::AccentGreen),
+            (10..18, BodyHighlight::Accent),
+            (18..23, BodyHighlight::AccentGreen),
+            (23..35, BodyHighlight::Accent),
+            (35..39, BodyHighlight::AccentGreen),
+            (39..56, BodyHighlight::Accent),
+            (56..61, BodyHighlight::AccentGreen),
+        ]
+    );
+
+    let shared_hl = chan_body_highlighter();
+    let tok_local = shared_hl.token_at_col(line, 12).expect("local quote token");
+    assert_eq!(
+        chan_token_to_quote_target(&tok_local),
+        Some(QuoteTarget::Local(123_456))
+    );
+    let tok_cross = shared_hl
+        .token_at_col(line, 26)
+        .expect("cross-thread quote token");
+    assert_eq!(
+        chan_token_to_quote_target(&tok_cross),
+        Some(QuoteTarget::CrossThread {
+            board_code: "g".to_string(),
+            thread_no: 999_999,
+            post_no: None,
+        })
+    );
+    let tok_url = shared_hl.token_at_col(line, 44).expect("url token");
+    assert_eq!(
+        tok_url,
+        BodyClickedToken::Url("https://crates.io".to_string())
+    );
+    assert_eq!(
+        chan_token_to_quote_target(&tok_url),
+        Some(QuoteTarget::Url("https://crates.io".to_string()))
+    );
+
+    // 2. Live ReadOnlyEditorGuard single-click vs drag-selection vs right-click jump + HydratedBodyPool pruning
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let renderer = rt
+        .block_on(<iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        ))
+        .expect("tiny-skia renderer");
+
+    let win_size = Size::new(1024.0, 760.0);
+    let viewport = Rectangle::with_size(win_size);
+    let limits = Limits::new(Size::ZERO, win_size);
+
+    let mut app = create_test_app();
+    let tab_id = app.add_tab(
+        None,
+        "/g/ - #970000",
+        TabKind::thread("g", 970_000, "Selectable Body Test", "4chan"),
+    );
+    let _ = app.select_tab(tab_id);
+
+    let posts: Vec<Post> = (0..140u64)
+        .map(|i| Post {
+            no: 970_000 + i,
+            resto: if i == 0 { 0 } else { 970_000 },
+            com: Some(if i == 1 {
+                "&gt;&gt;970000".to_string()
+            } else {
+                format!("Post body #{i}")
+            }),
+            ..Default::default()
+        })
+        .collect();
+    let _ = app.send(Message::ThreadLoaded {
+        tab_id,
+        result: Ok(Thread { posts }),
+    });
+
+    // Pool is backed by bough_iced::HydratedBodyPool<NestedReplyPath> and prunes >80 stream offscreen items
+    assert!(app.tab(tab_id).comment_contents.pool().len() < 80);
+    assert!(app.tab(tab_id).comment_contents.contains_key(&[970_001]));
+    assert!(!app.tab(tab_id).comment_contents.contains_key(&[970_139]));
+
+    let mut tree = iced::advanced::widget::Tree::empty();
+    let card1_bounds = {
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &limits);
+        let sz = tree.size;
+        let mut op = find_bounds(post_card_id(970_001));
+        root.operate(
+            &mut tree,
+            Layout::new(sz),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+        match op.finish() {
+            Outcome::Some(Some(pl)) => pl.card_screen_bounds,
+            _ => panic!("expected post 970001 bounds"),
+        }
+    };
+
+    // Quote `>>970000` sits at the start of post #970001's comment body (~36px below card top, ~24px from left)
+    let quote_pt = Point::new(card1_bounds.x + 24.0, card1_bounds.y + 38.0);
+
+    // Single left-click (press + release without drag) toggles inline quote nesting [970001, 970000]
+    {
+        let msgs = {
+            let mut root = app.view();
+            tree.diff(&mut root);
+            root.layout(&mut tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+            root.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                Layout::new(sz),
+                iced::mouse::Cursor::Available(quote_pt),
+                &renderer,
+                &mut ui_shell,
+                &viewport,
+            );
+            root.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )),
+                Layout::new(sz),
+                iced::mouse::Cursor::Available(quote_pt),
+                &renderer,
+                &mut ui_shell,
+                &viewport,
+            );
+            drop(ui_shell);
+            bus.into_iter().collect::<Vec<_>>()
+        };
+        for m in msgs {
+            let _ = app.shell.update(m);
+        }
+    }
+    assert!(
+        app.tab(tab_id)
+            .nested_quotes
+            .contains(&(vec![970_001], 970_000)),
+        "Single-click release on >>970000 in SelectableBody must expand inline nested quote"
+    );
+
+    // Drag-selecting across >>970000 must select text WITHOUT collapsing the nested quote!
+    {
+        let drag_end = Point::new(quote_pt.x + 55.0, quote_pt.y);
+        let msgs = {
+            let mut root = app.view();
+            tree.diff(&mut root);
+            root.layout(&mut tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+            root.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                Layout::new(sz),
+                iced::mouse::Cursor::Available(Point::new(card1_bounds.x + 16.0, quote_pt.y)),
+                &renderer,
+                &mut ui_shell,
+                &viewport,
+            );
+            root.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: drag_end }),
+                Layout::new(sz),
+                iced::mouse::Cursor::Available(drag_end),
+                &renderer,
+                &mut ui_shell,
+                &viewport,
+            );
+            root.update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                    iced::mouse::Button::Left,
+                )),
+                Layout::new(sz),
+                iced::mouse::Cursor::Available(drag_end),
+                &renderer,
+                &mut ui_shell,
+                &viewport,
+            );
+            drop(ui_shell);
+            bus.into_iter().collect::<Vec<_>>()
+        };
+        for m in msgs {
+            let _ = app.shell.update(m);
+        }
+    }
+    assert!(
+        app.tab(tab_id)
+            .nested_quotes
+            .contains(&(vec![970_001], 970_000)),
+        "Drag-selection release over >>970000 must NOT toggle/collapse inline nested quote"
+    );
+
+    // Jumping to bottom ('G') hydrates tail post #970139 and prunes unmounted top root comments
+    let _ = app.cmd(AppCommand::NavigateBottom);
+    assert!(app.tab(tab_id).comment_contents.contains_key(&[970_139]));
+    assert!(!app.tab(tab_id).comment_contents.contains_key(&[970_002]));
+    assert!(
+        app.tab(tab_id)
+            .comment_contents
+            .contains_key(&[970_001, 970_000]),
+        "Expanded nested reply buffer must remain retained across window pruning"
+    );
+}
+
+#[tokio::test]
+async fn test_post_stream_projects_virtual_stream_subkey_and_mounts_keyed_virtual_column() {
+    use bough_core::MediaExpansionMode;
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::Widget;
+    use iced::Size;
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::command::AppCommand;
+
+    let renderer = <iced::Renderer as Headless>::new(
+        iced::advanced::renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("headless renderer");
+
+    let mut app = create_test_app();
+    let container_id = app.add_tab(None, "Tech Merged", TabKind::Container);
+    let thread_id = app.add_tab(
+        Some(container_id),
+        "/g/ - #880000",
+        TabKind::thread("g", 880_000, "VirtualStream SubKey", "4chan"),
+    );
+    let _ = app.select_tab(thread_id);
+
+    let posts: Vec<Post> = (0..100u64)
+        .map(|i| Post {
+            no: 880_000 + i,
+            resto: if i == 0 { 0 } else { 880_000 },
+            com: Some(if i == 0 {
+                "OP root post".to_string()
+            } else {
+                format!("&gt;&gt;880000 Reply #{i} body")
+            }),
+            tim: Some(1_700_880_000 + i),
+            ext: Some(".png".to_string()),
+            tn_w: Some(150),
+            tn_h: Some(150),
+            w: Some(1400),
+            h: Some(900),
+            ..Default::default()
+        })
+        .collect();
+
+    let _ = app.send(Message::ThreadLoaded {
+        tab_id: thread_id,
+        result: Ok(Thread { posts }),
+    });
+
+    // Nest replies under OP (`c`), step onto first nested reply (`J`), expand & 1:1 zoom nested media (`e`, `z`)
+    let _ = app.cmd(AppCommand::TogglePostNesting);
+    let _ = app.cmd(AppCommand::NavigateNextNested);
+    assert_eq!(
+        app.tab(thread_id).focused_nested_path,
+        Some(vec![880_000, 880_001])
+    );
+    let _ = app.cmd(AppCommand::ToggleInlineExpand);
+    let _ = app.cmd(AppCommand::ToggleMediaZoom);
+
+    // Verify `TabSession::post_virtual_stream` projects root + `NestedReplyPath` sub_focus & FullResolution media
+    let vs = app.tab(thread_id).post_virtual_stream(1200.0, 800.0);
+    assert_eq!(vs.focused_idx, 0);
+    assert_eq!(vs.sub_focus, Some(vec![880_000, 880_001]));
+    assert_eq!(
+        vs.media_expansion_mode(880_000, Some(&vec![880_000, 880_001])),
+        MediaExpansionMode::FullResolution
+    );
+    assert_eq!(
+        vs.media_expansion_mode(880_000, None),
+        MediaExpansionMode::Thumbnail
+    );
+
+    // Layout Thread view and verify KeyedVirtualColumn populates MeasuredLayoutCache
+    {
+        let mut root = app.view();
+        let mut tree = iced::advanced::widget::Tree::empty();
+        tree.diff(&mut root);
+        root.layout(
+            &mut tree,
+            &renderer,
+            &Limits::new(Size::ZERO, Size::new(1280.0, 840.0)),
+        );
+    }
+    {
+        let cache = app.tab(thread_id).measured_layout_cache.read().unwrap();
+        assert!(!cache.card_heights.is_empty());
+        assert!(cache.total_content_height > 800.0);
+    }
+
+    // Switch to PluginMerged Container view and verify KeyedVirtualColumn virtualizes & populates MeasuredLayoutCache
+    let _ = app.select_tab(container_id);
+    {
+        let mut root = app.view();
+        let mut tree = iced::advanced::widget::Tree::empty();
+        tree.diff(&mut root);
+        root.layout(
+            &mut tree,
+            &renderer,
+            &Limits::new(Size::ZERO, Size::new(1280.0, 840.0)),
+        );
+    }
+    {
+        let cache = app.tab(container_id).measured_layout_cache.read().unwrap();
+        assert!(!cache.card_y_offsets.is_empty());
+        assert!(
+            cache.card_y_offsets.len() < 80,
+            "100-post PluginMerged Container must mount only the virtualized window via KeyedVirtualColumn"
+        );
+        assert!(cache.total_content_height > 1000.0);
+    }
 }
 
 

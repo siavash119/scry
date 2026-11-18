@@ -329,10 +329,17 @@ impl ChanPlugin {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let (realign_nav, view_mode, changed) = {
                         let state = tabs.entry_or_default(id, is_private);
+                        let prev_vs = state
+                            .post_virtual_stream(viewport.bounds.width, viewport.bounds.height);
                         let new_y = viewport.absolute_offset().y;
                         let new_content_h = viewport.content.height;
                         let y_unchanged = (state.scroll_y - new_y).abs() < 0.5;
-                        let h_unchanged = (state.content_height - new_content_h).abs() < 1.0;
+                        let within_deadband = prev_vs.is_within_scroll_deadband(
+                            new_y,
+                            new_content_h,
+                            state.viewport_width,
+                            state.viewport_height,
+                        );
                         let suppress_clamp =
                             std::mem::take(&mut state.suppress_next_scroll_focus_clamp);
                         state.scroll_y = new_y;
@@ -340,7 +347,7 @@ impl ChanPlugin {
                         state.viewport_height = viewport.bounds.height;
                         state.viewport_width = viewport.bounds.width;
                         state.content_height = new_content_h;
-                        if y_unchanged && h_unchanged && state.pending_scroll_realign.is_none() {
+                        if within_deadband && state.pending_scroll_realign.is_none() {
                             (None, state.view_mode, false)
                         } else {
                             let inserted = state.ensure_comment_contents_for_scroll();
@@ -429,6 +436,12 @@ impl ChanPlugin {
             PostStreamMessage::ToggleExpandMedia(path) => {
                 if let (Some(id), Some(kind)) = (active_id, active_kind) {
                     return self.toggle_media_at_path(tabs, topo, id, &kind, path, false);
+                }
+                Task::none()
+            }
+            PostStreamMessage::ToggleZoomMedia(path) => {
+                if let (Some(id), Some(kind)) = (active_id, active_kind) {
+                    return self.toggle_media_zoom_at_path(tabs, topo, id, &kind, path, false);
                 }
                 Task::none()
             }
@@ -528,6 +541,7 @@ impl ChanPlugin {
                     && let Some(state) = tabs.get_mut(id)
                 {
                     state.expanded_media.clear();
+                    state.zoomed_media.clear();
                 }
                 Task::none()
             }
@@ -624,6 +638,78 @@ impl ChanPlugin {
                                 out,
                                 Message::PostStream(PostStreamMessage::QuoteLeftClicked {
                                     path,
+                                    target,
+                                }),
+                            );
+                        }
+                        crate::gui::app::state::CommentInteractionOutcome::QuoteSecondaryClicked(
+                            target,
+                        ) => {
+                            return self.update_inner(
+                                tabs,
+                                media,
+                                topo,
+                                out,
+                                Message::PostStream(PostStreamMessage::QuoteRightClicked {
+                                    target,
+                                }),
+                            );
+                        }
+                        crate::gui::app::state::CommentInteractionOutcome::ScrollDelta(delta) => {
+                            let scroller_id = if is_container {
+                                Id::new(CONTAINER_SCROLLABLE_ID)
+                            } else {
+                                Id::new(THREAD_SCROLLABLE_ID)
+                            };
+                            return scroll_by(
+                                scroller_id,
+                                AbsoluteOffset { x: 0.0, y: delta },
+                                iced::widget::operation::Animation::Instant,
+                            );
+                        }
+                        crate::gui::app::state::CommentInteractionOutcome::None => {}
+                    }
+                }
+                Task::none()
+            }
+            PostStreamMessage::CommentBodyEvent {
+                path,
+                post_no,
+                event,
+            } => {
+                if let Some(id) = active_id {
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    let outcome = {
+                        let state = tabs.entry_or_default(id, is_private);
+                        state.apply_comment_body_event(
+                            active_kind.as_ref(),
+                            path.clone(),
+                            post_no,
+                            event,
+                        )
+                    };
+                    match outcome {
+                        crate::gui::app::state::CommentInteractionOutcome::QuoteClicked(target) => {
+                            return self.update_inner(
+                                tabs,
+                                media,
+                                topo,
+                                out,
+                                Message::PostStream(PostStreamMessage::QuoteLeftClicked {
+                                    path,
+                                    target,
+                                }),
+                            );
+                        }
+                        crate::gui::app::state::CommentInteractionOutcome::QuoteSecondaryClicked(
+                            target,
+                        ) => {
+                            return self.update_inner(
+                                tabs,
+                                media,
+                                topo,
+                                out,
+                                Message::PostStream(PostStreamMessage::QuoteRightClicked {
                                     target,
                                 }),
                             );

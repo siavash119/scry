@@ -185,6 +185,11 @@ pub enum StreamScrollTarget<SubKey = ()> {
         sub_key: Option<SubKey>,
         align_top: bool,
     },
+    AlignBody {
+        index: usize,
+        sub_key: Option<SubKey>,
+        align_top: bool,
+    },
     SnapStart,
     SnapEnd,
 }
@@ -671,6 +676,85 @@ impl<SubKey> VirtualStream<SubKey> {
         }
     }
 
+    /// Cycles intra-card `sub_focus` forward (`is_down == true`: `None -> Some(first) -> ... -> Some(last) -> None`)
+    /// or backward (`is_down == false`: `None -> Some(last) -> ... -> Some(first) -> None`) within the
+    /// currently focused root item `focused_idx`, returning `None` when `sub_items` is empty.
+    pub fn navigate_sub_focus(
+        &mut self,
+        sub_items: &[SubKey],
+        is_down: bool,
+    ) -> Option<StreamScrollTarget<SubKey>>
+    where
+        SubKey: Clone + PartialEq,
+    {
+        if sub_items.is_empty() {
+            return None;
+        }
+        let next_sub = if is_down {
+            match &self.sub_focus {
+                None => sub_items.first().cloned(),
+                Some(cur) => {
+                    if let Some(pos) = sub_items.iter().position(|s| s == cur) {
+                        if pos + 1 < sub_items.len() {
+                            sub_items.get(pos + 1).cloned()
+                        } else {
+                            None
+                        }
+                    } else {
+                        sub_items.first().cloned()
+                    }
+                }
+            }
+        } else {
+            match &self.sub_focus {
+                None => sub_items.last().cloned(),
+                Some(cur) => {
+                    if let Some(pos) = sub_items.iter().position(|s| s == cur) {
+                        if pos > 0 {
+                            sub_items.get(pos - 1).cloned()
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }
+            }
+        };
+        self.sub_focus = next_sub.clone();
+        Some(StreamScrollTarget::FocusStep {
+            index: self.focused_idx,
+            sub_key: next_sub,
+            is_down,
+        })
+    }
+
+    /// Returns a [`StreamScrollTarget::AlignEdge`] targeting the currently focused root item (or
+    /// active intra-card `sub_focus`).
+    pub fn align_focused(&self, align_top: bool) -> StreamScrollTarget<SubKey>
+    where
+        SubKey: Clone,
+    {
+        StreamScrollTarget::AlignEdge {
+            index: self.focused_idx,
+            sub_key: self.sub_focus.clone(),
+            align_top,
+        }
+    }
+
+    /// Returns a [`StreamScrollTarget::AlignBody`] targeting only the main body container of the
+    /// currently focused root item (or active intra-card `sub_focus`), excluding nested child cards.
+    pub fn align_focused_body(&self, align_top: bool) -> StreamScrollTarget<SubKey>
+    where
+        SubKey: Clone,
+    {
+        StreamScrollTarget::AlignBody {
+            index: self.focused_idx,
+            sub_key: self.sub_focus.clone(),
+            align_top,
+        }
+    }
+
     /// Jumps focus to the first item (`0`) and snaps `scroll_y` to the top (`0.0`).
     pub fn navigate_top(&mut self, len: usize) -> Option<StreamScrollTarget<SubKey>> {
         if len == 0 {
@@ -806,6 +890,21 @@ impl<SubKey> VirtualStream<SubKey> {
             cursor = bottom + spacing;
         }
         let raw_total_h = (cursor - spacing + pad).max(1.0);
+        self.clamp_focus_to_viewport_bounds(&raw_bounds, raw_total_h)
+    }
+
+    /// Symmetrically clamps `focused_idx` inside `[scroll_y, scroll_y + viewport_height]` over
+    /// explicit `(item_idx, top_px, bottom_px)` card bounds (supporting both dense `0..len` streams
+    /// and filtered sparse index sets), clearing `sub_focus` whenever `focused_idx` moves.
+    pub fn clamp_focus_to_viewport_bounds(
+        &mut self,
+        raw_bounds: &[(usize, f32, f32)],
+        raw_total_h: f32,
+    ) -> bool {
+        if raw_bounds.is_empty() {
+            return false;
+        }
+        let raw_total_h = raw_total_h.max(1.0);
 
         if (self.content_height - 1000.0).abs() < 1.0 && raw_total_h > 0.0 {
             self.content_height = raw_total_h;
@@ -818,8 +917,8 @@ impl<SubKey> VirtualStream<SubKey> {
         };
 
         let scaled_bounds: Vec<(usize, f32, f32)> = raw_bounds
-            .into_iter()
-            .map(|(idx, top, bottom)| (idx, top * scale, bottom * scale))
+            .iter()
+            .map(|&(idx, top, bottom)| (idx, top * scale, bottom * scale))
             .collect();
 
         let vp_top = self.scroll_y.max(0.0);
@@ -834,7 +933,10 @@ impl<SubKey> VirtualStream<SubKey> {
             overlap >= min_overlap
         };
 
-        let current_entry = scaled_bounds.get(self.focused_idx).copied();
+        let current_entry = scaled_bounds
+            .iter()
+            .copied()
+            .find(|&(idx, _, _)| idx == self.focused_idx);
         let scrolled_down = if let Some((_, cur_top, cur_bottom)) = current_entry {
             if is_substantially_visible(cur_top, cur_bottom) {
                 return false;
@@ -923,6 +1025,7 @@ impl<SubKey> VirtualStream<SubKey> {
             new_viewport_h,
             new_content_h,
         ) {
+            self.suppress_next_scroll_focus_clamp = false;
             return ScrollUpdateOutcome {
                 accepted: false,
                 focus_clamped: false,

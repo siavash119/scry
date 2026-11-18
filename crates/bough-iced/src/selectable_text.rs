@@ -685,6 +685,11 @@ impl<SubKey> HydratedBodyPool<SubKey> {
     pub fn clear(&mut self) {
         self.entries.clear();
     }
+
+    pub fn retain(&mut self, mut predicate: impl FnMut(u64, Option<&SubKey>) -> bool) {
+        self.entries
+            .retain(|k, _| predicate(k.item_key, k.sub_key.as_ref()));
+    }
 }
 
 impl<SubKey: Clone + Eq + Hash> HydratedBodyPool<SubKey> {
