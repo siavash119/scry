@@ -11,8 +11,12 @@ use bough_iced::{
     toolbar_toggle_button,
 };
 
-use crate::gui::components::rich_comment::{ChanHighlight, ChanHighlighter};
+use crate::gui::components::rich_comment::chan_body_highlighter;
 use bough_iced::theme::{AppPalette, checkbox_style, text_editor_style, text_input_style};
+use bough_iced::{
+    BodyHighlight, BodyHighlighterSettings, BodyTextParser, compute_body_highlighter_fingerprint,
+    format_body_highlight,
+};
 use crate::model::api::{CaptchaChallenge, PostSubmissionOutcome};
 use crate::model::session::{
     DeleteConfirmationState, PostDestination, PostDestinationOption, PostDraft,
@@ -909,8 +913,10 @@ impl QuickReplyPanel {
             .boxed()
         } else {
             let editor_content = comment_editor.unwrap_or(&composer_cache.empty_comment_editor);
-            let highlighter_settings =
-                ChanHighlighter::settings_for_comment(editor_content, None, palette);
+            let highlighter_settings = BodyHighlighterSettings {
+                fingerprint: compute_body_highlighter_fingerprint(editor_content, None, palette, 0),
+                highlighter: chan_body_highlighter(),
+            };
             text_editor(editor_content)
                 .id(iced::widget::Id::new(QUICK_REPLY_COMMENT_INPUT_ID))
                 .placeholder("Write comment or >>quote...")
@@ -921,20 +927,9 @@ impl QuickReplyPanel {
                 .padding([6, 8])
                 .size(12)
                 .style(move |_t, status| text_editor_style(&p, status))
-                .highlight_with::<ChanHighlighter>(
+                .highlight_with::<BodyTextParser>(
                     highlighter_settings,
-                    move |highlight: ChanHighlight, _theme: &iced::Theme| match highlight {
-                        ChanHighlight::Greentext => iced::advanced::text::highlighter::Style {
-                            color: Some(p.accent_green),
-                            style: None,
-                        },
-                        ChanHighlight::Quote | ChanHighlight::Url => {
-                            iced::advanced::text::highlighter::Style {
-                                color: Some(p.accent),
-                                style: None,
-                            }
-                        }
-                    },
+                    move |hl: BodyHighlight, _theme: &iced::Theme| format_body_highlight(hl, &p),
                 )
                 .boxed()
         };

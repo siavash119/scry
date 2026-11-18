@@ -94,6 +94,11 @@ pub enum ArchiveMessage {
         thread_no: u64,
         action: iced::widget::text_editor::Action,
     },
+    CommentBodyEvent {
+        path: Vec<u64>,
+        thread_no: u64,
+        event: bough_iced::SelectableBodyEvent,
+    },
     Scrolled(iced::widget::scrollable::Viewport),
 }
 
@@ -1140,10 +1145,10 @@ impl ArchiveView {
                 13.0,
                 is_comment_expanded,
                 ArchiveMessage::ToggleExpandComment(thread_no),
-                |path, t_no, action| ArchiveMessage::CommentAction {
+                |path, t_no, event| ArchiveMessage::CommentBodyEvent {
                     path,
                     thread_no: t_no,
-                    action,
+                    event,
                 },
             )
         });

@@ -1257,6 +1257,22 @@ pub fn resolve_post_card_width(
     available_stream_width: f32,
     spec: &PostCardWidthSpec<'_>,
 ) -> (Length, f32) {
+    let media_mode = if spec.is_expanded_media {
+        MediaExpansionMode::Fit
+    } else {
+        MediaExpansionMode::Thumbnail
+    };
+    resolve_post_card_width_with_mode(ctx, available_stream_width, spec, media_mode)
+}
+
+/// Resolves the `Length` and effective outer pixel width for a `PostCard` with an explicit
+/// [`MediaExpansionMode`] (`Thumbnail`, `Fit`, or `FullResolution`).
+pub fn resolve_post_card_width_with_mode(
+    ctx: ViewContext<'_, '_>,
+    available_stream_width: f32,
+    spec: &PostCardWidthSpec<'_>,
+    media_mode: MediaExpansionMode,
+) -> (Length, f32) {
     let avail = available_stream_width.max(200.0);
     let max_outer = if spec.max_outer_width > 0.0 {
         ctx.effective_max_card_width(avail)
@@ -1291,7 +1307,13 @@ pub fn resolve_post_card_width(
         max_expanded_height: max_exp_h,
         ..*spec
     };
-    let u_spec = normalized.to_universal_card_spec();
+    let mut u_spec = normalized.to_universal_card_spec();
+    u_spec.media = post_media_spec_from_metadata(
+        normalized.post,
+        normalized.max_thumb_box,
+        max_exp_h,
+        media_mode,
+    );
     let (width_len, outer_w, _) = compute_universal_card_geometry(
         &u_spec,
         ctx.post_card_width_mode,
@@ -1315,10 +1337,31 @@ pub fn build_stream_post_universal_card_spec<'a>(
     viewport_height: f32,
     is_matched: bool,
 ) -> UniversalCardSpec<'a> {
+    build_stream_post_universal_card_spec_inner(
+        session,
+        item,
+        is_container,
+        stream_index,
+        font_scale,
+        viewport_height,
+        is_matched,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_stream_post_universal_card_spec_inner<'a>(
+    session: &'a ModelTabSession,
+    item: &'a StreamPostRef<'a>,
+    is_container: bool,
+    stream_index: &'a StreamIndexData,
+    font_scale: f32,
+    viewport_height: f32,
+    is_matched: bool,
+    exact_shaping: bool,
+) -> UniversalCardSpec<'a> {
     let post = item.post;
-    let is_you = session.is_you_post(post.no);
-    let quotes_you = session.quotes_you_post(post);
-    let media_mode = if post.has_file() {
+    let media_mode = if post.has_file() && !session.expanded_media.is_empty() {
         session.media_expansion_mode_at_path(&[post.no])
     } else {
         MediaExpansionMode::Thumbnail
@@ -1326,40 +1369,55 @@ pub fn build_stream_post_universal_card_spec<'a>(
     let max_thumb_box = if is_container { 175.0 } else { 200.0 };
     let max_exp_h = (viewport_height - 140.0).max(200.0);
 
-    let (mut header_items, right_header_items) = build_post_header_specs(
-        post,
-        font_scale,
-        false,
-        "#",
-        true,
-        true,
-        true,
-        is_you,
-        quotes_you,
-        true,
-        true,
-        true,
-        &[],
-        &[],
-        &[],
-    );
-    if is_container {
-        // Insert container source badge right after the selection button (`index 1`)
-        let insert_pos = usize::from(!header_items.is_empty());
-        header_items.insert(
-            insert_pos,
-            bough_iced::HeaderItemSpec {
-                label: Cow::Owned(format!("/{}/#{}", item.board_code, item.thread_no)),
-                font_size: 11.0,
-                horizontal_padding: 8.0,
-            },
+    let (header_items, right_header_items, sub_header_texts) = if exact_shaping {
+        let is_you = session.is_you_post(post.no);
+        let quotes_you = session.quotes_you_post(post);
+        let (mut hdr, right_hdr) = build_post_header_specs(
+            post,
+            font_scale,
+            false,
+            "#",
+            true,
+            true,
+            true,
+            is_you,
+            quotes_you,
+            true,
+            true,
+            true,
+            &[],
+            &[],
+            &[],
         );
-    }
-
-    let mut sub_header_texts = Vec::new();
-    if post.has_file() {
-        sub_header_texts.push(Cow::Owned(post_file_info_text(post)));
-    }
+        if is_container {
+            let insert_pos = usize::from(!hdr.is_empty());
+            hdr.insert(
+                insert_pos,
+                bough_iced::HeaderItemSpec {
+                    label: Cow::Owned(format!("/{}/#{}", item.board_code, item.thread_no)),
+                    font_size: 11.0,
+                    horizontal_padding: 8.0,
+                },
+            );
+        }
+        let mut subs = Vec::new();
+        if post.has_file() {
+            subs.push(Cow::Owned(post_file_info_text(post)));
+        }
+        (hdr, right_hdr, subs)
+    } else {
+        let hdr = vec![bough_iced::HeaderItemSpec {
+            label: Cow::Borrowed("☐"),
+            font_size: 11.0,
+            horizontal_padding: 4.0,
+        }];
+        let subs = if post.has_file() {
+            vec![Cow::Borrowed("file")]
+        } else {
+            Vec::new()
+        };
+        (hdr, Vec::new(), subs)
+    };
 
     let extra_header_height = if session
         .delete_confirm
@@ -1383,15 +1441,20 @@ pub fn build_stream_post_universal_card_spec<'a>(
         .get(&post.no)
         .filter(|r| !r.is_empty())
         .map(|replies| {
-            let has_you_reply = replies.iter().any(|r_no| session.you_posts.contains_key(r_no));
-            let sample = if has_you_reply {
-                format!(">>{} (You)", replies[0])
+            let sample = if exact_shaping {
+                let has_you_reply =
+                    replies.iter().any(|r_no| session.you_posts.contains_key(r_no));
+                if has_you_reply {
+                    Cow::Owned(format!(">>{} (You)", replies[0]))
+                } else {
+                    Cow::Owned(format!(">>{}", replies[0]))
+                }
             } else {
-                format!(">>{}", replies[0])
+                Cow::Borrowed(">>100000")
             };
             WrappedPillsSpec {
                 prefix_label: Some(Cow::Borrowed("Replies:")),
-                sample_label: Cow::Owned(sample),
+                sample_label: sample,
                 pill_count: replies.len(),
                 font_size: 11.0,
                 pill_horizontal_padding: 8.0,
@@ -1444,9 +1507,6 @@ pub fn build_stream_post_universal_card_spec<'a>(
     }
 }
 
-/// Re-export Bough's shared [`bough_iced::MeasuredLayoutCache`] as [`MeasuredPostLayoutCache`].
-pub type MeasuredPostLayoutCache = bough_iced::MeasuredLayoutCache;
-
 /// Computes the `u64` geometry cache key via [`bough_iced::compute_stream_geometry_key`]
 /// covering every state field that changes `PostCard` geometry.
 pub fn layout_geometry_key_with_card_width(
@@ -1458,12 +1518,11 @@ pub fn layout_geometry_key_with_card_width(
     width_mode: PostCardWidthMode,
     max_card_width: f32,
 ) -> u64 {
+    let vs = session.post_virtual_stream(viewport_width, viewport_height);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     is_container.hash(&mut hasher);
-    session.expanded_media.hash(&mut hasher);
-    session.zoomed_media.hash(&mut hasher);
+    vs.expansion_state_hash().hash(&mut hasher);
     session.nested_quotes.hash(&mut hasher);
-    session.expanded_comments.hash(&mut hasher);
     session.you_posts.len().hash(&mut hasher);
     session.in_page_search_highlight.hash(&mut hasher);
     if let Some(ref dc) = session.delete_confirm {
@@ -1477,7 +1536,7 @@ pub fn layout_geometry_key_with_card_width(
         width_mode,
         max_card_width,
         hasher.finish(),
-        !session.expanded_media.is_empty(),
+        !vs.expanded_media.is_empty(),
     )
 }
 
@@ -1509,7 +1568,7 @@ pub fn compute_stream_post_card_geometry(
     is_matched: bool,
     exact_shaping: bool,
 ) -> (f32, f32) {
-    let spec = build_stream_post_universal_card_spec(
+    let spec = build_stream_post_universal_card_spec_inner(
         session,
         item,
         is_container,
@@ -1517,6 +1576,7 @@ pub fn compute_stream_post_card_geometry(
         font_scale,
         viewport_height,
         is_matched,
+        exact_shaping,
     );
     let (_, outer_w, outer_h) = compute_universal_card_geometry(
         &spec,
@@ -1535,7 +1595,7 @@ pub fn compute_stream_post_card_geometry(
 #[allow(clippy::too_many_arguments)]
 pub fn estimate_post_card_height(
     session: &ModelTabSession,
-    cache: &RwLock<MeasuredPostLayoutCache>,
+    cache: &RwLock<bough_iced::MeasuredLayoutCache>,
     item: &StreamPostRef<'_>,
     is_container: bool,
     stream_index: &StreamIndexData,

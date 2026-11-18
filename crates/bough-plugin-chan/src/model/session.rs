@@ -402,108 +402,7 @@ pub struct StreamVisibilityCache {
     pub visible_you_reply_indices: Vec<usize>,
 }
 
-/// Describes up to two contiguous index ranges of visible posts to mount in a virtualized
-/// `PostStreamView`, along with exact pixel heights for top, middle, and bottom `Space` spacers.
-#[derive(Debug, Clone, PartialEq)]
-pub struct VirtualStreamPlan {
-    pub top_spacer_px: f32,
-    pub first_range: std::ops::Range<usize>,
-    pub middle_spacer_px: f32,
-    pub second_range: Option<std::ops::Range<usize>>,
-    pub bottom_spacer_px: f32,
-}
-
-/// Computes the virtualized window plan for a `PostStreamView` given per-item heights
-/// (`est_heights`), scroll offset (`scroll_y`), viewport height (`viewport_height`), and optional
-/// visible index of the focused post (`focused_vis_idx`).
-///
-/// Streams with `<= 80` visible items are returned unvirtualized (`0..n` with zero spacers).
-pub fn compute_virtual_stream_plan(
-    est_heights: &[f32],
-    scroll_y: f32,
-    viewport_height: f32,
-    focused_vis_idx: Option<usize>,
-) -> VirtualStreamPlan {
-    let n = est_heights.len();
-    if n <= 80 {
-        return VirtualStreamPlan {
-            top_spacer_px: 0.0,
-            first_range: 0..n,
-            middle_spacer_px: 0.0,
-            second_range: None,
-            bottom_spacer_px: 0.0,
-        };
-    }
-
-    const CARD_SPACING: f32 = 12.0;
-    const CHUNK_SIZE: usize = 16;
-
-    let mut cum_y = Vec::with_capacity(n + 1);
-    let mut acc = 0.0f32;
-    cum_y.push(0.0);
-    for &h in est_heights {
-        acc += h.max(24.0) + CARD_SPACING;
-        cum_y.push(acc);
-    }
-
-    let vp_h = viewport_height.max(600.0);
-    let total_est_h = *cum_y.last().unwrap_or(&0.0);
-    let max_est_scroll = (total_est_h - vp_h).max(0.0);
-    let clamped_scroll = scroll_y.clamp(0.0, max_est_scroll);
-    let overscan = 900.0;
-
-    let raw_s_start = cum_y
-        .partition_point(|&y| y < (clamped_scroll - overscan).max(0.0))
-        .saturating_sub(1)
-        .min(n - 1);
-    let raw_s_end = cum_y
-        .partition_point(|&y| y <= clamped_scroll + vp_h + overscan)
-        .clamp((raw_s_start + 32).min(n), n);
-    let s_start = (raw_s_start / CHUNK_SIZE) * CHUNK_SIZE;
-    let s_end = (raw_s_end.div_ceil(CHUNK_SIZE) * CHUNK_SIZE).min(n);
-
-    let scroll_center_idx = cum_y
-        .partition_point(|&y| y < clamped_scroll)
-        .saturating_sub(1)
-        .min(n - 1);
-    let f_idx = focused_vis_idx.unwrap_or(scroll_center_idx).min(n - 1);
-    let f_chunk = (f_idx / CHUNK_SIZE) * CHUNK_SIZE;
-    let f_start = f_chunk.saturating_sub(CHUNK_SIZE);
-    let f_end = (f_chunk + CHUNK_SIZE * 3).min(n);
-
-    let spacer_px = |a: usize, b: usize| -> f32 {
-        if b > a {
-            ((cum_y[b] - cum_y[a]) - CARD_SPACING).max(0.0)
-        } else {
-            0.0
-        }
-    };
-
-    if f_start <= s_end + CHUNK_SIZE && s_start <= f_end + CHUNK_SIZE {
-        let u_start = s_start.min(f_start);
-        let u_end = s_end.max(f_end).min(n);
-        VirtualStreamPlan {
-            top_spacer_px: spacer_px(0, u_start),
-            first_range: u_start..u_end,
-            middle_spacer_px: 0.0,
-            second_range: None,
-            bottom_spacer_px: spacer_px(u_end, n),
-        }
-    } else {
-        let (r1, r2) = if s_start < f_start {
-            (s_start..s_end, f_start..f_end)
-        } else {
-            (f_start..f_end, s_start..s_end)
-        };
-        VirtualStreamPlan {
-            top_spacer_px: spacer_px(0, r1.start),
-            first_range: r1.clone(),
-            middle_spacer_px: spacer_px(r1.end, r2.start),
-            second_range: Some(r2.clone()),
-            bottom_spacer_px: spacer_px(r2.end, n),
-        }
-    }
-}
+pub use bough_core::{VirtualStreamPlan, compute_virtual_stream_plan};
 
 /// Route-specific loaded thread data and periodic auto-update state.
 #[derive(Debug, Clone)]
@@ -1362,108 +1261,14 @@ impl TabSession {
             }
         }
 
-        if raw_bounds.is_empty() {
-            return false;
+        let mut vs = self.post_virtual_stream(self.viewport_width, self.viewport_height);
+        let changed = vs.clamp_focus_to_viewport_bounds(&raw_bounds, raw_total_h);
+        self.content_height = vs.content_height;
+        if changed {
+            self.focused_idx = vs.focused_idx;
+            self.focused_nested_path = vs.sub_focus;
         }
-
-        if (self.content_height - 1000.0).abs() < 1.0 && raw_total_h > 0.0 {
-            self.content_height = raw_total_h;
-        }
-
-        let scale = if self.content_height > 0.0 && raw_total_h > 0.0 {
-            (self.content_height / raw_total_h).clamp(0.2, 5.0)
-        } else {
-            1.0
-        };
-
-        let scaled_bounds: Vec<(usize, f32, f32)> = raw_bounds
-            .into_iter()
-            .map(|(idx, top, bottom)| (idx, top * scale, bottom * scale))
-            .collect();
-
-        let vp_top = self.scroll_y.max(0.0);
-        let vp_h = self.viewport_height.max(200.0);
-        let vp_bottom = vp_top + vp_h;
-        let vp_center = 0.5 * (vp_top + vp_bottom);
-
-        let is_substantially_visible = |top: f32, bottom: f32| -> bool {
-            let card_h = (bottom - top).max(1.0);
-            let overlap = (bottom.min(vp_bottom) - top.max(vp_top)).max(0.0);
-            let min_overlap = (card_h.min(vp_h * 0.5) * 0.5).max(16.0).min(card_h);
-            overlap >= min_overlap
-        };
-
-        let current_entry = scaled_bounds
-            .iter()
-            .copied()
-            .find(|&(idx, _, _)| idx == self.focused_idx);
-
-        let scrolled_down = if let Some((_, cur_top, cur_bottom)) = current_entry {
-            if is_substantially_visible(cur_top, cur_bottom) {
-                return false;
-            }
-            let cur_center = 0.5 * (cur_top + cur_bottom);
-            cur_center < vp_center
-        } else {
-            true
-        };
-
-        let target_idx = if scrolled_down {
-            scaled_bounds
-                .iter()
-                .find(|&&(_, top, bottom)| is_substantially_visible(top, bottom))
-                .or_else(|| {
-                    scaled_bounds
-                        .iter()
-                        .filter(|&&(_, top, bottom)| bottom > vp_top && top < vp_bottom)
-                        .max_by(|a, b| {
-                            let ov_a = (a.2.min(vp_bottom) - a.1.max(vp_top)).max(0.0);
-                            let ov_b = (b.2.min(vp_bottom) - b.1.max(vp_top)).max(0.0);
-                            ov_a.partial_cmp(&ov_b).unwrap_or(std::cmp::Ordering::Equal)
-                        })
-                })
-                .or_else(|| {
-                    if vp_top <= scaled_bounds[0].1 {
-                        scaled_bounds.first()
-                    } else {
-                        scaled_bounds.last()
-                    }
-                })
-                .map(|&(idx, _, _)| idx)
-        } else {
-            scaled_bounds
-                .iter()
-                .rfind(|&&(_, top, bottom)| is_substantially_visible(top, bottom))
-                .or_else(|| {
-                    scaled_bounds
-                        .iter()
-                        .rev()
-                        .filter(|&&(_, top, bottom)| bottom > vp_top && top < vp_bottom)
-                        .max_by(|a, b| {
-                            let ov_a = (a.2.min(vp_bottom) - a.1.max(vp_top)).max(0.0);
-                            let ov_b = (b.2.min(vp_bottom) - b.1.max(vp_top)).max(0.0);
-                            ov_a.partial_cmp(&ov_b).unwrap_or(std::cmp::Ordering::Equal)
-                        })
-                })
-                .or_else(|| {
-                    if vp_bottom >= scaled_bounds[scaled_bounds.len() - 1].2 {
-                        scaled_bounds.last()
-                    } else {
-                        scaled_bounds.first()
-                    }
-                })
-                .map(|&(idx, _, _)| idx)
-        };
-
-        if let Some(new_idx) = target_idx
-            && new_idx != self.focused_idx
-        {
-            self.focused_idx = new_idx;
-            self.focused_nested_path = None;
-            true
-        } else {
-            false
-        }
+        changed
     }
 
     /// Returns `true` if `post_no` is tracked as a `(You)` post in this tab session.
@@ -2622,219 +2427,6 @@ impl TabSession {
         String::new()
     }
 
-    /// Collects the initial window of `(path, annotated_comment)` pairs to hydrate when a tab loads or switches.
-    pub fn collect_initial_comment_texts(&self) -> Vec<(NestedReplyPath, String)> {
-        let mut out = Vec::new();
-        if let Some(stream) = self.post_stream_with_board("") {
-            let idx_cache = self.stream_index();
-            let total = stream.len();
-            let (start, end) = if total <= 80 {
-                (0, total)
-            } else {
-                let s = self.focused_idx.saturating_sub(8);
-                let e = (self.focused_idx + 20).min(total);
-                (s, e)
-            };
-            for idx in start..end {
-                if let Some(item) = stream.get(idx)
-                    && let Some(clean) = idx_cache
-                        .clean_comments
-                        .get(&item.post.no)
-                        .cloned()
-                        .or_else(|| item.post.clean_com())
-                {
-                    out.push((vec![item.post.no], self.annotate_clean_com(clean)));
-                }
-            }
-            for (parent_path, quoted_no) in &self.nested_quotes {
-                let mut child_path = parent_path.clone();
-                child_path.push(*quoted_no);
-                if let Some(clean) = idx_cache
-                    .clean_comments
-                    .get(quoted_no)
-                    .cloned()
-                    .or_else(|| stream.find_by_no(*quoted_no).and_then(|i| i.post.clean_com()))
-                {
-                    out.push((child_path, self.annotate_clean_com(clean)));
-                }
-            }
-        }
-        if let Some(index) = self.board_data() {
-            for thread in &index.threads {
-                if let Some(op) = thread.op()
-                    && let Some(clean) = op.clean_com()
-                {
-                    out.push((vec![op.no], self.annotate_clean_com(clean)));
-                }
-                for reply in thread.replies() {
-                    if let Some(clean) = reply.clean_com() {
-                        out.push((vec![reply.no], self.annotate_clean_com(clean)));
-                    }
-                }
-            }
-        }
-        if let Some(catalog) = self.catalog_data() {
-            let total = catalog.len();
-            let (start, end) = if total <= 80 {
-                (0, total)
-            } else {
-                let s = self.focused_idx.saturating_sub(10);
-                let e = (self.focused_idx + 35).min(total);
-                (s, e)
-            };
-            for thread in &catalog[start..end] {
-                if let Some(ref com) = thread.com {
-                    out.push((vec![thread.no], crate::model::api::clean_html_comment(com)));
-                }
-            }
-        }
-        if let Some(records) = self.archive_threads() {
-            let total = records.len();
-            let (start, end) = if total <= 80 {
-                (0, total)
-            } else {
-                let s = self.focused_idx.saturating_sub(12);
-                let e = (self.focused_idx + 36).min(total);
-                (s, e)
-            };
-            for record in &records[start..end] {
-                if let Some(ref com) = record.comment {
-                    out.push((
-                        vec![record.thread_no],
-                        crate::model::api::clean_html_comment(com),
-                    ));
-                }
-            }
-        }
-        out
-    }
-
-    /// Collects `(path, annotated_comment)` pairs in a window around `idx` where `has_key` returns `false`.
-    pub fn collect_comment_texts_around_index(
-        &self,
-        idx: usize,
-        mut has_key: impl FnMut(&NestedReplyPath) -> bool,
-    ) -> Vec<(NestedReplyPath, String)> {
-        let mut out = Vec::new();
-        if let Some(stream) = self.post_stream_with_board("") {
-            let idx_cache = self.stream_index();
-            let total = stream.len();
-            let s = idx.saturating_sub(48);
-            let e = (idx + 48).min(total);
-            for i in s..e {
-                if let Some(item) = stream.get(i) {
-                    let key = vec![item.post.no];
-                    if !has_key(&key)
-                        && let Some(clean) = idx_cache
-                            .clean_comments
-                            .get(&item.post.no)
-                            .cloned()
-                            .or_else(|| item.post.clean_com())
-                    {
-                        out.push((key, self.annotate_clean_com(clean)));
-                    }
-                }
-            }
-        }
-        if let Some(index) = self.board_data()
-            && let Some(thread) = index.threads.get(idx)
-        {
-            if let Some(op) = thread.op() {
-                let key = vec![op.no];
-                if !has_key(&key)
-                    && let Some(clean) = op.clean_com()
-                {
-                    out.push((key, self.annotate_clean_com(clean)));
-                }
-            }
-            for reply in thread.replies() {
-                let key = vec![reply.no];
-                if !has_key(&key)
-                    && let Some(clean) = reply.clean_com()
-                {
-                    out.push((key, self.annotate_clean_com(clean)));
-                }
-            }
-        }
-        if let Some(catalog) = self.catalog_data()
-            && let Some(thread) = catalog.get(idx)
-        {
-            let key = vec![thread.no];
-            if !has_key(&key)
-                && let Some(ref com) = thread.com
-            {
-                out.push((key, crate::model::api::clean_html_comment(com)));
-            }
-        }
-        if let Some(records) = self.archive_threads() {
-            let total = records.len();
-            let s = idx.saturating_sub(32);
-            let e = (idx + 32).min(total);
-            for record in &records[s..e] {
-                let key = vec![record.thread_no];
-                if !has_key(&key)
-                    && let Some(ref com) = record.comment
-                {
-                    out.push((key, crate::model::api::clean_html_comment(com)));
-                }
-            }
-        }
-        out
-    }
-
-    /// Collects `(path, annotated_comment)` pairs around the active scroll viewport ratio where `has_key` returns `false`.
-    pub fn collect_comment_texts_for_scroll(
-        &self,
-        mut has_key: impl FnMut(&NestedReplyPath) -> bool,
-    ) -> Vec<(NestedReplyPath, String)> {
-        if self.content_height <= 0.0 {
-            return Vec::new();
-        }
-        let mut out = Vec::new();
-        let max_scroll = (self.content_height - self.viewport_height).max(1.0);
-        let ratio = (self.scroll_y / max_scroll).clamp(0.0, 1.0);
-        if let Some(stream) = self.post_stream_with_board("") {
-            let total = stream.len();
-            if total > 80 {
-                let idx_cache = self.stream_index();
-                let center = ((total as f32) * ratio) as usize;
-                let s = center.saturating_sub(24);
-                let e = (center + 28).min(total);
-                for i in s..e {
-                    if let Some(item) = stream.get(i) {
-                        let key = vec![item.post.no];
-                        if !has_key(&key)
-                            && let Some(clean) = idx_cache
-                                .clean_comments
-                                .get(&item.post.no)
-                                .cloned()
-                                .or_else(|| item.post.clean_com())
-                        {
-                            out.push((key, self.annotate_clean_com(clean)));
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(records) = self.archive_threads() {
-            let total = records.len();
-            if total > 80 {
-                let center = ((total as f32) * ratio) as usize;
-                let s = center.saturating_sub(24);
-                let e = (center + 28).min(total);
-                for record in &records[s..e] {
-                    let key = vec![record.thread_no];
-                    if !has_key(&key)
-                        && let Some(ref com) = record.comment
-                    {
-                        out.push((key, crate::model::api::clean_html_comment(com)));
-                    }
-                }
-            }
-        }
-        out
-    }
-
     /// Updates `focused_idx` and `focused_nested_path` when a post comment buffer at `path` is clicked.
     pub fn focus_comment_path(
         &mut self,
@@ -3164,6 +2756,66 @@ impl TabSession {
                 board_code,
             }
         }
+    }
+
+    /// Projects this tab's `PostStream` (single-thread or `PluginMerged` `Container`) state onto
+    /// Bough's toolkit-free [`bough_core::VirtualStream`] with `SubKey = NestedReplyPath` so
+    /// `PostStreamView` shares `VirtualStream`'s window planning, intra-card sub-focus, scroll
+    /// deadbands, viewport clamping, `Fit ↔ 1:1` media expansion modes, and expansion state hashes.
+    pub fn post_virtual_stream(
+        &self,
+        viewport_width: f32,
+        viewport_height: f32,
+    ) -> bough_core::VirtualStream<NestedReplyPath> {
+        let mut vs = bough_core::VirtualStream::new();
+        vs.focused_idx = self.focused_idx;
+        vs.sub_focus = self.focused_nested_path.clone();
+        vs.scroll_y = self.scroll_y;
+        vs.viewport_y = self.viewport_y;
+        vs.viewport_width = if viewport_width > 0.0 {
+            viewport_width
+        } else {
+            self.viewport_width
+        };
+        vs.viewport_height = if viewport_height > 0.0 {
+            viewport_height
+        } else {
+            self.viewport_height
+        };
+        vs.content_height = self.content_height;
+        vs.suppress_next_scroll_focus_clamp = self.suppress_next_scroll_focus_clamp;
+        for path in &self.expanded_media {
+            if let Some(&root_no) = path.first() {
+                if path.len() == 1 {
+                    vs.set_media_expanded(root_no, None, true);
+                } else {
+                    vs.set_media_expanded(root_no, Some(path.clone()), true);
+                }
+            }
+        }
+        for path in &self.zoomed_media {
+            if self.expanded_media.contains(path)
+                && let Some(&root_no) = path.first()
+            {
+                if path.len() == 1 {
+                    vs.set_media_expansion_mode(
+                        root_no,
+                        None,
+                        bough_core::MediaExpansionMode::FullResolution,
+                    );
+                } else {
+                    vs.set_media_expansion_mode(
+                        root_no,
+                        Some(path.clone()),
+                        bough_core::MediaExpansionMode::FullResolution,
+                    );
+                }
+            }
+        }
+        for &no in &self.expanded_comments {
+            vs.set_body_expanded(no, None, true);
+        }
+        vs
     }
 
     /// Projects this tab's Archive Explorer state onto Bough's toolkit-free [`bough_core::VirtualStream`]
@@ -3823,6 +3475,8 @@ impl TabSession {
             self.nested_quotes.retain(|(p, _)| p.first() != Some(&post_no));
             self.expanded_media
                 .retain(|p| p == &vec![post_no] || p.first() != Some(&post_no));
+            self.zoomed_media
+                .retain(|p| p == &vec![post_no] || p.first() != Some(&post_no));
             self.focused_nested_path = None;
             self.pending_collapse_check_path = Some(vec![post_no]);
             false
@@ -3862,6 +3516,8 @@ impl TabSession {
             self.nested_quotes
                 .retain(|(p, _)| !p.starts_with(&target_path));
             self.expanded_media
+                .retain(|p| !p.starts_with(&target_path) || p == &target_path);
+            self.zoomed_media
                 .retain(|p| !p.starts_with(&target_path) || p == &target_path);
             if self
                 .focused_nested_path
@@ -3917,42 +3573,11 @@ impl TabSession {
             return NavTarget::None;
         };
 
-        if nested_paths.is_empty() {
+        let mut vs = self.post_virtual_stream(self.viewport_width, self.viewport_height);
+        if vs.navigate_sub_focus(&nested_paths, is_forward).is_none() {
             return NavTarget::None;
         }
-
-        let target_path = if is_forward {
-            match &self.focused_nested_path {
-                None => Some(nested_paths[0].clone()),
-                Some(cur_path) => {
-                    if let Some(pos) = nested_paths.iter().position(|p| p == cur_path) {
-                        if pos + 1 < nested_paths.len() {
-                            Some(nested_paths[pos + 1].clone())
-                        } else {
-                            None
-                        }
-                    } else {
-                        Some(nested_paths[0].clone())
-                    }
-                }
-            }
-        } else {
-            match &self.focused_nested_path {
-                None => nested_paths.last().cloned(),
-                Some(cur_path) => {
-                    if let Some(pos) = nested_paths.iter().position(|p| p == cur_path) {
-                        if pos > 0 {
-                            Some(nested_paths[pos - 1].clone())
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                }
-            }
-        };
-
+        let target_path = vs.sub_focus;
         self.focused_nested_path = target_path.clone();
         let scroll_nested_path =
             if target_path.is_none() && matches!(tab_kind, TabKind::View(ChanRoute::Board { .. }))
@@ -4868,9 +4493,6 @@ mod tests {
             Some(PendingFrameRequest::CheckCollapsedCard(vec![101]))
         );
         assert!(!session.has_pending_frame_request());
-
-        let initial = session.collect_initial_comment_texts();
-        assert_eq!(initial.len(), 4);
     }
 
     #[test]

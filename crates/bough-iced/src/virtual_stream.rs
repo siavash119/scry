@@ -798,6 +798,28 @@ impl<SubKey> VirtualStreamController<SubKey> {
     where
         SubKey: Clone + MaybeSend + 'static,
     {
+        self.scroll_to_target_with_body_id(
+            target,
+            scroller_id,
+            &resolve_card_id,
+            &resolve_card_id,
+            map_msg,
+        )
+    }
+
+    /// Initiates a programmatic scroll/stabilization task toward `target` (Phase 1) with a
+    /// distinct `resolve_body_id` resolver for [`StreamScrollTarget::AlignBody`] targets.
+    pub fn scroll_to_target_with_body_id<Message: MaybeSend + 'static>(
+        &mut self,
+        target: StreamScrollTarget<SubKey>,
+        scroller_id: impl Into<Id>,
+        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        resolve_body_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
+    ) -> Task<Message>
+    where
+        SubKey: Clone + MaybeSend + 'static,
+    {
         let scroller = scroller_id.into();
         match target {
             StreamScrollTarget::SnapStart => {
@@ -851,6 +873,23 @@ impl<SubKey> VirtualStreamController<SubKey> {
                 self.stream.suppress_next_scroll_focus_clamp = true;
                 let mode = ScrollAlignmentMode::AlignEdge { align_top };
                 iced::advanced::widget::operate(find_bounds(card_id)).map(move |placement| {
+                    map_msg(VirtualStreamMessage::BoundsResolved {
+                        placement,
+                        mode,
+                        clear_realign: false,
+                    })
+                })
+            }
+            StreamScrollTarget::AlignBody {
+                ref sub_key,
+                index,
+                align_top,
+            } => {
+                let body_id = resolve_body_id(index, sub_key.as_ref());
+                self.stream.pending_scroll_realign = Some(target);
+                self.stream.suppress_next_scroll_focus_clamp = true;
+                let mode = ScrollAlignmentMode::AlignEdge { align_top };
+                iced::advanced::widget::operate(find_bounds(body_id)).map(move |placement| {
                     map_msg(VirtualStreamMessage::BoundsResolved {
                         placement,
                         mode,
@@ -923,6 +962,25 @@ impl<SubKey> VirtualStreamController<SubKey> {
         SubKey: Clone + PartialEq + MaybeSend + 'static,
     {
         let Some(target) = self.stream.navigate_prev(len, sub_items) else {
+            return Task::none();
+        };
+        self.scroll_to_target(target, scroller_id, resolve_card_id, map_msg)
+    }
+
+    /// Steps intra-card `sub_focus` forward or backward within `focused_idx` (`J` / `K`) and
+    /// scrolls the target child card (or root card when wrapping back to `None`) into view.
+    pub fn step_sub_focus<Message: MaybeSend + 'static>(
+        &mut self,
+        sub_items: &[SubKey],
+        is_down: bool,
+        scroller_id: impl Into<Id>,
+        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
+    ) -> Task<Message>
+    where
+        SubKey: Clone + PartialEq + MaybeSend + 'static,
+    {
+        let Some(target) = self.stream.navigate_sub_focus(sub_items, is_down) else {
             return Task::none();
         };
         self.scroll_to_target(target, scroller_id, resolve_card_id, map_msg)
@@ -1385,6 +1443,11 @@ impl<SubKey> VirtualStreamController<SubKey> {
                         index,
                         sub_key,
                         align_top,
+                    })
+                    | Some(StreamScrollTarget::AlignBody {
+                        index,
+                        sub_key,
+                        align_top,
                     }) => {
                         let card_id = resolve_card_id(index, sub_key.as_ref());
                         let mode = ScrollAlignmentMode::AlignEdge { align_top };
@@ -1688,6 +1751,7 @@ impl<SubKey> VirtualStreamController<SubKey> {
         let prev_vp_w = self.stream.viewport_width;
         let prev_ch = self.stream.content_height;
         let has_realign = self.stream.pending_scroll_realign.is_some();
+        let has_suppressed_clamp = self.stream.suppress_next_scroll_focus_clamp;
 
         scrollable(col.into_element())
             .id(config.scroller_id)
@@ -1697,6 +1761,7 @@ impl<SubKey> VirtualStreamController<SubKey> {
                 let new_y = vp.absolute_offset().y;
                 if scroll.origin.is_none()
                     || has_realign
+                    || has_suppressed_clamp
                     || (prev_scroll_y - new_y).abs() >= 0.5
                     || (prev_vp_h - vp.bounds.height).abs() >= 0.5
                     || (prev_vp_w - vp.bounds.width).abs() >= 0.5
@@ -2057,6 +2122,7 @@ impl<SubKey> VirtualStreamController<SubKey> {
         let prev_vp_w = self.stream.viewport_width;
         let prev_ch = self.stream.content_height;
         let has_realign = self.stream.pending_scroll_realign.is_some();
+        let has_suppressed_clamp = self.stream.suppress_next_scroll_focus_clamp;
 
         scrollable(col.into_element())
             .id(config.scroller_id)
@@ -2066,6 +2132,7 @@ impl<SubKey> VirtualStreamController<SubKey> {
                 let new_y = vp.absolute_offset().y;
                 if scroll.origin.is_none()
                     || has_realign
+                    || has_suppressed_clamp
                     || (prev_scroll_y - new_y).abs() >= 0.5
                     || (prev_vp_h - vp.bounds.height).abs() >= 0.5
                     || (prev_vp_w - vp.bounds.width).abs() >= 0.5

@@ -125,6 +125,40 @@ impl ChanPlugin {
                 }
                 Task::none()
             }
+            BoardMessage::CommentBodyEvent {
+                path,
+                post_no,
+                event,
+            } => {
+                if let Some(id) = topo.active_tab {
+                    let active_kind = Self::tab_kind(topo, id);
+                    let is_private = self.is_tab_private(tabs, topo, id);
+                    let outcome = {
+                        let state = tabs.entry_or_default(id, is_private);
+                        state.apply_comment_body_event(active_kind.as_ref(), path, post_no, event)
+                    };
+                    match outcome {
+                        crate::gui::app::state::CommentInteractionOutcome::QuoteClicked(
+                            crate::model::api::post::QuoteTarget::Url(url),
+                        ) => {
+                            out.cross_url_actions.push(bough_iced::CrossUrlRequest {
+                                source_tab: Some(id),
+                                url,
+                                mode: bough_iced::CrossUrlMode::OpenChild,
+                            });
+                        }
+                        crate::gui::app::state::CommentInteractionOutcome::ScrollDelta(delta) => {
+                            return scroll_by(
+                                Id::new(BOARD_SCROLLABLE_ID),
+                                AbsoluteOffset { x: 0.0, y: delta },
+                                iced::widget::operation::Animation::Instant,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                Task::none()
+            }
             BoardMessage::Scrolled(viewport) => {
                 if let Some(id) = topo.active_tab {
                     let active_kind = Self::tab_kind(topo, id);

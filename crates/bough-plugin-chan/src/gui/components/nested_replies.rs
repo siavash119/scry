@@ -4,8 +4,8 @@ use iced::widget::{button, column, container, mouse_area, row, text, Space};
 use iced::{Alignment, Element, Length, Widget};
 
 use crate::gui::components::post_card::{
-    build_thread_post_media_configured, resolve_post_card_width, HeaderItemSpec, PostCardWidthSpec,
-    PostMediaLayoutConfig,
+    build_thread_post_media_with_zoom, resolve_post_card_width_with_mode, HeaderItemSpec,
+    PostCardWidthSpec, PostMediaLayoutConfig,
 };
 use crate::gui::components::rich_comment::{render_selectable_comment, QuoteAction};
 use crate::gui::components::thread_view::{post_body_path_card_id, post_path_card_id};
@@ -250,13 +250,16 @@ pub fn render_nested_replies_with_width<'a>(
             let avail_nested_outer_w = (max_parent_outer_w - depth_indent).max(200.0);
             let available_h = (ctx.viewport_height - 110.0).max(200.0);
 
-            let (_, nested_media, should_push_down, _) = build_thread_post_media_configured(
+            let nested_media_mode = ctx.tab_state.media_expansion_mode_at_path(&child_path);
+            let (_, nested_media, should_push_down, _) = build_thread_post_media_with_zoom(
                 ctx.with_layout(stream_avail_nested_w + 24.0, available_h, 110.0),
                 info.board_code,
                 info.thread_no,
                 quoted_post,
                 &child_path,
-                PostStreamMessage::ToggleExpandMedia(child_path.clone()),
+                nested_media_mode,
+                Some(PostStreamMessage::ToggleExpandMedia(child_path.clone())),
+                Some(PostStreamMessage::ToggleZoomMedia(child_path.clone())),
                 Some(PostStreamMessage::OpenMediaExternal(quoted_post.no)),
                 PostMediaLayoutConfig {
                     max_inner_width: (avail_nested_outer_w - 16.0).max(160.0),
@@ -286,14 +289,14 @@ pub fn render_nested_replies_with_width<'a>(
                 nested_card_col = nested_card_col.push(nested_body_col.boxed());
             }
 
-            let is_expanded_media = ctx.tab_state.expanded_media.contains(&child_path);
+            let is_expanded_media = nested_media_mode.is_expanded();
             let replies_count = replies_map.get(&quoted_post.no).map_or(0, Vec::len);
             let right_items = [HeaderItemSpec {
                 label: "✕",
                 font_size: 10.0,
                 horizontal_padding: 8.0,
             }];
-            let (nested_card_len, nested_outer_w) = resolve_post_card_width(
+            let (nested_card_len, nested_outer_w) = resolve_post_card_width_with_mode(
                 ctx,
                 stream_avail_nested_w,
                 &PostCardWidthSpec {
@@ -325,6 +328,7 @@ pub fn render_nested_replies_with_width<'a>(
                     min_inner_width: deeper_max_row_w,
                     body_footer_min_width: 0.0,
                 },
+                nested_media_mode,
             );
             max_row_width = max_row_width.max(nested_outer_w + 24.0);
 

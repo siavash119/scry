@@ -99,6 +99,7 @@ pub enum PostStreamMessage {
     ToggleAutoUpdate,
     BackToBoard,
     ToggleExpandMedia(Vec<u64>),
+    ToggleZoomMedia(Vec<u64>),
     PlayVideo(String),
     StopVideo,
     CloseOverlay,
@@ -120,6 +121,11 @@ pub enum PostStreamMessage {
         path: Vec<u64>,
         post_no: u64,
         action: iced::widget::text_editor::Action,
+    },
+    CommentBodyEvent {
+        path: Vec<u64>,
+        post_no: u64,
+        event: bough_iced::SelectableBodyEvent,
     },
     CommentRightClicked {
         path: Vec<u64>,

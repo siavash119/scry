@@ -1,8 +1,8 @@
 use iced::Element;
 
 pub use crate::gui::components::rich_comment::{
-    chan_highlighter_format, render_comment_with_clickable_quotes, render_selectable_comment,
-    ChanHighlight, ChanHighlighter, QuoteAction,
+    ChanLineHighlighter, QuoteAction, chan_body_highlighter, chan_token_to_quote_target,
+    render_comment_with_clickable_quotes, render_selectable_comment,
 };
 pub use crate::gui::components::PostStreamMessage;
 pub use crate::gui::media::{calculate_expanded_image_size, calculate_thumbnail_size};
