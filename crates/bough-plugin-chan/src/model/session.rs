@@ -2687,11 +2687,11 @@ impl TabSession {
         }
         if let Some(records) = self.archive_threads() {
             let total = records.len();
-            let (start, end) = if total <= 150 {
+            let (start, end) = if total <= 80 {
                 (0, total)
             } else {
-                let s = self.focused_idx.saturating_sub(10);
-                let e = (self.focused_idx + 35).min(total);
+                let s = self.focused_idx.saturating_sub(12);
+                let e = (self.focused_idx + 36).min(total);
                 (s, e)
             };
             for record in &records[start..end] {
@@ -2815,10 +2815,10 @@ impl TabSession {
         }
         if let Some(records) = self.archive_threads() {
             let total = records.len();
-            if total > 150 {
+            if total > 80 {
                 let center = ((total as f32) * ratio) as usize;
-                let s = center.saturating_sub(15);
-                let e = (center + 20).min(total);
+                let s = center.saturating_sub(24);
+                let e = (center + 28).min(total);
                 for record in &records[s..e] {
                     let key = vec![record.thread_no];
                     if !has_key(&key)

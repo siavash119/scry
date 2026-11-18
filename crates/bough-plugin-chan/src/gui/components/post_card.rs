@@ -10,7 +10,7 @@ use iced::{Alignment, ContentFit, Element, Length};
 use bough_iced::theme::{AppPalette, contrast_text_on_color, contrast_text_on_highlight};
 use crate::gui::components::rich_comment::{measure_exact_text_height, measure_exact_text_size};
 use crate::gui::components::ViewContext;
-use crate::gui::media::calculate_thumbnail_size;
+use crate::gui::media::{calculate_thumbnail_size, compute_thumbnail_pixel_dims};
 use crate::model::api::post::Post;
 use crate::model::session::{StreamIndexData, StreamPostRef, TabSession as ModelTabSession};
 use crate::model::settings::PostCardWidthMode;
@@ -1369,25 +1369,22 @@ pub fn compute_natural_post_card_width(spec: &PostCardWidthSpec<'_>) -> f32 {
     let col_gap = if spec.is_compact { 6.0 } else { 8.0 };
     let (media_w, should_push_down) = if post.has_file() {
         let is_exp_image = spec.is_expanded_media && !post.is_video();
-        let (tw, th) = match (post.tn_w, post.tn_h, post.w, post.h) {
-            (_, _, Some(w), Some(h)) if is_exp_image && w > 0 && h > 0 => (w as f32, h as f32),
-            (Some(tw), Some(th), _, _) if tw > 0 && th > 0 => (tw as f32, th as f32),
-            (_, _, Some(w), Some(h)) if w > 0 && h > 0 => (w as f32, h as f32),
-            _ => (spec.max_thumb_box, spec.max_thumb_box * 0.75),
-        };
         if is_exp_image {
+            let (tw, th) = match (post.w, post.h, post.tn_w, post.tn_h) {
+                (Some(w), Some(h), _, _) if w > 0 && h > 0 => (w, h),
+                (_, _, Some(tw), Some(th)) if tw > 0 && th > 0 => (tw, th),
+                _ => (
+                    spec.max_thumb_box.round().max(1.0) as u32,
+                    (spec.max_thumb_box * 0.75).round().max(1.0) as u32,
+                ),
+            };
             let max_exp_w = max_inner.max(160.0);
             let max_exp_h = if spec.max_expanded_height > 0.0 {
                 spec.max_expanded_height.max(200.0)
             } else {
                 800.0_f32
             };
-            let (mw, _) = compute_fitted_expanded_image_dims(
-                tw.round().max(1.0) as u32,
-                th.round().max(1.0) as u32,
-                max_exp_w,
-                max_exp_h,
-            );
+            let (mw, _) = compute_fitted_expanded_image_dims(tw, th, max_exp_w, max_exp_h);
             let media_w = mw.max(48.0);
             let push_down = should_push_down_expanded_media(
                 max_exp_w,
@@ -1398,11 +1395,14 @@ pub fn compute_natural_post_card_width(spec: &PostCardWidthSpec<'_>) -> f32 {
             );
             (media_w, push_down)
         } else {
-            let scale_f = (spec.max_thumb_box / tw.max(1.0))
-                .min(spec.max_thumb_box / th.max(1.0))
-                .min(1.0);
-            let w = (tw * scale_f).round().max(48.0);
-            (w, false)
+            let (tw, _) = compute_thumbnail_pixel_dims(
+                post.tn_w,
+                post.tn_h,
+                post.w,
+                post.h,
+                spec.max_thumb_box,
+            );
+            (tw.max(48.0), false)
         }
     } else {
         (0.0, false)
@@ -1425,7 +1425,7 @@ pub fn compute_natural_post_card_width(spec: &PostCardWidthSpec<'_>) -> f32 {
     };
 
     let replies_w = if spec.replies_count > 0 {
-        (spec.replies_count as f32 * 86.0).min(avail_right_w)
+        (46.0 + spec.replies_count as f32 * 68.0).min(avail_right_w)
     } else {
         0.0
     };
@@ -1561,12 +1561,24 @@ pub fn layout_geometry_key_with_card_width(
     (vw, fs, is_container, hasher.finish())
 }
 
-/// Estimates (or reads from `cache` when `guard.geometry_key == expected_key`) the outer height
-/// of a `PostCard` in the stream, honoring `width_mode` and `max_card_width`.
+/// Computes a collision-free cache/tree key (`< u64::MAX - 16`, reserving sentinel spacer keys)
+/// for a post card in a Thread (`post_no`) or Merged Container (`(board_code, post_no)`).
+pub fn stream_item_cache_key(is_container: bool, board_code: &str, post_no: u64) -> u64 {
+    if !is_container {
+        return post_no.min(u64::MAX - 17);
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    board_code.hash(&mut hasher);
+    post_no.hash(&mut hasher);
+    hasher.finish().min(u64::MAX - 17)
+}
+
+/// Computes the exact `(outer_width, outer_height)` (when `exact_shaping == true`) or fast
+/// zero-allocation arithmetic approximation (when `exact_shaping == false` for distant offscreen
+/// posts in massive streams) for a stream `PostCard`.
 #[allow(clippy::too_many_arguments)]
-pub fn estimate_post_card_height(
+pub fn compute_stream_post_card_geometry(
     session: &ModelTabSession,
-    cache: &RwLock<MeasuredPostLayoutCache>,
     item: &StreamPostRef<'_>,
     is_container: bool,
     stream_index: &StreamIndexData,
@@ -1575,49 +1587,21 @@ pub fn estimate_post_card_height(
     viewport_height: f32,
     width_mode: PostCardWidthMode,
     max_card_width: f32,
-) -> f32 {
+    is_matched: bool,
+    exact_shaping: bool,
+) -> (f32, f32) {
     let post = item.post;
-    let vw = if viewport_width > 120.0 {
-        viewport_width
-    } else if session.viewport_width > 120.0 {
-        session.viewport_width
-    } else {
-        900.0
-    };
-    let vh = if viewport_height > 120.0 {
-        viewport_height
-    } else if session.viewport_height > 120.0 {
-        session.viewport_height
-    } else {
-        700.0
-    };
-    let expected_key = layout_geometry_key_with_card_width(
-        session,
-        vw,
-        vh,
-        is_container,
-        font_scale,
-        width_mode,
-        max_card_width,
-    );
-    if let Ok(guard) = cache.read()
-        && guard.geometry_key == expected_key
-        && let Some(&measured_h) = guard.card_heights.get(&post.no)
-    {
-        return measured_h;
-    }
-
     let scale = font_scale.clamp(0.5, 3.0);
     let s_body = (13.0 * scale).round();
     let s_sub = (15.0 * scale).round();
     let line_h = s_body * 1.3;
     let sub_line_h = s_sub * 1.3;
 
-    let avail_stream_w = (vw - 24.0).max(200.0);
+    let avail_stream_w = (viewport_width - 24.0).max(200.0);
     let max_outer_w = if matches!(width_mode, PostCardWidthMode::Expand) || max_card_width <= 0.0 {
         avail_stream_w
     } else {
-        avail_stream_w.min(max_card_width.max(280.0))
+        avail_stream_w.min(max_card_width.max(240.0))
     };
 
     let is_you = session.is_you_post(post.no);
@@ -1628,7 +1612,7 @@ pub fn estimate_post_card_height(
             .iter()
             .any(|p| p.len() == 1 && p[0] == post.no);
     let max_thumb_box = if is_container { 175.0 } else { 200.0 };
-    let max_exp_h = (vh - 140.0).max(200.0);
+    let max_exp_h = (viewport_height - 140.0).max(200.0);
     let replies_count = stream_index
         .replies_map
         .get(&post.no)
@@ -1639,83 +1623,103 @@ pub fn estimate_post_card_height(
         PostCardWidthMode::Expand => avail_stream_w,
         PostCardWidthMode::Fixed => max_outer_w,
         PostCardWidthMode::Tight => {
-            let source_label = if is_container {
-                Some(format!("/{}/#{}", item.board_code, item.thread_no))
+            if exact_shaping {
+                let source_label = if is_container {
+                    Some(format!("/{}/#{}", item.board_code, item.thread_no))
+                } else {
+                    None
+                };
+                let mut leading_items = Vec::new();
+                if let Some(ref lbl) = source_label {
+                    leading_items.push(HeaderItemSpec {
+                        label: lbl,
+                        font_size: 11.0,
+                        horizontal_padding: 8.0,
+                    });
+                }
+                compute_natural_post_card_width(&PostCardWidthSpec {
+                    post,
+                    font_scale,
+                    is_compact: false,
+                    horizontal_padding: 16.0,
+                    max_outer_width: max_outer_w,
+                    max_stream_width: avail_stream_w,
+                    max_expanded_height: max_exp_h,
+                    max_thumb_box,
+                    is_expanded_media,
+                    show_file_info: true,
+                    replies_count,
+                    clean_comment: clean_com,
+                    number_prefix: "#",
+                    has_number_button: true,
+                    has_select_button: true,
+                    has_delete_button: true,
+                    is_you,
+                    quotes_you,
+                    is_matched,
+                    show_op_badge: true,
+                    show_sticky_badge: true,
+                    show_deleted_badge: true,
+                    leading_header_items: &leading_items,
+                    trailing_header_items: &[],
+                    right_header_items: &[],
+                    min_inner_width: 0.0,
+                    body_footer_min_width: 0.0,
+                })
             } else {
-                None
-            };
-            let mut leading_items = Vec::new();
-            if let Some(ref lbl) = source_label {
-                leading_items.push(HeaderItemSpec {
-                    label: lbl,
-                    font_size: 11.0,
-                    horizontal_padding: 8.0,
-                });
+                max_outer_w
             }
-            compute_natural_post_card_width(&PostCardWidthSpec {
-                post,
-                font_scale,
-                is_compact: false,
-                horizontal_padding: 16.0,
-                max_outer_width: max_outer_w,
-                max_stream_width: avail_stream_w,
-                max_expanded_height: max_exp_h,
-                max_thumb_box,
-                is_expanded_media,
-                show_file_info: true,
-                replies_count,
-                clean_comment: clean_com,
-                number_prefix: "#",
-                has_number_button: true,
-                has_select_button: true,
-                has_delete_button: true,
-                is_you,
-                quotes_you,
-                is_matched: false,
-                show_op_badge: true,
-                show_sticky_badge: true,
-                show_deleted_badge: true,
-                leading_header_items: &leading_items,
-                trailing_header_items: &[],
-                right_header_items: &[],
-                min_inner_width: 0.0,
-                body_footer_min_width: 0.0,
-            })
         }
     };
 
-    let max_card_inner_w = (max_outer_w - 16.0).min(vw - 40.0).max(160.0);
+    let max_card_inner_w = (max_outer_w - 16.0).min(viewport_width - 40.0).max(160.0);
     let inner_width = (card_outer_w - 16.0).max(160.0);
 
-    let mut top_header_col_h = line_h.max(17.0);
-    if post.is_op() || post.is_sticky() || post.is_deleted() {
-        top_header_col_h = top_header_col_h.max(18.5);
+    let has_tall_badge = post.is_op() || post.is_sticky() || post.is_deleted();
+    let has_you_badge = is_you || quotes_you || is_matched;
+    let mut header_row_h = line_h.max(17.0);
+    if has_tall_badge {
+        header_row_h = header_row_h.max(18.5);
     }
+    if has_you_badge || is_container {
+        header_row_h = header_row_h.max(17.5);
+    }
+    let mut top_header_col_h = header_row_h;
     if post.has_file() {
-        top_header_col_h += 2.0 + 14.5;
+        let file_info_h = if exact_shaping {
+            let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
+            let ext = post.ext.as_deref().unwrap_or("");
+            let file_label = format!(
+                "📁 {}{} ({}x{})",
+                fname,
+                ext,
+                post.w.unwrap_or(0),
+                post.h.unwrap_or(0)
+            );
+            measure_exact_text_height(&file_label, 11.0, inner_width).max(16.0)
+        } else {
+            16.0
+        };
+        top_header_col_h += 2.0 + file_info_h;
     }
 
     let is_exp_image = is_expanded_media && !post.is_video();
     let (media_w, media_h) = if post.has_file() {
-        let (tw, th) = match (post.tn_w, post.tn_h, post.w, post.h) {
-            (_, _, Some(w), Some(h)) if is_exp_image && w > 0 && h > 0 => (w as f32, h as f32),
-            (Some(tw), Some(th), _, _) if tw > 0 && th > 0 => (tw as f32, th as f32),
-            (_, _, Some(w), Some(h)) if w > 0 && h > 0 => (w as f32, h as f32),
-            _ => (max_thumb_box, max_thumb_box * 0.75),
-        };
         if is_exp_image {
-            compute_fitted_expanded_image_dims(
-                tw.round().max(1.0) as u32,
-                th.round().max(1.0) as u32,
-                max_card_inner_w,
-                max_exp_h,
-            )
+            let (tw, th) = match (post.w, post.h, post.tn_w, post.tn_h) {
+                (Some(w), Some(h), _, _) if w > 0 && h > 0 => (w, h),
+                (_, _, Some(tw), Some(th)) if tw > 0 && th > 0 => (tw, th),
+                _ => (
+                    max_thumb_box.round().max(1.0) as u32,
+                    (max_thumb_box * 0.75).round().max(1.0) as u32,
+                ),
+            };
+            compute_fitted_expanded_image_dims(tw, th, max_card_inner_w, max_exp_h)
         } else {
-            let scale_f = (max_thumb_box / tw.max(1.0))
-                .min(max_thumb_box / th.max(1.0))
-                .min(1.0);
-            let h = (th * scale_f).round().max(35.0) + if post.is_video() { 22.3 } else { 0.0 };
-            ((tw * scale_f).round().max(35.0), h)
+            let (tw, th) =
+                compute_thumbnail_pixel_dims(post.tn_w, post.tn_h, post.w, post.h, max_thumb_box);
+            let h = th + if post.is_video() { 22.3 } else { 0.0 };
+            (tw, h)
         }
     } else {
         (0.0, 0.0)
@@ -1735,23 +1739,83 @@ pub fn estimate_post_card_height(
     if let Some(sub) = post.clean_sub()
         && !sub.is_empty()
     {
-        let h = measure_exact_text_height(&sub, s_sub, right_col_width).max(sub_line_h);
+        let h = if exact_shaping {
+            measure_exact_text_height(&sub, s_sub, right_col_width).max(sub_line_h)
+        } else {
+            let approx_chars = (right_col_width / (s_sub * 0.55)).max(12.0);
+            let lines = ((sub.chars().count() as f32) / approx_chars).ceil().max(1.0);
+            lines * sub_line_h
+        };
         right_col_h += h;
         right_col_items += 1;
     }
 
-    if let Some(clean) = clean_com
-        && !clean.is_empty()
+    if let Some(replies) = stream_index.replies_map.get(&post.no)
+        && !replies.is_empty()
     {
-        let h = measure_exact_text_height(clean, s_body, right_col_width).max(line_h);
-        right_col_h += h;
+        let (label_size, sample_pill_size, you_extra_w) = if exact_shaping {
+            let lbl = measure_exact_text_size("Replies:", 11.0, right_col_width);
+            let sample =
+                measure_exact_text_size(&format!(">>{}", replies[0]), 11.0, right_col_width);
+            let you_w = if session.you_posts.is_empty() {
+                0.0
+            } else {
+                measure_exact_text_size(" (You)", 11.0, right_col_width).width
+            };
+            (lbl, sample, you_w)
+        } else {
+            (
+                iced::Size::new(45.0, 14.3),
+                iced::Size::new(54.0, 14.3),
+                34.0,
+            )
+        };
+        let pill_h = (sample_pill_size.height + 2.0).max(label_size.height);
+        let base_pill_w = sample_pill_size.width + 8.0;
+        let mut row_x = label_size.width;
+        let mut rows = 1usize;
+        for &r_no in replies {
+            let pw = base_pill_w
+                + if session.you_posts.contains_key(&r_no) {
+                    you_extra_w
+                } else {
+                    0.0
+                };
+            if row_x > 0.0 && row_x + 6.0 + pw > right_col_width {
+                rows += 1;
+                row_x = pw;
+            } else {
+                row_x = if row_x > 0.0 { row_x + 6.0 + pw } else { pw };
+            }
+        }
+        let rows_f = rows as f32;
+        right_col_h += rows_f * pill_h + (rows_f - 1.0).max(0.0) * 4.0;
         right_col_items += 1;
     }
 
-    if replies_count > 0 {
-        right_col_h += 18.0;
+    if post.com.is_some() {
+        let clean = clean_com.unwrap_or("");
+        let text_h = if clean.is_empty() {
+            line_h
+        } else if exact_shaping {
+            measure_exact_text_height(clean, s_body, right_col_width).max(line_h)
+        } else {
+            let approx_chars = (right_col_width / (s_body * 0.54)).max(12.0) as usize;
+            let mut total_lines = 0usize;
+            for line in clean.split('\n') {
+                let len = line.len();
+                total_lines += if len == 0 {
+                    1
+                } else {
+                    len.div_ceil(approx_chars)
+                };
+            }
+            (total_lines.max(1) as f32) * line_h
+        };
+        right_col_h += text_h + 2.0;
         right_col_items += 1;
     }
+
     if right_col_items > 1 {
         right_col_h += ((right_col_items - 1) as f32) * 4.0;
     }
@@ -1797,7 +1861,86 @@ pub fn estimate_post_card_height(
     }
 
     if card_col_items > 1 {
-        card_col_h += ((card_col_items - 1) as f32) * 4.0;
+        card_col_h += ((card_col_items - 1) as f32) * 6.0;
     }
-    16.0 + card_col_h
+    (card_outer_w, 16.0 + card_col_h)
+}
+
+/// Estimates (or reads from `cache` when `guard.geometry_key == expected_key`) the outer height
+/// of a `PostCard` in the stream, honoring `width_mode` and `max_card_width`.
+#[allow(clippy::too_many_arguments)]
+pub fn estimate_post_card_height(
+    session: &ModelTabSession,
+    cache: &RwLock<MeasuredPostLayoutCache>,
+    item: &StreamPostRef<'_>,
+    is_container: bool,
+    stream_index: &StreamIndexData,
+    font_scale: f32,
+    viewport_width: f32,
+    viewport_height: f32,
+    width_mode: PostCardWidthMode,
+    max_card_width: f32,
+) -> f32 {
+    let vw = if viewport_width > 120.0 {
+        viewport_width
+    } else if session.viewport_width > 120.0 {
+        session.viewport_width
+    } else {
+        900.0
+    };
+    let vh = if viewport_height > 120.0 {
+        viewport_height
+    } else if session.viewport_height > 120.0 {
+        session.viewport_height
+    } else {
+        700.0
+    };
+    let expected_key = layout_geometry_key_with_card_width(
+        session,
+        vw,
+        vh,
+        is_container,
+        font_scale,
+        width_mode,
+        max_card_width,
+    );
+    let cache_key = stream_item_cache_key(is_container, item.board_code, item.post.no);
+    if let Ok(guard) = cache.read()
+        && guard.geometry_key == expected_key
+        && let Some(&measured_h) = guard.card_heights.get(&cache_key)
+    {
+        return measured_h;
+    }
+
+    let total_stream_len = stream_index.post_index_by_no.len();
+    let near_focus = item.index.abs_diff(session.focused_idx) <= 64;
+    let exact_shaping = total_stream_len <= 220 || near_focus;
+
+    let (w, h) = compute_stream_post_card_geometry(
+        session,
+        item,
+        is_container,
+        stream_index,
+        font_scale,
+        vw,
+        vh,
+        width_mode,
+        max_card_width,
+        false,
+        exact_shaping,
+    );
+
+    if exact_shaping && let Ok(mut guard) = cache.write() {
+        if guard.geometry_key != expected_key {
+            guard.geometry_key = expected_key;
+            guard.card_heights.clear();
+            guard.card_widths.clear();
+            guard.card_y_offsets.clear();
+            guard.total_content_height = 0.0;
+        }
+        guard.card_heights.insert(cache_key, h);
+        guard.card_widths.insert(cache_key, w);
+    }
+
+    h
 }

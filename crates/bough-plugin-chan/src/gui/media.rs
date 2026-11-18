@@ -13,14 +13,14 @@ pub fn rgba_image_handle_capped(img: image::RgbaImage) -> iced::widget::image::H
     bough_iced::media::rgba_image_handle_capped(img.width(), img.height(), img.into_raw())
 }
 
-/// Calculates the display dimensions for a post thumbnail constrained to `max_size`.
-pub fn calculate_thumbnail_size(
+/// Computes the exact pixel `(width, height)` for a post thumbnail constrained to `max_size`.
+pub fn compute_thumbnail_pixel_dims(
     tn_w: Option<u32>,
     tn_h: Option<u32>,
     orig_w: Option<u32>,
     orig_h: Option<u32>,
     max_size: f32,
-) -> (Length, Length) {
+) -> (f32, f32) {
     let (w, h) = match (tn_w, tn_h) {
         (Some(tw), Some(th)) if tw > 0 && th > 0 => (tw, th),
         _ => match (orig_w, orig_h) {
@@ -32,11 +32,23 @@ pub fn calculate_thumbnail_size(
     let hf = h as f32;
     if wf >= hf {
         let scaled_h = (max_size * (hf / wf)).round().max(35.0);
-        (Length::Fixed(max_size), Length::Fixed(scaled_h))
+        (max_size, scaled_h)
     } else {
         let scaled_w = (max_size * (wf / hf)).round().max(35.0);
-        (Length::Fixed(scaled_w), Length::Fixed(max_size))
+        (scaled_w, max_size)
     }
+}
+
+/// Calculates the display dimensions for a post thumbnail constrained to `max_size`.
+pub fn calculate_thumbnail_size(
+    tn_w: Option<u32>,
+    tn_h: Option<u32>,
+    orig_w: Option<u32>,
+    orig_h: Option<u32>,
+    max_size: f32,
+) -> (Length, Length) {
+    let (w, h) = compute_thumbnail_pixel_dims(tn_w, tn_h, orig_w, orig_h, max_size);
+    (Length::Fixed(w), Length::Fixed(h))
 }
 
 /// Calculates the exact fitted width and height for an expanded image, constraining

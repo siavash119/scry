@@ -5636,6 +5636,317 @@ fn test_quoted_posts_remain_colored_across_navigation_rebuilds_greentext_and_cat
     }
 }
 
+#[test]
+fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_stability() {
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::shell::{Bus, Waker};
+    use iced::advanced::widget::Operation;
+    use iced::advanced::{Layout, Shell, Widget};
+    use iced::{Rectangle, Size};
+    use rschan::bough_iced::scroll_ops::{
+        compute_placement_scroll_delta, find_bounds, ScrollAlignmentMode, WidgetPlacement,
+    };
+    use rschan::gui::components::container_merged_view::{
+        container_post_card_id, CONTAINER_SCROLLABLE_ID,
+    };
+    use rschan::gui::components::thread_view::{post_card_id, THREAD_SCROLLABLE_ID};
+    use rschan::model::api::post::Post;
+    use rschan::model::api::Thread;
+    use rschan::model::command::AppCommand;
+    use rschan::model::settings::PostCardWidthMode;
+
+    let renderer = iced::futures::executor::block_on(
+        <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        ),
+    )
+    .expect("tiny-skia renderer");
+
+    let resolve_card = |root: &mut iced::Element<'_, rschan::bough_iced::ShellMessage>,
+                        tree: &mut iced::advanced::widget::Tree,
+                        win_size: Size,
+                        card_id: iced::widget::Id|
+     -> Option<WidgetPlacement> {
+        let viewport = Rectangle::with_size(win_size);
+        let mut op = find_bounds(card_id);
+        root.operate(
+            tree,
+            Layout::new(tree.size),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+        match op.finish() {
+            iced::advanced::widget::operation::Outcome::Some(p) => p,
+            _ => None,
+        }
+    };
+
+    let scroll_by_y = |root: &mut iced::Element<'_, rschan::bough_iced::ShellMessage>,
+                       tree: &mut iced::advanced::widget::Tree,
+                       scroller_id: iced::widget::Id,
+                       dy: f32| {
+        struct ScrollByY {
+            target: iced::widget::Id,
+            dy: f32,
+        }
+        impl Operation<()> for ScrollByY {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+                operate(self);
+            }
+            fn scrollable(
+                &mut self,
+                id: Option<&iced::widget::Id>,
+                bounds: Rectangle,
+                content: Size,
+                _translation: iced::Vector,
+                state: &mut dyn iced::advanced::widget::operation::Scrollable,
+            ) {
+                if id == Some(&self.target) {
+                    state.scroll_by(
+                        iced::widget::operation::scrollable::AbsoluteOffset { x: 0.0, y: self.dy },
+                        iced::widget::operation::Animation::Instant,
+                        bounds,
+                        content,
+                    );
+                }
+            }
+        }
+        let mut op = ScrollByY {
+            target: scroller_id,
+            dy,
+        };
+        let viewport = Rectangle::with_size(tree.size);
+        root.operate(
+            tree,
+            Layout::new(tree.size),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+    };
+
+    let snap_end = |root: &mut iced::Element<'_, rschan::bough_iced::ShellMessage>,
+                    tree: &mut iced::advanced::widget::Tree,
+                    scroller_id: iced::widget::Id| {
+        struct SnapEnd {
+            target: iced::widget::Id,
+        }
+        impl Operation<()> for SnapEnd {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+                operate(self);
+            }
+            fn scrollable(
+                &mut self,
+                id: Option<&iced::widget::Id>,
+                bounds: Rectangle,
+                content: Size,
+                _translation: iced::Vector,
+                state: &mut dyn iced::advanced::widget::operation::Scrollable,
+            ) {
+                if id == Some(&self.target) {
+                    state.snap_to(
+                        iced::widget::operation::scrollable::RelativeOffset::END.into(),
+                        iced::widget::operation::Animation::Instant,
+                        bounds,
+                        content,
+                    );
+                }
+            }
+        }
+        let mut op = SnapEnd {
+            target: scroller_id,
+        };
+        let viewport = Rectangle::with_size(tree.size);
+        root.operate(
+            tree,
+            Layout::new(tree.size),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+    };
+
+    let pump_redraw = |app: &mut TestApp,
+                       tree: &mut iced::advanced::widget::Tree,
+                       win_size: Size| {
+        let viewport = Rectangle::with_size(win_size);
+        let headless_win = iced::window::Headless;
+        let mut bus = Bus::new();
+        {
+            let mut root = app.view();
+            tree.diff(&mut root);
+            root.layout(tree, &renderer, &Limits::new(Size::ZERO, win_size));
+            let mut shell = Shell::new(&headless_win, Waker::noop(), &mut bus);
+            root.update(
+                tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(
+                    std::time::Instant::now(),
+                )),
+                Layout::new(tree.size),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut shell,
+                &viewport,
+            );
+        }
+        for msg in bus {
+            let _ = app.shell.update(msg);
+        }
+    };
+
+    for is_container in [true, false] {
+        let mut app = create_test_app();
+        app.chan_mut().settings.post_card_width_mode = PostCardWidthMode::Tight;
+
+        let make_posts = |base_no: u64, count: usize| -> Vec<Post> {
+            (0..count)
+                .map(|i| {
+                    let no = base_no + i as u64;
+                    Post {
+                        no,
+                        resto: if i == 0 { 0 } else { base_no },
+                        time: 1700000000 + (i as u64) * 2 + (if base_no == 800000 { 1 } else { 0 }),
+                        name: "Anonymous".to_string(),
+                        com: Some(format!("&gt;&gt;{base_no}<br>Post #{no} line 1<br>line 2")),
+                        tim: Some(base_no * 1000 + i as u64),
+                        filename: Some(format!("file_{i}")),
+                        ext: Some(".png".to_string()),
+                        w: Some(1920),
+                        h: Some(1080),
+                        tn_w: Some(125),
+                        tn_h: Some(125),
+                        fsize: Some(256_000),
+                        ..Default::default()
+                    }
+                })
+                .collect()
+        };
+
+        let active_tab = if is_container {
+            let folder = app.add_container(None, "Container");
+            let t1 = app.add_tab(Some(folder), "/g/ - #700000", TabKind::thread("g", 700000, "T1", "4chan"));
+            let t2 = app.add_tab(Some(folder), "/vt/ - #800000", TabKind::thread("vt", 800000, "T2", "4chan"));
+            let _ = app.send(Message::ThreadLoaded { tab_id: t1, result: Ok(Thread { posts: make_posts(700000, 55) }) });
+            let _ = app.send(Message::ThreadLoaded { tab_id: t2, result: Ok(Thread { posts: make_posts(800000, 55) }) });
+            let _ = app.select_tab(folder);
+            folder
+        } else {
+            let t1 = app.add_tab(None, "/g/ - #700000", TabKind::thread("g", 700000, "T1", "4chan"));
+            let _ = app.select_tab(t1);
+            let _ = app.send(Message::ThreadLoaded { tab_id: t1, result: Ok(Thread { posts: make_posts(700000, 110) }) });
+            t1
+        };
+
+        let scroller_id = iced::widget::Id::new(if is_container {
+            CONTAINER_SCROLLABLE_ID
+        } else {
+            THREAD_SCROLLABLE_ID
+        });
+        let win_size = Size::new(1280.0, 840.0);
+        let mut tree = iced::advanced::widget::Tree::empty();
+        pump_redraw(&mut app, &mut tree, win_size);
+
+        // 1. Uncached estimator height must match laid-out PostCard height within <= 4px for both OP (many replies) and image replies
+        app.tab_mut(active_tab).measured_layout_cache.write().unwrap().card_heights.clear();
+        for check_idx in [0usize, 2usize] {
+            let (no, est_h) = {
+                let st = app.tab(active_tab);
+                let idx_data = st.stream_index();
+                let kind = app.chan_kind_of(active_tab).unwrap();
+                let stream = st.post_stream(&kind).unwrap();
+                let item = stream.get(check_idx).unwrap();
+                let h = st.estimate_stream_post_height_with_card_width(
+                    &item,
+                    is_container,
+                    &idx_data,
+                    1.0,
+                    PostCardWidthMode::Tight,
+                    0.0,
+                );
+                (item.post.no, h)
+            };
+            let actual_h = {
+                let mut root = app.view();
+                tree.diff(&mut root);
+                root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+                let cid = if is_container { container_post_card_id(no) } else { post_card_id(no) };
+                resolve_card(&mut root, &mut tree, win_size, cid)
+                    .unwrap()
+                    .card_screen_bounds
+                    .height
+            };
+            assert!(
+                (est_h - actual_h).abs() <= 4.0,
+                "is_container={is_container} idx={check_idx} #{no}: estimated height {est_h:.1}px diverged from actual {actual_h:.1}px"
+            );
+        }
+
+        // 2. Jump to bottom (`G`) on uncached upper posts and step `k` upward across the 16-post virtualization boundary (`idx 96 -> 95`)
+        app.tab_mut(active_tab).measured_layout_cache.write().unwrap().card_heights.clear();
+        let _ = app.cmd(AppCommand::NavigateBottom);
+        {
+            let mut root = app.view();
+            tree.diff(&mut root);
+            root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+            snap_end(&mut root, &mut tree, scroller_id.clone());
+        }
+        pump_redraw(&mut app, &mut tree, win_size);
+
+        for _ in 0..16 {
+            let _ = app.cmd(AppCommand::NavigatePrev);
+            let _ = app.send(Message::ProcessPendingFrameLifecycle);
+            let idx = app.tab(active_tab).focused_idx;
+            let post_no = if is_container {
+                app.tab(active_tab).merged_posts()[idx].post.no
+            } else {
+                app.tab(active_tab).thread_data().unwrap().posts[idx].no
+            };
+            let cid = if is_container { container_post_card_id(post_no) } else { post_card_id(post_no) };
+            pump_redraw(&mut app, &mut tree, win_size);
+            let placement = {
+                let mut root = app.view();
+                tree.diff(&mut root);
+                root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+                resolve_card(&mut root, &mut tree, win_size, cid.clone())
+            };
+            let delta = placement.as_ref().and_then(|pl| {
+                compute_placement_scroll_delta(pl, ScrollAlignmentMode::FocusStep { is_down: false })
+            });
+            let _ = app.send(Message::PostBoundsResolved {
+                placement,
+                scroller_id: scroller_id.clone(),
+                is_nav_down: false,
+            });
+            if let Some(dy) = delta {
+                {
+                    let mut root = app.view();
+                    tree.diff(&mut root);
+                    root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+                    scroll_by_y(&mut root, &mut tree, scroller_id.clone(), dy);
+                }
+                pump_redraw(&mut app, &mut tree, win_size);
+                let settled = {
+                    let mut root = app.view();
+                    tree.diff(&mut root);
+                    root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+                    resolve_card(&mut root, &mut tree, win_size, cid).unwrap()
+                };
+                let win_top = settled.viewport_screen_bounds.y + 12.0;
+                let jump = (settled.card_screen_bounds.y - win_top).abs();
+                assert!(
+                    jump <= 3.0,
+                    "is_container={is_container} idx={idx} #{post_no}: k scroll jumped by {jump:.1}px (card_top={:.1}, win_top={win_top:.1})",
+                    settled.card_screen_bounds.y
+                );
+            }
+        }
+    }
+}
+
+
 
 
 
