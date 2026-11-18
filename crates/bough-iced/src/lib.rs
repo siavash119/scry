@@ -29,9 +29,10 @@ pub use collapsible::{
 };
 pub use default_views::{
     DefaultViewMessage, build_container_mode_bar, estimate_unified_feed_item_heights,
-    unified_feed_card_id, unified_feed_open_btn_id, unified_feed_scroller_id, view_blank_tab,
-    view_container_overview, view_container_overview_with_bar, view_container_unified_feed,
-    view_dormant_plugin_tab, view_unclaimed_url_tab,
+    estimate_unified_feed_item_heights_with_search, unified_feed_card_id, unified_feed_open_btn_id,
+    unified_feed_scroller_id, view_blank_tab, view_container_overview,
+    view_container_overview_with_bar, view_container_unified_feed, view_dormant_plugin_tab,
+    view_unclaimed_url_tab,
 };
 pub use dockable_panel::{
     DOCKABLE_AUTO_DETACH_MARGIN, DOCKABLE_COLLAPSED_HEIGHT, DockableDragOutcome,

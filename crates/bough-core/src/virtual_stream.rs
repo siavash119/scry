@@ -416,6 +416,203 @@ impl<SubKey> VirtualStream<SubKey> {
         changed
     }
 
+    /// Steps focus forward to the next item (or intra-card `SubKey` in pre-order DFS when
+    /// `sub_items` is supplied), returning the [`StreamScrollTarget`] to scroll into view.
+    pub fn navigate_next(
+        &mut self,
+        len: usize,
+        sub_items: Option<&dyn Fn(usize) -> Vec<SubKey>>,
+    ) -> Option<StreamScrollTarget<SubKey>>
+    where
+        SubKey: Clone + PartialEq,
+    {
+        if len == 0 {
+            return None;
+        }
+        self.clamp_focus_index(len);
+        if let Some(get_subs) = sub_items {
+            let subs = get_subs(self.focused_idx);
+            match &self.sub_focus {
+                None => {
+                    if let Some(first_sub) = subs.first().cloned() {
+                        self.sub_focus = Some(first_sub.clone());
+                        return Some(StreamScrollTarget::FocusStep {
+                            index: self.focused_idx,
+                            sub_key: Some(first_sub),
+                            is_down: true,
+                        });
+                    }
+                    if self.focused_idx + 1 < len {
+                        self.focused_idx += 1;
+                        self.sub_focus = None;
+                        return Some(StreamScrollTarget::FocusStep {
+                            index: self.focused_idx,
+                            sub_key: None,
+                            is_down: true,
+                        });
+                    }
+                    Some(StreamScrollTarget::SnapEnd)
+                }
+                Some(cur_sub) => {
+                    if let Some(pos) = subs.iter().position(|s| s == cur_sub)
+                        && let Some(next_sub) = subs.get(pos + 1).cloned()
+                    {
+                        self.sub_focus = Some(next_sub.clone());
+                        return Some(StreamScrollTarget::FocusStep {
+                            index: self.focused_idx,
+                            sub_key: Some(next_sub),
+                            is_down: true,
+                        });
+                    }
+                    if self.focused_idx + 1 < len {
+                        self.focused_idx += 1;
+                        self.sub_focus = None;
+                        return Some(StreamScrollTarget::FocusStep {
+                            index: self.focused_idx,
+                            sub_key: None,
+                            is_down: true,
+                        });
+                    }
+                    Some(StreamScrollTarget::SnapEnd)
+                }
+            }
+        } else {
+            self.sub_focus = None;
+            if self.focused_idx + 1 < len {
+                self.focused_idx += 1;
+                Some(StreamScrollTarget::FocusStep {
+                    index: self.focused_idx,
+                    sub_key: None,
+                    is_down: true,
+                })
+            } else {
+                Some(StreamScrollTarget::SnapEnd)
+            }
+        }
+    }
+
+    /// Steps focus backward to the previous item (or intra-card `SubKey` in reverse pre-order DFS
+    /// when `sub_items` is supplied), returning the [`StreamScrollTarget`] to scroll into view.
+    pub fn navigate_prev(
+        &mut self,
+        len: usize,
+        sub_items: Option<&dyn Fn(usize) -> Vec<SubKey>>,
+    ) -> Option<StreamScrollTarget<SubKey>>
+    where
+        SubKey: Clone + PartialEq,
+    {
+        if len == 0 {
+            return None;
+        }
+        self.clamp_focus_index(len);
+        if let Some(get_subs) = sub_items {
+            if let Some(ref cur_sub) = self.sub_focus {
+                let subs = get_subs(self.focused_idx);
+                if let Some(pos) = subs.iter().position(|s| s == cur_sub)
+                    && pos > 0
+                    && let Some(prev_sub) = subs.get(pos - 1).cloned()
+                {
+                    self.sub_focus = Some(prev_sub.clone());
+                    return Some(StreamScrollTarget::FocusStep {
+                        index: self.focused_idx,
+                        sub_key: Some(prev_sub),
+                        is_down: false,
+                    });
+                }
+                self.sub_focus = None;
+                return Some(StreamScrollTarget::FocusStep {
+                    index: self.focused_idx,
+                    sub_key: None,
+                    is_down: false,
+                });
+            }
+            if self.focused_idx > 0 {
+                self.focused_idx -= 1;
+                let prev_subs = get_subs(self.focused_idx);
+                self.sub_focus = prev_subs.last().cloned();
+                return Some(StreamScrollTarget::FocusStep {
+                    index: self.focused_idx,
+                    sub_key: self.sub_focus.clone(),
+                    is_down: false,
+                });
+            }
+            Some(StreamScrollTarget::SnapStart)
+        } else {
+            self.sub_focus = None;
+            if self.focused_idx > 0 {
+                self.focused_idx -= 1;
+                Some(StreamScrollTarget::FocusStep {
+                    index: self.focused_idx,
+                    sub_key: None,
+                    is_down: false,
+                })
+            } else {
+                Some(StreamScrollTarget::SnapStart)
+            }
+        }
+    }
+
+    /// Jumps focus to the first item (`0`) and snaps `scroll_y` to the top (`0.0`).
+    pub fn navigate_top(&mut self, len: usize) -> Option<StreamScrollTarget<SubKey>> {
+        if len == 0 {
+            return None;
+        }
+        self.focused_idx = 0;
+        self.sub_focus = None;
+        self.scroll_y = 0.0;
+        self.pending_scroll_realign = None;
+        self.suppress_next_scroll_focus_clamp = true;
+        Some(StreamScrollTarget::SnapStart)
+    }
+
+    /// Jumps focus to the last item (`len - 1`) and snaps `scroll_y` to the bottom.
+    pub fn navigate_bottom(&mut self, len: usize) -> Option<StreamScrollTarget<SubKey>> {
+        if len == 0 {
+            return None;
+        }
+        self.focused_idx = len - 1;
+        self.sub_focus = None;
+        self.scroll_y = self
+            .content_height
+            .max(self.viewport_height)
+            .max(1_000_000.0);
+        self.pending_scroll_realign = None;
+        self.suppress_next_scroll_focus_clamp = true;
+        Some(StreamScrollTarget::SnapEnd)
+    }
+
+    /// Steps focus to the next (`forward == true`) or previous (`forward == false`) index in
+    /// ascending `matching_indices` with wrap-around, clearing `sub_focus`.
+    pub fn step_search_match(
+        &mut self,
+        matching_indices: &[usize],
+        forward: bool,
+    ) -> Option<StreamScrollTarget<SubKey>> {
+        let first = *matching_indices.first()?;
+        let last = *matching_indices.last()?;
+        let cur = self.focused_idx;
+        let target_idx = if forward {
+            matching_indices
+                .iter()
+                .copied()
+                .find(|&i| i > cur)
+                .unwrap_or(first)
+        } else {
+            matching_indices
+                .iter()
+                .copied()
+                .rfind(|&i| i < cur)
+                .unwrap_or(last)
+        };
+        self.focused_idx = target_idx;
+        self.sub_focus = None;
+        Some(StreamScrollTarget::AlignEdge {
+            index: target_idx,
+            sub_key: None,
+            align_top: true,
+        })
+    }
+
     /// Effective `scroll_y` passed to [`compute_virtual_stream_plan`] so streams pinned near the
     /// bottom (`scroll_y + viewport_height + 60.0 >= content_height`) always mount the tail slice.
     pub fn effective_plan_scroll_y(&self) -> f32 {
