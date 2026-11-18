@@ -2210,7 +2210,7 @@ async fn test_settings_zero_collisions_shell_close_overlay_editable_profile_path
             .plugin_tabs_mut::<ChanPlugin>(CHAN_PLUGIN_ID)
             .expect("chan tabs");
         let st = tabs.entry_or_default(thread_tab_id, false);
-        st.expanded_media.push(vec![77777]);
+        st.set_media_expanded_at_path(&[77777], true);
     }
     assert!(
         shell
@@ -2237,7 +2237,7 @@ async fn test_settings_zero_collisions_shell_close_overlay_editable_profile_path
             "DockablePanel quick_reply must also close on Escape"
         );
         assert!(
-            st.expanded_media.contains(&vec![77777]),
+            st.is_media_path_expanded(&[77777]),
             "Closing Quick Reply must not clear expanded media simultaneously"
         );
     }
@@ -2254,8 +2254,7 @@ async fn test_settings_zero_collisions_shell_close_overlay_editable_profile_path
             .expect("chan tabs")
             .get(thread_tab_id)
             .expect("state")
-            .expanded_media
-            .contains(&vec![77777])
+            .is_media_path_expanded(&[77777])
     );
 
     // Rebind ShellCommand::CloseOverlay to Alt+Escape and trigger it unfocused -> clears expanded_media!
@@ -2275,8 +2274,7 @@ async fn test_settings_zero_collisions_shell_close_overlay_editable_profile_path
             .expect("chan tabs")
             .get(thread_tab_id)
             .expect("state")
-            .expanded_media
-            .is_empty(),
+            .is_media_expansion_empty(),
         "ShellCommand::CloseOverlay must clear expanded media via ViewPlugin CloseOverlay"
     );
 
@@ -7310,15 +7308,28 @@ async fn test_unified_feed_search_bar_match_counts_badges_and_offscreen_jump() {
     let mut ui_tree = Tree::empty();
     let recorder = FocusSelectAllRecorder::new();
 
-    // 1. Opening bottom SearchBar via BOTH `Ctrl+f` (even with input focused) and `/` on UnifiedFeed
+    // 1. Opening bottom SearchBar is governed by `ShellSettings::shell_keybinds` (`Ctrl+Shift+f` and `/`),
+    //    NOT a hardcoded `Ctrl+f` override!
     let _ = shell.update(ShellMessage::KeyPressed {
         window_id: Some(main_wid),
         input: KeyPressInput::char("f", DomainKeyCode::KeyF).with_ctrl(),
         is_input_focused: true,
     });
     assert!(
+        !shell.is_search_open(),
+        "Ctrl+f must not trigger a hardcoded OpenSearch override when unbound in shell_keybinds"
+    );
+
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(main_wid),
+        input: KeyPressInput::char("f", DomainKeyCode::KeyF)
+            .with_ctrl()
+            .with_shift(),
+        is_input_focused: true,
+    });
+    assert!(
         shell.is_search_open(),
-        "Ctrl+f on an active UnifiedFeed tab must open the bottom SearchBar"
+        "Ctrl+Shift+f (default OpenSearch shell keybind) must open the bottom SearchBar even when input is focused"
     );
     assert_eq!(recorder.take(), vec![bottom_search_input_id(Some(main_wid))]);
 

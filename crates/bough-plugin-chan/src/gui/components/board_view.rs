@@ -4,7 +4,7 @@ use iced::{Element, Length};
 
 use crate::gui::components::post_card::{
     build_thread_post_media_configured, resolve_post_card_width, HeaderItemSpec, PostCard,
-    PostCardWidthSpec, PostMediaLayoutConfig,
+    PostCardWidthSpec, PostMediaLayoutConfig, PostMediaRequest,
 };
 use crate::gui::components::rich_comment::{
     render_collapsible_op_comment, render_selectable_comment_static,
@@ -193,22 +193,32 @@ impl BoardView {
                         .wrapping(iced::widget::text::Wrapping::None)
                         .color(p.text_muted);
 
+                    let op_path = vec![op.no];
+                    let is_media_expanded = ctx.tab_state.is_media_path_expanded(&op_path);
                     let max_op_outer_w = ctx.effective_max_card_width(available_stream_w);
                     let max_op_exp_h = (ctx.viewport_height - 140.0).max(200.0);
                     let (file_info, media, should_push_down, _) =
                         build_thread_post_media_configured(
                             ctx.with_thumbnail_size(175.0),
-                            board_code,
-                            op.no,
-                            op,
-                            &[op.no],
-                            BoardMessage::ToggleExpandMedia(op.no),
-                            None,
-                            PostMediaLayoutConfig {
-                                max_inner_width: (max_op_outer_w - 24.0).max(160.0),
-                                max_expanded_height: max_op_exp_h,
-                                col_gap: 12.0,
-                                extra_min_text_width: 0.0,
+                            PostMediaRequest {
+                                board_code,
+                                thread_no: op.no,
+                                post: op,
+                                current_path: &op_path,
+                                expansion_mode: if is_media_expanded {
+                                    bough_core::MediaExpansionMode::Fit
+                                } else {
+                                    bough_core::MediaExpansionMode::Thumbnail
+                                },
+                                on_toggle_media: Some(BoardMessage::ToggleExpandMedia(op.no)),
+                                on_toggle_zoom: None,
+                                on_open_external: None,
+                                layout: PostMediaLayoutConfig {
+                                    max_inner_width: (max_op_outer_w - 24.0).max(160.0),
+                                    max_expanded_height: max_op_exp_h,
+                                    col_gap: 12.0,
+                                    extra_min_text_width: 0.0,
+                                },
                             },
                         );
 
@@ -242,13 +252,11 @@ impl BoardView {
                     }
 
                     let is_root_focused =
-                        is_focused && ctx.tab_state.focused_nested_path.is_none();
+                        is_focused && ctx.tab_state.focused_nested_path().is_none();
                     let is_you = ctx.tab_state.is_you_post(op.no);
                     let quotes_you = ctx.tab_state.quotes_you_post(op);
 
-                    let op_path = vec![op.no];
                     let is_comment_expanded = ctx.tab_state.is_comment_expanded(op.no);
-                    let is_media_expanded = ctx.tab_state.expanded_media.contains(&op_path);
                     let trailing_items = [HeaderItemSpec {
                         label: &stats_label,
                         font_size: 11.0,
@@ -299,7 +307,6 @@ impl BoardView {
                                 com,
                                 &op_path,
                                 op.no,
-                                13.0,
                                 is_comment_expanded,
                                 BoardMessage::ToggleExpandComment(op.no),
                                 |path, post_no, event| BoardMessage::CommentBodyEvent {
@@ -399,7 +406,7 @@ impl BoardView {
         let p = *palette;
         let reply_card_path = vec![thread_no, reply.no];
         let is_reply_focused =
-            ctx.tab_state.focused_nested_path.as_deref() == Some(reply_card_path.as_slice());
+            ctx.tab_state.focused_nested_path() == Some(reply_card_path.as_slice());
 
         let available_stream_w = (ctx.viewport_width - 24.0).max(240.0);
         let indent_offset = 52.0;
@@ -409,7 +416,7 @@ impl BoardView {
         let available_h = (ctx.viewport_height - 110.0).max(200.0);
         let reply_ctx = ctx.with_layout(nested_available_w + 24.0, available_h, 90.0);
         let reply_path = vec![reply.no];
-        let is_media_expanded = ctx.tab_state.expanded_media.contains(&reply_path);
+        let is_media_expanded = ctx.tab_state.is_media_path_expanded(&reply_path);
         let max_reply_exp_h = (available_h - 140.0).max(200.0);
         let (reply_card_len, reply_outer_w) = resolve_post_card_width(
             reply_ctx,
@@ -448,17 +455,25 @@ impl BoardView {
         let (reply_file_info, reply_media, should_push_down, _) =
             build_thread_post_media_configured(
                 reply_ctx,
-                board_code,
-                thread_no,
-                reply,
-                &[reply.no],
-                BoardMessage::ToggleExpandMedia(reply.no),
-                None,
-                PostMediaLayoutConfig {
-                    max_inner_width: (max_reply_body_outer_w - 16.0).max(160.0),
-                    max_expanded_height: max_reply_exp_h,
-                    col_gap: 10.0,
-                    extra_min_text_width: 0.0,
+                PostMediaRequest {
+                    board_code,
+                    thread_no,
+                    post: reply,
+                    current_path: &reply_path,
+                    expansion_mode: if is_media_expanded {
+                        bough_core::MediaExpansionMode::Fit
+                    } else {
+                        bough_core::MediaExpansionMode::Thumbnail
+                    },
+                    on_toggle_media: Some(BoardMessage::ToggleExpandMedia(reply.no)),
+                    on_toggle_zoom: None,
+                    on_open_external: None,
+                    layout: PostMediaLayoutConfig {
+                        max_inner_width: (max_reply_body_outer_w - 16.0).max(160.0),
+                        max_expanded_height: max_reply_exp_h,
+                        col_gap: 10.0,
+                        extra_min_text_width: 0.0,
+                    },
                 },
             );
 

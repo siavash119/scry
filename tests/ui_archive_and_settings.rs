@@ -166,11 +166,11 @@ fn test_keyboard_commands_dispatch_in_iced_app() {
     let _ = app.send(Message::PostStream(PostStreamMessage::ToggleExpandMedia(
         vec![999],
     )));
-    assert!(app.tab(board_tab_id).expanded_media.contains(&vec![999]));
+    assert!(app.tab(board_tab_id).is_media_path_expanded(&[999]));
     let _ = app.send(Message::PostStream(PostStreamMessage::ToggleExpandMedia(
         vec![999],
     )));
-    assert!(!app.tab(board_tab_id).expanded_media.contains(&vec![999]));
+    assert!(!app.tab(board_tab_id).is_media_path_expanded(&[999]));
 
     // 7. Vim navigation (j, k, g, G) on board view
     app.tab_mut(board_tab_id)
@@ -1886,10 +1886,10 @@ fn test_archive_view_rendering_and_filtering() {
 
     // Verify toggle expand media
     let _ = app.send(Message::Archive(ArchiveMessage::ToggleExpandMedia(1111)));
-    assert!(app.tab(tab_id).expanded_media.contains(&vec![1111]));
+    assert!(app.tab(tab_id).is_media_path_expanded(&[1111]));
 
     let _ = app.send(Message::Archive(ArchiveMessage::ToggleExpandMedia(1111)));
-    assert!(!app.tab(tab_id).expanded_media.contains(&vec![1111]));
+    assert!(!app.tab(tab_id).is_media_path_expanded(&[1111]));
 
     // Verify ToggleFullMediaOnly filters to only fully archived threads
     let _ = app.send(Message::Archive(ArchiveMessage::ToggleFullMediaOnly));
@@ -1996,10 +1996,10 @@ fn test_archive_view_in_page_search_and_keyboard_expansion() {
 
     // 2. Keyboard toggle expand media ('e')
     let _ = app.cmd(AppCommand::ToggleInlineExpand);
-    assert!(app.tab(tab_id).expanded_media.contains(&vec![3001]));
+    assert!(app.tab(tab_id).is_media_path_expanded(&[3001]));
 
     let _ = app.cmd(AppCommand::ToggleInlineExpand);
-    assert!(!app.tab(tab_id).expanded_media.contains(&vec![3001]));
+    assert!(!app.tab(tab_id).is_media_path_expanded(&[3001]));
 }
 
 #[test]
@@ -2973,7 +2973,7 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
 
     // Pressing Escape (CloseOverlay) collapses expanded OP comments
     let _ = app.shell_cmd(rschan::bough_core::ShellCommand::CloseOverlay);
-    assert!(app.tab(board_tab_id).expanded_comments.is_empty());
+    assert!(app.tab(board_tab_id).stream.expanded_bodies.is_empty());
 
     // 3. Verify ArchiveView OP comment max height and expansion
     let _ = app.cmd(AppCommand::OpenArchive);
@@ -3132,7 +3132,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     // Expanding sets pending_expand_check_path = Some(vec![7001]) to ensure expanded OP is in view
     let _ = app.send(Message::Board(BoardMessage::ToggleExpandComment(7001)));
     assert_eq!(
-        app.tab(board_tab_id).pending_expand_check_path,
+        app.tab(board_tab_id).pending_expand_check_path(),
         Some(vec![7001])
     );
 
@@ -3161,7 +3161,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     // Collapsing via button sets pending_collapse_check_path = Some(vec![7001])
     let _ = app.send(Message::Board(BoardMessage::ToggleExpandComment(7001)));
     assert_eq!(
-        app.tab(board_tab_id).pending_collapse_check_path,
+        app.tab(board_tab_id).pending_collapse_check_path(),
         Some(vec![7001])
     );
 
@@ -3169,7 +3169,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     app.tab_mut(board_tab_id).scroll_y = 600.0;
     let _ = app.send(Message::ProcessPendingFrameLifecycle);
     assert_eq!(
-        app.tab(board_tab_id).pending_collapse_check_path,
+        app.tab(board_tab_id).pending_collapse_check_path(),
         None,
         "ProcessPendingFrameLifecycle must consume pending_collapse_check_path"
     );
@@ -3236,7 +3236,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
         vec![(vec![8001], 8002)]
     );
     assert_eq!(
-        app.tab(thread_tab_id).pending_expand_check_path,
+        app.tab(thread_tab_id).pending_expand_check_path(),
         Some(vec![8001])
     );
 
@@ -3273,7 +3273,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
             .contains(&(vec![8001, 8002], 8003))
     );
     assert_eq!(
-        app.tab(thread_tab_id).pending_expand_check_path,
+        app.tab(thread_tab_id).pending_expand_check_path(),
         Some(vec![8001, 8002])
     );
 
@@ -3286,13 +3286,13 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
         target: QuoteTarget::Local(8003),
     }));
     assert_eq!(
-        app.tab(thread_tab_id).pending_collapse_check_path,
+        app.tab(thread_tab_id).pending_collapse_check_path(),
         Some(vec![8001, 8002]),
         "Collapsing a sub-nested reply must target the immediate parent nested card [8001, 8002]"
     );
     assert_eq!(
-        app.tab(thread_tab_id).focused_nested_path,
-        Some(vec![8001, 8002]),
+        app.tab(thread_tab_id).focused_nested_path(),
+        Some(&[8001, 8002][..]),
         "Focus inside a collapsed subtree must fall back to the parent nested card"
     );
 
@@ -3300,7 +3300,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     let _ = app.cmd(AppCommand::TogglePostNesting);
     assert!(app.tab(thread_tab_id).nested_quotes.is_empty());
     assert_eq!(
-        app.tab(thread_tab_id).pending_collapse_check_path,
+        app.tab(thread_tab_id).pending_collapse_check_path(),
         Some(vec![8001]),
         "Collapsing root nested replies must target the root post card [8001]"
     );
@@ -3349,11 +3349,11 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
             scanned_at: 1700000000,
         }]));
         arch_state.focused_idx = 0;
-        arch_state.expanded_comments.push(9001);
+        arch_state.stream.set_body_expanded(9001, None, true);
     }
     let _ = app.send(Message::Archive(ArchiveMessage::ToggleExpandComment(9001)));
     assert_eq!(
-        app.tab(arch_id).pending_collapse_check_path,
+        app.tab(arch_id).pending_collapse_check_path(),
         Some(vec![9001])
     );
 
@@ -3414,7 +3414,7 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
             ],
         }));
         state.focused_idx = 0;
-        state.focused_nested_path = None;
+        state.set_focused_nested_path(None);
     }
 
     let board_kind = app.active_chan_kind().unwrap();
@@ -3443,8 +3443,8 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     // Press J -> focuses first preview reply [7001, 7002]
     let _ = app.cmd(AppCommand::NavigateNextNested);
     assert_eq!(
-        app.tab(board_tab_id).focused_nested_path,
-        Some(vec![7001, 7002])
+        app.tab(board_tab_id).focused_nested_path(),
+        Some(&[7001, 7002][..])
     );
     assert_eq!(
         app.tab(board_tab_id)
@@ -3466,21 +3466,21 @@ fn test_collapse_overflow_and_nested_replies_keeps_comment_in_view() {
     // Press J -> focuses second preview reply [7001, 7003]
     let _ = app.cmd(AppCommand::NavigateNextNested);
     assert_eq!(
-        app.tab(board_tab_id).focused_nested_path,
-        Some(vec![7001, 7003])
+        app.tab(board_tab_id).focused_nested_path(),
+        Some(&[7001, 7003][..])
     );
 
     // Press K -> steps back to first preview reply [7001, 7002]
     let _ = app.cmd(AppCommand::NavigatePrevNested);
     assert_eq!(
-        app.tab(board_tab_id).focused_nested_path,
-        Some(vec![7001, 7002])
+        app.tab(board_tab_id).focused_nested_path(),
+        Some(&[7001, 7002][..])
     );
 
     // Press j -> steps to next thread #7010 and clears focused_nested_path
     let _ = app.cmd(AppCommand::NavigateNext);
     assert_eq!(app.tab(board_tab_id).focused_idx, 1);
-    assert_eq!(app.tab(board_tab_id).focused_nested_path, None);
+    assert_eq!(app.tab(board_tab_id).focused_nested_path(), None);
 
     // 6. Verify Archive board picker (`B`) preserves scroll/selection until a new board is selected
     let _ = app.select_tab(arch_id);
@@ -3915,10 +3915,10 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
         result: Ok((records, vec!["g".to_string(), "v".to_string()])),
     });
 
-    // 1. TabSession uses Bough's shared MeasuredLayoutCache and VirtualStream
+    // 1. TabSession embeds Bough's shared MeasuredLayoutCache and VirtualStream directly
     let shared_cache_ref: &Arc<RwLock<MeasuredLayoutCache>> =
         &app.tab(archive_tab).measured_layout_cache;
-    let vstream: VirtualStream<()> = app.tab(archive_tab).archive_virtual_stream(1280.0, 840.0);
+    let vstream: &VirtualStream<_> = &app.tab(archive_tab).stream;
     assert_eq!(vstream.focused_idx, 0);
 
     let win_size = Size::new(1280.0, 840.0);
@@ -4020,7 +4020,7 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
     let _ = app.cmd(AppCommand::ToggleInlineExpand);
     assert_eq!(
         app.tab(archive_tab)
-            .archive_virtual_stream(1280.0, 840.0)
+            .stream
             .root_media_expansion_mode(610_000),
         MediaExpansionMode::Fit
     );
@@ -4098,7 +4098,7 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
     let _ = app.cmd(AppCommand::ToggleMediaZoom);
     assert_eq!(
         app.tab(archive_tab)
-            .archive_virtual_stream(1280.0, 840.0)
+            .stream
             .root_media_expansion_mode(610_000),
         MediaExpansionMode::FullResolution
     );
@@ -4132,21 +4132,21 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
     let _ = app.send(Message::Archive(ArchiveMessage::ToggleZoomMedia(610_000)));
     assert_eq!(
         app.tab(archive_tab)
-            .archive_virtual_stream(1280.0, 840.0)
+            .stream
             .root_media_expansion_mode(610_000),
         MediaExpansionMode::Fit
     );
     let _ = app.send(Message::Archive(ArchiveMessage::ToggleZoomMedia(610_000)));
     assert_eq!(
         app.tab(archive_tab)
-            .archive_virtual_stream(1280.0, 840.0)
+            .stream
             .root_media_expansion_mode(610_000),
         MediaExpansionMode::FullResolution
     );
     let _ = app.send(Message::Archive(ArchiveMessage::ToggleExpandMedia(610_000)));
     assert_eq!(
         app.tab(archive_tab)
-            .archive_virtual_stream(1280.0, 840.0)
+            .stream
             .root_media_expansion_mode(610_000),
         MediaExpansionMode::Thumbnail
     );

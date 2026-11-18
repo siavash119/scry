@@ -28,10 +28,9 @@ use crate::scroll_ops::{
 };
 use crate::selectable_text::{
     BodyClickedToken, BodyInteractionOutcome, BodyLineHighlighter, HydratedBodyPool,
-    SelectableBodyEvent, build_selectable_body, build_unhydrated_body_fallback,
-    default_url_highlighter,
+    SelectableBodyEvent, SelectableBodyStyle, build_selectable_body,
+    build_unhydrated_body_fallback, default_typed_url_highlighter,
 };
-use crate::theme::AppPalette;
 use crate::universal_card::{UniversalCardSpec, compute_universal_card_geometry};
 
 /// Reserved `u64` key for the top virtualization spacer inside [`KeyedVirtualColumn`].
@@ -516,6 +515,7 @@ pub struct VirtualStreamConfig {
     pub include_viewport_height_in_key: bool,
     pub cache_item_layouts: bool,
     pub unvirtualized: bool,
+    pub focused_vis_idx: Option<usize>,
 }
 
 impl VirtualStreamConfig {
@@ -531,7 +531,13 @@ impl VirtualStreamConfig {
             include_viewport_height_in_key: false,
             cache_item_layouts: false,
             unvirtualized: false,
+            focused_vis_idx: None,
         }
+    }
+
+    pub fn focused(mut self, focused_vis_idx: Option<usize>) -> Self {
+        self.focused_vis_idx = focused_vis_idx;
+        self
     }
 
     pub fn geometry_key(&self, viewport_width: f32, viewport_height: f32) -> u64 {
@@ -547,6 +553,267 @@ impl VirtualStreamConfig {
     }
 }
 
+/// Borrowed callback resolving the widget [`Id`] of a card or body at `(index, sub_key)`.
+pub type StreamCardIdFn<'a, SubKey> = &'a dyn Fn(usize, Option<&SubKey>) -> Id;
+
+/// Borrowed callback resolving the widget [`Id`] of an inline media block at `(index, item_key, sub_key)`.
+pub type StreamMediaIdFn<'a, SubKey> = &'a dyn Fn(usize, u64, Option<&SubKey>) -> Id;
+
+/// Layout and widget-ID resolution parameters for [`VirtualStreamController::update`].
+pub struct VirtualStreamUpdateParams<'a, SubKey> {
+    pub scroller_id: Id,
+    pub est_heights: &'a [f32],
+    pub card_spacing: f32,
+    pub vertical_padding: f32,
+    pub resolve_card_id: StreamCardIdFn<'a, SubKey>,
+    pub resolve_body_id: Option<StreamCardIdFn<'a, SubKey>>,
+    pub resolve_media_id: Option<StreamMediaIdFn<'a, SubKey>>,
+}
+
+impl<'a, SubKey> VirtualStreamUpdateParams<'a, SubKey> {
+    pub fn new(
+        scroller_id: impl Into<Id>,
+        est_heights: &'a [f32],
+        resolve_card_id: StreamCardIdFn<'a, SubKey>,
+    ) -> Self {
+        Self {
+            scroller_id: scroller_id.into(),
+            est_heights,
+            card_spacing: VIRTUAL_STREAM_CARD_SPACING,
+            vertical_padding: 16.0,
+            resolve_card_id,
+            resolve_body_id: None,
+            resolve_media_id: None,
+        }
+    }
+
+    pub fn card_spacing(mut self, spacing: f32) -> Self {
+        self.card_spacing = spacing;
+        self
+    }
+
+    pub fn vertical_padding(mut self, padding: f32) -> Self {
+        self.vertical_padding = padding;
+        self
+    }
+
+    pub fn with_body_id(mut self, resolve_body_id: StreamCardIdFn<'a, SubKey>) -> Self {
+        self.resolve_body_id = Some(resolve_body_id);
+        self
+    }
+
+    pub fn with_media_id(mut self, resolve_media_id: StreamMediaIdFn<'a, SubKey>) -> Self {
+        self.resolve_media_id = Some(resolve_media_id);
+        self
+    }
+}
+
+/// Request parameters for [`mount_virtual_stream_slice`].
+pub struct VirtualSliceMountSpec<'a, SubKey> {
+    pub stream: &'a VirtualStream<SubKey>,
+    pub cache: &'a RwLock<MeasuredLayoutCache>,
+    pub geometry_key: u64,
+    pub len: usize,
+    pub focused_vis_idx: Option<usize>,
+    pub spacing: f32,
+    pub unvirtualized: bool,
+    pub skip_premeasure_below_threshold: bool,
+    pub viewport_height_override: Option<f32>,
+}
+
+/// Pushes `TOP_SPACER_KEY`, `first_range` items, `MIDDLE_SPACER_KEY`, `second_range` items, and
+/// `BOTTOM_SPACER_KEY` from `vplan` onto `col`.
+pub fn push_virtual_plan_items<'a, Message: 'a>(
+    col: &mut KeyedVirtualColumn<'a, Message>,
+    vplan: &VirtualStreamPlan,
+    mut render_item: impl FnMut(usize) -> (u64, Element<'a, Message>),
+) {
+    if vplan.top_spacer_px > 0.0 {
+        col.push(
+            TOP_SPACER_KEY,
+            Space::new()
+                .width(Length::Fill)
+                .height(Length::Fixed(vplan.top_spacer_px))
+                .boxed(),
+        );
+    }
+    for idx in vplan.first_range.clone() {
+        let (raw_key, el) = render_item(idx);
+        col.push(clamp_stream_item_key(raw_key), el);
+    }
+    if let Some(ref second_range) = vplan.second_range {
+        if vplan.middle_spacer_px > 0.0 {
+            col.push(
+                MIDDLE_SPACER_KEY,
+                Space::new()
+                    .width(Length::Fill)
+                    .height(Length::Fixed(vplan.middle_spacer_px))
+                    .boxed(),
+            );
+        }
+        for idx in second_range.clone() {
+            let (raw_key, el) = render_item(idx);
+            col.push(clamp_stream_item_key(raw_key), el);
+        }
+    }
+    if vplan.bottom_spacer_px > 0.0 {
+        col.push(
+            BOTTOM_SPACER_KEY,
+            Space::new()
+                .width(Length::Fill)
+                .height(Length::Fixed(vplan.bottom_spacer_px))
+                .boxed(),
+        );
+    }
+}
+
+/// Snapshots [`MeasuredLayoutCache`] under a short read lock, computes and refines the active
+/// [`VirtualStreamPlan`] with exact heights for mounted items, writes newly computed estimates back
+/// to the cache before widget construction, and mounts top/middle/bottom spacers plus visible items
+/// onto `col`.
+pub fn mount_virtual_stream_slice<'a, Message: 'a, SubKey>(
+    col: &mut KeyedVirtualColumn<'a, Message>,
+    spec: VirtualSliceMountSpec<'_, SubKey>,
+    key_for_item: impl Fn(usize) -> u64,
+    mut measure_item: impl FnMut(usize, bool) -> (f32, f32),
+    mut render_item: impl FnMut(usize, Option<(f32, f32)>) -> Element<'a, Message>,
+) -> VirtualStreamPlan {
+    let len = spec.len;
+    let safe_keys: Vec<u64> = (0..len)
+        .map(|i| clamp_stream_item_key(key_for_item(i)))
+        .collect();
+    let mut cached_exact: Vec<Option<(f32, f32)>> = vec![None; len];
+    let mut cached_est: Vec<Option<f32>> = vec![None; len];
+    {
+        if let Ok(guard) = spec.cache.read()
+            && guard.geometry_key == spec.geometry_key
+        {
+            for (i, &sk) in safe_keys.iter().enumerate() {
+                if let Some(&h) = guard.card_heights.get(&sk) {
+                    let w = guard.card_widths.get(&sk).copied().unwrap_or(0.0);
+                    cached_exact[i] = Some((w, h));
+                } else if let Some(&eh) = guard.estimated_heights.get(&sk) {
+                    cached_est[i] = Some(eh);
+                }
+            }
+        }
+    }
+
+    if spec.skip_premeasure_below_threshold
+        && (spec.unvirtualized || len <= VIRTUAL_STREAM_THRESHOLD)
+    {
+        let vplan = VirtualStreamPlan {
+            top_spacer_px: 0.0,
+            first_range: 0..len,
+            middle_spacer_px: 0.0,
+            second_range: None,
+            bottom_spacer_px: 0.0,
+        };
+        push_virtual_plan_items(col, &vplan, |idx| {
+            (safe_keys[idx], render_item(idx, cached_exact[idx]))
+        });
+        return vplan;
+    }
+
+    let vp_h = spec
+        .viewport_height_override
+        .filter(|&h| h > 0.0)
+        .unwrap_or(spec.stream.viewport_height)
+        .max(240.0);
+    let mut est_heights = Vec::with_capacity(len);
+    let mut new_exact: Vec<(u64, f32, f32)> = Vec::with_capacity(256.min(len));
+    let mut new_est: Vec<(u64, f32)> = Vec::with_capacity(len);
+
+    for i in 0..len {
+        let exact = bough_core::is_within_geometry_lookahead(
+            i,
+            len,
+            spec.focused_vis_idx,
+            spec.stream.scroll_y,
+            spec.stream.content_height,
+        );
+        if let Some((_, h)) = cached_exact[i] {
+            est_heights.push(h.max(24.0));
+            continue;
+        }
+        if !exact && let Some(eh) = cached_est[i] {
+            est_heights.push(eh.max(24.0));
+            continue;
+        }
+        let (outer_w, outer_h) = measure_item(i, exact);
+        if exact {
+            cached_exact[i] = Some((outer_w, outer_h));
+            new_exact.push((safe_keys[i], outer_w, outer_h));
+        } else {
+            cached_est[i] = Some(outer_h);
+            new_est.push((safe_keys[i], outer_h));
+        }
+        est_heights.push(outer_h.max(24.0));
+    }
+
+    let vplan = if spec.unvirtualized || len <= VIRTUAL_STREAM_THRESHOLD {
+        VirtualStreamPlan {
+            top_spacer_px: 0.0,
+            first_range: 0..len,
+            middle_spacer_px: 0.0,
+            second_range: None,
+            bottom_spacer_px: 0.0,
+        }
+    } else {
+        let eff_scroll = spec.stream.effective_plan_scroll_y();
+        let initial_plan = compute_virtual_stream_plan_with_spacing(
+            &est_heights,
+            eff_scroll,
+            vp_h,
+            spec.focused_vis_idx,
+            spec.spacing,
+        );
+        let mut refined = false;
+        for vis_i in initial_plan.mounted_indices() {
+            if cached_exact[vis_i].is_some() {
+                continue;
+            }
+            let (outer_w, exact_h) = measure_item(vis_i, true);
+            cached_exact[vis_i] = Some((outer_w, exact_h));
+            new_exact.push((safe_keys[vis_i], outer_w, exact_h));
+            let resolved_h = exact_h.max(24.0);
+            if (est_heights[vis_i] - resolved_h).abs() >= 0.5 {
+                est_heights[vis_i] = resolved_h;
+                refined = true;
+            }
+        }
+        if refined {
+            compute_virtual_stream_plan_with_spacing(
+                &est_heights,
+                eff_scroll,
+                vp_h,
+                spec.focused_vis_idx,
+                spec.spacing,
+            )
+        } else {
+            initial_plan
+        }
+    };
+
+    if (!new_exact.is_empty() || !new_est.is_empty())
+        && let Ok(mut guard) = spec.cache.write()
+    {
+        guard.ensure_key(spec.geometry_key);
+        for (sk, w, h) in new_exact {
+            guard.card_widths.insert(sk, w);
+            guard.card_heights.insert(sk, h);
+        }
+        for (sk, eh) in new_est {
+            guard.estimated_heights.insert(sk, eh);
+        }
+    }
+
+    push_virtual_plan_items(col, &vplan, |idx| {
+        (safe_keys[idx], render_item(idx, cached_exact[idx]))
+    });
+    vplan
+}
+
 /// Messages emitted by [`VirtualStreamController`] for scroll tracking, focus selection,
 /// inline media/body expansion toggles, and post-layout bounds resolution.
 #[derive(Debug, Clone)]
@@ -556,6 +823,7 @@ pub enum VirtualStreamMessage<SubKey = ()> {
         index: usize,
         sub_key: Option<SubKey>,
     },
+    Activate(usize),
     ToggleMedia {
         index: usize,
         item_key: u64,
@@ -592,8 +860,9 @@ pub enum VirtualStreamMessage<SubKey = ()> {
 
 /// High-level state-change outcome returned by [`VirtualStreamController::update`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VirtualStreamOutcome<SubKey = ()> {
+pub enum VirtualStreamOutcome<SubKey = (), T = String> {
     None,
+    Activated(usize),
     FocusChanged {
         index: usize,
         sub_key: Option<SubKey>,
@@ -621,7 +890,7 @@ pub enum VirtualStreamOutcome<SubKey = ()> {
         index: usize,
         item_key: u64,
         sub_key: Option<SubKey>,
-        token: BodyClickedToken,
+        token: BodyClickedToken<T>,
         is_secondary: bool,
     },
 }
@@ -629,14 +898,14 @@ pub enum VirtualStreamOutcome<SubKey = ()> {
 /// Embeddable per-tab controller driving [`VirtualStream`], [`KeyedVirtualColumn`],
 /// [`MeasuredLayoutCache`], window-hydrated [`HydratedBodyPool`] selectable body text, and
 /// two-phase post-layout scroll stabilization.
-pub struct VirtualStreamController<SubKey = ()> {
+pub struct VirtualStreamController<SubKey = (), T = String> {
     pub stream: VirtualStream<SubKey>,
     pub measured_cache: Arc<RwLock<MeasuredLayoutCache>>,
     pub body_pool: HydratedBodyPool<SubKey>,
-    pub highlighter: Arc<dyn BodyLineHighlighter>,
+    pub highlighter: Arc<dyn BodyLineHighlighter<T>>,
 }
 
-impl<SubKey: std::fmt::Debug> std::fmt::Debug for VirtualStreamController<SubKey> {
+impl<SubKey: std::fmt::Debug, T> std::fmt::Debug for VirtualStreamController<SubKey, T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VirtualStreamController")
             .field("stream", &self.stream)
@@ -646,13 +915,13 @@ impl<SubKey: std::fmt::Debug> std::fmt::Debug for VirtualStreamController<SubKey
     }
 }
 
-impl<SubKey> Default for VirtualStreamController<SubKey> {
+impl<SubKey, T: 'static> Default for VirtualStreamController<SubKey, T> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<SubKey: Clone> Clone for VirtualStreamController<SubKey> {
+impl<SubKey: Clone, T> Clone for VirtualStreamController<SubKey, T> {
     fn clone(&self) -> Self {
         let cloned_cache = self
             .measured_cache
@@ -669,22 +938,22 @@ impl<SubKey: Clone> Clone for VirtualStreamController<SubKey> {
     }
 }
 
-impl<SubKey> VirtualStreamController<SubKey> {
+impl<SubKey, T: 'static> VirtualStreamController<SubKey, T> {
     pub fn new() -> Self {
         Self {
             stream: VirtualStream::new(),
             measured_cache: Arc::new(RwLock::new(MeasuredLayoutCache::default())),
             body_pool: HydratedBodyPool::new(),
-            highlighter: default_url_highlighter(),
+            highlighter: default_typed_url_highlighter(),
         }
     }
 
-    pub fn with_highlighter(mut self, highlighter: Arc<dyn BodyLineHighlighter>) -> Self {
+    pub fn with_highlighter(mut self, highlighter: Arc<dyn BodyLineHighlighter<T>>) -> Self {
         self.highlighter = highlighter;
         self
     }
 
-    pub fn set_highlighter(&mut self, highlighter: Arc<dyn BodyLineHighlighter>) {
+    pub fn set_highlighter(&mut self, highlighter: Arc<dyn BodyLineHighlighter<T>>) {
         self.highlighter = highlighter;
     }
 
@@ -731,16 +1000,13 @@ impl<SubKey> VirtualStreamController<SubKey> {
     /// Renders a window-hydrated, read-only selectable body widget for `(index, item_key, sub_key)`
     /// using this controller's [`BodyLineHighlighter`] and [`HydratedBodyPool`], falling back to
     /// clickable static text when outside the hydrated window.
-    #[allow(clippy::too_many_arguments)]
     pub fn selectable_body<'a, Message: Clone + 'a>(
         &'a self,
         index: usize,
         item_key: u64,
         sub_key: Option<SubKey>,
         fallback_text: &str,
-        palette: &AppPalette,
-        font_scale: f32,
-        base_font_size: f32,
+        style: SelectableBodyStyle<'_>,
         map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + Clone + 'a,
     ) -> Element<'a, Message>
     where
@@ -753,9 +1019,7 @@ impl<SubKey> VirtualStreamController<SubKey> {
                 &entry.content,
                 Some(entry.generation.get()),
                 hl,
-                palette,
-                font_scale,
-                base_font_size,
+                style,
                 move |event| {
                     map_msg(VirtualStreamMessage::BodyEvent {
                         index,
@@ -767,13 +1031,7 @@ impl<SubKey> VirtualStreamController<SubKey> {
             )
         } else {
             let focus_msg = map_msg(VirtualStreamMessage::FocusItem { index, sub_key });
-            build_unhydrated_body_fallback(
-                fallback_text,
-                palette,
-                font_scale,
-                base_font_size,
-                Some(focus_msg),
-            )
+            build_unhydrated_body_fallback(fallback_text, style, Some(focus_msg))
         }
     }
 
@@ -1039,59 +1297,19 @@ impl<SubKey> VirtualStreamController<SubKey> {
         self.scroll_to_target(target, scroller_id, resolve_card_id, map_msg)
     }
 
-    /// Processes a [`VirtualStreamMessage`] using default [`stream_media_id`] media-slot IDs.
-    #[allow(clippy::too_many_arguments)]
+    /// Processes a [`VirtualStreamMessage`] using [`VirtualStreamUpdateParams`].
     pub fn update<Message: MaybeSend + 'static>(
         &mut self,
         msg: VirtualStreamMessage<SubKey>,
-        scroller_id: impl Into<Id>,
-        est_heights: &[f32],
-        card_spacing: f32,
-        vertical_padding: f32,
-        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        params: VirtualStreamUpdateParams<'_, SubKey>,
         map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
-    ) -> (VirtualStreamOutcome<SubKey>, Task<Message>)
-    where
-        SubKey: Clone + Eq + Hash + MaybeSend + 'static,
-    {
-        self.update_with_media_id(
-            msg,
-            scroller_id,
-            est_heights,
-            card_spacing,
-            vertical_padding,
-            resolve_card_id,
-            |_idx, item_key, _sub| stream_media_id(item_key),
-            map_msg,
-        )
-    }
-
-    /// Processes a [`VirtualStreamMessage`] with custom card and media widget ID resolvers,
-    /// handling deadband-filtered viewport scroll updates, symmetrical focus clamping, card
-    /// click-focus, inline media expansion, and post-layout scroll stabilization.
-    #[allow(clippy::too_many_arguments)]
-    pub fn update_with_media_id<Message: MaybeSend + 'static>(
-        &mut self,
-        msg: VirtualStreamMessage<SubKey>,
-        scroller_id: impl Into<Id>,
-        est_heights: &[f32],
-        card_spacing: f32,
-        vertical_padding: f32,
-        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
-        resolve_media_id: impl Fn(usize, u64, Option<&SubKey>) -> Id,
-        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
-    ) -> (VirtualStreamOutcome<SubKey>, Task<Message>)
+    ) -> (VirtualStreamOutcome<SubKey, T>, Task<Message>)
     where
         SubKey: Clone + Eq + Hash + MaybeSend + 'static,
     {
         self.update_inner(
             msg,
-            scroller_id,
-            est_heights,
-            card_spacing,
-            vertical_padding,
-            resolve_card_id,
-            resolve_media_id,
+            params,
             None::<fn(usize) -> Option<(u64, Cow<'static, str>)>>,
             map_msg,
         )
@@ -1099,54 +1317,41 @@ impl<SubKey> VirtualStreamController<SubKey> {
 
     /// Processes a [`VirtualStreamMessage`] while keeping [`Self::body_pool`] automatically
     /// synchronized with [`VirtualStreamPlan`]'s mounted hydration ranges on scroll and focus moves.
-    #[allow(clippy::too_many_arguments)]
     pub fn update_with_bodies<'b, Message: MaybeSend + 'static>(
         &mut self,
         msg: VirtualStreamMessage<SubKey>,
-        scroller_id: impl Into<Id>,
-        est_heights: &[f32],
-        card_spacing: f32,
-        vertical_padding: f32,
-        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
-        resolve_media_id: impl Fn(usize, u64, Option<&SubKey>) -> Id,
+        params: VirtualStreamUpdateParams<'_, SubKey>,
         item_body: impl FnMut(usize) -> Option<(u64, Cow<'b, str>)>,
         map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
-    ) -> (VirtualStreamOutcome<SubKey>, Task<Message>)
+    ) -> (VirtualStreamOutcome<SubKey, T>, Task<Message>)
     where
         SubKey: Clone + Eq + Hash + MaybeSend + 'static,
     {
-        self.update_inner(
-            msg,
-            scroller_id,
-            est_heights,
-            card_spacing,
-            vertical_padding,
-            resolve_card_id,
-            resolve_media_id,
-            Some(item_body),
-            map_msg,
-        )
+        self.update_inner(msg, params, Some(item_body), map_msg)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn update_inner<'b, Message: MaybeSend + 'static>(
         &mut self,
         msg: VirtualStreamMessage<SubKey>,
-        scroller_id: impl Into<Id>,
-        est_heights: &[f32],
-        card_spacing: f32,
-        vertical_padding: f32,
-        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
-        resolve_media_id: impl Fn(usize, u64, Option<&SubKey>) -> Id,
+        params: VirtualStreamUpdateParams<'_, SubKey>,
         mut item_body: Option<impl FnMut(usize) -> Option<(u64, Cow<'b, str>)>>,
         map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
-    ) -> (VirtualStreamOutcome<SubKey>, Task<Message>)
+    ) -> (VirtualStreamOutcome<SubKey, T>, Task<Message>)
     where
         SubKey: Clone + Eq + Hash + MaybeSend + 'static,
     {
-        let scroller = scroller_id.into();
-        let sync_pool = |this: &mut Self,
-                         body_fn: &mut Option<_>| {
+        let est_heights = params.est_heights;
+        let card_spacing = params.card_spacing;
+        let vertical_padding = params.vertical_padding;
+        let resolve_card_id = params.resolve_card_id;
+        let resolve_media_id = |idx: usize, item_key: u64, sub: Option<&SubKey>| match params
+            .resolve_media_id
+        {
+            Some(f) => f(idx, item_key, sub),
+            None => stream_media_id(item_key),
+        };
+        let scroller = params.scroller_id;
+        let sync_pool = |this: &mut Self, body_fn: &mut Option<_>| {
             if let Some(f) = body_fn.as_mut()
                 && !est_heights.is_empty()
             {
@@ -1173,6 +1378,11 @@ impl<SubKey> VirtualStreamController<SubKey> {
                     VirtualStreamOutcome::None
                 };
                 (out, Task::none())
+            }
+            VirtualStreamMessage::Activate(index) => {
+                let _ = self.stream.set_focus(index, None);
+                sync_pool(self, &mut item_body);
+                (VirtualStreamOutcome::Activated(index), Task::none())
             }
             VirtualStreamMessage::BodyEvent {
                 index,
@@ -1400,11 +1610,13 @@ impl<SubKey> VirtualStreamController<SubKey> {
             VirtualStreamMessage::Scrolled(vp) => {
                 let prev_focus = self.stream.focused_idx;
                 let scroll_out = self.stream.on_scrolled(
-                    vp.absolute_offset().y,
-                    vp.bounds.y,
-                    vp.bounds.width,
-                    vp.bounds.height,
-                    vp.content.height,
+                    bough_core::ScrollViewportMetrics {
+                        scroll_y: vp.absolute_offset().y,
+                        viewport_y: vp.bounds.y,
+                        viewport_width: vp.bounds.width,
+                        viewport_height: vp.bounds.height,
+                        content_height: vp.content.height,
+                    },
                     est_heights,
                     card_spacing,
                     vertical_padding,
@@ -1443,15 +1655,30 @@ impl<SubKey> VirtualStreamController<SubKey> {
                         index,
                         sub_key,
                         align_top,
-                    })
-                    | Some(StreamScrollTarget::AlignBody {
-                        index,
-                        sub_key,
-                        align_top,
                     }) => {
                         let card_id = resolve_card_id(index, sub_key.as_ref());
                         let mode = ScrollAlignmentMode::AlignEdge { align_top };
                         iced::advanced::widget::operate(find_bounds(card_id)).map(
+                            move |placement| {
+                                map_msg(VirtualStreamMessage::BoundsResolved {
+                                    placement,
+                                    mode,
+                                    clear_realign: true,
+                                })
+                            },
+                        )
+                    }
+                    Some(StreamScrollTarget::AlignBody {
+                        index,
+                        sub_key,
+                        align_top,
+                    }) => {
+                        let body_id = match params.resolve_body_id {
+                            Some(resolve_body) => resolve_body(index, sub_key.as_ref()),
+                            None => resolve_card_id(index, sub_key.as_ref()),
+                        };
+                        let mode = ScrollAlignmentMode::AlignEdge { align_top };
+                        iced::advanced::widget::operate(find_bounds(body_id)).map(
                             move |placement| {
                                 map_msg(VirtualStreamMessage::BoundsResolved {
                                     placement,
@@ -1600,6 +1827,103 @@ impl<SubKey> VirtualStreamController<SubKey> {
         )
     }
 
+    /// Computes per-item virtualization heights (preferring cached exact measurements from
+    /// [`Self::measured_cache`]) from `config` and each item's [`UniversalCardSpec`].
+    pub fn estimate_card_heights<'s>(
+        &self,
+        len: usize,
+        config: &VirtualStreamConfig,
+        spec_for_item: impl Fn(usize) -> (u64, UniversalCardSpec<'s>),
+    ) -> Vec<f32>
+    where
+        SubKey: Eq + Hash,
+    {
+        if len == 0 {
+            return Vec::new();
+        }
+        let vp_w = self.stream.viewport_width.max(320.0);
+        let vp_h = self.stream.viewport_height.max(240.0);
+        let h_stream_pad = (config.padding.left + config.padding.right).max(0.0);
+        let geometry_key = self.effective_geometry_key(config, vp_w, vp_h);
+        let focused_vis_idx = config
+            .focused_vis_idx
+            .or_else(|| Some(self.stream.focused_idx.min(len - 1)));
+        let specs: Vec<(u64, UniversalCardSpec<'s>)> = (0..len).map(&spec_for_item).collect();
+        let cached: Vec<Option<f32>> = if let Ok(guard) = self.measured_cache.read() {
+            specs
+                .iter()
+                .map(|(k, _)| guard.get_any_height(geometry_key, clamp_stream_item_key(*k)))
+                .collect()
+        } else {
+            vec![None; len]
+        };
+        specs
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (_, spec))| {
+                if let Some(h) = cached[idx] {
+                    return h.max(24.0);
+                }
+                let exact = Self::should_use_exact_shaping(
+                    idx,
+                    len,
+                    focused_vis_idx,
+                    self.stream.scroll_y,
+                    self.stream.content_height,
+                );
+                let (_, _, outer_h) = compute_universal_card_geometry(
+                    &spec,
+                    config.width_mode,
+                    config.max_card_width,
+                    vp_w,
+                    vp_h,
+                    h_stream_pad,
+                    exact,
+                );
+                outer_h.max(24.0)
+            })
+            .collect()
+    }
+
+    /// Dispatches a standard [`bough_core::default_stream_keybind_specs`] `action_id`
+    /// (`stream_next`, `stream_prev`, `stream_top`, `stream_bottom`, `stream_activate`), returning
+    /// the resulting [`VirtualStreamOutcome`] and scroll stabilization [`Task`].
+    pub fn handle_stream_keybind<Message: MaybeSend + 'static>(
+        &mut self,
+        action_id: &str,
+        len: usize,
+        scroller_id: impl Into<Id>,
+        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
+    ) -> (VirtualStreamOutcome<SubKey, T>, Task<Message>)
+    where
+        SubKey: Clone + PartialEq + MaybeSend + 'static,
+    {
+        match action_id {
+            bough_core::STREAM_ACTION_NEXT => (
+                VirtualStreamOutcome::None,
+                self.step_next(len, None, scroller_id, resolve_card_id, map_msg),
+            ),
+            bough_core::STREAM_ACTION_PREV => (
+                VirtualStreamOutcome::None,
+                self.step_prev(len, None, scroller_id, resolve_card_id, map_msg),
+            ),
+            bough_core::STREAM_ACTION_TOP => (
+                VirtualStreamOutcome::None,
+                self.jump_top(len, scroller_id, resolve_card_id, map_msg),
+            ),
+            bough_core::STREAM_ACTION_BOTTOM => (
+                VirtualStreamOutcome::None,
+                self.jump_bottom(len, scroller_id, resolve_card_id, map_msg),
+            ),
+            bough_core::STREAM_ACTION_ACTIVATE if len > 0 => (
+                VirtualStreamOutcome::Activated(self.stream.focused_idx.min(len - 1)),
+                Task::none(),
+            ),
+            _ => (VirtualStreamOutcome::None, Task::none()),
+        }
+    }
+
     /// Renders a virtualized stream of arbitrary custom Iced elements backed by [`KeyedVirtualColumn`],
     /// [`MeasuredLayoutCache`], and a caller-supplied `(u64_key, estimated_height)` closure.
     pub fn view_custom<'a, Message: 'a>(
@@ -1608,7 +1932,7 @@ impl<SubKey> VirtualStreamController<SubKey> {
         focused_vis_idx: Option<usize>,
         config: VirtualStreamConfig,
         estimate_item: impl Fn(usize, bool) -> (u64, f32),
-        mut render_item: impl FnMut(usize) -> (u64, Element<'a, Message>),
+        render_item: impl FnMut(usize) -> (u64, Element<'a, Message>),
         map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + 'a,
     ) -> Element<'a, Message>
     where
@@ -1704,76 +2028,8 @@ impl<SubKey> VirtualStreamController<SubKey> {
             .cache_item_layouts(config.cache_item_layouts)
             .on_post_layout_maybe(post_layout_msg);
 
-        if vplan.top_spacer_px > 0.0 {
-            col.push(
-                TOP_SPACER_KEY,
-                Space::new()
-                    .width(Length::Fill)
-                    .height(Length::Fixed(vplan.top_spacer_px))
-                    .boxed(),
-            );
-        }
-        for idx in vplan.first_range.clone() {
-            let (raw_key, el) = render_item(idx);
-            col.push(clamp_stream_item_key(raw_key), el);
-        }
-        if let Some(second_range) = vplan.second_range {
-            if vplan.middle_spacer_px > 0.0 {
-                col.push(
-                    MIDDLE_SPACER_KEY,
-                    Space::new()
-                        .width(Length::Fill)
-                        .height(Length::Fixed(vplan.middle_spacer_px))
-                        .boxed(),
-                );
-            }
-            for idx in second_range {
-                let (raw_key, el) = render_item(idx);
-                col.push(clamp_stream_item_key(raw_key), el);
-            }
-        }
-        if vplan.bottom_spacer_px > 0.0 {
-            col.push(
-                BOTTOM_SPACER_KEY,
-                Space::new()
-                    .width(Length::Fill)
-                    .height(Length::Fixed(vplan.bottom_spacer_px))
-                    .boxed(),
-            );
-        }
-
-        if config.unvirtualized {
-            return col.into_element();
-        }
-
-        let prev_scroll_y = self.stream.scroll_y;
-        let prev_vp_h = self.stream.viewport_height;
-        let prev_vp_w = self.stream.viewport_width;
-        let prev_ch = self.stream.content_height;
-        let has_realign = self.stream.pending_scroll_realign.is_some();
-        let has_suppressed_clamp = self.stream.suppress_next_scroll_focus_clamp;
-
-        scrollable(col.into_element())
-            .id(config.scroller_id)
-            .auto_scroll(true)
-            .on_scroll(move |scroll| {
-                let vp = scroll.viewport;
-                let new_y = vp.absolute_offset().y;
-                if scroll.origin.is_none()
-                    || has_realign
-                    || has_suppressed_clamp
-                    || (prev_scroll_y - new_y).abs() >= 0.5
-                    || (prev_vp_h - vp.bounds.height).abs() >= 0.5
-                    || (prev_vp_w - vp.bounds.width).abs() >= 0.5
-                    || (prev_ch - vp.content.height).abs() >= 1.0
-                {
-                    Some(map_msg(VirtualStreamMessage::Scrolled(vp)))
-                } else {
-                    None
-                }
-            })
-            .height(Length::Fill)
-            .boxed()
+        push_virtual_plan_items(&mut col, &vplan, render_item);
+        self.finish_stream_element(col, config.scroller_id, config.unvirtualized, map_msg)
     }
 
     /// Renders a virtualized stream of [`crate::universal_card::UniversalCard`]s, automatically
@@ -1791,93 +2047,12 @@ impl<SubKey> VirtualStreamController<SubKey> {
     where
         SubKey: Eq + Hash + 'a,
     {
-        let vp_w = self.stream.viewport_width.max(320.0);
-        let vp_h = self.stream.viewport_height.max(240.0);
-        let h_stream_pad = (config.padding.left + config.padding.right).max(0.0);
-        let width_mode = config.width_mode;
-        let max_card_width = config.max_card_width;
-        let geometry_key = self.effective_geometry_key(&config, vp_w, vp_h);
-
-        self.view_custom(
+        self.view_cards_with_keys(
             len,
-            focused_vis_idx,
-            config,
-            |idx, exact| {
-                let (raw_key, spec) = spec_for_item(idx);
-                let safe_key = clamp_stream_item_key(raw_key);
-                if let Ok(guard) = self.measured_cache.read() {
-                    if let Some((_, cached_h)) = guard.get_dims(geometry_key, safe_key) {
-                        return (safe_key, cached_h);
-                    }
-                    if !exact
-                        && guard.geometry_key == geometry_key
-                        && let Some(&est_h) = guard.estimated_heights.get(&safe_key)
-                    {
-                        return (safe_key, est_h);
-                    }
-                }
-                let (_, outer_w, outer_h) = compute_universal_card_geometry(
-                    &spec,
-                    width_mode,
-                    max_card_width,
-                    vp_w,
-                    vp_h,
-                    h_stream_pad,
-                    exact,
-                );
-                if let Ok(mut guard) = self.measured_cache.write() {
-                    guard.ensure_key(geometry_key);
-                    if exact {
-                        guard.card_widths.entry(safe_key).or_insert(outer_w);
-                        guard.card_heights.entry(safe_key).or_insert(outer_h);
-                    } else {
-                        guard.estimated_heights.entry(safe_key).or_insert(outer_h);
-                    }
-                }
-                (safe_key, outer_h)
-            },
-            |idx| {
-                let (width_len, outer_w) = match width_mode {
-                    CardWidthMode::Expand => (
-                        Length::Fill,
-                        (vp_w - h_stream_pad).max(200.0),
-                    ),
-                    CardWidthMode::Fixed => {
-                        let avail = (vp_w - h_stream_pad).max(200.0);
-                        let fw = if max_card_width > 0.0 {
-                            avail.min(max_card_width.max(220.0))
-                        } else {
-                            avail
-                        };
-                        (Length::Fixed(fw), fw)
-                    }
-                    CardWidthMode::Tight => {
-                        let (raw_key, spec) = spec_for_item(idx);
-                        let safe_key = clamp_stream_item_key(raw_key);
-                        let cached_w = self
-                            .measured_cache
-                            .read()
-                            .ok()
-                            .and_then(|g| g.get_dims(geometry_key, safe_key).map(|(w, _)| w))
-                            .filter(|&w| w > 0.0);
-                        if let Some(w) = cached_w {
-                            (Length::Fixed(w), w)
-                        } else {
-                            let (len_v, w, _) = compute_universal_card_geometry(
-                                &spec,
-                                width_mode,
-                                max_card_width,
-                                vp_w,
-                                vp_h,
-                                h_stream_pad,
-                                true,
-                            );
-                            (len_v, w)
-                        }
-                    }
-                };
-                render_card(idx, width_len, outer_w)
-            },
+            config.focused(focused_vis_idx),
+            |idx| spec_for_item(idx).0,
+            |idx| spec_for_item(idx).1,
+            |idx, width_len, outer_w| render_card(idx, width_len, outer_w).1,
             map_msg,
         )
     }
@@ -1885,11 +2060,9 @@ impl<SubKey> VirtualStreamController<SubKey> {
     /// Renders a virtualized stream of [`crate::universal_card::UniversalCard`]s where item keys
     /// are resolved up front without allocating [`UniversalCardSpec`]s on [`MeasuredLayoutCache`]
     /// hits.
-    #[allow(clippy::too_many_arguments)]
     pub fn view_cards_with_keys<'a, 's, Message: 'a>(
         &self,
         len: usize,
-        focused_vis_idx: Option<usize>,
         config: VirtualStreamConfig,
         key_for_item: impl Fn(usize) -> u64,
         spec_for_item: impl Fn(usize) -> UniversalCardSpec<'s>,
@@ -1905,164 +2078,9 @@ impl<SubKey> VirtualStreamController<SubKey> {
         let width_mode = config.width_mode;
         let max_card_width = config.max_card_width;
         let geometry_key = self.effective_geometry_key(&config, vp_w, vp_h);
-
-        let safe_keys: Vec<u64> = (0..len)
-            .map(|i| clamp_stream_item_key(key_for_item(i)))
-            .collect();
-        let mut cached_exact: Vec<Option<(f32, f32)>> = vec![None; len];
-        let mut cached_est: Vec<Option<f32>> = vec![None; len];
-        {
-            if let Ok(guard) = self.measured_cache.read()
-                && guard.geometry_key == geometry_key
-            {
-                for (i, &sk) in safe_keys.iter().enumerate() {
-                    if let Some(&h) = guard.card_heights.get(&sk) {
-                        let w = guard.card_widths.get(&sk).copied().unwrap_or(0.0);
-                        cached_exact[i] = Some((w, h));
-                    } else if let Some(&eh) = guard.estimated_heights.get(&sk) {
-                        cached_est[i] = Some(eh);
-                    }
-                }
-            }
-        }
-
-        let mut est_heights = Vec::with_capacity(len);
-        let mut new_exact: Vec<(u64, f32, f32)> = Vec::new();
-        let mut new_est: Vec<(u64, f32)> = Vec::new();
-
-        for i in 0..len {
-            let exact = Self::should_use_exact_shaping(
-                i,
-                len,
-                focused_vis_idx,
-                self.stream.scroll_y,
-                self.stream.content_height,
-            );
-            if let Some((_, h)) = cached_exact[i] {
-                est_heights.push(h.max(24.0));
-                continue;
-            }
-            if !exact && let Some(eh) = cached_est[i] {
-                est_heights.push(eh.max(24.0));
-                continue;
-            }
-            let spec = spec_for_item(i);
-            let (_, outer_w, outer_h) = compute_universal_card_geometry(
-                &spec,
-                width_mode,
-                max_card_width,
-                vp_w,
-                vp_h,
-                h_stream_pad,
-                exact,
-            );
-            if exact {
-                cached_exact[i] = Some((outer_w, outer_h));
-                new_exact.push((safe_keys[i], outer_w, outer_h));
-            } else {
-                cached_est[i] = Some(outer_h);
-                new_est.push((safe_keys[i], outer_h));
-            }
-            est_heights.push(outer_h.max(24.0));
-        }
-
-        let vplan = if config.unvirtualized || len <= VIRTUAL_STREAM_THRESHOLD {
-            VirtualStreamPlan {
-                top_spacer_px: 0.0,
-                first_range: 0..len,
-                middle_spacer_px: 0.0,
-                second_range: None,
-                bottom_spacer_px: 0.0,
-            }
-        } else {
-            let eff_scroll = self.stream.effective_plan_scroll_y();
-            let initial_plan = compute_virtual_stream_plan_with_spacing(
-                &est_heights,
-                eff_scroll,
-                vp_h,
-                focused_vis_idx,
-                config.spacing,
-            );
-            let mut refined = false;
-            for vis_i in initial_plan.mounted_indices() {
-                if cached_exact[vis_i].is_some() {
-                    continue;
-                }
-                let spec = spec_for_item(vis_i);
-                let (_, outer_w, exact_h) = compute_universal_card_geometry(
-                    &spec,
-                    width_mode,
-                    max_card_width,
-                    vp_w,
-                    vp_h,
-                    h_stream_pad,
-                    true,
-                );
-                cached_exact[vis_i] = Some((outer_w, exact_h));
-                new_exact.push((safe_keys[vis_i], outer_w, exact_h));
-                let resolved_h = exact_h.max(24.0);
-                if (est_heights[vis_i] - resolved_h).abs() >= 0.5 {
-                    est_heights[vis_i] = resolved_h;
-                    refined = true;
-                }
-            }
-            if refined {
-                compute_virtual_stream_plan_with_spacing(
-                    &est_heights,
-                    eff_scroll,
-                    vp_h,
-                    focused_vis_idx,
-                    config.spacing,
-                )
-            } else {
-                initial_plan
-            }
-        };
-
-        if (!new_exact.is_empty() || !new_est.is_empty())
-            && let Ok(mut guard) = self.measured_cache.write()
-        {
-            guard.ensure_key(geometry_key);
-            for (sk, w, h) in new_exact {
-                guard.card_widths.entry(sk).or_insert(w);
-                guard.card_heights.entry(sk).or_insert(h);
-            }
-            for (sk, eh) in new_est {
-                guard.estimated_heights.entry(sk).or_insert(eh);
-            }
-        }
-
-        let resolve_width = |idx: usize| -> (Length, f32) {
-            match width_mode {
-                CardWidthMode::Expand => (Length::Fill, (vp_w - h_stream_pad).max(200.0)),
-                CardWidthMode::Fixed => {
-                    let avail = (vp_w - h_stream_pad).max(200.0);
-                    let fw = if max_card_width > 0.0 {
-                        avail.min(max_card_width.max(220.0))
-                    } else {
-                        avail
-                    };
-                    (Length::Fixed(fw), fw)
-                }
-                CardWidthMode::Tight => {
-                    if let Some((w, _)) = cached_exact[idx].filter(|&(w, _)| w > 0.0) {
-                        (Length::Fixed(w), w)
-                    } else {
-                        let spec = spec_for_item(idx);
-                        let (len_v, w, _) = compute_universal_card_geometry(
-                            &spec,
-                            width_mode,
-                            max_card_width,
-                            vp_w,
-                            vp_h,
-                            h_stream_pad,
-                            true,
-                        );
-                        (len_v, w)
-                    }
-                }
-            }
-        };
+        let focused_vis_idx = config
+            .focused_vis_idx
+            .or_else(|| (len > 0).then(|| self.stream.focused_idx.min(len - 1)));
 
         let post_layout_msg = self
             .stream
@@ -2075,45 +2093,81 @@ impl<SubKey> VirtualStreamController<SubKey> {
             .cache_item_layouts(config.cache_item_layouts)
             .on_post_layout_maybe(post_layout_msg);
 
-        if vplan.top_spacer_px > 0.0 {
-            col.push(
-                TOP_SPACER_KEY,
-                Space::new()
-                    .width(Length::Fill)
-                    .height(Length::Fixed(vplan.top_spacer_px))
-                    .boxed(),
-            );
-        }
-        for idx in vplan.first_range.clone() {
-            let (width_len, outer_w) = resolve_width(idx);
-            col.push(safe_keys[idx], render_card(idx, width_len, outer_w));
-        }
-        if let Some(second_range) = vplan.second_range {
-            if vplan.middle_spacer_px > 0.0 {
-                col.push(
-                    MIDDLE_SPACER_KEY,
-                    Space::new()
-                        .width(Length::Fill)
-                        .height(Length::Fixed(vplan.middle_spacer_px))
-                        .boxed(),
+        let _ = mount_virtual_stream_slice(
+            &mut col,
+            VirtualSliceMountSpec {
+                stream: &self.stream,
+                cache: &self.measured_cache,
+                geometry_key,
+                len,
+                focused_vis_idx,
+                spacing: config.spacing,
+                unvirtualized: config.unvirtualized,
+                skip_premeasure_below_threshold: false,
+                viewport_height_override: None,
+            },
+            key_for_item,
+            |idx, exact| {
+                let spec = spec_for_item(idx);
+                let (_, outer_w, outer_h) = compute_universal_card_geometry(
+                    &spec,
+                    width_mode,
+                    max_card_width,
+                    vp_w,
+                    vp_h,
+                    h_stream_pad,
+                    exact,
                 );
-            }
-            for idx in second_range {
-                let (width_len, outer_w) = resolve_width(idx);
-                col.push(safe_keys[idx], render_card(idx, width_len, outer_w));
-            }
-        }
-        if vplan.bottom_spacer_px > 0.0 {
-            col.push(
-                BOTTOM_SPACER_KEY,
-                Space::new()
-                    .width(Length::Fill)
-                    .height(Length::Fixed(vplan.bottom_spacer_px))
-                    .boxed(),
-            );
-        }
+                (outer_w, outer_h)
+            },
+            |idx, cached_exact| {
+                let (width_len, outer_w) = match width_mode {
+                    CardWidthMode::Expand => (Length::Fill, (vp_w - h_stream_pad).max(200.0)),
+                    CardWidthMode::Fixed => {
+                        let avail = (vp_w - h_stream_pad).max(200.0);
+                        let fw = if max_card_width > 0.0 {
+                            avail.min(max_card_width.max(220.0))
+                        } else {
+                            avail
+                        };
+                        (Length::Fixed(fw), fw)
+                    }
+                    CardWidthMode::Tight => {
+                        if let Some((w, _)) = cached_exact.filter(|&(w, _)| w > 0.0) {
+                            (Length::Fixed(w), w)
+                        } else {
+                            let spec = spec_for_item(idx);
+                            let (len_v, w, _) = compute_universal_card_geometry(
+                                &spec,
+                                width_mode,
+                                max_card_width,
+                                vp_w,
+                                vp_h,
+                                h_stream_pad,
+                                true,
+                            );
+                            (len_v, w)
+                        }
+                    }
+                };
+                render_card(idx, width_len, outer_w)
+            },
+        );
 
-        if config.unvirtualized {
+        self.finish_stream_element(col, config.scroller_id, config.unvirtualized, map_msg)
+    }
+
+    fn finish_stream_element<'a, Message: 'a>(
+        &self,
+        col: KeyedVirtualColumn<'a, Message>,
+        scroller_id: Id,
+        unvirtualized: bool,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + 'a,
+    ) -> Element<'a, Message>
+    where
+        SubKey: 'a,
+    {
+        if unvirtualized {
             return col.into_element();
         }
 
@@ -2125,7 +2179,7 @@ impl<SubKey> VirtualStreamController<SubKey> {
         let has_suppressed_clamp = self.stream.suppress_next_scroll_focus_clamp;
 
         scrollable(col.into_element())
-            .id(config.scroller_id)
+            .id(scroller_id)
             .auto_scroll(true)
             .on_scroll(move |scroll| {
                 let vp = scroll.viewport;

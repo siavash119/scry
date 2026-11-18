@@ -73,12 +73,16 @@ impl ChanPlugin {
         let archive = ArchiveStore::new(&settings.storage_directory);
         let quick_reply_cache =
             crate::gui::components::quick_reply::QuickReplyComposerCache::default();
-        Self {
-            default_state: TabSession::from_model(crate::model::session::TabSession {
+        let default_model = crate::model::session::TabSession {
+            stream: bough_core::VirtualStream {
                 viewport_width: (1280.0_f32 - 250.0).max(400.0),
                 viewport_height: (840.0_f32 - 80.0).max(300.0),
                 ..Default::default()
-            }),
+            },
+            ..Default::default()
+        };
+        Self {
+            default_state: TabSession::from_model(default_model),
             settings,
             settings_state,
             client,

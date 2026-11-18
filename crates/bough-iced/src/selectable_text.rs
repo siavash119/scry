@@ -61,9 +61,9 @@ pub enum BodyHighlight {
 /// Resolved clickable token emitted when single-clicking or secondary-clicking inside a
 /// [`SelectableBody`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BodyClickedToken {
+pub enum BodyClickedToken<T = String> {
     Url(String),
-    Custom { kind: String, value: String },
+    Custom(T),
 }
 
 /// Scans `line` for `http://` and `https://` URLs without regular expressions, trimming trailing
@@ -146,7 +146,7 @@ pub fn url_at_char_col(line: &str, char_col: usize) -> Option<String> {
 }
 
 /// Pluggable line-highlighting and token hit-testing strategy for [`SelectableBody`].
-pub trait BodyLineHighlighter: Send + Sync + 'static {
+pub trait BodyLineHighlighter<T = String>: Send + Sync + 'static {
     /// Optional state hash mixed into highlighter settings when highlight rules depend on runtime
     /// configuration.
     fn config_hash(&self) -> u64 {
@@ -157,7 +157,7 @@ pub trait BodyLineHighlighter: Send + Sync + 'static {
     fn highlight_line(&self, line: &str) -> Vec<(Range<usize>, BodyHighlight)>;
 
     /// Resolves an optional clickable token at character column `char_col` in `line`.
-    fn token_at_col(&self, line: &str, char_col: usize) -> Option<BodyClickedToken> {
+    fn token_at_col(&self, line: &str, char_col: usize) -> Option<BodyClickedToken<T>> {
         url_at_char_col(line, char_col).map(BodyClickedToken::Url)
     }
 }
@@ -166,7 +166,7 @@ pub trait BodyLineHighlighter: Send + Sync + 'static {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UrlLineHighlighter;
 
-impl BodyLineHighlighter for UrlLineHighlighter {
+impl<T: 'static> BodyLineHighlighter<T> for UrlLineHighlighter {
     fn highlight_line(&self, line: &str) -> Vec<(Range<usize>, BodyHighlight)> {
         scan_url_spans(line)
             .into_iter()
@@ -176,9 +176,14 @@ impl BodyLineHighlighter for UrlLineHighlighter {
 }
 
 /// Returns the shared zero-allocation default [`UrlLineHighlighter`].
-pub fn default_url_highlighter() -> Arc<dyn BodyLineHighlighter> {
-    static DEFAULT_HL: OnceLock<Arc<dyn BodyLineHighlighter>> = OnceLock::new();
+pub fn default_url_highlighter() -> Arc<dyn BodyLineHighlighter<String>> {
+    static DEFAULT_HL: OnceLock<Arc<dyn BodyLineHighlighter<String>>> = OnceLock::new();
     Arc::clone(DEFAULT_HL.get_or_init(|| Arc::new(UrlLineHighlighter)))
+}
+
+/// Returns a typed [`UrlLineHighlighter`] implementing [`BodyLineHighlighter<T>`].
+pub fn default_typed_url_highlighter<T: 'static>() -> Arc<dyn BodyLineHighlighter<T>> {
+    Arc::new(UrlLineHighlighter)
 }
 
 /// Computes a deterministic `u64` settings fingerprint combining buffer address, line count, full
@@ -208,13 +213,21 @@ pub fn compute_body_highlighter_fingerprint(
 }
 
 /// Settings passed to [`BodyTextParser`] inside `TextEditor::highlight_with`.
-#[derive(Clone)]
-pub struct BodyHighlighterSettings {
+pub struct BodyHighlighterSettings<T = String> {
     pub fingerprint: u64,
-    pub highlighter: Arc<dyn BodyLineHighlighter>,
+    pub highlighter: Arc<dyn BodyLineHighlighter<T>>,
 }
 
-impl PartialEq for BodyHighlighterSettings {
+impl<T> Clone for BodyHighlighterSettings<T> {
+    fn clone(&self) -> Self {
+        Self {
+            fingerprint: self.fingerprint,
+            highlighter: Arc::clone(&self.highlighter),
+        }
+    }
+}
+
+impl<T> PartialEq for BodyHighlighterSettings<T> {
     fn eq(&self, other: &Self) -> bool {
         self.fingerprint == other.fingerprint
             && Arc::ptr_eq(&self.highlighter, &other.highlighter)
@@ -223,13 +236,13 @@ impl PartialEq for BodyHighlighterSettings {
 
 /// Iced [`iced::advanced::text::parser::Parser`] adapter delegating line spans to a pluggable
 /// [`BodyLineHighlighter`].
-pub struct BodyTextParser {
+pub struct BodyTextParser<T = String> {
     current_line: usize,
-    highlighter: Arc<dyn BodyLineHighlighter>,
+    highlighter: Arc<dyn BodyLineHighlighter<T>>,
 }
 
-impl iced::advanced::text::parser::Parser for BodyTextParser {
-    type Settings = BodyHighlighterSettings;
+impl<T: 'static> iced::advanced::text::parser::Parser for BodyTextParser<T> {
+    type Settings = BodyHighlighterSettings<T>;
     type Output = BodyHighlight;
     type Iterator<'a> = std::vec::IntoIter<(Range<usize>, BodyHighlight)>;
 
@@ -554,26 +567,41 @@ impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
     }
 }
 
+/// Typography and palette parameters for [`build_selectable_body`] and [`build_unhydrated_body_fallback`].
+#[derive(Debug, Clone, Copy)]
+pub struct SelectableBodyStyle<'a> {
+    pub palette: &'a AppPalette,
+    pub font_scale: f32,
+    pub base_font_size: f32,
+}
+
+impl<'a> SelectableBodyStyle<'a> {
+    pub fn new(palette: &'a AppPalette, font_scale: f32, base_font_size: f32) -> Self {
+        Self {
+            palette,
+            font_scale,
+            base_font_size,
+        }
+    }
+}
+
 /// Builds a borderless, read-only selectable body text widget backed by `content` with syntax
 /// highlighting, drag-selection, clipboard copy, single-click token activation, and optional
 /// secondary-click token activation.
-#[allow(clippy::too_many_arguments)]
-pub fn build_selectable_body<'a, Message: Clone + 'a>(
+pub fn build_selectable_body<'a, Message: Clone + 'a, T: 'static>(
     content: &'a text_editor::Content,
     generation: Option<u64>,
-    highlighter: Arc<dyn BodyLineHighlighter>,
-    palette: &AppPalette,
-    font_scale: f32,
-    base_font_size: f32,
+    highlighter: Arc<dyn BodyLineHighlighter<T>>,
+    style: SelectableBodyStyle<'_>,
     on_event: impl Fn(SelectableBodyEvent) -> Message + Clone + 'a,
 ) -> Element<'a, Message> {
-    let p = *palette;
-    let scale = font_scale.clamp(0.5, 3.0);
-    let s_body = (base_font_size * scale).round().max(8.0);
+    let p = *style.palette;
+    let scale = style.font_scale.clamp(0.5, 3.0);
+    let s_body = (style.base_font_size * scale).round().max(8.0);
     let fingerprint = compute_body_highlighter_fingerprint(
         content,
         generation,
-        palette,
+        style.palette,
         highlighter.config_hash(),
     );
     let settings = BodyHighlighterSettings {
@@ -587,7 +615,7 @@ pub fn build_selectable_body<'a, Message: Clone + 'a>(
         .size(s_body)
         .padding(0)
         .key_binding(read_only_body_key_binding)
-        .highlight_with::<BodyTextParser>(
+        .highlight_with::<BodyTextParser<T>>(
             settings,
             move |hl: BodyHighlight, _theme: &iced::Theme| format_body_highlight(hl, &p),
         )
@@ -610,16 +638,14 @@ pub fn build_selectable_body<'a, Message: Clone + 'a>(
 /// Renders an unhydrated fallback body element when a card lies outside the hydrated buffer pool.
 pub fn build_unhydrated_body_fallback<'a, Message: Clone + 'a>(
     body_str: &str,
-    palette: &AppPalette,
-    font_scale: f32,
-    base_font_size: f32,
+    style: SelectableBodyStyle<'_>,
     on_focus: Option<Message>,
 ) -> Element<'a, Message> {
-    let scale = font_scale.clamp(0.5, 3.0);
-    let s_body = (base_font_size * scale).round().max(8.0);
+    let scale = style.font_scale.clamp(0.5, 3.0);
+    let s_body = (style.base_font_size * scale).round().max(8.0);
     let txt = text(body_str.to_string())
         .size(s_body)
-        .color(palette.text_primary);
+        .color(style.palette.text_primary);
     if let Some(msg) = on_focus {
         mouse_area(txt).on_press(msg).boxed()
     } else {
@@ -629,12 +655,12 @@ pub fn build_unhydrated_body_fallback<'a, Message: Clone + 'a>(
 
 /// Outcome of processing a [`SelectableBodyEvent`] or `text_editor::Action` inside [`HydratedBodyPool`].
 #[derive(Debug, Clone, PartialEq)]
-pub enum BodyInteractionOutcome {
+pub enum BodyInteractionOutcome<T = String> {
     None,
     Focused,
     ScrollDelta(f32),
-    TokenClicked(BodyClickedToken),
-    TokenSecondaryClicked(BodyClickedToken),
+    TokenClicked(BodyClickedToken<T>),
+    TokenSecondaryClicked(BodyClickedToken<T>),
 }
 
 /// Hydrated read-only [`text_editor::Content`] buffer paired with its [`ContentGeneration`].
@@ -767,14 +793,14 @@ impl<SubKey: Clone + Eq + Hash> HydratedBodyPool<SubKey> {
     /// Processes a [`SelectableBodyEvent`] from [`build_selectable_body`], blocking edit mutations,
     /// forwarding mouse-wheel `Action::Scroll` deltas, preserving drag-selections, and resolving
     /// single-click or secondary-click tokens through `highlighter`.
-    pub fn apply_event(
+    pub fn apply_event<T: 'static>(
         &mut self,
         item_key: u64,
         sub_key: Option<SubKey>,
         fallback_text: Option<&str>,
         event: SelectableBodyEvent,
-        highlighter: &dyn BodyLineHighlighter,
-    ) -> BodyInteractionOutcome {
+        highlighter: &dyn BodyLineHighlighter<T>,
+    ) -> BodyInteractionOutcome<T> {
         let key = StreamItemKey::new(item_key, sub_key);
         if !self.entries.contains_key(&key)
             && let Some(txt) = fallback_text
@@ -851,14 +877,14 @@ impl<SubKey: Clone + Eq + Hash> HydratedBodyPool<SubKey> {
 
     /// Direct programmatic `text_editor::Action` handler that resolves single-click tokens
     /// immediately without waiting for a separate mouse-release event.
-    pub fn apply_direct_action(
+    pub fn apply_direct_action<T: 'static>(
         &mut self,
         item_key: u64,
         sub_key: Option<SubKey>,
         fallback_text: Option<&str>,
         action: text_editor::Action,
-        highlighter: &dyn BodyLineHighlighter,
-    ) -> BodyInteractionOutcome {
+        highlighter: &dyn BodyLineHighlighter<T>,
+    ) -> BodyInteractionOutcome<T> {
         match action {
             text_editor::Action::Click(pos, kind) => {
                 let _ = self.apply_event(

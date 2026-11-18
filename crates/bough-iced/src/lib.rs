@@ -28,8 +28,9 @@ pub use collapsible::{
     collapsible_toggle_button, compute_collapsible_metrics,
 };
 pub use default_views::{
-    DefaultViewMessage, build_container_mode_bar, estimate_unified_feed_item_heights,
-    estimate_unified_feed_item_heights_with_search, unified_feed_card_id, unified_feed_open_btn_id,
+    DefaultViewMessage, UnifiedFeedViewContext, build_container_mode_bar,
+    estimate_unified_feed_item_heights, estimate_unified_feed_item_heights_with_search,
+    unified_feed_badge_id, unified_feed_card_id, unified_feed_open_btn_id,
     unified_feed_scroller_id, view_blank_tab, view_container_overview,
     view_container_overview_with_bar, view_container_unified_feed, view_dormant_plugin_tab,
     view_unclaimed_url_tab,
@@ -86,9 +87,10 @@ pub use search_bar::{
 pub use selectable_text::{
     BodyClickedToken, BodyHighlight, BodyHighlighterSettings, BodyInteractionOutcome,
     BodyLineHighlighter, BodyTextParser, ContentGeneration, HydratedBodyEntry, HydratedBodyPool,
-    ReadOnlyEditorGuard, SelectableBodyEvent, UrlLineHighlighter, build_selectable_body,
-    build_unhydrated_body_fallback, compute_body_highlighter_fingerprint, default_url_highlighter,
-    format_body_highlight, read_only_body_key_binding, scan_url_spans, url_at_char_col,
+    ReadOnlyEditorGuard, SelectableBodyEvent, SelectableBodyStyle, UrlLineHighlighter,
+    build_selectable_body, build_unhydrated_body_fallback, compute_body_highlighter_fingerprint,
+    default_typed_url_highlighter, default_url_highlighter, format_body_highlight,
+    read_only_body_key_binding, scan_url_spans, url_at_char_col,
 };
 pub use settings_controller::{
     ProfilePathKind, SettingsController, SettingsEvent, SettingsOutcome, SettingsSurface,
@@ -125,12 +127,14 @@ pub use toolbar::{
 pub use universal_card::{
     CardMediaSpec, HeaderItemSpec, UniversalCard, UniversalCardSpec, WrappedPillsSpec,
     compute_universal_card_geometry, compute_universal_card_width, measure_exact_text_height,
-    measure_exact_text_size, universal_card_action_button, universal_card_pill,
+    measure_exact_text_size, universal_card_action_button, universal_card_clickable_pill,
+    universal_card_pill,
 };
 pub use virtual_stream::{
     BOTTOM_SPACER_KEY, KeyedVirtualColumn, MIDDLE_SPACER_KEY, MeasuredLayoutCache, PLACEHOLDER_KEY,
-    TOP_SPACER_KEY, VirtualStreamConfig, VirtualStreamController, VirtualStreamMessage,
-    VirtualStreamOutcome, compute_stream_geometry_key,
+    StreamCardIdFn, StreamMediaIdFn, TOP_SPACER_KEY, VirtualSliceMountSpec, VirtualStreamConfig,
+    VirtualStreamController, VirtualStreamMessage, VirtualStreamOutcome, VirtualStreamUpdateParams,
+    compute_stream_geometry_key, mount_virtual_stream_slice, push_virtual_plan_items,
 };
 pub use workspace::{ShellWorkspace, WindowChrome};
 
@@ -924,6 +928,7 @@ mod tests {
         assert!(custom_ctrl.stream.suppress_next_scroll_focus_clamp);
 
         let est_heights = vec![90.0; 200];
+        let card_id_fn = |idx: usize, _: Option<&()>| iced::widget::Id::from(format!("custom_card_{idx}"));
         let (_, _scroll_task) = custom_ctrl.update(
             VirtualStreamMessage::BoundsResolved {
                 placement: Some(WidgetPlacement {
@@ -933,11 +938,7 @@ mod tests {
                 mode: ScrollAlignmentMode::AlignEdge { align_top: true },
                 clear_realign: false,
             },
-            "custom_scroller",
-            &est_heights,
-            12.0,
-            16.0,
-            |idx, _| iced::widget::Id::from(format!("custom_card_{idx}")),
+            VirtualStreamUpdateParams::new("custom_scroller", &est_heights, &card_id_fn),
             |m| m,
         );
         // Phase 1 moved scroll_y toward target while keeping pending_scroll_realign armed for Phase 2!
@@ -1069,13 +1070,11 @@ mod tests {
                         let is_priv = state.is_tab_private(tid);
                         let ctrl = state.tab_or_default(tid, is_priv);
                         let est = vec![180.0; self.entries.len()];
+                        let card_id_fn =
+                            |idx: usize, _: Option<&()>| iced::widget::Id::from(format!("mf_card_{idx}"));
                         let (_, task) = ctrl.update(
                             smsg,
-                            "mediafeed_scroller",
-                            &est,
-                            12.0,
-                            16.0,
-                            |idx, _| iced::widget::Id::from(format!("mf_card_{idx}")),
+                            VirtualStreamUpdateParams::new("mediafeed_scroller", &est, &card_id_fn),
                             move |m| MediaFeedMsg::Stream(tid, m),
                         );
                         PluginOutcome::from_task(task)
@@ -1618,13 +1617,11 @@ mod tests {
                         let is_priv = state.is_tab_private(tid);
                         let ctrl = state.tab_or_default(tid, is_priv);
                         let est = vec![160.0; self.bodies.len()];
+                        let card_id_fn =
+                            |idx: usize, _: Option<&()>| iced::widget::Id::from(format!("lf_card_{idx}"));
                         let (_, task) = ctrl.update(
                             smsg,
-                            "longfeed_scroller",
-                            &est,
-                            12.0,
-                            16.0,
-                            |idx, _| iced::widget::Id::from(format!("lf_card_{idx}")),
+                            VirtualStreamUpdateParams::new("longfeed_scroller", &est, &card_id_fn),
                             move |m| LongFeedMsg::Stream(tid, m),
                         );
                         PluginOutcome::from_task(task)
@@ -2050,10 +2047,7 @@ mod tests {
                     .unwrap_or(line.len());
                 let word = &line[start..end];
                 if word.starts_with('#') && word.len() > 1 {
-                    Some(BodyClickedToken::Custom {
-                        kind: "tag".to_string(),
-                        value: word.to_string(),
-                    })
+                    Some(BodyClickedToken::Custom(word.to_string()))
                 } else {
                     None
                 }
@@ -2162,14 +2156,14 @@ mod tests {
                         ctrl.set_highlighter(Arc::clone(&self.highlighter));
                         let est = vec![96.0; self.items.len()];
                         let items_ref = &self.items;
+                        let card_id_fn =
+                            |idx: usize, _: Option<&()>| iced::widget::Id::from(format!("rs_card_{idx}"));
+                        let media_id_fn =
+                            |_idx: usize, item_key: u64, _sub: Option<&()>| stream_media_id(item_key);
                         let (outcome, task) = ctrl.update_with_bodies(
                             smsg,
-                            "research_scroller",
-                            &est,
-                            12.0,
-                            16.0,
-                            |idx, _| iced::widget::Id::from(format!("rs_card_{idx}")),
-                            |_idx, item_key, _sub| stream_media_id(item_key),
+                            VirtualStreamUpdateParams::new("research_scroller", &est, &card_id_fn)
+                                .with_media_id(&media_id_fn),
                             |idx| {
                                 items_ref
                                     .get(idx)
@@ -2182,7 +2176,7 @@ mod tests {
                                 self.clicked_urls.push(url);
                             }
                             VirtualStreamOutcome::TokenClicked {
-                                token: BodyClickedToken::Custom { value, .. },
+                                token: BodyClickedToken::Custom(value),
                                 ..
                             } => {
                                 self.clicked_tags.push(value);
@@ -2232,9 +2226,7 @@ mod tests {
                             key,
                             None,
                             body,
-                            &p,
-                            1.0,
-                            13.0,
+                            SelectableBodyStyle::new(&p, 1.0, 13.0),
                             move |m| ResearchMsg::Stream(tab_id, m),
                         ))
                         .id(format!("rs_body_{idx}"))
@@ -3409,11 +3401,7 @@ mod tests {
                                         item_key: entry.key,
                                         sub_key: None,
                                     },
-                                    scroller,
-                                    &est,
-                                    12.0,
-                                    16.0,
-                                    card_id_fn,
+                                    VirtualStreamUpdateParams::new(scroller, &est, &card_id_fn),
                                     map_fn,
                                 );
                                 t
@@ -3431,11 +3419,7 @@ mod tests {
                                         item_key: entry.key,
                                         sub_key: None,
                                     },
-                                    scroller,
-                                    &est,
-                                    12.0,
-                                    16.0,
-                                    card_id_fn,
+                                    VirtualStreamUpdateParams::new(scroller, &est, &card_id_fn),
                                     map_fn,
                                 );
                                 t
@@ -3460,13 +3444,11 @@ mod tests {
                         let is_priv = state.is_tab_private(tid);
                         let ctrl = state.tab_or_default(tid, is_priv);
                         let est = vec![160.0; self.entries.len()];
+                        let card_id_fn =
+                            |idx: usize, _: Option<&()>| iced::widget::Id::from(format!("zg_card_{idx}"));
                         let (_, task) = ctrl.update(
                             smsg,
-                            "zg_scroller",
-                            &est,
-                            12.0,
-                            16.0,
-                            |idx, _| iced::widget::Id::from(format!("zg_card_{idx}")),
+                            VirtualStreamUpdateParams::new("zg_scroller", &est, &card_id_fn),
                             move |m| ZoomGalleryMsg::Stream(tid, m),
                         );
                         PluginOutcome::from_task(task)
@@ -4385,11 +4367,8 @@ mod tests {
                         heights[0] = 680.0;
                         let (_, task) = ctrl.update(
                             smsg,
-                            "nf_scroller",
-                            &heights,
-                            12.0,
-                            16.0,
-                            Self::card_id,
+                            VirtualStreamUpdateParams::new("nf_scroller", &heights, &Self::card_id)
+                                .with_body_id(&Self::body_id),
                             move |m| NestedFeedMsg::Stream(tid, m),
                         );
                         PluginOutcome::from_task(task)
@@ -4405,11 +4384,10 @@ mod tests {
             ) -> Element<'a, Self::Message> {
                 let p = ctx.palette;
                 let ctrl = snap.tab(tab_id).unwrap_or(&self.fallback);
-                let mut cfg = VirtualStreamConfig::new("nf_scroller");
+                let mut cfg = VirtualStreamConfig::new("nf_scroller").focused(Some(ctrl.focused_idx()));
                 cfg.width_mode = CardWidthMode::Expand;
                 ctrl.view_cards_with_keys(
                     20,
-                    Some(ctrl.focused_idx()),
                     cfg,
                     |i| 1000 + i as u64,
                     |i| UniversalCardSpec {
@@ -4674,6 +4652,752 @@ mod tests {
         assert_eq!(
             clamped_sub, None,
             "Viewport focus clamping on scroll must automatically clear intra-card sub_focus"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_phase2_align_body_stabilization_resolves_body_id_instead_of_tall_extra_children() {
+        use bough_core::TestSandbox;
+        use iced::advanced::shell::{Bus, Waker};
+        use iced::advanced::widget::Operation;
+        use iced::advanced::widget::operation::Outcome;
+        use iced::advanced::{Layout, Shell};
+        use iced::widget::operation::scrollable::AbsoluteOffset;
+        use iced::Length;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        struct AlignBodyRoute;
+
+        #[derive(Debug, Clone)]
+        enum AlignBodyMsg {
+            StartAlignBody(TabId, usize),
+            Stream(TabId, VirtualStreamMessage<Vec<u64>>),
+        }
+
+        struct AlignBodyPlugin {
+            resolved_ids: Arc<Mutex<Vec<iced::widget::Id>>>,
+            fallback: VirtualStreamController<Vec<u64>>,
+        }
+
+        impl AlignBodyPlugin {
+            fn card_id(idx: usize, _sub: Option<&Vec<u64>>) -> iced::widget::Id {
+                iced::widget::Id::from(format!("ab_card_{idx}"))
+            }
+
+            fn body_id(idx: usize, _sub: Option<&Vec<u64>>) -> iced::widget::Id {
+                iced::widget::Id::from(format!("ab_body_{idx}"))
+            }
+        }
+
+        impl ViewPlugin for AlignBodyPlugin {
+            type Route = AlignBodyRoute;
+            type Settings = ();
+            type Message = AlignBodyMsg;
+            type TabState = VirtualStreamController<Vec<u64>>;
+
+            fn id(&self) -> &'static str {
+                "alignbody"
+            }
+
+            fn name(&self) -> &'static str {
+                "Align Body Stream"
+            }
+
+            fn route_meta(&self, _route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some("alignbody://feed".to_string()),
+                    default_title: "Align Body".to_string(),
+                    icon: "📐".to_string(),
+                    display_type: "Feed".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active_route: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+                (input == "alignbody://feed").then(|| {
+                    (
+                        NavAction::FocusOrOpen {
+                            title: "Align Body".to_string(),
+                            route: AlignBodyRoute,
+                            focus: true,
+                        },
+                        Task::none(),
+                    )
+                })
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                match msg {
+                    AlignBodyMsg::StartAlignBody(tid, idx) => {
+                        let is_priv = state.is_tab_private(tid);
+                        let ctrl = state.tab_or_default(tid, is_priv);
+                        ctrl.stream.focused_idx = idx;
+                        let log = Arc::clone(&self.resolved_ids);
+                        let card_fn = move |i: usize, s: Option<&Vec<u64>>| {
+                            let id = Self::card_id(i, s);
+                            if let Ok(mut g) = log.lock() {
+                                g.push(id.clone());
+                            }
+                            id
+                        };
+                        let log2 = Arc::clone(&self.resolved_ids);
+                        let body_fn = move |i: usize, s: Option<&Vec<u64>>| {
+                            let id = Self::body_id(i, s);
+                            if let Ok(mut g) = log2.lock() {
+                                g.push(id.clone());
+                            }
+                            id
+                        };
+                        let task = ctrl.scroll_to_target_with_body_id(
+                            StreamScrollTarget::AlignBody {
+                                index: idx,
+                                sub_key: None,
+                                align_top: false,
+                            },
+                            "ab_scroller",
+                            card_fn,
+                            body_fn,
+                            move |m| AlignBodyMsg::Stream(tid, m),
+                        );
+                        PluginOutcome::from_task(task)
+                    }
+                    AlignBodyMsg::Stream(tid, smsg) => {
+                        let is_priv = state.is_tab_private(tid);
+                        let ctrl = state.tab_or_default(tid, is_priv);
+                        let mut heights = vec![160.0f32; 100];
+                        heights[50] = 810.0;
+                        let log_card = Arc::clone(&self.resolved_ids);
+                        let card_fn = |i: usize, s: Option<&Vec<u64>>| {
+                            let id = Self::card_id(i, s);
+                            if let Ok(mut g) = log_card.lock() {
+                                g.push(id.clone());
+                            }
+                            id
+                        };
+                        let log_body = Arc::clone(&self.resolved_ids);
+                        let body_fn = |i: usize, s: Option<&Vec<u64>>| {
+                            let id = Self::body_id(i, s);
+                            if let Ok(mut g) = log_body.lock() {
+                                g.push(id.clone());
+                            }
+                            id
+                        };
+                        let (_, task) = ctrl.update(
+                            smsg,
+                            VirtualStreamUpdateParams::new("ab_scroller", &heights, &card_fn)
+                                .with_body_id(&body_fn),
+                            move |m| AlignBodyMsg::Stream(tid, m),
+                        );
+                        PluginOutcome::from_task(task)
+                    }
+                }
+            }
+
+            fn view<'a>(
+                &'a self,
+                tab_id: TabId,
+                _route: &Self::Route,
+                snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                ctx: PluginViewContext<'a>,
+            ) -> Element<'a, Self::Message> {
+                let p = ctx.palette;
+                let ctrl = snap.tab(tab_id).unwrap_or(&self.fallback);
+                let mut cfg =
+                    VirtualStreamConfig::new("ab_scroller").focused(Some(ctrl.focused_idx()));
+                cfg.width_mode = CardWidthMode::Expand;
+                ctrl.view_cards_with_keys(
+                    100,
+                    cfg,
+                    |i| 5000 + i as u64,
+                    |i| UniversalCardSpec {
+                        extra_children_height: if i == 50 { 650.0 } else { 0.0 },
+                        ..UniversalCardSpec::default()
+                    },
+                    |i, width_len, _| {
+                        let mut card = UniversalCard::new(i, &p)
+                            .id(Self::card_id(i, None))
+                            .body_id(Self::body_id(i, None))
+                            .width(width_len)
+                            .focused(ctrl.stream.focused_idx == i)
+                            .push_header_item(
+                                iced::widget::text(format!("Item #{i}")).size(13).boxed(),
+                            )
+                            .body(
+                                iced::widget::Space::new()
+                                    .width(Length::Fill)
+                                    .height(Length::Fixed(100.0))
+                                    .boxed(),
+                            );
+                        if i == 50 {
+                            card = card.push_extra_child(
+                                iced::widget::Space::new()
+                                    .width(Length::Fill)
+                                    .height(Length::Fixed(650.0))
+                                    .boxed(),
+                            );
+                        }
+                        card.into_element()
+                    },
+                    move |m| AlignBodyMsg::Stream(tab_id, m),
+                )
+            }
+        }
+
+        let renderer =
+            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+                .await
+                .expect("tiny-skia renderer");
+        let sandbox = TestSandbox::new("bough_iced_phase2_align_body_test");
+        let profile =
+            ShellProfile::sandboxed("bough-align-body-test", "AlignBody Test", true, &sandbox);
+        let resolved_ids: Arc<Mutex<Vec<iced::widget::Id>>> = Arc::new(Mutex::new(Vec::new()));
+        let router = ViewRouter::new()
+            .with_plugin(AlignBodyPlugin {
+                resolved_ids: Arc::clone(&resolved_ids),
+                fallback: VirtualStreamController::new(),
+            })
+            .with_initial_typed_tab::<AlignBodyPlugin>("alignbody", None, &AlignBodyRoute);
+
+        let (mut shell, _) = BrowserShell::new(profile, router);
+        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::ToggleSidebar));
+        let active_tid = shell
+            .focused_tree()
+            .and_then(|t| t.active_tab_id)
+            .expect("active tab");
+        let win_size = Size::new(900.0, 420.0);
+        let limits = layout::Limits::new(Size::ZERO, win_size);
+        let vp = iced::Rectangle::with_size(win_size);
+        let mut ui_tree = Tree::empty();
+
+        let try_bounds = |shell: &mut BrowserShell,
+                          tree: &mut Tree,
+                          id: iced::widget::Id|
+         -> Option<crate::scroll_ops::WidgetPlacement> {
+            let mut root = shell.view();
+            tree.diff(&mut root);
+            root.layout(tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut op = crate::scroll_ops::find_bounds(id);
+            root.operate(
+                tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            match op.finish() {
+                Outcome::Some(res) => res,
+                _ => None,
+            }
+        };
+
+        let pump = |shell: &mut BrowserShell, tree: &mut Tree| {
+            let mut root = shell.view();
+            tree.diff(&mut root);
+            root.layout(tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+            root.update(
+                tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(
+                    std::time::Instant::now(),
+                )),
+                Layout::new(sz),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut ui_shell,
+                &vp,
+            );
+            drop(ui_shell);
+            drop(root);
+            for m in bus {
+                let _ = shell.update(m);
+            }
+        };
+
+        pump(&mut shell, &mut ui_tree);
+
+        // Phase 1: Start AlignBody { index: 50, align_top: false }
+        let _ = shell.send_plugin_message::<AlignBodyPlugin>(
+            "alignbody",
+            AlignBodyMsg::StartAlignBody(active_tid, 50),
+        );
+        let phase1_id = resolved_ids
+            .lock()
+            .unwrap()
+            .pop()
+            .expect("Phase 1 must resolve an ID");
+        assert_eq!(phase1_id, AlignBodyPlugin::body_id(50, None));
+
+        // Phase 1 bounds resolution scrolls item 50's body toward bottom of viewport
+        let phase1_pl = try_bounds(&mut shell, &mut ui_tree, phase1_id);
+        let phase1_delta = phase1_pl
+            .as_ref()
+            .and_then(|pl| {
+                crate::scroll_ops::compute_placement_scroll_delta(
+                    pl,
+                    crate::scroll_ops::ScrollAlignmentMode::AlignEdge { align_top: false },
+                )
+            })
+            .expect("Phase 1 delta");
+        let _ = shell.send_plugin_message::<AlignBodyPlugin>(
+            "alignbody",
+            AlignBodyMsg::Stream(
+                active_tid,
+                VirtualStreamMessage::BoundsResolved {
+                    placement: phase1_pl,
+                    mode: crate::scroll_ops::ScrollAlignmentMode::AlignEdge { align_top: false },
+                    clear_realign: false,
+                },
+            ),
+        );
+
+        resolved_ids.lock().unwrap().clear();
+
+        // Scroll scroller by Phase-1 delta (simulating layout shift by 40px) -> triggers Scrolled -> Phase 2!
+        {
+            let mut root = shell.view();
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+            let sz = ui_tree.size;
+            let mut op = scroll_by_offset_op(
+                "ab_scroller",
+                AbsoluteOffset {
+                    x: 0.0,
+                    y: phase1_delta - 40.0,
+                },
+            );
+            root.operate(
+                &mut ui_tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+        }
+        pump(&mut shell, &mut ui_tree);
+
+        // Phase 2 MUST resolve body_id (NOT outer card_id which includes 650px extra_children)!
+        let phase2_id = resolved_ids
+            .lock()
+            .unwrap()
+            .pop()
+            .expect("Phase 2 Scrolled must resolve a stabilization ID");
+        assert_eq!(
+            phase2_id,
+            AlignBodyPlugin::body_id(50, None),
+            "Phase 2 AlignBody stabilization must resolve resolve_body_id, not resolve_card_id"
+        );
+
+        let phase2_pl = try_bounds(&mut shell, &mut ui_tree, phase2_id).expect("Phase 2 placement");
+        let phase2_delta = crate::scroll_ops::compute_placement_scroll_delta(
+            &phase2_pl,
+            crate::scroll_ops::ScrollAlignmentMode::AlignEdge { align_top: false },
+        )
+        .unwrap_or(0.0);
+        assert!(
+            phase2_delta.abs() < 120.0,
+            "Phase 2 delta against body_id must only correct the 40px shift rather than overshooting +650px past extra_children, got {phase2_delta}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_unified_feed_stream_keybinds_badge_click_selectable_body_zoom_and_child_background() {
+        use bough_core::{
+            ContainerViewMode, DomainKeyCode, FeedItem, KeyPressInput, MediaExpansionMode,
+            MediaKey, NavAction, ShellCommand, ShellTabKind, TabModifyOp, TestSandbox,
+        };
+        use iced::advanced::shell::{Bus, Waker};
+        use iced::advanced::widget::Operation;
+        use iced::advanced::widget::operation::Outcome;
+        use iced::advanced::{Layout, Shell};
+        use iced::{Point, Rectangle};
+
+        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        struct FeedSrcRoute(String);
+
+        struct FeedSrcPlugin {
+            id: &'static str,
+            badge: &'static str,
+            thumb: Option<MediaKey>,
+        }
+
+        impl ViewPlugin for FeedSrcPlugin {
+            type Route = FeedSrcRoute;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                self.id
+            }
+
+            fn name(&self) -> &'static str {
+                self.id
+            }
+
+            fn route_meta(&self, r: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some(format!("{}://{}", self.id, r.0)),
+                    default_title: format!("{} {}", self.id, r.0),
+                    icon: self.badge.to_string(),
+                    display_type: "FeedSrc".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active_route: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+                let prefix = format!("{}://", self.id);
+                input.strip_prefix(&prefix).map(|slug| {
+                    (
+                        NavAction::FocusOrOpen {
+                            title: format!("{} {}", self.id, slug),
+                            route: FeedSrcRoute(slug.to_string()),
+                            focus: true,
+                        },
+                        Task::none(),
+                    )
+                })
+            }
+
+            fn feed_items(
+                &self,
+                tab_id: TabId,
+                route: &Self::Route,
+                _snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            ) -> Vec<FeedItem> {
+                vec![FeedItem {
+                    id: format!("{}-1", self.id),
+                    plugin_id: self.id.to_string(),
+                    plugin_badge: self.badge.to_string(),
+                    source_tab_id: tab_id,
+                    source_label: format!("src-{}", route.0),
+                    author: Some("Alice".to_string()),
+                    title: Some(format!("Title {}", self.id)),
+                    body_summary: format!("Read {}://linked-doc now", self.id),
+                    timestamp_unix: if self.id == "alpha" { 2000 } else { 1000 },
+                    timestamp_display: "now".to_string(),
+                    thumbnail_path: self.thumb.clone(),
+                    is_unread: false,
+                    is_highlighted: false,
+                    // Intentionally matches the ALREADY OPEN source_tab_id route!
+                    target_url: format!("{}://{}", self.id, route.0),
+                }]
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                PluginOutcome::none()
+            }
+
+            fn view<'a>(
+                &'a self,
+                _tab_id: TabId,
+                _route: &Self::Route,
+                _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                _ctx: PluginViewContext<'a>,
+            ) -> Element<'a, Self::Message> {
+                iced::widget::text(self.id).boxed()
+            }
+        }
+
+        let renderer =
+            <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+                .await
+                .expect("tiny-skia renderer");
+        let sandbox = TestSandbox::new("bough_iced_unified_feed_completeness");
+        let thumb_path = sandbox.path().join("uf_thumb.png");
+        let mut img = image::RgbaImage::new(320, 240);
+        for px in img.pixels_mut() {
+            *px = image::Rgba([40, 120, 220, 255]);
+        }
+        img.save(&thumb_path).expect("save thumb png");
+
+        let profile = ShellProfile::sandboxed("bough-uf-comp", "UF Comp", false, &sandbox);
+        let router = ViewRouter::new()
+            .with_plugin(FeedSrcPlugin {
+                id: "alpha",
+                badge: "🅰",
+                thumb: Some(MediaKey::disk(&thumb_path)),
+            })
+            .with_plugin(FeedSrcPlugin {
+                id: "beta",
+                badge: "🅱",
+                thumb: None,
+            });
+
+        let (mut shell, _) = BrowserShell::new(profile, router);
+        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::ToggleSidebar));
+        let win_id = shell.focused_window_id();
+
+        let container_id = shell
+            .modify_focused_tab(TabModifyOp::AddContainer {
+                parent_id: None,
+                title: "Mixed Feed".to_string(),
+                select: true,
+            })
+            .0
+            .expect("container id");
+        let alpha_route = FeedSrcRoute("home".to_string());
+        let alpha_meta = shell
+            .plugin::<FeedSrcPlugin>("alpha")
+            .expect("alpha plugin")
+            .route_meta(&alpha_route);
+        let alpha_tid = shell
+            .modify_focused_tab(TabModifyOp::AddTab {
+                parent_id: Some(container_id),
+                title: "alpha home".to_string(),
+                kind: ShellTabKind::View(
+                    PluginRoute::from_typed("alpha", alpha_meta, &alpha_route).expect("alpha route"),
+                ),
+                force_private: false,
+                select: false,
+            })
+            .0
+            .expect("alpha tid");
+        let beta_route = FeedSrcRoute("main".to_string());
+        let beta_meta = shell
+            .plugin::<FeedSrcPlugin>("beta")
+            .expect("beta plugin")
+            .route_meta(&beta_route);
+        let _beta_tid = shell
+            .modify_focused_tab(TabModifyOp::AddTab {
+                parent_id: Some(container_id),
+                title: "beta main".to_string(),
+                kind: ShellTabKind::View(
+                    PluginRoute::from_typed("beta", beta_meta, &beta_route).expect("beta route"),
+                ),
+                force_private: false,
+                select: false,
+            })
+            .0
+            .expect("beta tid");
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(
+            container_id,
+        )));
+        let _ = shell.update(ShellMessage::DefaultView(
+            DefaultViewMessage::SetContainerMode(container_id, ContainerViewMode::UnifiedFeed),
+        ));
+
+        // 1. Hydrated selectable_body pool is populated immediately on UnifiedFeed activation
+        assert_eq!(shell.unified_feed_hydrated_body_count(container_id), Some(2));
+
+        // 2. Hardcoded Ctrl+f override is gone: Ctrl+f does NOT open SearchBar unless configured in shell_keybinds;
+        //    Ctrl+Shift+f DOES open SearchBar!
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("f", DomainKeyCode::KeyF).with_ctrl(),
+            is_input_focused: false,
+        });
+        assert!(
+            !shell.is_search_open(),
+            "Ctrl+f must not open SearchBar when not bound in ShellSettings::shell_keybinds"
+        );
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("f", DomainKeyCode::KeyF)
+                .with_ctrl()
+                .with_shift(),
+            is_input_focused: true,
+        });
+        assert!(
+            shell.is_search_open(),
+            "Ctrl+Shift+f from ShellSettings::shell_keybinds must open SearchBar"
+        );
+        let _ = shell.update(ShellMessage::SearchBar(SearchBarMessage::Close));
+
+        // 3. ShellSettings::stream_keybinds customizes UnifiedFeed stream navigation & resets cleanly
+        shell.settings_mut().set_stream_keybind("stream_next", "d");
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+            is_input_focused: false,
+        });
+        assert_eq!(
+            shell.unified_feed_focused_idx(container_id),
+            Some(0),
+            "Rebound 'j' must no longer advance UnifiedFeed focus"
+        );
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("d", DomainKeyCode::KeyD),
+            is_input_focused: false,
+        });
+        assert_eq!(
+            shell.unified_feed_focused_idx(container_id),
+            Some(1),
+            "Custom stream_keybinds 'd' must advance UnifiedFeed focus"
+        );
+        shell.settings_mut().reset_all_stream_keybinds();
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("k", DomainKeyCode::KeyK),
+            is_input_focused: false,
+        });
+        assert_eq!(shell.unified_feed_focused_idx(container_id), Some(0));
+
+        // 4. STREAM_ACTION_ZOOM_MEDIA ('z') toggles 1:1 media zoom on focused UnifiedFeed item #0
+        let alpha_item_key = FeedItem {
+            id: "alpha-1".to_string(),
+            plugin_id: "alpha".to_string(),
+            plugin_badge: "🅰".to_string(),
+            source_tab_id: alpha_tid,
+            source_label: "src-home".to_string(),
+            author: None,
+            title: None,
+            body_summary: String::new(),
+            timestamp_unix: 2000,
+            timestamp_display: String::new(),
+            thumbnail_path: None,
+            is_unread: false,
+            is_highlighted: false,
+            target_url: String::new(),
+        }
+        .stable_u64_key();
+        assert_eq!(
+            shell.unified_feed_media_expansion_mode(container_id, alpha_item_key),
+            Some(MediaExpansionMode::Thumbnail)
+        );
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("z", DomainKeyCode::KeyZ),
+            is_input_focused: false,
+        });
+        assert_eq!(
+            shell.unified_feed_media_expansion_mode(container_id, alpha_item_key),
+            Some(MediaExpansionMode::FullResolution),
+            "'z' on UnifiedFeed item with thumbnail must toggle FullResolution media zoom"
+        );
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("z", DomainKeyCode::KeyZ),
+            is_input_focused: false,
+        });
+        assert_eq!(
+            shell.unified_feed_media_expansion_mode(container_id, alpha_item_key),
+            Some(MediaExpansionMode::Fit),
+            "Second 'z' on UnifiedFeed item must toggle back to Fit"
+        );
+
+        // 5. Middle-clicking a UnifiedFeed item whose target_url ALREADY matches alpha_tid ('alpha://home')
+        //    opens a NEW background child tab via CrossUrlMode::OpenChildBackground without stealing focus!
+        let win_size = Size::new(960.0, 640.0);
+        let limits = layout::Limits::new(Size::ZERO, win_size);
+        let vp = Rectangle::with_size(win_size);
+        let mut ui_tree = Tree::empty();
+        let locate = |shell: &mut BrowserShell,
+                      tree: &mut Tree,
+                      id: iced::widget::Id|
+         -> Option<crate::scroll_ops::WidgetPlacement> {
+            let mut root = shell.view();
+            tree.diff(&mut root);
+            root.layout(tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut op = crate::scroll_ops::find_bounds(id);
+            root.operate(
+                tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            match op.finish() {
+                Outcome::Some(res) => res,
+                _ => None,
+            }
+        };
+        let send_click =
+            |shell: &mut BrowserShell, tree: &mut Tree, pt: Point, btn: iced::mouse::Button| {
+                for ev in [
+                    iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: pt }),
+                    iced::Event::Mouse(iced::mouse::Event::ButtonPressed(btn)),
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(btn)),
+                ] {
+                    let mut root = shell.view();
+                    tree.diff(&mut root);
+                    root.layout(tree, &renderer, &limits);
+                    let sz = tree.size;
+                    let mut bus = Bus::new();
+                    let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+                    root.update(
+                        tree,
+                        &ev,
+                        Layout::new(sz),
+                        iced::mouse::Cursor::Available(pt),
+                        &renderer,
+                        &mut ui_shell,
+                        &vp,
+                    );
+                    drop(ui_shell);
+                    drop(root);
+                    for m in bus {
+                        let _ = shell.update(m);
+                    }
+                }
+            };
+
+        let nodes_before = shell.focused_tree().expect("tree").nodes.len();
+        let card0 = locate(&mut shell, &mut ui_tree, unified_feed_card_id(container_id, 0))
+            .expect("card 0 mounted");
+        send_click(
+            &mut shell,
+            &mut ui_tree,
+            Point::new(
+                card0.card_screen_bounds.x + 220.0,
+                card0.card_screen_bounds.y + 18.0,
+            ),
+            iced::mouse::Button::Middle,
+        );
+        assert_eq!(
+            shell.focused_tree().expect("tree").nodes.len(),
+            nodes_before + 1,
+            "Middle-clicking UnifiedFeed card must open a new background child tab via CrossUrlMode::OpenChildBackground even when target_url matches source_tab"
+        );
+        assert_eq!(
+            shell.focused_tree().expect("tree").active_tab_id,
+            Some(container_id),
+            "CrossUrlMode::OpenChildBackground must not steal active focus from UnifiedFeed container"
+        );
+
+        // 6. Clicking the source badge pill ('🅰 src-home') focuses source_tab_id (alpha_tid)
+        let badge0 = locate(
+            &mut shell,
+            &mut ui_tree,
+            unified_feed_badge_id(container_id, 0),
+        )
+        .expect("badge 0 mounted");
+        send_click(
+            &mut shell,
+            &mut ui_tree,
+            Point::new(
+                badge0.card_screen_bounds.x + badge0.card_screen_bounds.width * 0.5,
+                badge0.card_screen_bounds.y + badge0.card_screen_bounds.height * 0.5,
+            ),
+            iced::mouse::Button::Left,
+        );
+        assert_eq!(
+            shell.focused_tree().expect("tree").active_tab_id,
+            Some(alpha_tid),
+            "Clicking source badge pill in UnifiedFeed must focus source_tab_id"
         );
     }
 }

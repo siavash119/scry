@@ -216,6 +216,16 @@ pub enum StreamPostLayoutCheck<SubKey = ()> {
     },
 }
 
+/// Snapshot of scroll offset, viewport bounds, and content height supplied to [`VirtualStream::on_scrolled`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrollViewportMetrics {
+    pub scroll_y: f32,
+    pub viewport_y: f32,
+    pub viewport_width: f32,
+    pub viewport_height: f32,
+    pub content_height: f32,
+}
+
 /// Outcome of processing a viewport scroll update on [`VirtualStream`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScrollUpdateOutcome<SubKey = ()> {
@@ -1007,23 +1017,18 @@ impl<SubKey> VirtualStream<SubKey> {
 
     /// Processes a viewport scroll event, applying deadband filtering, Phase-2 realignment extraction,
     /// and symmetrical viewport focus clamping on unsuppressed user scrolls.
-    #[allow(clippy::too_many_arguments)]
     pub fn on_scrolled(
         &mut self,
-        new_scroll_y: f32,
-        new_viewport_y: f32,
-        new_viewport_w: f32,
-        new_viewport_h: f32,
-        new_content_h: f32,
+        metrics: ScrollViewportMetrics,
         est_heights: &[f32],
         card_spacing: f32,
         vertical_padding: f32,
     ) -> ScrollUpdateOutcome<SubKey> {
         if self.is_within_scroll_deadband(
-            new_scroll_y,
-            new_viewport_w,
-            new_viewport_h,
-            new_content_h,
+            metrics.scroll_y,
+            metrics.viewport_width,
+            metrics.viewport_height,
+            metrics.content_height,
         ) {
             self.suppress_next_scroll_focus_clamp = false;
             return ScrollUpdateOutcome {
@@ -1033,13 +1038,13 @@ impl<SubKey> VirtualStream<SubKey> {
             };
         }
 
-        let y_changed = (self.scroll_y - new_scroll_y).abs() >= 0.5;
+        let y_changed = (self.scroll_y - metrics.scroll_y).abs() >= 0.5;
         let suppress_clamp = std::mem::take(&mut self.suppress_next_scroll_focus_clamp);
-        self.scroll_y = new_scroll_y;
-        self.viewport_y = new_viewport_y;
-        self.viewport_width = new_viewport_w;
-        self.viewport_height = new_viewport_h;
-        self.content_height = new_content_h;
+        self.scroll_y = metrics.scroll_y;
+        self.viewport_y = metrics.viewport_y;
+        self.viewport_width = metrics.viewport_width;
+        self.viewport_height = metrics.viewport_height;
+        self.content_height = metrics.content_height;
 
         let realign_target = self.pending_scroll_realign.take();
         let focus_clamped = if !suppress_clamp && y_changed && realign_target.is_none() {

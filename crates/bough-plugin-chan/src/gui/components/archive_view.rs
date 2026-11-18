@@ -2,13 +2,11 @@ use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use bough_core::{
-    VIRTUAL_STREAM_THRESHOLD, VirtualStream, clamp_stream_item_key, is_within_geometry_lookahead,
-};
+use bough_core::clamp_stream_item_key;
 use bough_iced::{
-    BOTTOM_SPACER_KEY, CardMediaSpec, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, KeyedVirtualColumn,
-    MIDDLE_SPACER_KEY, PLACEHOLDER_KEY, PageLayout, TOP_SPACER_KEY, Toolbar, UniversalCardSpec,
-    compute_stream_geometry_key, compute_universal_card_geometry, measure_exact_text_size,
+    CardMediaSpec, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, KeyedVirtualColumn, PLACEHOLDER_KEY,
+    PageLayout, Toolbar, UniversalCardSpec, VirtualSliceMountSpec, compute_stream_geometry_key,
+    compute_universal_card_geometry, measure_exact_text_size, mount_virtual_stream_slice,
     toolbar_button, toolbar_button_style, toolbar_toggle_button_style,
 };
 use iced::widget::{Row, Space, button, column, container, mouse_area, row, scrollable, text};
@@ -16,7 +14,8 @@ use iced::{Alignment, Element, Length, Widget};
 
 use crate::gui::components::ViewContext;
 use crate::gui::components::post_card::{
-    PostCard, PostMediaLayoutConfig, build_thread_post_media_with_zoom, configure_post_card_media,
+    PostCard, PostMediaLayoutConfig, PostMediaRequest, build_thread_post_media_with_zoom,
+    configure_post_card_media,
 };
 use crate::gui::components::rich_comment::render_collapsible_op_comment;
 use crate::model::db::{ArchivedThreadRecord, format_unix_timestamp};
@@ -33,11 +32,8 @@ pub fn archive_card_cache_key(board: &str, thread_no: u64) -> u64 {
     clamp_stream_item_key(hasher.finish())
 }
 
-fn archive_geometry_key(
-    ctx: ViewContext<'_, '_>,
-    selected_board: Option<&str>,
-    vstream: &VirtualStream<()>,
-) -> u64 {
+fn archive_geometry_key(ctx: ViewContext<'_, '_>, selected_board: Option<&str>) -> u64 {
+    let vstream = &ctx.tab_state.stream;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     "archive_view".hash(&mut hasher);
     selected_board.hash(&mut hasher);
@@ -205,21 +201,19 @@ impl ArchiveView {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn build_archive_card_spec<'a>(
         orig_idx: usize,
         record: &'a ArchivedThreadRecord,
-        vstream: &VirtualStream<()>,
-        highlight_matches: Option<&[usize]>,
-        s_meta: f32,
-        font_scale: f32,
         exact_shaping: bool,
         ctx: ViewContext<'_, '_>,
     ) -> UniversalCardSpec<'a> {
+        let font_scale = ctx.font_scale;
         let scale = font_scale.clamp(0.5, 3.0);
+        let s_meta = (11.0 * scale).round();
         let s_body = (13.0 * scale).round();
         let thread_no = record.thread_no;
-        let is_matched = highlight_matches.is_some_and(|m| m.contains(&orig_idx));
+        let is_matched = ctx.highlight_matches.is_some_and(|m| m.contains(&orig_idx));
+        let vstream = &ctx.tab_state.stream;
         let expansion_mode = vstream.root_media_expansion_mode(thread_no);
         let is_body_expanded = vstream.is_root_body_expanded(thread_no);
         let available_stream_w = (ctx.viewport_width - 24.0).max(240.0);
@@ -321,19 +315,21 @@ impl ArchiveView {
             let post = record.to_op_post();
             configure_post_card_media::<ArchiveMessage>(
                 ctx.with_thumbnail_size(150.0),
-                &record.board,
-                thread_no,
-                &post,
-                &[thread_no],
-                expansion_mode,
-                None,
-                None,
-                None,
-                PostMediaLayoutConfig {
-                    max_inner_width: (max_archive_outer_w - 20.0).max(160.0),
-                    max_expanded_height: max_archive_exp_h,
-                    col_gap: 12.0,
-                    extra_min_text_width: meta_w,
+                PostMediaRequest {
+                    board_code: &record.board,
+                    thread_no,
+                    post: &post,
+                    current_path: &[thread_no],
+                    expansion_mode,
+                    on_toggle_media: None,
+                    on_toggle_zoom: None,
+                    on_open_external: None,
+                    layout: PostMediaLayoutConfig {
+                        max_inner_width: (max_archive_outer_w - 20.0).max(160.0),
+                        max_expanded_height: max_archive_exp_h,
+                        col_gap: 12.0,
+                        extra_min_text_width: meta_w,
+                    },
                 },
             )
             .resolve_spec(ctx.media)
@@ -424,27 +420,13 @@ impl ArchiveView {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn compute_archive_card_geometry(
         orig_idx: usize,
         record: &ArchivedThreadRecord,
-        vstream: &VirtualStream<()>,
-        highlight_matches: Option<&[usize]>,
-        s_meta: f32,
-        font_scale: f32,
         exact_shaping: bool,
         ctx: ViewContext<'_, '_>,
     ) -> (Length, f32, f32) {
-        let spec = Self::build_archive_card_spec(
-            orig_idx,
-            record,
-            vstream,
-            highlight_matches,
-            s_meta,
-            font_scale,
-            exact_shaping,
-            ctx,
-        );
+        let spec = Self::build_archive_card_spec(orig_idx, record, exact_shaping, ctx);
         compute_universal_card_geometry(
             &spec,
             ctx.post_card_width_mode,
@@ -462,8 +444,6 @@ impl ArchiveView {
     ) -> Element<'a, ArchiveMessage> {
         let palette = ctx.palette;
         let p = *palette;
-        let font_scale = ctx.font_scale;
-        let highlight_matches = ctx.highlight_matches;
         let threads = ctx.tab_state.archive_threads();
         let all_boards = ctx.tab_state.archive_boards();
         let search_filter = &ctx.tab_state.search_filter;
@@ -473,8 +453,6 @@ impl ArchiveView {
         let is_scanning = ctx.tab_state.is_scanning();
         let scan_status_message = ctx.tab_state.scan_status_message();
         let focused_idx = ctx.tab_state.focused_idx;
-        let scale = font_scale.clamp(0.5, 3.0);
-        let s_meta = (11.0 * scale).round();
 
         // 1. Build Toolbar
         let title_text = if let Some(b) = board_filter {
@@ -575,10 +553,8 @@ impl ArchiveView {
         let toolbar_container = toolbar.view();
 
         // 2. Thread List / Cards (virtualized + cached via Bough's VirtualStream & KeyedVirtualColumn)
-        let vstream = ctx
-            .tab_state
-            .archive_virtual_stream(ctx.viewport_width, ctx.viewport_height);
-        let geometry_key = archive_geometry_key(ctx, board_filter, &vstream);
+        let vstream = &ctx.tab_state.stream;
+        let geometry_key = archive_geometry_key(ctx, board_filter);
         if let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write() {
             guard.ensure_key(geometry_key);
         }
@@ -631,203 +607,39 @@ impl ArchiveView {
                     .center_x(Length::Fill);
 
                     thread_list.push(PLACEHOLDER_KEY, empty_container.boxed());
-                } else if filtered.len() <= VIRTUAL_STREAM_THRESHOLD {
-                    for (visible_idx, &(orig_idx, record)) in filtered.iter().enumerate() {
-                        let key = archive_card_cache_key(&record.board, record.thread_no);
-                        let card = Self::view_archive_card(
-                            visible_idx,
-                            orig_idx,
-                            record,
-                            focused_idx,
-                            &vstream,
-                            highlight_matches,
-                            s_meta,
-                            font_scale,
-                            geometry_key,
-                            ctx,
-                        );
-                        thread_list.push(key, card);
-                    }
                 } else {
                     let focused_vis_idx = filtered
                         .binary_search_by_key(&focused_idx, |&(orig_i, _)| orig_i)
                         .ok();
 
-                    let total_filtered = filtered.len();
-                    let mut is_exact_flags = vec![false; total_filtered];
-                    let mut est_heights = vec![0.0f32; total_filtered];
-                    let mut missing_items: Vec<(usize, u64, bool)> = Vec::new();
-
-                    // Snapshot cached card & estimated heights in a short read lock without cloning maps
-                    if let Ok(guard) = ctx.tab_state.measured_layout_cache.read()
-                        && guard.geometry_key == geometry_key
-                    {
-                        for (vis_i, &(_, record)) in filtered.iter().enumerate() {
-                            let key = archive_card_cache_key(&record.board, record.thread_no);
-                            if let Some(&exact_h) = guard.card_heights.get(&key) {
-                                is_exact_flags[vis_i] = true;
-                                est_heights[vis_i] = exact_h;
-                                continue;
-                            }
-                            let near = is_within_geometry_lookahead(
-                                vis_i,
-                                total_filtered,
-                                focused_vis_idx,
-                                vstream.scroll_y,
-                                vstream.content_height,
-                            );
-                            if !near && let Some(&approx_h) = guard.estimated_heights.get(&key) {
-                                est_heights[vis_i] = approx_h;
-                                continue;
-                            }
-                            missing_items.push((vis_i, key, near));
-                        }
-                    } else {
-                        for (vis_i, &(_, record)) in filtered.iter().enumerate() {
-                            let key = archive_card_cache_key(&record.board, record.thread_no);
-                            let near = is_within_geometry_lookahead(
-                                vis_i,
-                                total_filtered,
-                                focused_vis_idx,
-                                vstream.scroll_y,
-                                vstream.content_height,
-                            );
-                            missing_items.push((vis_i, key, near));
-                        }
-                    }
-
-                    let mut newly_measured: Vec<(u64, f32, f32, bool)> =
-                        Vec::with_capacity(missing_items.len());
-                    for (vis_i, key, near) in missing_items {
-                        let (orig_idx, record) = filtered[vis_i];
-                        let (_, w, h) = Self::compute_archive_card_geometry(
-                            orig_idx,
-                            record,
-                            &vstream,
-                            highlight_matches,
-                            s_meta,
-                            font_scale,
-                            near,
-                            ctx,
-                        );
-                        is_exact_flags[vis_i] = near;
-                        newly_measured.push((key, w, h, near));
-                        est_heights[vis_i] = h;
-                    }
-
-                    let mut vplan = vstream.plan(&est_heights, focused_vis_idx);
-
-                    // Ensure every card inside the chosen mounted slices has an exact pre-layout height
-                    let mut heights_refined = false;
-                    for range in [Some(vplan.first_range.clone()), vplan.second_range.clone()]
-                        .into_iter()
-                        .flatten()
-                    {
-                        for vis_i in range {
-                            if is_exact_flags[vis_i] {
-                                continue;
-                            }
-                            let (orig_idx, record) = filtered[vis_i];
-                            let key = archive_card_cache_key(&record.board, record.thread_no);
-                            let (_, exact_w, exact_h) = Self::compute_archive_card_geometry(
-                                orig_idx,
-                                record,
-                                &vstream,
-                                highlight_matches,
-                                s_meta,
-                                font_scale,
-                                true,
-                                ctx,
-                            );
-                            is_exact_flags[vis_i] = true;
-                            newly_measured.push((key, exact_w, exact_h, true));
-                            if (est_heights[vis_i] - exact_h).abs() >= 0.5 {
-                                est_heights[vis_i] = exact_h;
-                                heights_refined = true;
-                            }
-                        }
-                    }
-                    if heights_refined {
-                        vplan = vstream.plan(&est_heights, focused_vis_idx);
-                    }
-
-                    if !newly_measured.is_empty()
-                        && let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write()
-                    {
-                        guard.ensure_key(geometry_key);
-                        for (key, w, h, exact) in newly_measured {
-                            if exact {
-                                guard.card_heights.insert(key, h);
-                                guard.card_widths.insert(key, w);
-                            } else {
-                                guard.estimated_heights.insert(key, h);
-                            }
-                        }
-                    }
-
-                    if vplan.top_spacer_px > 0.0 {
-                        thread_list.push(
-                            TOP_SPACER_KEY,
-                            Space::new()
-                                .width(Length::Fill)
-                                .height(Length::Fixed(vplan.top_spacer_px))
-                                .boxed(),
-                        );
-                    }
-                    for vis_i in vplan.first_range {
-                        let (orig_idx, record) = filtered[vis_i];
-                        let key = archive_card_cache_key(&record.board, record.thread_no);
-                        let card = Self::view_archive_card(
-                            vis_i,
-                            orig_idx,
-                            record,
-                            focused_idx,
-                            &vstream,
-                            highlight_matches,
-                            s_meta,
-                            font_scale,
+                    mount_virtual_stream_slice(
+                        &mut thread_list,
+                        VirtualSliceMountSpec {
+                            stream: vstream,
+                            cache: &ctx.tab_state.measured_layout_cache,
                             geometry_key,
-                            ctx,
-                        );
-                        thread_list.push(key, card);
-                    }
-                    if let Some(second_range) = vplan.second_range {
-                        if vplan.middle_spacer_px > 0.0 {
-                            thread_list.push(
-                                MIDDLE_SPACER_KEY,
-                                Space::new()
-                                    .width(Length::Fill)
-                                    .height(Length::Fixed(vplan.middle_spacer_px))
-                                    .boxed(),
-                            );
-                        }
-                        for vis_i in second_range {
+                            len: filtered.len(),
+                            focused_vis_idx,
+                            spacing: 12.0,
+                            unvirtualized: false,
+                            skip_premeasure_below_threshold: true,
+                            viewport_height_override: Some(ctx.viewport_height),
+                        },
+                        |vis_i| {
+                            let (_, record) = filtered[vis_i];
+                            archive_card_cache_key(&record.board, record.thread_no)
+                        },
+                        |vis_i, exact| {
                             let (orig_idx, record) = filtered[vis_i];
-                            let key = archive_card_cache_key(&record.board, record.thread_no);
-                            let card = Self::view_archive_card(
-                                vis_i,
-                                orig_idx,
-                                record,
-                                focused_idx,
-                                &vstream,
-                                highlight_matches,
-                                s_meta,
-                                font_scale,
-                                geometry_key,
-                                ctx,
-                            );
-                            thread_list.push(key, card);
-                        }
-                    }
-                    if vplan.bottom_spacer_px > 0.0 {
-                        thread_list.push(
-                            BOTTOM_SPACER_KEY,
-                            Space::new()
-                                .width(Length::Fill)
-                                .height(Length::Fixed(vplan.bottom_spacer_px))
-                                .boxed(),
-                        );
-                    }
+                            let (_, w, h) =
+                                Self::compute_archive_card_geometry(orig_idx, record, exact, ctx);
+                            (w, h)
+                        },
+                        |vis_i, _| {
+                            let (orig_idx, record) = filtered[vis_i];
+                            Self::view_archive_card(vis_i, orig_idx, record, geometry_key, ctx)
+                        },
+                    );
                 }
             }
         }
@@ -941,23 +753,21 @@ impl ArchiveView {
         iced::widget::Stack::with_children(layers).boxed()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn view_archive_card<'a>(
         visible_idx: usize,
         orig_idx: usize,
         record: &'a ArchivedThreadRecord,
-        focused_idx: usize,
-        vstream: &VirtualStream<()>,
-        highlight_matches: Option<&[usize]>,
-        s_meta: f32,
-        font_scale: f32,
         geometry_key: u64,
         ctx: ViewContext<'a, '_>,
     ) -> Element<'a, ArchiveMessage> {
         let palette = ctx.palette;
         let p = *palette;
-        let is_focused = orig_idx == focused_idx;
-        let is_matched = highlight_matches.is_some_and(|m| m.contains(&orig_idx));
+        let font_scale = ctx.font_scale;
+        let scale = font_scale.clamp(0.5, 3.0);
+        let s_meta = (11.0 * scale).round();
+        let vstream = &ctx.tab_state.stream;
+        let is_focused = orig_idx == ctx.tab_state.focused_idx;
+        let is_matched = ctx.highlight_matches.is_some_and(|m| m.contains(&orig_idx));
         let thread_no = record.thread_no;
         let board_code = record.board.clone();
         let cache_key = archive_card_cache_key(&record.board, thread_no);
@@ -1081,19 +891,21 @@ impl ArchiveView {
         let (_file_info, media_widget, should_push_down, resolved_dims) =
             build_thread_post_media_with_zoom(
                 ctx.with_thumbnail_size(150.0),
-                &record.board,
-                thread_no,
-                &post,
-                &[thread_no],
-                expansion_mode,
-                Some(ArchiveMessage::ToggleExpandMedia(thread_no)),
-                Some(ArchiveMessage::ToggleZoomMedia(thread_no)),
-                None,
-                PostMediaLayoutConfig {
-                    max_inner_width: (max_archive_outer_w - 20.0).max(160.0),
-                    max_expanded_height: max_archive_exp_h,
-                    col_gap: 12.0,
-                    extra_min_text_width: meta_row_min_w,
+                PostMediaRequest {
+                    board_code: &record.board,
+                    thread_no,
+                    post: &post,
+                    current_path: &[thread_no],
+                    expansion_mode,
+                    on_toggle_media: Some(ArchiveMessage::ToggleExpandMedia(thread_no)),
+                    on_toggle_zoom: Some(ArchiveMessage::ToggleZoomMedia(thread_no)),
+                    on_open_external: None,
+                    layout: PostMediaLayoutConfig {
+                        max_inner_width: (max_archive_outer_w - 20.0).max(160.0),
+                        max_expanded_height: max_archive_exp_h,
+                        col_gap: 12.0,
+                        extra_min_text_width: meta_row_min_w,
+                    },
                 },
             );
         if (post.w.is_none() || post.h.is_none())
@@ -1116,16 +928,8 @@ impl ArchiveView {
                 let tight_w = if let Some(w) = cached_tight_w {
                     w
                 } else {
-                    let (_, w, _) = Self::compute_archive_card_geometry(
-                        orig_idx,
-                        record,
-                        vstream,
-                        highlight_matches,
-                        s_meta,
-                        font_scale,
-                        true,
-                        ctx,
-                    );
+                    let (_, w, _) =
+                        Self::compute_archive_card_geometry(orig_idx, record, true, ctx);
                     if let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write() {
                         guard.ensure_key(geometry_key);
                         guard.card_widths.insert(cache_key, w);
@@ -1142,7 +946,6 @@ impl ArchiveView {
                 com,
                 &op_path,
                 thread_no,
-                13.0,
                 is_comment_expanded,
                 ArchiveMessage::ToggleExpandComment(thread_no),
                 |path, t_no, event| ArchiveMessage::CommentBodyEvent {

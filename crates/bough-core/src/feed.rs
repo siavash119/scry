@@ -142,26 +142,45 @@ impl FeedItem {
     }
 
     /// Returns `true` when `query` (trimmed, non-empty) matches this item's `title`, `author`,
-    /// `body_summary`, or `source_label` case-insensitively.
+    /// `body_summary`, or `source_label` as a case-insensitive regular expression, falling back
+    /// gracefully to case-insensitive literal substring matching if `query` is not valid regex syntax.
     pub fn matches_query(&self, query: &str) -> bool {
+        let Some(matcher) = FeedQueryMatcher::compile(query) else {
+            return false;
+        };
+        matcher.matches_item(self)
+    }
+}
+
+enum FeedQueryMatcher {
+    Regex(CompiledRegex),
+    LiteralLower(String),
+}
+
+impl FeedQueryMatcher {
+    fn compile(query: &str) -> Option<Self> {
         let needle = query.trim();
         if needle.is_empty() {
-            return false;
+            return None;
         }
-        let needle_lower = needle.to_lowercase();
-        self.matches_lower_needle(&needle_lower)
+        match CompiledRegex::compile_case_insensitive(needle) {
+            Ok(re) => Some(Self::Regex(re)),
+            Err(()) => Some(Self::LiteralLower(needle.to_lowercase())),
+        }
     }
 
-    fn matches_lower_needle(&self, needle_lower: &str) -> bool {
-        self.title
-            .as_deref()
-            .is_some_and(|t| contains_case_insensitive_lower(t, needle_lower))
-            || self
-                .author
-                .as_deref()
-                .is_some_and(|a| contains_case_insensitive_lower(a, needle_lower))
-            || contains_case_insensitive_lower(&self.body_summary, needle_lower)
-            || contains_case_insensitive_lower(&self.source_label, needle_lower)
+    fn matches_str(&self, haystack: &str) -> bool {
+        match self {
+            Self::Regex(re) => re.is_match(haystack),
+            Self::LiteralLower(lit) => contains_case_insensitive_lower(haystack, lit),
+        }
+    }
+
+    fn matches_item(&self, item: &FeedItem) -> bool {
+        item.title.as_deref().is_some_and(|t| self.matches_str(t))
+            || item.author.as_deref().is_some_and(|a| self.matches_str(a))
+            || self.matches_str(&item.body_summary)
+            || self.matches_str(&item.source_label)
     }
 }
 
@@ -182,19 +201,667 @@ fn contains_case_insensitive_lower(haystack: &str, needle_lower: &str) -> bool {
     haystack.to_lowercase().contains(needle_lower)
 }
 
-/// Returns the ascending indices of all [`FeedItem`]s in `items` matching `query` case-insensitively
-/// across `title`, `author`, `body_summary`, and `source_label`.
+/// Returns the ascending indices of all [`FeedItem`]s in `items` matching `query` (case-insensitive
+/// regex with literal-substring fallback on invalid regex syntax) across `title`, `author`,
+/// `body_summary`, and `source_label`.
 pub fn matching_feed_item_indices(items: &[FeedItem], query: &str) -> Vec<usize> {
-    let needle = query.trim();
-    if needle.is_empty() {
+    let Some(matcher) = FeedQueryMatcher::compile(query) else {
         return Vec::new();
-    }
-    let needle_lower = needle.to_lowercase();
+    };
     items
         .iter()
         .enumerate()
-        .filter_map(|(idx, item)| item.matches_lower_needle(&needle_lower).then_some(idx))
+        .filter_map(|(idx, item)| matcher.matches_item(item).then_some(idx))
         .collect()
+}
+
+// --- Zero-dependency, linear-time Thompson NFA regex matcher for `bough-core` ---
+
+const MAX_REGEX_STATES: usize = 2048;
+const MAX_QUANTIFIER_REPEAT: usize = 128;
+
+#[derive(Clone)]
+enum ClassAtom {
+    Single(char),
+    Range(char, char),
+    Digit(bool),
+    Word(bool),
+    Space(bool),
+}
+
+#[derive(Clone)]
+enum CharMatcher {
+    AnyNonNewline,
+    Literal { ch: char, case_insensitive: bool },
+    Digit(bool),
+    Word(bool),
+    Space(bool),
+    Class {
+        negated: bool,
+        case_insensitive: bool,
+        atoms: Vec<ClassAtom>,
+    },
+}
+
+impl CharMatcher {
+    fn matches(&self, c: char) -> bool {
+        match self {
+            Self::AnyNonNewline => c != '\n',
+            Self::Literal {
+                ch,
+                case_insensitive,
+            } => chars_eq(*ch, c, *case_insensitive),
+            Self::Digit(pos) => c.is_ascii_digit() == *pos,
+            Self::Word(pos) => is_word_char(c) == *pos,
+            Self::Space(pos) => c.is_whitespace() == *pos,
+            Self::Class {
+                negated,
+                case_insensitive,
+                atoms,
+            } => {
+                let hit = atoms.iter().any(|atom| match atom {
+                    ClassAtom::Single( target ) => chars_eq(*target, c, *case_insensitive),
+                    ClassAtom::Range(lo, hi) => {
+                        if *case_insensitive {
+                            let cl = fold_char_lower(c);
+                            let ll = fold_char_lower(*lo);
+                            let hl = fold_char_lower(*hi);
+                            (ll <= cl && cl <= hl) || (*lo <= c && c <= *hi)
+                        } else {
+                            *lo <= c && c <= *hi
+                        }
+                    }
+                    ClassAtom::Digit(pos) => c.is_ascii_digit() == *pos,
+                    ClassAtom::Word(pos) => is_word_char(c) == *pos,
+                    ClassAtom::Space(pos) => c.is_whitespace() == *pos,
+                });
+                if *negated { !hit } else { hit }
+            }
+        }
+    }
+}
+
+fn fold_char_lower(c: char) -> char {
+    if c.is_ascii() {
+        c.to_ascii_lowercase()
+    } else {
+        c.to_lowercase().next().unwrap_or(c)
+    }
+}
+
+fn chars_eq(a: char, b: char, case_insensitive: bool) -> bool {
+    if a == b {
+        return true;
+    }
+    if !case_insensitive {
+        return false;
+    }
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(&b)
+    } else {
+        fold_char_lower(a) == fold_char_lower(b)
+    }
+}
+
+fn is_word_char(c: char) -> bool {
+    c == '_' || c.is_alphanumeric()
+}
+
+#[derive(Clone, Copy)]
+enum AnchorKind {
+    StartLine,
+    EndLine,
+    WordBoundary(bool),
+}
+
+#[derive(Clone)]
+enum RegexAst {
+    Empty,
+    Anchor(AnchorKind),
+    Char(CharMatcher),
+    Seq(Vec<RegexAst>),
+    Alt(Vec<RegexAst>),
+    Repeat {
+        node: Box<RegexAst>,
+        min: usize,
+        max: Option<usize>,
+    },
+}
+
+struct RegexParser<'a> {
+    chars: Vec<char>,
+    pos: usize,
+    case_insensitive: bool,
+    _src: &'a str,
+}
+
+impl<'a> RegexParser<'a> {
+    fn new(src: &'a str, case_insensitive: bool) -> Self {
+        Self {
+            chars: src.chars().collect(),
+            pos: 0,
+            case_insensitive,
+            _src: src,
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn next_char(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.pos += 1;
+        Some(c)
+    }
+
+    fn parse_all(&mut self) -> Result<RegexAst, ()> {
+        let ast = self.parse_alt(false)?;
+        if self.pos != self.chars.len() {
+            return Err(());
+        }
+        Ok(ast)
+    }
+
+    fn parse_alt(&mut self, in_group: bool) -> Result<RegexAst, ()> {
+        let mut branches = vec![self.parse_seq(in_group)?];
+        while self.peek() == Some('|') {
+            self.pos += 1;
+            branches.push(self.parse_seq(in_group)?);
+        }
+        if branches.len() == 1 {
+            Ok(branches.pop().unwrap_or(RegexAst::Empty))
+        } else {
+            Ok(RegexAst::Alt(branches))
+        }
+    }
+
+    fn parse_seq(&mut self, in_group: bool) -> Result<RegexAst, ()> {
+        let mut items: Vec<RegexAst> = Vec::new();
+        while let Some(c) = self.peek() {
+            match c {
+                '|' => break,
+                ')' => {
+                    if in_group {
+                        break;
+                    }
+                    return Err(());
+                }
+                '*' | '+' | '?' | '{' => return Err(()),
+                '^' => {
+                    self.pos += 1;
+                    items.push(RegexAst::Anchor(AnchorKind::StartLine));
+                }
+                '$' => {
+                    self.pos += 1;
+                    items.push(RegexAst::Anchor(AnchorKind::EndLine));
+                }
+                '.' => {
+                    self.pos += 1;
+                    let atom = RegexAst::Char(CharMatcher::AnyNonNewline);
+                    items.push(self.parse_quantifiers(atom)?);
+                }
+                '(' => {
+                    if let Some(atom) = self.parse_group()? {
+                        items.push(self.parse_quantifiers(atom)?);
+                    }
+                }
+                '[' => {
+                    let atom = self.parse_class()?;
+                    items.push(self.parse_quantifiers(atom)?);
+                }
+                '\\' => {
+                    self.pos += 1;
+                    let esc = self.next_char().ok_or(())?;
+                    let atom = match esc {
+                        'A' => {
+                            items.push(RegexAst::Anchor(AnchorKind::StartLine));
+                            continue;
+                        }
+                        'z' | 'Z' => {
+                            items.push(RegexAst::Anchor(AnchorKind::EndLine));
+                            continue;
+                        }
+                        'b' => {
+                            items.push(RegexAst::Anchor(AnchorKind::WordBoundary(true)));
+                            continue;
+                        }
+                        'B' => {
+                            items.push(RegexAst::Anchor(AnchorKind::WordBoundary(false)));
+                            continue;
+                        }
+                        'd' => RegexAst::Char(CharMatcher::Digit(true)),
+                        'D' => RegexAst::Char(CharMatcher::Digit(false)),
+                        'w' => RegexAst::Char(CharMatcher::Word(true)),
+                        'W' => RegexAst::Char(CharMatcher::Word(false)),
+                        's' => RegexAst::Char(CharMatcher::Space(true)),
+                        'S' => RegexAst::Char(CharMatcher::Space(false)),
+                        'n' => RegexAst::Char(CharMatcher::Literal {
+                            ch: '\n',
+                            case_insensitive: false,
+                        }),
+                        'r' => RegexAst::Char(CharMatcher::Literal {
+                            ch: '\r',
+                            case_insensitive: false,
+                        }),
+                        't' => RegexAst::Char(CharMatcher::Literal {
+                            ch: '\t',
+                            case_insensitive: false,
+                        }),
+                        other => RegexAst::Char(CharMatcher::Literal {
+                            ch: other,
+                            case_insensitive: self.case_insensitive,
+                        }),
+                    };
+                    items.push(self.parse_quantifiers(atom)?);
+                }
+                other => {
+                    self.pos += 1;
+                    let atom = RegexAst::Char(CharMatcher::Literal {
+                        ch: other,
+                        case_insensitive: self.case_insensitive,
+                    });
+                    items.push(self.parse_quantifiers(atom)?);
+                }
+            }
+        }
+        match items.len() {
+            0 => Ok(RegexAst::Empty),
+            1 => Ok(items.pop().unwrap_or(RegexAst::Empty)),
+            _ => Ok(RegexAst::Seq(items)),
+        }
+    }
+
+    fn parse_group(&mut self) -> Result<Option<RegexAst>, ()> {
+        self.pos += 1; // consume '('
+        let saved_ci = self.case_insensitive;
+        if self.peek() == Some('?') {
+            self.pos += 1;
+            let mut local_ci = self.case_insensitive;
+            let mut neg = false;
+            let mut saw_flag = false;
+            loop {
+                match self.peek() {
+                    Some(':') => {
+                        self.pos += 1;
+                        self.case_insensitive = local_ci;
+                        let inner = self.parse_alt(true)?;
+                        self.case_insensitive = saved_ci;
+                        if self.next_char() != Some(')') {
+                            return Err(());
+                        }
+                        return Ok(Some(inner));
+                    }
+                    Some(')') if saw_flag => {
+                        self.pos += 1;
+                        self.case_insensitive = local_ci;
+                        return Ok(None);
+                    }
+                    Some('-') => {
+                        neg = true;
+                        saw_flag = true;
+                        self.pos += 1;
+                    }
+                    Some('i') => {
+                        local_ci = !neg;
+                        saw_flag = true;
+                        self.pos += 1;
+                    }
+                    _ => return Err(()),
+                }
+            }
+        }
+        let inner = self.parse_alt(true)?;
+        self.case_insensitive = saved_ci;
+        if self.next_char() != Some(')') {
+            return Err(());
+        }
+        Ok(Some(inner))
+    }
+
+    fn parse_class(&mut self) -> Result<RegexAst, ()> {
+        self.pos += 1; // consume '['
+        let negated = if self.peek() == Some('^') {
+            self.pos += 1;
+            true
+        } else {
+            false
+        };
+        let mut atoms: Vec<ClassAtom> = Vec::new();
+        let mut first = true;
+        loop {
+            let Some(c) = self.next_char() else {
+                return Err(());
+            };
+            if c == ']' && !first {
+                break;
+            }
+            first = false;
+            let start_char = if c == '\\' {
+                let esc = self.next_char().ok_or(())?;
+                match esc {
+                    'd' => {
+                        atoms.push(ClassAtom::Digit(true));
+                        continue;
+                    }
+                    'D' => {
+                        atoms.push(ClassAtom::Digit(false));
+                        continue;
+                    }
+                    'w' => {
+                        atoms.push(ClassAtom::Word(true));
+                        continue;
+                    }
+                    'W' => {
+                        atoms.push(ClassAtom::Word(false));
+                        continue;
+                    }
+                    's' => {
+                        atoms.push(ClassAtom::Space(true));
+                        continue;
+                    }
+                    'S' => {
+                        atoms.push(ClassAtom::Space(false));
+                        continue;
+                    }
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    other => other,
+                }
+            } else {
+                c
+            };
+
+            if self.peek() == Some('-') && self.chars.get(self.pos + 1).copied() != Some(']') {
+                self.pos += 1; // consume '-'
+                let end_raw = self.next_char().ok_or(())?;
+                let end_char = if end_raw == '\\' {
+                    match self.next_char().ok_or(())? {
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        other => other,
+                    }
+                } else {
+                    end_raw
+                };
+                if start_char > end_char {
+                    return Err(());
+                }
+                atoms.push(ClassAtom::Range(start_char, end_char));
+            } else {
+                atoms.push(ClassAtom::Single(start_char));
+            }
+        }
+        Ok(RegexAst::Char(CharMatcher::Class {
+            negated,
+            case_insensitive: self.case_insensitive,
+            atoms,
+        }))
+    }
+
+    fn parse_quantifiers(&mut self, atom: RegexAst) -> Result<RegexAst, ()> {
+        let (min, max) = match self.peek() {
+            Some('*') => {
+                self.pos += 1;
+                (0, None)
+            }
+            Some('+') => {
+                self.pos += 1;
+                (1, None)
+            }
+            Some('?') => {
+                self.pos += 1;
+                (0, Some(1))
+            }
+            Some('{') => {
+                self.pos += 1;
+                let min = self.parse_decimal()?;
+                let max = if self.peek() == Some(',') {
+                    self.pos += 1;
+                    if self.peek() == Some('}') {
+                        None
+                    } else {
+                        Some(self.parse_decimal()?)
+                    }
+                } else {
+                    Some(min)
+                };
+                if self.next_char() != Some('}') {
+                    return Err(());
+                }
+                if min > MAX_QUANTIFIER_REPEAT {
+                    return Err(());
+                }
+                if let Some(m) = max
+                    && (m < min || m > MAX_QUANTIFIER_REPEAT)
+                {
+                    return Err(());
+                }
+                (min, max)
+            }
+            _ => return Ok(atom),
+        };
+        if self.peek() == Some('?') {
+            self.pos += 1; // non-greedy modifier accepted cleanly by Thompson NFA
+        }
+        if matches!(self.peek(), Some('*' | '+' | '?' | '{')) {
+            return Err(());
+        }
+        Ok(RegexAst::Repeat {
+            node: Box::new(atom),
+            min,
+            max,
+        })
+    }
+
+    fn parse_decimal(&mut self) -> Result<usize, ()> {
+        let mut val = 0usize;
+        let mut digits = 0usize;
+        while let Some(c) = self.peek() {
+            if let Some(d) = c.to_digit(10) {
+                self.pos += 1;
+                digits += 1;
+                val = val.checked_mul(10).and_then(|v| v.checked_add(d as usize)).ok_or(())?;
+            } else {
+                break;
+            }
+        }
+        if digits == 0 {
+            Err(())
+        } else {
+            Ok(val)
+        }
+    }
+}
+
+#[derive(Clone)]
+enum NfaState {
+    Match,
+    Split(usize, usize),
+    Jump(usize),
+    Anchor { kind: AnchorKind, out: usize },
+    Consume { matcher: CharMatcher, out: usize },
+}
+
+struct CompiledRegex {
+    states: Vec<NfaState>,
+    start: usize,
+}
+
+impl CompiledRegex {
+    fn compile_case_insensitive(pattern: &str) -> Result<Self, ()> {
+        let mut parser = RegexParser::new(pattern, true);
+        let ast = parser.parse_all()?;
+        let mut compiler = NfaCompiler { states: Vec::new() };
+        let match_state = compiler.push(NfaState::Match)?;
+        let start = compiler.compile_node(&ast, match_state)?;
+        Ok(Self {
+            states: compiler.states,
+            start,
+        })
+    }
+
+    fn is_match(&self, haystack: &str) -> bool {
+        let chars: Vec<char> = haystack.chars().collect();
+        let n_states = self.states.len();
+        let mut curr = Vec::with_capacity(n_states);
+        let mut next = Vec::with_capacity(n_states);
+        let mut visited = vec![0u32; n_states];
+        let mut step_id = 1u32;
+
+        for idx in 0..=chars.len() {
+            step_id = step_id.wrapping_add(1);
+            if step_id == 0 {
+                visited.fill(0);
+                step_id = 1;
+            }
+            // Move surviving threads + inject unanchored start state at every char boundary
+            let prev_threads = std::mem::take(&mut curr);
+            for st in prev_threads {
+                self.add_epsilon(st, idx, &chars, step_id, &mut visited, &mut curr);
+            }
+            self.add_epsilon(self.start, idx, &chars, step_id, &mut visited, &mut curr);
+
+            if curr.iter().any(|&s| matches!(self.states[s], NfaState::Match)) {
+                return true;
+            }
+            let Some(&ch) = chars.get(idx) else {
+                break;
+            };
+            next.clear();
+            for &s in &curr {
+                if let NfaState::Consume { ref matcher, out } = self.states[s]
+                    && matcher.matches(ch)
+                {
+                    next.push(out);
+                }
+            }
+            std::mem::swap(&mut curr, &mut next);
+        }
+        false
+    }
+
+    fn add_epsilon(
+        &self,
+        state: usize,
+        char_idx: usize,
+        chars: &[char],
+        step_id: u32,
+        visited: &mut [u32],
+        list: &mut Vec<usize>,
+    ) {
+        if visited.get(state).copied() == Some(step_id) {
+            return;
+        }
+        if let Some(slot) = visited.get_mut(state) {
+            *slot = step_id;
+        }
+        match self.states.get(state) {
+            Some(NfaState::Split(a, b)) => {
+                self.add_epsilon(*a, char_idx, chars, step_id, visited, list);
+                self.add_epsilon(*b, char_idx, chars, step_id, visited, list);
+            }
+            Some(NfaState::Jump(target)) => {
+                self.add_epsilon(*target, char_idx, chars, step_id, visited, list);
+            }
+            Some(NfaState::Anchor { kind, out }) => {
+                let ok = match kind {
+                    AnchorKind::StartLine => {
+                        char_idx == 0 || chars.get(char_idx.wrapping_sub(1)) == Some(&'\n')
+                    }
+                    AnchorKind::EndLine => {
+                        char_idx == chars.len() || chars.get(char_idx) == Some(&'\n')
+                    }
+                    AnchorKind::WordBoundary(expect_boundary) => {
+                        let prev_w = char_idx > 0
+                            && chars
+                                .get(char_idx - 1)
+                                .is_some_and(|&c| is_word_char(c));
+                        let next_w = chars.get(char_idx).is_some_and(|&c| is_word_char(c));
+                        (prev_w != next_w) == *expect_boundary
+                    }
+                };
+                if ok {
+                    self.add_epsilon(*out, char_idx, chars, step_id, visited, list);
+                }
+            }
+            Some(NfaState::Match | NfaState::Consume { .. }) => list.push(state),
+            None => {}
+        }
+    }
+}
+
+struct NfaCompiler {
+    states: Vec<NfaState>,
+}
+
+impl NfaCompiler {
+    fn push(&mut self, state: NfaState) -> Result<usize, ()> {
+        if self.states.len() >= MAX_REGEX_STATES {
+            return Err(());
+        }
+        let id = self.states.len();
+        self.states.push(state);
+        Ok(id)
+    }
+
+    fn compile_node(&mut self, ast: &RegexAst, next: usize) -> Result<usize, ()> {
+        match ast {
+            RegexAst::Empty => Ok(next),
+            RegexAst::Anchor(kind) => self.push(NfaState::Anchor {
+                kind: *kind,
+                out: next,
+            }),
+            RegexAst::Char(matcher) => self.push(NfaState::Consume {
+                matcher: matcher.clone(),
+                out: next,
+            }),
+            RegexAst::Seq(items) => {
+                let mut cur_next = next;
+                for item in items.iter().rev() {
+                    cur_next = self.compile_node(item, cur_next)?;
+                }
+                Ok(cur_next)
+            }
+            RegexAst::Alt(branches) => {
+                let mut iter = branches.iter().rev();
+                let Some(last) = iter.next() else {
+                    return Ok(next);
+                };
+                let mut acc = self.compile_node(last, next)?;
+                for br in iter {
+                    let left = self.compile_node(br, next)?;
+                    acc = self.push(NfaState::Split(left, acc))?;
+                }
+                Ok(acc)
+            }
+            RegexAst::Repeat { node, min, max } => {
+                let tail = match max {
+                    None => {
+                        let split_id = self.push(NfaState::Jump(next))?;
+                        let body = self.compile_node(node, split_id)?;
+                        self.states[split_id] = NfaState::Split(body, next);
+                        split_id
+                    }
+                    Some(max_n) => {
+                        let mut acc = next;
+                        for _ in *min..*max_n {
+                            let body = self.compile_node(node, acc)?;
+                            acc = self.push(NfaState::Split(body, acc))?;
+                        }
+                        acc
+                    }
+                };
+                let mut entry = tail;
+                for _ in 0..*min {
+                    entry = self.compile_node(node, entry)?;
+                }
+                Ok(entry)
+            }
+        }
+    }
 }
 
 /// Sorts [`FeedItem`]s deterministically by timestamp (`newest_first` or chronological oldest-first).

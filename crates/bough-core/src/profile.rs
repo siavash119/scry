@@ -168,6 +168,8 @@ pub struct ShellSettings {
     #[serde(default)]
     pub shell_keybinds: HashMap<String, Vec<String>>,
     #[serde(default)]
+    pub stream_keybinds: HashMap<String, Vec<String>>,
+    #[serde(default)]
     pub plugin_keybinds: HashMap<String, HashMap<String, Vec<String>>>,
     #[serde(default)]
     pub plugin_order: Vec<String>,
@@ -206,6 +208,7 @@ impl Default for ShellSettings {
             image_scaling_mode: ImageScalingMode::default(),
             plugin_themes: HashMap::new(),
             shell_keybinds: HashMap::new(),
+            stream_keybinds: HashMap::new(),
             plugin_keybinds: HashMap::new(),
             plugin_order: Vec::new(),
             disabled_plugins: Vec::new(),

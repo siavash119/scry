@@ -217,7 +217,7 @@ fn test_switching_tabs_does_not_auto_refresh() {
         state1.focused_idx = 15;
         state1.search_filter = "rust".to_string();
         state1.view_mode = ThreadViewMode::ImagesOnly;
-        state1.expanded_media = vec![vec![99]];
+        state1.set_media_expanded_at_path(&[99], true);
         state1.scroll_y = 1250.0;
     }
 
@@ -244,7 +244,7 @@ fn test_switching_tabs_does_not_auto_refresh() {
     assert_eq!(restored_state1.focused_idx, 15);
     assert_eq!(restored_state1.search_filter, "rust");
     assert_eq!(restored_state1.view_mode, ThreadViewMode::ImagesOnly);
-    assert_eq!(restored_state1.expanded_media, vec![vec![99]]);
+    assert_eq!(restored_state1.expanded_media_paths(), vec![vec![99]]);
     assert_eq!(restored_state1.scroll_y, 1250.0);
     assert!(restored_state1.thread_data().is_some());
     assert_eq!(restored_state1.thread_data().unwrap().posts[0].no, 1234);

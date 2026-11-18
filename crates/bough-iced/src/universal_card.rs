@@ -628,6 +628,36 @@ pub fn universal_card_pill<'a, Message: 'a>(
     .boxed()
 }
 
+/// Renders a compact clickable badge pill inside a [`UniversalCard`] header.
+pub fn universal_card_clickable_pill<'a, Message: Clone + 'a>(
+    label: impl Into<String>,
+    on_press: Message,
+    palette: &AppPalette,
+) -> Element<'a, Message> {
+    let p = *palette;
+    button(
+        text(label.into())
+            .size(11)
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .padding([2, 6])
+    .style(move |_theme, status| {
+        let is_hovered = matches!(status, iced::widget::button::Status::Hovered);
+        iced::widget::button::Style {
+            background: Some(if is_hovered { p.bg_card_hover } else { p.bg_card_alt }.into()),
+            text_color: if is_hovered { p.accent } else { p.text_secondary },
+            border: iced::Border {
+                color: if is_hovered { p.accent } else { p.border_subtle },
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        }
+    })
+    .on_press(on_press)
+    .boxed()
+}
+
 /// Renders a standard compact right-aligned action button (such as `"Open →"`) inside a
 /// [`UniversalCard`] header.
 pub fn universal_card_action_button<'a, Message: Clone + 'a>(
@@ -883,24 +913,22 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
         )
     }
 
-    /// Wraps `body_el` in a height-capped [`CollapsibleContainer`] with custom expand/collapse labels.
-    #[allow(clippy::too_many_arguments)]
+    /// Wraps `body_el` in a height-capped [`CollapsibleContainer`] with custom `(expand_label, collapse_label)` labels.
     pub fn collapsible_body_with_labels(
         self,
         container_id: Option<iced::widget::Id>,
         body_el: Element<'a, Message>,
         max_height: f32,
         is_expanded: bool,
-        expand_label: impl Into<String>,
-        collapse_label: impl Into<String>,
+        labels: (impl Into<String>, impl Into<String>),
         on_toggle: Message,
     ) -> Self {
         let p = self.palette;
         let scale = self.font_scale;
         let btn = collapsible_toggle_button(
             is_expanded,
-            expand_label,
-            collapse_label,
+            labels.0,
+            labels.1,
             on_toggle,
             &p,
             scale,

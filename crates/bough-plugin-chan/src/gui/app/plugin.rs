@@ -337,8 +337,8 @@ impl ChanPlugin {
                 || state.in_page_search_highlight
                 || state.screenshot_status.is_some()
                 || !state.selected_posts.is_empty()
-                || !state.expanded_media.is_empty()
-                || !state.expanded_comments.is_empty()
+                || !state.stream.expanded_media.is_empty()
+                || !state.stream.expanded_bodies.is_empty()
                 || state.view_mode != crate::gui::components::thread_view::ThreadViewMode::All;
             if had_overlay {
                 state.clear_active_overlays(&tab_kind, &self.compiled_filters, false);
@@ -1107,12 +1107,13 @@ impl ViewPlugin for ChanPlugin {
         }
 
         let has_expanded_gifs = snap.tabs.iter_live().any(|(_, state)| {
+            let expanded_paths = state.expanded_media_paths();
+            if expanded_paths.is_empty() {
+                return false;
+            }
             let has_thread_gif = if let Some(thread) = state.thread_data() {
                 thread.posts.iter().any(|p| {
-                    state
-                        .expanded_media
-                        .iter()
-                        .any(|path| path.last() == Some(&p.no))
+                    expanded_paths.iter().any(|path| path.last() == Some(&p.no))
                         && p.ext
                             .as_deref()
                             .is_some_and(|e| e.eq_ignore_ascii_case(".gif"))
@@ -1121,8 +1122,7 @@ impl ViewPlugin for ChanPlugin {
                 false
             };
             let has_merged_gif = state.merged_posts().iter().any(|item| {
-                state
-                    .expanded_media
+                expanded_paths
                     .iter()
                     .any(|path| path.last() == Some(&item.post.no))
                     && item

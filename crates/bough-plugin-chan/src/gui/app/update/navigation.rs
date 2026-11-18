@@ -129,7 +129,7 @@ impl ChanPlugin {
                     let state = tabs.entry_or_default(active_id, is_private);
                     state.hydrate_nav_target(tab_kind, &nav);
                     state.scroll_y = 0.0;
-                    state.pending_scroll_realign = None;
+                    state.set_pending_scroll_realign_nav(None);
                     state.suppress_next_scroll_focus_clamp = true;
                 }
                 NavTarget::SnapEnd => {
@@ -137,7 +137,7 @@ impl ChanPlugin {
                         let state = tabs.entry_or_default(active_id, is_private);
                         state.scroll_y = state.content_height.max(1_000_000.0);
                         state.hydrate_nav_target(tab_kind, &nav);
-                        state.pending_scroll_realign = None;
+                        state.set_pending_scroll_realign_nav(None);
                         state.suppress_next_scroll_focus_clamp = true;
                     }
                     if matches!(tab_kind, TabKind::Container) {
@@ -152,7 +152,7 @@ impl ChanPlugin {
                     {
                         let state = tabs.entry_or_default(active_id, is_private);
                         state.hydrate_nav_target(tab_kind, &nav);
-                        state.pending_scroll_realign = Some(nav.clone());
+                        state.set_pending_scroll_realign_nav(Some(nav.clone()));
                         state.suppress_next_scroll_focus_clamp = true;
                     }
                     if matches!(tab_kind, TabKind::Container) {
@@ -458,11 +458,11 @@ impl ChanPlugin {
                         if let Some((target_post, idx)) = found_idx {
                             state.focused_idx = idx;
                             state.ensure_comment_content_at(idx);
-                            state.pending_scroll_realign = Some(NavTarget::FocusCard {
+                            state.set_pending_scroll_realign_nav(Some(NavTarget::FocusCard {
                                 item_no: target_post,
                                 nested_path: None,
                                 is_down: false,
-                            });
+                            }));
                             let target_id = post_card_id(target_post);
                             return iced::advanced::widget::operate(find_bounds(target_id)).map(
                                 |placement| Message::PostBoundsResolved {
@@ -503,11 +503,11 @@ impl ChanPlugin {
                         if let Some((target_post, idx)) = target_idx {
                             state.focused_idx = idx;
                             state.ensure_comment_content_at(idx);
-                            state.pending_scroll_realign = Some(NavTarget::FocusCard {
+                            state.set_pending_scroll_realign_nav(Some(NavTarget::FocusCard {
                                 item_no: target_post,
                                 nested_path: None,
                                 is_down: false,
-                            });
+                            }));
                         }
                         (became_dead, target_idx, state.scroll_y)
                     };

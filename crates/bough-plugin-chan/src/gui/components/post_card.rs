@@ -53,6 +53,11 @@ pub fn post_media_hscroll_id(path: &[u64]) -> Id {
     Id::from(format!("post_media_hscroll_{}", path_str))
 }
 
+/// Unique widget ID for a `(You)` post's `🗑` delete button container.
+pub fn post_delete_button_id(post_no: u64) -> Id {
+    Id::from(format!("post_delete_btn_{}", post_no))
+}
+
 /// Layout bounds used to size an expanded image and decide whether post body text
 /// stays side-by-side on the right or pushes underneath the expanded image.
 #[derive(Debug, Clone, Copy)]
@@ -90,91 +95,74 @@ pub fn build_thread_post_media<'a, Message: 'a + Clone>(
     let max_expanded_height = (ctx.viewport_height - 140.0).max(200.0);
     let (file_info, media, should_push_down, _) = build_thread_post_media_configured(
         ctx,
-        board_code,
-        thread_no,
-        post,
-        current_path,
-        on_toggle_media,
-        on_open_external,
-        PostMediaLayoutConfig {
-            max_inner_width,
-            max_expanded_height,
-            col_gap: 12.0,
-            extra_min_text_width: 0.0,
+        PostMediaRequest {
+            board_code,
+            thread_no,
+            post,
+            current_path,
+            expansion_mode: ctx.tab_state.media_expansion_mode_at_path(current_path),
+            on_toggle_media: Some(on_toggle_media),
+            on_toggle_zoom: None,
+            on_open_external,
+            layout: PostMediaLayoutConfig {
+                max_inner_width,
+                max_expanded_height,
+                col_gap: 12.0,
+                extra_min_text_width: 0.0,
+            },
         },
     );
     (file_info, media, should_push_down)
 }
 
+/// Request parameters for [`configure_post_card_media`], [`build_thread_post_media_configured`],
+/// and [`build_thread_post_media_with_zoom`].
+pub struct PostMediaRequest<'p, Message> {
+    pub board_code: &'p str,
+    pub thread_no: u64,
+    pub post: &'p Post,
+    pub current_path: &'p [u64],
+    pub expansion_mode: MediaExpansionMode,
+    pub on_toggle_media: Option<Message>,
+    pub on_toggle_zoom: Option<Message>,
+    pub on_open_external: Option<Message>,
+    pub layout: PostMediaLayoutConfig,
+}
+
 /// Builds media display widgets (thumbnail, expanded image/gif/video, file info line)
 /// with explicit card layout constraints, delegating to [`bough_iced::media::CardMedia`].
-#[allow(clippy::too_many_arguments)]
 pub fn build_thread_post_media_configured<'a, Message: 'a + Clone>(
     ctx: ViewContext<'a, '_>,
-    board_code: &'a str,
-    thread_no: u64,
-    post: &Post,
-    current_path: &[u64],
-    on_toggle_media: Message,
-    on_open_external: Option<Message>,
-    layout_cfg: PostMediaLayoutConfig,
+    mut req: PostMediaRequest<'_, Message>,
 ) -> PostMediaConfiguredOutput<'a, Message> {
-    let mode = ctx.tab_state.media_expansion_mode_at_path(current_path);
-    build_thread_post_media_with_zoom(
-        ctx,
-        board_code,
-        thread_no,
-        post,
-        current_path,
-        mode,
-        Some(on_toggle_media),
-        None,
-        on_open_external,
-        layout_cfg,
-    )
+    req.on_toggle_zoom = None;
+    build_thread_post_media_with_zoom(ctx, req)
 }
 
 /// Builds media display widgets backed by [`bough_iced::media::CardMedia`], supporting explicit
 /// [`MediaExpansionMode`] (`Thumbnail`, `Fit`, `FullResolution`), optional `[1:1]` / `[Fit]` +
 /// `Shift+Click` zoom callbacks, and crisp [`bough_core::ImageScalingMode`] rendering.
-#[allow(clippy::too_many_arguments)]
 pub fn build_thread_post_media_with_zoom<'a, Message: 'a + Clone>(
     ctx: ViewContext<'a, '_>,
-    board_code: &'a str,
-    thread_no: u64,
-    post: &Post,
-    current_path: &[u64],
-    expansion_mode: MediaExpansionMode,
-    on_toggle_media: Option<Message>,
-    on_toggle_zoom: Option<Message>,
-    on_open_external: Option<Message>,
-    layout_cfg: PostMediaLayoutConfig,
+    req: PostMediaRequest<'_, Message>,
 ) -> PostMediaConfiguredOutput<'a, Message> {
-    if !post.has_file() {
+    if !req.post.has_file() {
         return (None, None, false, None);
     }
 
-    let fname = post.clean_filename().unwrap_or_else(|| "file".to_string());
-    let ext = post.ext.clone().unwrap_or_default();
-    let dim = format!("{}x{}", post.w.unwrap_or(0), post.h.unwrap_or(0));
+    let fname = req
+        .post
+        .clean_filename()
+        .unwrap_or_else(|| "file".to_string());
+    let ext = req.post.ext.clone().unwrap_or_default();
+    let dim = format!("{}x{}", req.post.w.unwrap_or(0), req.post.h.unwrap_or(0));
     let scale = ctx.font_scale.clamp(0.5, 3.0);
     let file_info = text(format!("📁 {}{} ({})", fname, ext, dim))
         .size((11.0 * scale).round())
         .color(ctx.palette.text_muted)
         .boxed();
 
-    let card_media = configure_post_card_media(
-        ctx,
-        board_code,
-        thread_no,
-        post,
-        current_path,
-        expansion_mode,
-        on_toggle_media,
-        on_toggle_zoom,
-        on_open_external,
-        layout_cfg,
-    );
+    let card_media = configure_post_card_media(ctx, req);
     let built = card_media.build(ctx.media, ctx.palette);
     (
         Some(file_info),
@@ -184,21 +172,18 @@ pub fn build_thread_post_media_with_zoom<'a, Message: 'a + Clone>(
     )
 }
 
-/// Configures a [`bough_iced::media::CardMedia`] builder for `post` so callers can either render
+/// Configures a [`bough_iced::media::CardMedia`] builder for `req.post` so callers can either render
 /// via [`CardMedia::build`] or obtain pixel-exact [`CardMediaSpec`] via [`CardMedia::resolve_spec`].
-#[allow(clippy::too_many_arguments)]
 pub fn configure_post_card_media<Message>(
     ctx: ViewContext<'_, '_>,
-    board_code: &str,
-    thread_no: u64,
-    post: &Post,
-    current_path: &[u64],
-    expansion_mode: MediaExpansionMode,
-    on_toggle_media: Option<Message>,
-    on_toggle_zoom: Option<Message>,
-    on_open_external: Option<Message>,
-    layout_cfg: PostMediaLayoutConfig,
+    req: PostMediaRequest<'_, Message>,
 ) -> CardMedia<Message> {
+    let post = req.post;
+    let board_code = req.board_code;
+    let thread_no = req.thread_no;
+    let current_path = req.current_path;
+    let expansion_mode = req.expansion_mode;
+    let layout_cfg = req.layout;
     let is_video = post.is_video();
     let is_gif = post
         .ext
@@ -256,9 +241,9 @@ pub fn configure_post_card_media<Message>(
         .image_scaling_mode(ctx.image_scaling_mode)
         .scale_factor(ctx.scale_factor)
         .modifiers(ctx.modifiers)
-        .on_toggle_maybe(on_toggle_media)
-        .on_toggle_zoom_maybe(on_toggle_zoom)
-        .on_secondary_press_maybe(on_open_external)
+        .on_toggle_maybe(req.on_toggle_media)
+        .on_toggle_zoom_maybe(req.on_toggle_zoom)
+        .on_secondary_press_maybe(req.on_open_external)
 }
 
 /// Imageboard post card specialization delegating structural card layout, alternating backgrounds,
@@ -274,7 +259,7 @@ pub struct PostCard<'p, 'a, Message> {
     is_matched: bool,
     is_compact: bool,
     font_scale: f32,
-    number_prefix: &'a str,
+    number_prefix: Cow<'a, str>,
     number_color_override: Option<iced::Color>,
     subject_color_override: Option<iced::Color>,
     leading_header_items: Vec<Element<'a, Message>>,
@@ -298,8 +283,11 @@ pub struct PostCard<'p, 'a, Message> {
     is_you: bool,
     quotes_you: bool,
     is_selected: bool,
+    for_screenshot: bool,
+    show_subject_when_compact: bool,
     on_toggle_select: Option<Message>,
     on_number_click: Option<Message>,
+    on_number_right_click: Option<Message>,
     on_toggle_you: Option<Message>,
     on_delete_request: Option<Message>,
     delete_bar: Option<Element<'a, Message>>,
@@ -318,7 +306,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             is_matched: false,
             is_compact: false,
             font_scale: 1.0,
-            number_prefix: "#",
+            number_prefix: Cow::Borrowed("#"),
             number_color_override: None,
             subject_color_override: None,
             leading_header_items: Vec::new(),
@@ -342,8 +330,11 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             is_you: false,
             quotes_you: false,
             is_selected: false,
+            for_screenshot: false,
+            show_subject_when_compact: false,
             on_toggle_select: None,
             on_number_click: None,
+            on_number_right_click: None,
             on_toggle_you: None,
             on_delete_request: None,
             delete_bar: None,
@@ -387,8 +378,8 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
         self
     }
 
-    pub fn number_prefix(mut self, prefix: &'a str) -> Self {
-        self.number_prefix = prefix;
+    pub fn number_prefix(mut self, prefix: impl Into<Cow<'a, str>>) -> Self {
+        self.number_prefix = prefix.into();
         self
     }
 
@@ -505,6 +496,21 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
         self
     }
 
+    pub fn on_number_right_click(mut self, msg: Message) -> Self {
+        self.on_number_right_click = Some(msg);
+        self
+    }
+
+    pub fn for_screenshot(mut self, for_screenshot: bool) -> Self {
+        self.for_screenshot = for_screenshot;
+        self
+    }
+
+    pub fn show_subject_when_compact(mut self, show: bool) -> Self {
+        self.show_subject_when_compact = show;
+        self
+    }
+
     pub fn on_toggle_you(mut self, msg: Message) -> Self {
         self.on_toggle_you = Some(msg);
         self
@@ -538,17 +544,19 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             None
         };
 
+        let is_focused = !self.for_screenshot && self.is_focused;
+        let is_matched = !self.for_screenshot && self.is_matched;
         let mut card = UniversalCard::new(self.idx, &p)
             .compact(is_compact)
             .padding(self.padding)
             .width(self.card_width)
             .font_scale(scale)
-            .focused(self.is_focused)
-            .matched(self.is_matched)
+            .focused(is_focused)
+            .matched(is_matched)
             .semantic_border(semantic_border)
             .background_override(self.background_override)
-            .on_press_maybe(self.on_press)
-            .on_middle_press_maybe(self.on_middle_press);
+            .on_press_maybe((!self.for_screenshot).then_some(self.on_press).flatten())
+            .on_middle_press_maybe((!self.for_screenshot).then_some(self.on_middle_press).flatten());
 
         if let Some(cid) = self.card_id {
             card = card.id(cid);
@@ -557,7 +565,9 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             card = card.body_id(bid);
         }
 
-        if let Some(select_msg) = self.on_toggle_select {
+        if !self.for_screenshot
+            && let Some(select_msg) = self.on_toggle_select
+        {
             let is_sel = self.is_selected;
             let sel_btn = button(
                 text(if is_sel { "✓" } else { "☐" })
@@ -588,7 +598,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             card = card.push_header_item(item);
         }
 
-        let num_color = self.number_color_override.unwrap_or(if self.is_focused {
+        let num_color = self.number_color_override.unwrap_or(if is_focused {
             p.accent
         } else {
             p.text_primary
@@ -597,16 +607,30 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             .size(s_body)
             .wrapping(Wrapping::None)
             .color(num_color);
-        let post_num_widget: Element<'a, Message> = if let Some(quote_msg) = self.on_number_click {
-            button(post_num_text)
-                .padding([0, 2])
-                .style(|_t, _s| button::Style {
-                    background: None,
-                    border: iced::Border::default(),
-                    ..Default::default()
-                })
-                .on_press(quote_msg)
-                .boxed()
+        let post_num_widget: Element<'a, Message> = if !self.for_screenshot
+            && (self.on_number_click.is_some() || self.on_number_right_click.is_some())
+        {
+            let inner: Element<'a, Message> = if let Some(quote_msg) = self.on_number_click {
+                button(post_num_text)
+                    .padding([0, 2])
+                    .style(|_t, _s| button::Style {
+                        background: None,
+                        border: iced::Border::default(),
+                        ..Default::default()
+                    })
+                    .on_press(quote_msg)
+                    .boxed()
+            } else {
+                post_num_text.boxed()
+            };
+            if let Some(right_msg) = self.on_number_right_click {
+                iced::widget::mouse_area(inner)
+                    .on_right_press(right_msg)
+                    .interaction(iced::mouse::Interaction::Pointer)
+                    .boxed()
+            } else {
+                inner
+            }
         } else {
             post_num_text.boxed()
         };
@@ -768,36 +792,40 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             card = card.push_right_header_item(item);
         }
 
-        if let Some(del_msg) = self.on_delete_request
+        if !self.for_screenshot
+            && let Some(del_msg) = self.on_delete_request
             && !self.post.is_deleted()
             && self.is_you
         {
             card = card.push_right_header_item(
-                button(
-                    text("🗑")
-                        .size(11)
-                        .wrapping(Wrapping::None)
-                        .color(p.text_muted),
-                )
-                .padding([1, 4])
-                .style(move |_t, status| iced::widget::button::Style {
-                    background: if matches!(status, iced::widget::button::Status::Hovered) {
-                        Some(p.bg_card_hover.into())
-                    } else {
-                        None
-                    },
-                    text_color: if matches!(status, iced::widget::button::Status::Hovered) {
-                        p.danger
-                    } else {
-                        p.text_muted
-                    },
-                    border: iced::Border {
-                        radius: 3.0.into(),
+                container(
+                    button(
+                        text("🗑")
+                            .size(11)
+                            .wrapping(Wrapping::None)
+                            .color(p.text_muted),
+                    )
+                    .padding([1, 4])
+                    .style(move |_t, status| iced::widget::button::Style {
+                        background: if matches!(status, iced::widget::button::Status::Hovered) {
+                            Some(p.bg_card_hover.into())
+                        } else {
+                            None
+                        },
+                        text_color: if matches!(status, iced::widget::button::Status::Hovered) {
+                            p.danger
+                        } else {
+                            p.text_muted
+                        },
+                        border: iced::Border {
+                            radius: 3.0.into(),
+                            ..Default::default()
+                        },
                         ..Default::default()
-                    },
-                    ..Default::default()
-                })
-                .on_press(del_msg)
+                    })
+                    .on_press(del_msg),
+                )
+                .id(post_delete_button_id(self.post.no))
                 .boxed(),
             );
         }
@@ -813,7 +841,7 @@ impl<'p, 'a, Message: 'a> PostCard<'p, 'a, Message> {
             card = card.media(media_el, self.should_push_down);
         }
 
-        if !is_compact
+        if (!is_compact || self.show_subject_when_compact)
             && let Some(sub) = self.post.clean_sub()
             && !sub.is_empty()
         {
@@ -890,8 +918,7 @@ pub struct PostCardWidthSpec<'a> {
     pub body_footer_min_width: f32,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_post_header_specs<'a>(
+struct PostHeaderSpecsParams<'a> {
     post: &'a Post,
     font_scale: f32,
     is_compact: bool,
@@ -907,10 +934,31 @@ fn build_post_header_specs<'a>(
     leading_items: &'a [HeaderItemSpec<'a>],
     trailing_items: &'a [HeaderItemSpec<'a>],
     right_items: &'a [HeaderItemSpec<'a>],
+}
+
+fn build_post_header_specs<'a>(
+    params: PostHeaderSpecsParams<'a>,
 ) -> (
     Vec<bough_iced::HeaderItemSpec<'a>>,
     Vec<bough_iced::HeaderItemSpec<'a>>,
 ) {
+    let PostHeaderSpecsParams {
+        post,
+        font_scale,
+        is_compact,
+        number_prefix,
+        has_number_button,
+        has_select_button,
+        has_delete_button,
+        is_you,
+        quotes_you,
+        show_op_badge,
+        show_sticky_badge,
+        show_deleted_badge,
+        leading_items,
+        trailing_items,
+        right_items,
+    } = params;
     let scale = font_scale.clamp(0.5, 3.0);
     let s_body = ((if is_compact { 11.0 } else { 13.0 }) * scale).round();
     let s_meta = ((if is_compact { 10.0 } else { 12.0 }) * scale).round();
@@ -1103,23 +1151,23 @@ impl<'a> PostCardWidthSpec<'a> {
         let post = self.post;
         let half_h_pad = (self.horizontal_padding * 0.5).max(0.0);
         let v_pad = if self.is_compact { 6.0 } else { 8.0 };
-        let (header_items, right_header_items) = build_post_header_specs(
+        let (header_items, right_header_items) = build_post_header_specs(PostHeaderSpecsParams {
             post,
-            self.font_scale,
-            self.is_compact,
-            self.number_prefix,
-            self.has_number_button,
-            self.has_select_button,
-            self.has_delete_button,
-            self.is_you,
-            self.quotes_you,
-            self.show_op_badge,
-            self.show_sticky_badge,
-            self.show_deleted_badge,
-            self.leading_header_items,
-            self.trailing_header_items,
-            self.right_header_items,
-        );
+            font_scale: self.font_scale,
+            is_compact: self.is_compact,
+            number_prefix: self.number_prefix,
+            has_number_button: self.has_number_button,
+            has_select_button: self.has_select_button,
+            has_delete_button: self.has_delete_button,
+            is_you: self.is_you,
+            quotes_you: self.quotes_you,
+            show_op_badge: self.show_op_badge,
+            show_sticky_badge: self.show_sticky_badge,
+            show_deleted_badge: self.show_deleted_badge,
+            leading_items: self.leading_header_items,
+            trailing_items: self.trailing_header_items,
+            right_items: self.right_header_items,
+        });
 
         let mut sub_header_texts = Vec::new();
         if self.show_file_info && post.has_file() {
@@ -1326,42 +1374,48 @@ pub fn resolve_post_card_width_with_mode(
     (width_len, outer_w)
 }
 
+/// Scalar viewport and width-mode parameters for stream `PostCard` geometry estimation.
+#[derive(Debug, Clone, Copy)]
+pub struct StreamPostGeometryParams {
+    pub is_container: bool,
+    pub font_scale: f32,
+    pub viewport_width: f32,
+    pub viewport_height: f32,
+    pub width_mode: PostCardWidthMode,
+    pub max_card_width: f32,
+}
+
 /// Builds a declarative [`UniversalCardSpec`] for a stream `PostCard` (`ThreadView` or `ContainerMergedView`).
-#[allow(clippy::too_many_arguments)]
 pub fn build_stream_post_universal_card_spec<'a>(
     session: &'a ModelTabSession,
     item: &'a StreamPostRef<'a>,
-    is_container: bool,
     stream_index: &'a StreamIndexData,
-    font_scale: f32,
-    viewport_height: f32,
+    params: StreamPostGeometryParams,
     is_matched: bool,
 ) -> UniversalCardSpec<'a> {
     build_stream_post_universal_card_spec_inner(
         session,
         item,
-        is_container,
         stream_index,
-        font_scale,
-        viewport_height,
+        params,
         is_matched,
         true,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_stream_post_universal_card_spec_inner<'a>(
     session: &'a ModelTabSession,
     item: &'a StreamPostRef<'a>,
-    is_container: bool,
     stream_index: &'a StreamIndexData,
-    font_scale: f32,
-    viewport_height: f32,
+    params: StreamPostGeometryParams,
     is_matched: bool,
     exact_shaping: bool,
 ) -> UniversalCardSpec<'a> {
+    let is_container = params.is_container;
+    let font_scale = params.font_scale;
+    let viewport_height = params.viewport_height;
     let post = item.post;
-    let media_mode = if post.has_file() && !session.expanded_media.is_empty() {
+    let media_mode = if post.has_file() && !session.is_media_expansion_empty() {
         session.media_expansion_mode_at_path(&[post.no])
     } else {
         MediaExpansionMode::Thumbnail
@@ -1372,23 +1426,23 @@ fn build_stream_post_universal_card_spec_inner<'a>(
     let (header_items, right_header_items, sub_header_texts) = if exact_shaping {
         let is_you = session.is_you_post(post.no);
         let quotes_you = session.quotes_you_post(post);
-        let (mut hdr, right_hdr) = build_post_header_specs(
+        let (mut hdr, right_hdr) = build_post_header_specs(PostHeaderSpecsParams {
             post,
             font_scale,
-            false,
-            "#",
-            true,
-            true,
-            true,
+            is_compact: false,
+            number_prefix: "#",
+            has_number_button: true,
+            has_select_button: true,
+            has_delete_button: true,
             is_you,
             quotes_you,
-            true,
-            true,
-            true,
-            &[],
-            &[],
-            &[],
-        );
+            show_op_badge: true,
+            show_sticky_badge: true,
+            show_deleted_badge: true,
+            leading_items: &[],
+            trailing_items: &[],
+            right_items: &[],
+        });
         if is_container {
             let insert_pos = usize::from(!hdr.is_empty());
             hdr.insert(
@@ -1518,10 +1572,9 @@ pub fn layout_geometry_key_with_card_width(
     width_mode: PostCardWidthMode,
     max_card_width: f32,
 ) -> u64 {
-    let vs = session.post_virtual_stream(viewport_width, viewport_height);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     is_container.hash(&mut hasher);
-    vs.expansion_state_hash().hash(&mut hasher);
+    session.stream.expansion_state_hash().hash(&mut hasher);
     session.nested_quotes.hash(&mut hasher);
     session.you_posts.len().hash(&mut hasher);
     session.in_page_search_highlight.hash(&mut hasher);
@@ -1536,7 +1589,7 @@ pub fn layout_geometry_key_with_card_width(
         width_mode,
         max_card_width,
         hasher.finish(),
-        !vs.expanded_media.is_empty(),
+        !session.is_media_expansion_empty(),
     )
 }
 
@@ -1554,36 +1607,28 @@ pub fn stream_item_cache_key(is_container: bool, board_code: &str, post_no: u64)
 
 /// Computes `(outer_width, outer_height)` for a stream `PostCard` by delegating directly to
 /// [`bough_iced::compute_universal_card_geometry`].
-#[allow(clippy::too_many_arguments)]
 pub fn compute_stream_post_card_geometry(
     session: &ModelTabSession,
     item: &StreamPostRef<'_>,
-    is_container: bool,
     stream_index: &StreamIndexData,
-    font_scale: f32,
-    viewport_width: f32,
-    viewport_height: f32,
-    width_mode: PostCardWidthMode,
-    max_card_width: f32,
+    params: StreamPostGeometryParams,
     is_matched: bool,
     exact_shaping: bool,
 ) -> (f32, f32) {
     let spec = build_stream_post_universal_card_spec_inner(
         session,
         item,
-        is_container,
         stream_index,
-        font_scale,
-        viewport_height,
+        params,
         is_matched,
         exact_shaping,
     );
     let (_, outer_w, outer_h) = compute_universal_card_geometry(
         &spec,
-        width_mode,
-        max_card_width,
-        viewport_width,
-        viewport_height,
+        params.width_mode,
+        params.max_card_width,
+        params.viewport_width,
+        params.viewport_height,
         24.0,
         exact_shaping,
     );
@@ -1591,29 +1636,23 @@ pub fn compute_stream_post_card_geometry(
 }
 
 /// Estimates (or reads from `cache` when `guard.geometry_key == expected_key`) the outer height
-/// of a `PostCard` in the stream, honoring `width_mode` and `max_card_width`.
-#[allow(clippy::too_many_arguments)]
+/// of a `PostCard` in the stream, honoring `params.width_mode` and `params.max_card_width`.
 pub fn estimate_post_card_height(
     session: &ModelTabSession,
     cache: &RwLock<bough_iced::MeasuredLayoutCache>,
     item: &StreamPostRef<'_>,
-    is_container: bool,
     stream_index: &StreamIndexData,
-    font_scale: f32,
-    viewport_width: f32,
-    viewport_height: f32,
-    width_mode: PostCardWidthMode,
-    max_card_width: f32,
+    params: StreamPostGeometryParams,
 ) -> f32 {
-    let vw = if viewport_width > 120.0 {
-        viewport_width
+    let vw = if params.viewport_width > 120.0 {
+        params.viewport_width
     } else if session.viewport_width > 120.0 {
         session.viewport_width
     } else {
         900.0
     };
-    let vh = if viewport_height > 120.0 {
-        viewport_height
+    let vh = if params.viewport_height > 120.0 {
+        params.viewport_height
     } else if session.viewport_height > 120.0 {
         session.viewport_height
     } else {
@@ -1623,12 +1662,12 @@ pub fn estimate_post_card_height(
         session,
         vw,
         vh,
-        is_container,
-        font_scale,
-        width_mode,
-        max_card_width,
+        params.is_container,
+        params.font_scale,
+        params.width_mode,
+        params.max_card_width,
     );
-    let cache_key = stream_item_cache_key(is_container, item.board_code, item.post.no);
+    let cache_key = stream_item_cache_key(params.is_container, item.board_code, item.post.no);
     if let Ok(guard) = cache.read()
         && guard.geometry_key == expected_key
         && let Some(&measured_h) = guard.card_heights.get(&cache_key)
@@ -1648,13 +1687,12 @@ pub fn estimate_post_card_height(
     let (w, h) = compute_stream_post_card_geometry(
         session,
         item,
-        is_container,
         stream_index,
-        font_scale,
-        vw,
-        vh,
-        width_mode,
-        max_card_width,
+        StreamPostGeometryParams {
+            viewport_width: vw,
+            viewport_height: vh,
+            ..params
+        },
         false,
         exact_shaping,
     );

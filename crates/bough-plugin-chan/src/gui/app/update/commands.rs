@@ -106,7 +106,7 @@ impl ChanPlugin {
                         let state = tabs.entry_or_default(id, is_priv);
                         let view_mode = state.view_mode;
                         let gallery_post_no = if view_mode == ThreadViewMode::Gallery
-                            && state.focused_nested_path.is_none()
+                            && state.focused_nested_path().is_none()
                             && matches!(
                                 tab_kind,
                                 TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container
@@ -186,7 +186,7 @@ impl ChanPlugin {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let nested_jump = {
                         let state = tabs.entry_or_default(id, is_priv);
-                        if let Some(ref path) = state.focused_nested_path.clone() {
+                        if let Some(ref path) = state.stream.sub_focus.clone() {
                             if let Some(&target_no) = path.last()
                                 && state.jump_to_local_post(target_no).is_some()
                             {
@@ -400,7 +400,7 @@ impl ChanPlugin {
                                 .focused_post_with_context(&tab_kind, &self.compiled_filters)
                                 .map(|(p, _, _)| vec![p.no])
                         } else {
-                            state.focused_nested_path.clone().or_else(|| {
+                            state.stream.sub_focus.clone().or_else(|| {
                                 state
                                     .focused_post_with_context(&tab_kind, &self.compiled_filters)
                                     .map(|(p, _, _)| vec![p.no])
@@ -418,24 +418,17 @@ impl ChanPlugin {
                         tab_kind,
                         TabKind::View(ChanRoute::Thread { .. })
                             | TabKind::Container
-                            | TabKind::View(ChanRoute::Board { .. })
                             | TabKind::View(ChanRoute::Archive { .. })
                     )
                 {
                     let is_priv = self.is_tab_private(tabs, topo, id);
                     let target_path = {
                         let state = tabs.entry_or_default(id, is_priv);
-                        if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
+                        state.stream.sub_focus.clone().or_else(|| {
                             state
                                 .focused_post_with_context(&tab_kind, &self.compiled_filters)
                                 .map(|(p, _, _)| vec![p.no])
-                        } else {
-                            state.focused_nested_path.clone().or_else(|| {
-                                state
-                                    .focused_post_with_context(&tab_kind, &self.compiled_filters)
-                                    .map(|(p, _, _)| vec![p.no])
-                            })
-                        }
+                        })
                     };
                     if let Some(path) = target_path {
                         return self.toggle_media_zoom_at_path(

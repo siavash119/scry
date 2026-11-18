@@ -104,12 +104,13 @@ impl ChanPlugin {
                     && let Some(item_no) = target_post
                 {
                     if let Some(state) = tabs.get_mut(tab_id) {
-                        state.pending_scroll_realign =
-                            Some(crate::model::session::NavTarget::FocusCard {
+                        state.set_pending_scroll_realign_nav(Some(
+                            crate::model::session::NavTarget::FocusCard {
                                 item_no,
                                 nested_path: None,
                                 is_down: false,
-                            });
+                            },
+                        ));
                     }
                     let target_id = post_card_id(item_no);
                     return iced::advanced::widget::operate(find_bounds(target_id)).map(
@@ -300,7 +301,7 @@ impl ChanPlugin {
                     {
                         let state = tabs.entry_or_default(id, is_private);
                         state.focused_idx = idx;
-                        state.focused_nested_path = None;
+                        state.set_focused_nested_path(None);
                         state.ensure_comment_content_at(idx);
                     }
                     if is_container {
@@ -319,7 +320,7 @@ impl ChanPlugin {
                         state.ensure_comment_for_nested_path(&path, post_no);
                         state.ensure_comment_content_for_post_no(post_no);
                     }
-                    state.focused_nested_path = Some(path);
+                    state.set_focused_nested_path(Some(path));
                 }
                 Task::none()
             }
@@ -329,16 +330,14 @@ impl ChanPlugin {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let (realign_nav, view_mode, changed) = {
                         let state = tabs.entry_or_default(id, is_private);
-                        let prev_vs = state
-                            .post_virtual_stream(viewport.bounds.width, viewport.bounds.height);
                         let new_y = viewport.absolute_offset().y;
                         let new_content_h = viewport.content.height;
                         let y_unchanged = (state.scroll_y - new_y).abs() < 0.5;
-                        let within_deadband = prev_vs.is_within_scroll_deadband(
+                        let within_deadband = state.stream.is_within_scroll_deadband(
                             new_y,
                             new_content_h,
-                            state.viewport_width,
-                            state.viewport_height,
+                            viewport.bounds.width,
+                            viewport.bounds.height,
                         );
                         let suppress_clamp =
                             std::mem::take(&mut state.suppress_next_scroll_focus_clamp);
@@ -352,8 +351,7 @@ impl ChanPlugin {
                         } else {
                             let inserted = state.ensure_comment_contents_for_scroll();
                             let nav = state
-                                .pending_scroll_realign
-                                .take()
+                                .take_pending_scroll_realign_nav()
                                 .filter(|_| inserted && !suppress_clamp);
                             if !suppress_clamp
                                 && !y_unchanged
@@ -540,8 +538,7 @@ impl ChanPlugin {
                 if let Some(id) = active_id
                     && let Some(state) = tabs.get_mut(id)
                 {
-                    state.expanded_media.clear();
-                    state.zoomed_media.clear();
+                    state.stream.clear_expanded_media();
                 }
                 Task::none()
             }

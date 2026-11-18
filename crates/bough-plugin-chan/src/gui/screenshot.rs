@@ -220,7 +220,7 @@ impl ScreenshotRenderJob {
         };
 
         let mut session = state.inner.clone();
-        session.focused_nested_path = None;
+        session.set_focused_nested_path(None);
         session.view_mode = plan.view_mode;
         session.viewport_width = render_width;
         session.viewport_height = render_height;
@@ -650,6 +650,193 @@ mod tests {
         assert!(
             max_luma.saturating_sub(min_luma) >= 220,
             "Offscreen PostScreenshot must preserve sharp high-frequency contrast via TiledCpu, got min={min_luma} max={max_luma}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_screenshot_element_suppresses_nested_zoom_overlay_and_you_delete_chrome() {
+        use crate::gui::components::post_card::{post_delete_button_id, post_media_zoom_id};
+        use crate::gui::components::ViewContext;
+        use crate::model::api::ChanSite;
+        use crate::model::tab::ChanTabKindExt;
+        use bough_iced::DARK_PALETTE;
+        use iced::advanced::layout;
+        use iced::advanced::renderer::Headless;
+        use iced::advanced::widget::Operation;
+        use iced::advanced::widget::operation::Outcome;
+        use iced::advanced::widget::tree::Tree;
+        use iced::advanced::{Layout, Widget};
+        use iced::{Rectangle, Size};
+
+        let sandbox = TestSandbox::new("screenshot_chrome_leak");
+        let store = ArchiveStore::new(&sandbox);
+        let op_time = 1700000000;
+        let tim_root = 1700000000111u64;
+        let tim_nested = 1700000000222u64;
+        let thread = Thread {
+            posts: vec![
+                Post {
+                    no: 9200,
+                    time: op_time,
+                    name: "Anonymous".to_string(),
+                    com: Some(">>9201 Root (You) post".to_string()),
+                    tim: Some(tim_root),
+                    filename: Some("root_big".to_string()),
+                    ext: Some(".png".to_string()),
+                    fsize: Some(64_000),
+                    w: Some(2400),
+                    h: Some(1600),
+                    tn_w: Some(250),
+                    tn_h: Some(166),
+                    ..Default::default()
+                },
+                Post {
+                    no: 9201,
+                    resto: 9200,
+                    time: op_time + 10,
+                    name: "Anonymous".to_string(),
+                    com: Some("Nested reply with oversized image".to_string()),
+                    tim: Some(tim_nested),
+                    filename: Some("nested_big".to_string()),
+                    ext: Some(".png".to_string()),
+                    fsize: Some(64_000),
+                    w: Some(2400),
+                    h: Some(1600),
+                    tn_w: Some(250),
+                    tn_h: Some(166),
+                    ..Default::default()
+                },
+            ],
+        };
+        store.save_thread("g", 9200, &thread).unwrap();
+
+        let thread_dir = store.thread_dir("g", op_time, 9200);
+        let img = image::RgbaImage::from_pixel(2400, 1600, image::Rgba([80, 140, 200, 255]));
+        let mut png_buf = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png_buf), image::ImageFormat::Png)
+            .unwrap();
+        store
+            .write_media_file(&thread_dir.join(format!("{tim_root}.png")), &png_buf)
+            .unwrap();
+        store
+            .write_media_file(&thread_dir.join(format!("{tim_nested}.png")), &png_buf)
+            .unwrap();
+
+        let mut session = crate::gui::app::state::TabSession::from_model(
+            crate::model::session::TabSession::with_thread(thread),
+        );
+        session.you_posts.insert(9200, "pw".to_string());
+        session.nested_quotes.push((vec![9200], 9201));
+        let tab_kind = TabKind::thread("g", 9200, "OP", "4chan");
+        let _ = session.toggle_media_at_path(&tab_kind, vec![9200], &[], false);
+        let _ = session.toggle_media_at_path(&tab_kind, vec![9200, 9201], &[], false);
+
+        let client = ChanClient::with_fixtures(ChanSite::default());
+        let media = bough_iced::MediaCache::with_shared_private_bytes(client.private_bytes().clone());
+        let ctx = ViewContext {
+            tab_id: 1,
+            tab_state: &session,
+            client: &client,
+            archive: Some(&store),
+            media: &media,
+            viewport_width: 960.0,
+            viewport_height: 800.0,
+            max_thumbnail_size: 200.0,
+            highlight_matches: None,
+            font_scale: 1.0,
+            op_comment_max_height: 0.0,
+            post_card_width_mode: bough_core::CardWidthMode::Expand,
+            post_card_max_width: 0.0,
+            palette: &DARK_PALETTE,
+            filters: &[],
+            is_refreshing: false,
+            image_scaling_mode: bough_core::ImageScalingMode::TiledCpu,
+            scale_factor: 1.0,
+            modifiers: iced::keyboard::Modifiers::empty(),
+        };
+
+        let renderer = <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        .expect("tiny-skia");
+        let limits = layout::Limits::new(Size::ZERO, Size::new(960.0, 2400.0));
+        let vp = Rectangle::with_size(Size::new(960.0, 2400.0));
+
+        let has_widget_id = |mut el: iced::Element<'_, crate::gui::components::PostStreamMessage>,
+                             target: iced::widget::Id|
+         -> bool {
+            struct ContainsIdOp {
+                target: iced::widget::Id,
+                found: bool,
+            }
+            impl Operation<bool> for ContainsIdOp {
+                fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<bool>)) {
+                    operate(self);
+                }
+                fn container(
+                    &mut self,
+                    id: Option<&iced::widget::Id>,
+                    _bounds: Rectangle,
+                    _viewport: &Rectangle,
+                ) {
+                    if id == Some(&self.target) {
+                        self.found = true;
+                    }
+                }
+                fn scrollable(
+                    &mut self,
+                    id: Option<&iced::widget::Id>,
+                    _bounds: Rectangle,
+                    _content_bounds: iced::Size,
+                    _translation: iced::Vector,
+                    _state: &mut dyn iced::advanced::widget::operation::scrollable::Scrollable,
+                ) {
+                    if id == Some(&self.target) {
+                        self.found = true;
+                    }
+                }
+                fn finish(&self) -> Outcome<bool> {
+                    Outcome::Some(self.found)
+                }
+            }
+
+            let mut tree = Tree::empty();
+            tree.diff(&mut el);
+            el.layout(&mut tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut op = ContainsIdOp {
+                target,
+                found: false,
+            };
+            el.operate(
+                &mut tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            matches!(op.finish(), Outcome::Some(true))
+        };
+
+        // In live ThreadView (`for_screenshot: false`), both the `(You)` delete button and nested `[1:1]` zoom overlay exist
+        let live_el = ThreadView::view("g", 9200, false, 10, 0, false, ctx);
+        assert!(has_widget_id(live_el, post_delete_button_id(9200)));
+        let live_el2 = ThreadView::view("g", 9200, false, 10, 0, false, ctx);
+        assert!(has_widget_id(live_el2, post_media_zoom_id(&[9200, 9201])));
+
+        // In `for_screenshot: true`, NEITHER the `(You)` delete button NOR the nested `[1:1]` zoom overlay may leak!
+        let shot_el = ThreadView::render_screenshot_element("g", 9200, &[9200], ctx);
+        assert!(
+            !has_widget_id(shot_el, post_delete_button_id(9200)),
+            "for_screenshot: true must suppress the 🗑 delete button on (You) posts"
+        );
+        let shot_el2 = ThreadView::render_screenshot_element("g", 9200, &[9200], ctx);
+        assert!(
+            !has_widget_id(shot_el2, post_media_zoom_id(&[9200, 9201])),
+            "for_screenshot: true must suppress ToggleZoomMedia ([1:1]/[Fit]) on nested reply cards"
         );
     }
 }
