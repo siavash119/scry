@@ -415,6 +415,44 @@ pub fn scroll_expanded_media_into_view<M: MaybeSend + 'static>(
     )
 }
 
+/// Widget tree [`Operation`] scrolling `target` by `offset` (`Animation::Instant`), useful for
+/// headless integration tests and custom scroll coordinators.
+pub fn scroll_by_offset_op(target: impl Into<Id>, offset: AbsoluteOffset) -> impl Operation<()> {
+    struct ScrollByOffset {
+        target: Id,
+        offset: AbsoluteOffset,
+    }
+
+    impl Operation<()> for ScrollByOffset {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+            operate(self);
+        }
+
+        fn scrollable(
+            &mut self,
+            id: Option<&Id>,
+            bounds: Rectangle,
+            content: iced::Size,
+            _translation: Vector,
+            state: &mut dyn operation::Scrollable,
+        ) {
+            if id == Some(&self.target) {
+                state.scroll_by(
+                    self.offset,
+                    iced::widget::operation::Animation::Instant,
+                    bounds,
+                    content,
+                );
+            }
+        }
+    }
+
+    ScrollByOffset {
+        target: target.into(),
+        offset,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

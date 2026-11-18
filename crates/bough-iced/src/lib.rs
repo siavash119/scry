@@ -1,3 +1,4 @@
+pub mod collapsible;
 pub mod default_views;
 pub mod dockable_panel;
 pub mod input_capture;
@@ -9,6 +10,7 @@ pub mod profile;
 pub mod router;
 pub mod scroll_ops;
 pub mod search_bar;
+pub mod selectable_text;
 pub mod settings_controller;
 pub mod settings_form;
 pub mod settings_view;
@@ -21,6 +23,10 @@ pub mod virtual_stream;
 pub mod workspace;
 
 pub use bough_core::*;
+pub use collapsible::{
+    CollapsibleContainer, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
+    collapsible_toggle_button, compute_collapsible_metrics,
+};
 pub use default_views::{
     DefaultViewMessage, build_container_mode_bar, estimate_unified_feed_item_heights,
     unified_feed_card_id, unified_feed_open_btn_id, unified_feed_scroller_id, view_blank_tab,
@@ -38,12 +44,13 @@ pub use input_capture::{
 };
 pub use ipc::{ipc_listener_subscription, send_external_open_if_running};
 pub use media::{
-    AspectFittedImage, ExternalMediaPlayer, GifAnimation, GifFrame, MAX_SYNC_RGBA_PIXELS,
-    MediaCache, SharedPrivateBytes, aspect_fitted_image, compute_aspect_fitted_size,
-    compute_fitted_expanded_image_dims, compute_thumbnail_pixel_dims, fallback_transparent_handle,
-    handle_pixel_dimensions, load_image_handle_from_bytes, load_image_handle_from_path,
+    AspectFittedImage, BuiltCardMedia, CardMedia, CardMediaKind, ExternalMediaPlayer, GifAnimation,
+    GifFrame, MAX_SYNC_RGBA_PIXELS, MIN_SIDE_BY_SIDE_TEXT_WIDTH, MediaCache, SharedPrivateBytes,
+    aspect_fitted_image, compute_aspect_fitted_size, compute_fitted_expanded_image_dims,
+    compute_thumbnail_pixel_dims, fallback_transparent_handle, handle_pixel_dimensions,
+    load_image_handle_from_bytes, load_image_handle_from_path, min_side_by_side_text_width,
     open_native_media_player, resolve_effective_intrinsic_size, rgba_image_handle_capped,
-    should_push_down_expanded_media, try_load_image_handle_from_path,
+    should_push_down_expanded_media, stream_media_id, try_load_image_handle_from_path,
 };
 pub use page_layout::PageLayout;
 pub use plugin::{
@@ -66,11 +73,19 @@ pub use scroll_ops::{
     compute_collapse_scroll_delta, compute_expanded_media_scroll_delta,
     compute_expanded_media_scroll_delta_with_inset, compute_placement_scroll_delta,
     compute_placement_scroll_delta_with_inset, find_bounds, find_expanded_media_bounds,
-    scroll_expanded_media_into_view, scroll_into_view, scroll_into_view_with_inset,
+    scroll_by_offset_op, scroll_expanded_media_into_view, scroll_into_view,
+    scroll_into_view_with_inset,
 };
 pub use search_bar::{
     BOTTOM_SEARCH_INPUT_ID, SearchBar, SearchBarMessage, SearchStatus, TabSearchState,
     bottom_search_input_id,
+};
+pub use selectable_text::{
+    BodyClickedToken, BodyHighlight, BodyHighlighterSettings, BodyInteractionOutcome,
+    BodyLineHighlighter, BodyTextParser, ContentGeneration, HydratedBodyEntry, HydratedBodyPool,
+    ReadOnlyEditorGuard, SelectableBodyEvent, UrlLineHighlighter, build_selectable_body,
+    build_unhydrated_body_fallback, compute_body_highlighter_fingerprint, default_url_highlighter,
+    format_body_highlight, read_only_body_key_binding, scan_url_spans, url_at_char_col,
 };
 pub use settings_controller::{
     ProfilePathKind, SettingsController, SettingsEvent, SettingsOutcome, SettingsSurface,
@@ -924,5 +939,1745 @@ mod tests {
         // Phase 1 moved scroll_y toward target while keeping pending_scroll_realign armed for Phase 2!
         assert!(custom_ctrl.stream.scroll_y > 9000.0);
         assert!(custom_ctrl.stream.pending_scroll_realign.is_some());
+    }
+
+    #[tokio::test]
+    async fn test_custom_plugin_card_media_expand_push_down_and_scroll_stabilization() {
+        use iced::advanced::shell::{Bus, Waker};
+        use iced::advanced::widget::Operation;
+        use iced::advanced::{Layout, Shell};
+        use iced::widget::operation::scrollable::AbsoluteOffset;
+        use iced::{Point, Rectangle};
+        use std::borrow::Cow;
+
+        let Some(renderer) = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        else {
+            panic!("headless renderer unavailable");
+        };
+
+        // 1. Thumbnail pixel dims scale small thumbnails UP to max_box without artificial 1.0 clamping
+        assert_eq!(
+            compute_thumbnail_pixel_dims(Some(80), Some(60), Some(240), Some(180), 125.0),
+            (125.0, 94.0)
+        );
+        assert_eq!(
+            compute_thumbnail_pixel_dims(Some(250), Some(100), None, None, 125.0),
+            (125.0, 50.0)
+        );
+
+        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        struct MediaFeedRoute;
+
+        #[derive(Debug, Clone)]
+        enum MediaFeedMsg {
+            Stream(TabId, VirtualStreamMessage<()>),
+            SetWidthMode(CardWidthMode),
+        }
+
+        #[derive(Debug, Clone)]
+        struct MediaFeedEntry {
+            key: u64,
+            title: String,
+            body: String,
+            thumb_key: MediaKey,
+            full_key: MediaKey,
+            tn_dims: (u32, u32),
+            orig_dims: (u32, u32),
+        }
+
+        struct MediaFeedPlugin {
+            entries: Vec<MediaFeedEntry>,
+            width_mode: CardWidthMode,
+            fallback: VirtualStreamController<()>,
+        }
+
+        impl ViewPlugin for MediaFeedPlugin {
+            type Route = MediaFeedRoute;
+            type Settings = ();
+            type Message = MediaFeedMsg;
+            type TabState = VirtualStreamController<()>;
+
+            fn id(&self) -> &'static str {
+                "mediafeed"
+            }
+
+            fn name(&self) -> &'static str {
+                "Media Feed"
+            }
+
+            fn route_meta(&self, _route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some("mediafeed://all".to_string()),
+                    default_title: "Media Feed".to_string(),
+                    icon: "🖼".to_string(),
+                    display_type: "Feed".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active_route: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+                (input == "mediafeed://all").then(|| {
+                    (
+                        NavAction::FocusOrOpen {
+                            title: "Media Feed".to_string(),
+                            route: MediaFeedRoute,
+                            focus: true,
+                        },
+                        Task::none(),
+                    )
+                })
+            }
+
+            fn on_event(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                event: PluginEvent<Self::Route>,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                if let PluginEvent::SessionTreeLoaded(tabs) = event {
+                    for (tid, _, _, is_priv) in tabs {
+                        let _ = state.tab_or_default(tid, is_priv);
+                    }
+                }
+                PluginOutcome::none()
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                match msg {
+                    MediaFeedMsg::SetWidthMode(mode) => {
+                        self.width_mode = mode;
+                        PluginOutcome::none()
+                    }
+                    MediaFeedMsg::Stream(tid, smsg) => {
+                        let is_priv = state.is_tab_private(tid);
+                        let ctrl = state.tab_or_default(tid, is_priv);
+                        let est = vec![180.0; self.entries.len()];
+                        let (_, task) = ctrl.update(
+                            smsg,
+                            "mediafeed_scroller",
+                            &est,
+                            12.0,
+                            16.0,
+                            |idx, _| iced::widget::Id::from(format!("mf_card_{idx}")),
+                            move |m| MediaFeedMsg::Stream(tid, m),
+                        );
+                        PluginOutcome::from_task(task)
+                    }
+                }
+            }
+
+            fn view<'a>(
+                &'a self,
+                tab_id: TabId,
+                _route: &Self::Route,
+                snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                ctx: PluginViewContext<'a>,
+            ) -> Element<'a, Self::Message> {
+                let p = ctx.palette;
+                let ctrl = snap.tab(tab_id).unwrap_or(&self.fallback);
+                let vp_h = ctrl.stream.viewport_height.max(240.0);
+                let max_exp_h = (vp_h * 0.82).max(200.0);
+
+                let mut cfg = VirtualStreamConfig::new("mediafeed_scroller");
+                cfg.width_mode = self.width_mode;
+                cfg.max_card_width = 680.0;
+
+                ctrl.view_cards(
+                    self.entries.len(),
+                    Some(ctrl.focused_idx()),
+                    cfg,
+                    |idx| {
+                        let e = &self.entries[idx];
+                        let is_exp = ctrl.stream.is_root_media_expanded(e.key);
+                        let media_spec = CardMedia::<Self::Message>::for_item(e.key)
+                            .thumbnail(e.thumb_key.clone())
+                            .full_media(e.full_key.clone())
+                            .thumbnail_dims(Some(e.tn_dims))
+                            .natural_dims(Some(e.orig_dims))
+                            .expanded(is_exp)
+                            .layout_bounds(652.0, max_exp_h)
+                            .resolve_spec(snap.media);
+                        (
+                            e.key,
+                            UniversalCardSpec {
+                                header_items: vec![HeaderItemSpec {
+                                    label: Cow::Borrowed(&e.title),
+                                    font_size: 13.0,
+                                    horizontal_padding: 0.0,
+                                }],
+                                media: media_spec,
+                                body_text: Some(Cow::Borrowed(&e.body)),
+                                ..UniversalCardSpec::default()
+                            },
+                        )
+                    },
+                    |idx, width_len, outer_w| {
+                        let e = &self.entries[idx];
+                        let is_exp = ctrl.stream.is_root_media_expanded(e.key);
+                        let inner_w = (outer_w - 28.0).max(160.0);
+                        let built_media = CardMedia::for_item(e.key)
+                            .thumbnail(e.thumb_key.clone())
+                            .full_media(e.full_key.clone())
+                            .thumbnail_dims(Some(e.tn_dims))
+                            .natural_dims(Some(e.orig_dims))
+                            .expanded(is_exp)
+                            .layout_bounds(inner_w, max_exp_h)
+                            .on_toggle(MediaFeedMsg::Stream(
+                                tab_id,
+                                VirtualStreamMessage::ToggleMedia {
+                                    index: idx,
+                                    item_key: e.key,
+                                    sub_key: None,
+                                },
+                            ))
+                            .build(snap.media, &p);
+
+                        let card = UniversalCard::new(idx, &p)
+                            .id(format!("mf_card_{idx}"))
+                            .width(width_len)
+                            .focused(idx == ctrl.focused_idx())
+                            .push_header_item(
+                                iced::widget::text(e.title.clone())
+                                    .size(13)
+                                    .color(p.accent)
+                                    .boxed(),
+                            )
+                            .card_media(built_media)
+                            .body(
+                                iced::widget::text(e.body.clone())
+                                    .size(13)
+                                    .color(p.text_primary)
+                                    .boxed(),
+                            )
+                            .into_element();
+                        (e.key, card)
+                    },
+                    move |m| MediaFeedMsg::Stream(tab_id, m),
+                )
+            }
+        }
+
+        let encode_png = |w: u32, h: u32, rgba_px: [u8; 4]| -> Vec<u8> {
+            let mut img = image::RgbaImage::new(w, h);
+            for p in img.pixels_mut() {
+                *p = image::Rgba(rgba_px);
+            }
+            let mut buf = Vec::new();
+            let _ = image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png);
+            buf
+        };
+
+        let tmp = std::env::temp_dir().join(format!(
+            "bough-iced-card-media-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(3)
+        ));
+        let mut entries = Vec::new();
+        for i in 0..12usize {
+            let key = (i as u64) + 1000;
+            let (tn_dims, orig_dims) = if i == 0 {
+                ((80, 125), (200, 420)) // Narrow portrait -> stays side-by-side
+            } else if i == 1 {
+                ((125, 63), (1200, 650)) // Wide landscape -> pushes body text underneath!
+            } else {
+                ((125, 90), (640, 480))
+            };
+            let body = if i <= 1 {
+                "Detailed gallery caption describing composition and lighting across lines.".repeat(2)
+            } else {
+                format!("Short item #{i}")
+            };
+            entries.push(MediaFeedEntry {
+                key,
+                title: format!("Photo #{i}"),
+                body,
+                thumb_key: MediaKey::ephemeral(format!("mf_thumb_{i}")),
+                full_key: MediaKey::ephemeral(format!("mf_full_{i}")),
+                tn_dims,
+                orig_dims,
+            });
+        }
+
+        let profile = ShellProfile::sandboxed("bough-media-test", "Media Test", true, &tmp);
+        let router = ViewRouter::new()
+            .with_plugin(MediaFeedPlugin {
+                entries: entries.clone(),
+                width_mode: CardWidthMode::Expand,
+                fallback: VirtualStreamController::new(),
+            })
+            .with_initial_typed_tab::<MediaFeedPlugin>("mediafeed", None, &MediaFeedRoute);
+        let (mut shell, _) = BrowserShell::new(profile, router);
+        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::ToggleSidebar));
+
+        for (i, e) in entries.iter().enumerate() {
+            shell
+                .media_cache()
+                .store_private_bytes(&e.thumb_key, encode_png(e.tn_dims.0, e.tn_dims.1, [80, 120, 200, 255]));
+            let full_w = e.orig_dims.0.min(600);
+            let full_h = e.orig_dims.1.min(400);
+            let color = if i == 1 { [220, 90, 60, 255] } else { [60, 190, 110, 255] };
+            shell
+                .media_cache()
+                .store_private_bytes(&e.full_key, encode_png(full_w, full_h, color));
+        }
+
+        let win_size = Size::new(960.0, 640.0);
+        let limits = layout::Limits::new(Size::ZERO, win_size);
+        let vp = Rectangle::with_size(win_size);
+        let mut ui_tree = Tree::empty();
+
+        let pump_frame = |shell: &mut BrowserShell, tree: &mut Tree| {
+            let msgs = {
+                let mut root = shell.view();
+                tree.diff(&mut root);
+                root.layout(tree, &renderer, &limits);
+                let sz = tree.size;
+                let mut bus = Bus::new();
+                let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+                root.update(
+                    tree,
+                    &iced::Event::Window(iced::window::Event::RedrawRequested(
+                        std::time::Instant::now(),
+                    )),
+                    Layout::new(sz),
+                    iced::mouse::Cursor::Unavailable,
+                    &renderer,
+                    &mut ui_shell,
+                    &vp,
+                );
+                drop(ui_shell);
+                bus.into_iter().collect::<Vec<_>>()
+            };
+            for m in msgs {
+                let _ = shell.update(m);
+            }
+        };
+
+        let query_card_bounds = |shell: &mut BrowserShell, tree: &mut Tree, id: &'static str| -> WidgetPlacement {
+            let mut root = shell.view();
+            tree.diff(&mut root);
+            root.layout(tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut op = find_bounds(id);
+            root.operate(
+                tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            match op.finish() {
+                iced::advanced::widget::operation::Outcome::Some(Some(p)) => p,
+                other => panic!("expected placement for {id}, got {other:?}"),
+            }
+        };
+
+        // 2. Verify CardWidthMode::Expand vs Fixed vs Tight through BrowserShell
+        pump_frame(&mut shell, &mut ui_tree);
+        let expand_b2 = query_card_bounds(&mut shell, &mut ui_tree, "mf_card_2");
+        assert!(expand_b2.card_screen_bounds.width > 900.0);
+
+        let _ = shell.send_plugin_message::<MediaFeedPlugin>(
+            "mediafeed",
+            MediaFeedMsg::SetWidthMode(CardWidthMode::Fixed),
+        );
+        let fixed_b2 = query_card_bounds(&mut shell, &mut ui_tree, "mf_card_2");
+        assert!((fixed_b2.card_screen_bounds.width - 680.0).abs() <= 2.0);
+
+        let _ = shell.send_plugin_message::<MediaFeedPlugin>(
+            "mediafeed",
+            MediaFeedMsg::SetWidthMode(CardWidthMode::Tight),
+        );
+        let tight_b2 = query_card_bounds(&mut shell, &mut ui_tree, "mf_card_2");
+        assert!(
+            tight_b2.card_screen_bounds.width < 450.0,
+            "Short Tight card with thumbnail must shrink below 450px, got {}",
+            tight_b2.card_screen_bounds.width
+        );
+
+        let _ = shell.send_plugin_message::<MediaFeedPlugin>(
+            "mediafeed",
+            MediaFeedMsg::SetWidthMode(CardWidthMode::Expand),
+        );
+        pump_frame(&mut shell, &mut ui_tree);
+
+        // 3. Narrow portrait image (card 0): side-by-side when expanded; Wide landscape image (card 1): pushed down!
+        let active_tid = shell.focused_tree().and_then(|t| t.active_tab_id).unwrap_or(0);
+        let card0_collapsed = query_card_bounds(&mut shell, &mut ui_tree, "mf_card_0");
+        let card1_collapsed = query_card_bounds(&mut shell, &mut ui_tree, "mf_card_1");
+
+        // Expand card 0 (narrow 200x420): stays side-by-side (height ~ header + 420 + padding < 490px)
+        let _ = shell.send_plugin_message::<MediaFeedPlugin>(
+            "mediafeed",
+            MediaFeedMsg::Stream(
+                active_tid,
+                VirtualStreamMessage::ToggleMedia {
+                    index: 0,
+                    item_key: entries[0].key,
+                    sub_key: None,
+                },
+            ),
+        );
+        let card0_expanded = query_card_bounds(&mut shell, &mut ui_tree, "mf_card_0");
+        assert!(card0_expanded.card_screen_bounds.height > card0_collapsed.card_screen_bounds.height + 200.0);
+        assert!(card0_expanded.card_screen_bounds.height < 495.0);
+
+        // Collapse card 0 back so card 1 sits near bottom of viewport (~y=190) before expanding card 1
+        let _ = shell.send_plugin_message::<MediaFeedPlugin>(
+            "mediafeed",
+            MediaFeedMsg::Stream(
+                active_tid,
+                VirtualStreamMessage::ToggleMedia {
+                    index: 0,
+                    item_key: entries[0].key,
+                    sub_key: None,
+                },
+            ),
+        );
+        pump_frame(&mut shell, &mut ui_tree);
+
+        // Click card 1's media widget via real mouse left-press!
+        let media1_id = stream_media_id(entries[1].key);
+        let media1_before = {
+            let mut root = shell.view();
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+            let sz = ui_tree.size;
+            let mut op = find_expanded_media_bounds(media1_id.clone(), Some(iced::widget::Id::from("mf_card_1")));
+            root.operate(
+                &mut ui_tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            match op.finish() {
+                iced::advanced::widget::operation::Outcome::Some(Some(p)) => p,
+                other => panic!("expected media_1 bounds, got {other:?}"),
+            }
+        };
+        let click_pt = Point::new(
+            media1_before.media_screen_bounds.x + 20.0,
+            media1_before.media_screen_bounds.y + 20.0,
+        );
+        {
+            let msgs = {
+                let mut root = shell.view();
+                ui_tree.diff(&mut root);
+                root.layout(&mut ui_tree, &renderer, &limits);
+                let sz = ui_tree.size;
+                let mut bus = Bus::new();
+                let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+                root.update(
+                    &mut ui_tree,
+                    &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                    Layout::new(sz),
+                    iced::mouse::Cursor::Available(click_pt),
+                    &renderer,
+                    &mut ui_shell,
+                    &vp,
+                );
+                root.update(
+                    &mut ui_tree,
+                    &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)),
+                    Layout::new(sz),
+                    iced::mouse::Cursor::Available(click_pt),
+                    &renderer,
+                    &mut ui_shell,
+                    &vp,
+                );
+                drop(ui_shell);
+                bus.into_iter().collect::<Vec<_>>()
+            };
+            for m in msgs {
+                let _ = shell.update(m);
+            }
+        }
+
+        // Card 1 (1200x650 fitted into ~900x524 -> 900x488) pushes body text underneath!
+        let card1_expanded = query_card_bounds(&mut shell, &mut ui_tree, "mf_card_1");
+        assert!(
+            card1_expanded.card_screen_bounds.height > card1_collapsed.card_screen_bounds.height + 380.0,
+            "Wide expanded media must push body underneath and grow card height: collapsed={} expanded={}",
+            card1_collapsed.card_screen_bounds.height,
+            card1_expanded.card_screen_bounds.height
+        );
+
+        // 4. Post-expand stabilization: RedrawRequested fires PostLayoutCheck, and ExpandedMediaBoundsResolved scrolls down!
+        pump_frame(&mut shell, &mut ui_tree);
+        let media1_after_expand = {
+            let mut root = shell.view();
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+            let sz = ui_tree.size;
+            let mut op = find_expanded_media_bounds(media1_id.clone(), Some(iced::widget::Id::from("mf_card_1")));
+            root.operate(
+                &mut ui_tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            match op.finish() {
+                iced::advanced::widget::operation::Outcome::Some(Some(p)) => p,
+                other => panic!("expected expanded media_1 bounds, got {other:?}"),
+            }
+        };
+        // Scroll scroller down by 350px first so card 1's top is scrolled ABOVE viewport (y < 0), then collapse card 1!
+        {
+            let mut root = shell.view();
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+            let sz = ui_tree.size;
+            let mut op = scroll_by_offset_op("mediafeed_scroller", AbsoluteOffset { x: 0.0, y: 350.0 });
+            root.operate(
+                &mut ui_tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+        }
+        pump_frame(&mut shell, &mut ui_tree);
+        let card1_scrolled_past = query_card_bounds(&mut shell, &mut ui_tree, "mf_card_1");
+        assert!(
+            card1_scrolled_past.card_screen_bounds.y < 0.0,
+            "Card 1 top should be scrolled above viewport before collapse, got y={}",
+            card1_scrolled_past.card_screen_bounds.y
+        );
+        let _ = media1_after_expand;
+
+        // Collapse card 1 and resolve post-collapse media stabilization -> must scroll UP (negative delta) back to +12px!
+        let _ = shell.send_plugin_message::<MediaFeedPlugin>(
+            "mediafeed",
+            MediaFeedMsg::Stream(
+                active_tid,
+                VirtualStreamMessage::ToggleMedia {
+                    index: 1,
+                    item_key: entries[1].key,
+                    sub_key: None,
+                },
+            ),
+        );
+        pump_frame(&mut shell, &mut ui_tree);
+        let collapsed_placement = {
+            let mut root = shell.view();
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+            let sz = ui_tree.size;
+            let mut op = find_expanded_media_bounds(media1_id, Some(iced::widget::Id::from("mf_card_1")));
+            root.operate(
+                &mut ui_tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            match op.finish() {
+                iced::advanced::widget::operation::Outcome::Some(p) => p,
+                _ => None,
+            }
+        };
+        let scroll_y_before_fix = shell
+            .plugin_tabs::<MediaFeedPlugin>("mediafeed")
+            .and_then(|s| s.get(active_tid))
+            .map(|c| c.stream.scroll_y)
+            .unwrap_or(0.0);
+        let _ = shell.send_plugin_message::<MediaFeedPlugin>(
+            "mediafeed",
+            MediaFeedMsg::Stream(
+                active_tid,
+                VirtualStreamMessage::ExpandedMediaBoundsResolved {
+                    placement: collapsed_placement,
+                    is_expanded: false,
+                    is_selected: false,
+                },
+            ),
+        );
+        let scroll_y_after_fix = shell
+            .plugin_tabs::<MediaFeedPlugin>("mediafeed")
+            .and_then(|s| s.get(active_tid))
+            .map(|c| c.stream.scroll_y)
+            .unwrap_or(0.0);
+        assert!(
+            scroll_y_after_fix < scroll_y_before_fix - 100.0,
+            "Post-collapse media stabilization must pull scroll_y up so collapsed card returns to view: before={scroll_y_before_fix} after={scroll_y_after_fix}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_custom_plugin_collapsible_container_clipping_dead_space_and_scroll_stabilization() {
+        use iced::advanced::shell::{Bus, Waker};
+        use iced::advanced::widget::Operation;
+        use iced::advanced::{Layout, Shell};
+        use iced::widget::operation::scrollable::AbsoluteOffset;
+        use iced::{Point, Rectangle};
+        use std::borrow::Cow;
+
+        let Some(renderer) = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        else {
+            panic!("headless renderer unavailable");
+        };
+
+        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        struct LongFeedRoute;
+
+        #[derive(Debug, Clone)]
+        enum LongFeedMsg {
+            Stream(TabId, VirtualStreamMessage<()>),
+            HiddenBottomClicked,
+        }
+
+        struct LongFeedPlugin {
+            bodies: Vec<(u64, String)>,
+            hidden_clicks: usize,
+            fallback: VirtualStreamController<()>,
+        }
+
+        const COLLAPSED_CAP: f32 = 110.0;
+
+        impl ViewPlugin for LongFeedPlugin {
+            type Route = LongFeedRoute;
+            type Settings = ();
+            type Message = LongFeedMsg;
+            type TabState = VirtualStreamController<()>;
+
+            fn id(&self) -> &'static str {
+                "longfeed"
+            }
+
+            fn name(&self) -> &'static str {
+                "Long Feed"
+            }
+
+            fn route_meta(&self, _route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some("longfeed://all".to_string()),
+                    default_title: "Long Feed".to_string(),
+                    icon: "📜".to_string(),
+                    display_type: "Feed".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active_route: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+                (input == "longfeed://all").then(|| {
+                    (
+                        NavAction::FocusOrOpen {
+                            title: "Long Feed".to_string(),
+                            route: LongFeedRoute,
+                            focus: true,
+                        },
+                        Task::none(),
+                    )
+                })
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                match msg {
+                    LongFeedMsg::HiddenBottomClicked => {
+                        self.hidden_clicks += 1;
+                        PluginOutcome::none()
+                    }
+                    LongFeedMsg::Stream(tid, smsg) => {
+                        let is_priv = state.is_tab_private(tid);
+                        let ctrl = state.tab_or_default(tid, is_priv);
+                        let est = vec![160.0; self.bodies.len()];
+                        let (_, task) = ctrl.update(
+                            smsg,
+                            "longfeed_scroller",
+                            &est,
+                            12.0,
+                            16.0,
+                            |idx, _| iced::widget::Id::from(format!("lf_card_{idx}")),
+                            move |m| LongFeedMsg::Stream(tid, m),
+                        );
+                        PluginOutcome::from_task(task)
+                    }
+                }
+            }
+
+            fn view<'a>(
+                &'a self,
+                tab_id: TabId,
+                _route: &Self::Route,
+                snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                ctx: PluginViewContext<'a>,
+            ) -> Element<'a, Self::Message> {
+                let p = ctx.palette;
+                let ctrl = snap.tab(tab_id).unwrap_or(&self.fallback);
+                let mut cfg = VirtualStreamConfig::new("longfeed_scroller");
+                cfg.width_mode = CardWidthMode::Expand;
+
+                ctrl.view_cards(
+                    self.bodies.len(),
+                    Some(ctrl.focused_idx()),
+                    cfg,
+                    |idx| {
+                        let (key, ref body) = self.bodies[idx];
+                        let is_exp = ctrl.stream.is_root_body_expanded(key);
+                        (
+                            key,
+                            UniversalCardSpec {
+                                header_items: vec![HeaderItemSpec {
+                                    label: Cow::Owned(format!("Article #{idx}")),
+                                    font_size: 13.0,
+                                    horizontal_padding: 0.0,
+                                }],
+                                body_text: Some(Cow::Borrowed(body)),
+                                body_max_collapsed_height: Some(COLLAPSED_CAP),
+                                is_body_expanded: is_exp,
+                                ..UniversalCardSpec::default()
+                            },
+                        )
+                    },
+                    |idx, width_len, _outer_w| {
+                        let (key, ref body) = self.bodies[idx];
+                        let is_exp = ctrl.stream.is_root_body_expanded(key);
+                        let body_el: Element<'_, Self::Message> = if idx == 0 {
+                            iced::widget::column![
+                                iced::widget::text(body.clone()).size(13).color(p.text_primary),
+                                iced::widget::container(
+                                    iced::widget::button(
+                                        iced::widget::text("Hidden Bottom Action").size(12)
+                                    )
+                                    .padding([4, 8])
+                                    .on_press(LongFeedMsg::HiddenBottomClicked)
+                                )
+                                .id("lf_hidden_btn_0")
+                            ]
+                            .spacing(6)
+                            .boxed()
+                        } else {
+                            iced::widget::text(body.clone())
+                                .size(13)
+                                .color(p.text_primary)
+                                .boxed()
+                        };
+
+                        let card = UniversalCard::new(idx, &p)
+                            .id(format!("lf_card_{idx}"))
+                            .width(width_len)
+                            .focused(idx == ctrl.focused_idx())
+                            .push_header_item(
+                                iced::widget::text(format!("Article #{idx}"))
+                                    .size(13)
+                                    .color(p.accent)
+                                    .boxed(),
+                            )
+                            .collapsible_body_with_id(
+                                format!("lf_collapsible_{idx}"),
+                                body_el,
+                                COLLAPSED_CAP,
+                                is_exp,
+                                LongFeedMsg::Stream(
+                                    tab_id,
+                                    VirtualStreamMessage::ToggleBody {
+                                        index: idx,
+                                        item_key: key,
+                                        sub_key: None,
+                                    },
+                                ),
+                            )
+                            .into_element();
+                        (key, card)
+                    },
+                    move |m| LongFeedMsg::Stream(tab_id, m),
+                )
+            }
+        }
+
+        let tall_body = (1..=28)
+            .map(|line_no| format!("Line {line_no:02}: Detailed technical design paragraph for collapsible body verification."))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut bodies = vec![
+            (2000, tall_body.clone()),
+            (2001, "Short two-line summary\nFits well under 110px cap.".to_string()),
+        ];
+        for i in 2..14u64 {
+            bodies.push((2000 + i, format!("Filler entry #{i}\nExtra line for scrollable stream height.\nThird line.")));
+        }
+
+        let tmp = std::env::temp_dir().join(format!(
+            "bough-iced-collapsible-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(4)
+        ));
+        let profile = ShellProfile::sandboxed("bough-collapse-test", "Collapse Test", true, &tmp);
+        let router = ViewRouter::new()
+            .with_plugin(LongFeedPlugin {
+                bodies: bodies.clone(),
+                hidden_clicks: 0,
+                fallback: VirtualStreamController::new(),
+            })
+            .with_initial_typed_tab::<LongFeedPlugin>("longfeed", None, &LongFeedRoute);
+        let (mut shell, _) = BrowserShell::new(profile, router);
+        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::ToggleSidebar));
+
+        let win_size = Size::new(900.0, 620.0);
+        let limits = layout::Limits::new(Size::ZERO, win_size);
+        let vp = Rectangle::with_size(win_size);
+        let mut ui_tree = Tree::empty();
+
+        let click_at = |shell: &mut BrowserShell, tree: &mut Tree, pt: Point| {
+            let msgs = {
+                let mut root = shell.view();
+                tree.diff(&mut root);
+                root.layout(tree, &renderer, &limits);
+                let sz = tree.size;
+                let mut bus = Bus::new();
+                let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+                for ev in [
+                    iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)),
+                ] {
+                    root.update(
+                        tree,
+                        &ev,
+                        Layout::new(sz),
+                        iced::mouse::Cursor::Available(pt),
+                        &renderer,
+                        &mut ui_shell,
+                        &vp,
+                    );
+                }
+                drop(ui_shell);
+                bus.into_iter().collect::<Vec<_>>()
+            };
+            for m in msgs {
+                let _ = shell.update(m);
+            }
+        };
+
+        let query_bounds = |shell: &mut BrowserShell, tree: &mut Tree, id: &'static str| -> WidgetPlacement {
+            let mut root = shell.view();
+            tree.diff(&mut root);
+            root.layout(tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut op = find_bounds(id);
+            root.operate(
+                tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            match op.finish() {
+                iced::advanced::widget::operation::Outcome::Some(Some(p)) => p,
+                other => panic!("expected placement for {id}, got {other:?}"),
+            }
+        };
+
+        // 1. Short card 1 has zero toggle button overhead; Tall card 0 clips to COLLAPSED_CAP + toggle button
+        let card0_collapsed = query_bounds(&mut shell, &mut ui_tree, "lf_card_0");
+        let card1_short = query_bounds(&mut shell, &mut ui_tree, "lf_card_1");
+        assert!(
+            card1_short.card_screen_bounds.height < 95.0,
+            "Short body <= max_height must not add toggle button height: got {}",
+            card1_short.card_screen_bounds.height
+        );
+        assert!(
+            card0_collapsed.card_screen_bounds.height > 155.0
+                && card0_collapsed.card_screen_bounds.height < 210.0,
+            "Collapsed tall card must clip cleanly near ~182px: got {}",
+            card0_collapsed.card_screen_bounds.height
+        );
+
+        // Verify UniversalCardSpec matches CollapsibleContainer collapsed height closely
+        let spec_collapsed = UniversalCardSpec {
+            header_items: vec![HeaderItemSpec {
+                label: Cow::Borrowed("Article #0"),
+                font_size: 13.0,
+                horizontal_padding: 0.0,
+            }],
+            body_text: Some(Cow::Borrowed(&tall_body)),
+            body_max_collapsed_height: Some(COLLAPSED_CAP),
+            is_body_expanded: false,
+            ..UniversalCardSpec::default()
+        };
+        let (_, _, est_collapsed_h) = compute_universal_card_geometry(
+            &spec_collapsed,
+            CardWidthMode::Expand,
+            0.0,
+            900.0,
+            620.0,
+            32.0,
+            true,
+        );
+        assert!(
+            (card0_collapsed.card_screen_bounds.height - est_collapsed_h).abs() <= 6.0,
+            "Collapsed card height {} vs spec {}",
+            card0_collapsed.card_screen_bounds.height,
+            est_collapsed_h
+        );
+
+        // 2. Zero clickable dead space: hidden bottom button lies outside clipped bounds and cannot be clicked!
+        let hidden_btn_collapsed = query_bounds(&mut shell, &mut ui_tree, "lf_hidden_btn_0");
+        click_at(
+            &mut shell,
+            &mut ui_tree,
+            Point::new(
+                hidden_btn_collapsed.card_screen_bounds.x + 20.0,
+                hidden_btn_collapsed.card_screen_bounds.y + 10.0,
+            ),
+        );
+        assert_eq!(
+            shell.plugin::<LongFeedPlugin>("longfeed").map(|p| p.hidden_clicks),
+            Some(0),
+            "Clipped overflow area must never accept clicks when collapsed"
+        );
+
+        // 3. Click "Show Full" toggle button at bottom of lf_collapsible_0 -> expands card 0!
+        let col0_bounds = query_bounds(&mut shell, &mut ui_tree, "lf_collapsible_0");
+        click_at(
+            &mut shell,
+            &mut ui_tree,
+            Point::new(
+                col0_bounds.card_screen_bounds.x + 24.0,
+                col0_bounds.card_screen_bounds.y + col0_bounds.card_screen_bounds.height - 8.0,
+            ),
+        );
+        let card0_expanded = query_bounds(&mut shell, &mut ui_tree, "lf_card_0");
+        assert!(
+            card0_expanded.card_screen_bounds.height > 520.0,
+            "Clicking Show Full must expand card 0 to full height: got {}",
+            card0_expanded.card_screen_bounds.height
+        );
+
+        // Now that card 0 is expanded, the bottom button IS clickable!
+        let hidden_btn_expanded = query_bounds(&mut shell, &mut ui_tree, "lf_hidden_btn_0");
+        click_at(
+            &mut shell,
+            &mut ui_tree,
+            Point::new(
+                hidden_btn_expanded.card_screen_bounds.x + 20.0,
+                hidden_btn_expanded.card_screen_bounds.y + 10.0,
+            ),
+        );
+        assert_eq!(
+            shell.plugin::<LongFeedPlugin>("longfeed").map(|p| p.hidden_clicks),
+            Some(1)
+        );
+
+        // 4. Scroll down 360px so card 0's top is scrolled above viewport, then collapse card 0 -> stabilizes scroll!
+        {
+            let mut root = shell.view();
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+            let sz = ui_tree.size;
+            let mut op = scroll_by_offset_op("longfeed_scroller", AbsoluteOffset { x: 0.0, y: 360.0 });
+            root.operate(
+                &mut ui_tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+            root.update(
+                &mut ui_tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(
+                    std::time::Instant::now(),
+                )),
+                Layout::new(sz),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut ui_shell,
+                &vp,
+            );
+            drop(ui_shell);
+            drop(root);
+            for m in bus {
+                let _ = shell.update(m);
+            }
+        }
+        let active_tid = shell.focused_tree().and_then(|t| t.active_tab_id).unwrap_or(0);
+        let card0_scrolled = query_bounds(&mut shell, &mut ui_tree, "lf_card_0");
+        assert!(card0_scrolled.card_screen_bounds.y < 0.0);
+
+        let _ = shell.send_plugin_message::<LongFeedPlugin>(
+            "longfeed",
+            LongFeedMsg::Stream(
+                active_tid,
+                VirtualStreamMessage::ToggleBody {
+                    index: 0,
+                    item_key: 2000,
+                    sub_key: None,
+                },
+            ),
+        );
+        let collapsed_after_scroll = query_bounds(&mut shell, &mut ui_tree, "lf_card_0");
+        let scroll_before = shell
+            .plugin_tabs::<LongFeedPlugin>("longfeed")
+            .and_then(|s| s.get(active_tid))
+            .map(|c| c.stream.scroll_y)
+            .unwrap_or(0.0);
+        let _ = shell.send_plugin_message::<LongFeedPlugin>(
+            "longfeed",
+            LongFeedMsg::Stream(
+                active_tid,
+                VirtualStreamMessage::BoundsResolved {
+                    placement: Some(collapsed_after_scroll),
+                    mode: ScrollAlignmentMode::CollapsedCard,
+                    clear_realign: false,
+                },
+            ),
+        );
+        let scroll_after = shell
+            .plugin_tabs::<LongFeedPlugin>("longfeed")
+            .and_then(|s| s.get(active_tid))
+            .map(|c| c.stream.scroll_y)
+            .unwrap_or(0.0);
+        assert!(
+            scroll_after < scroll_before - 200.0,
+            "Collapsing tall body whose top is above viewport must pull scroll_y up: before={scroll_before} after={scroll_after}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_custom_plugin_window_hydrated_selectable_body_highlighting_links_and_scroll_passthrough() {
+        use iced::advanced::shell::{Bus, Waker};
+        use iced::advanced::widget::Operation;
+        use iced::advanced::{Layout, Shell};
+        use iced::widget::operation::scrollable::AbsoluteOffset;
+        use iced::{Color, Point, Rectangle};
+        use std::borrow::Cow;
+        use std::ops::Range;
+        use std::sync::Arc;
+
+        let Some(mut renderer) = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        else {
+            panic!("headless renderer unavailable");
+        };
+
+        // Custom highlighter coloring #hashtags in AccentGreen and http(s):// URLs in Accent
+        struct TagAndUrlHighlighter;
+        impl BodyLineHighlighter for TagAndUrlHighlighter {
+            fn highlight_line(&self, line: &str) -> Vec<(Range<usize>, BodyHighlight)> {
+                let mut spans = Vec::new();
+                for (range, _) in scan_url_spans(line) {
+                    spans.push((range, BodyHighlight::Accent));
+                }
+                let mut offset = 0usize;
+                while offset < line.len() {
+                    let rem = &line[offset..];
+                    let Some(rel) = rem.find('#') else {
+                        break;
+                    };
+                    let start = offset + rel;
+                    let after = &line[start + 1..];
+                    let tag_len: usize = after
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_')
+                        .map(char::len_utf8)
+                        .sum();
+                    if tag_len > 0 {
+                        let end = start + 1 + tag_len;
+                        if !spans.iter().any(|(r, _)| r.start < end && start < r.end) {
+                            spans.push((start..end, BodyHighlight::AccentGreen));
+                        }
+                        offset = end;
+                    } else {
+                        offset = start + 1;
+                    }
+                }
+                spans.sort_by_key(|(r, _)| r.start);
+                spans
+            }
+
+            fn token_at_col(&self, line: &str, char_col: usize) -> Option<BodyClickedToken> {
+                if let Some(url) = url_at_char_col(line, char_col) {
+                    return Some(BodyClickedToken::Url(url));
+                }
+                let (byte_idx, ch) = line.char_indices().nth(char_col)?;
+                if ch.is_whitespace() {
+                    return None;
+                }
+                let before = &line[..byte_idx];
+                let start = before
+                    .rfind(char::is_whitespace)
+                    .and_then(|i| before[i..].chars().next().map(|c| i + c.len_utf8()))
+                    .unwrap_or(0);
+                let after = &line[byte_idx..];
+                let end = after
+                    .find(char::is_whitespace)
+                    .map(|i| byte_idx + i)
+                    .unwrap_or(line.len());
+                let word = &line[start..end];
+                if word.starts_with('#') && word.len() > 1 {
+                    Some(BodyClickedToken::Custom {
+                        kind: "tag".to_string(),
+                        value: word.to_string(),
+                    })
+                } else {
+                    None
+                }
+            }
+        }
+
+        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        struct ResearchRoute;
+
+        #[derive(Debug, Clone)]
+        enum ResearchMsg {
+            Stream(TabId, VirtualStreamMessage<()>),
+            ReplaceFirstCardBody(TabId, String),
+        }
+
+        struct ResearchPlugin {
+            items: Vec<(u64, String)>,
+            highlighter: Arc<dyn BodyLineHighlighter>,
+            clicked_urls: Vec<String>,
+            clicked_tags: Vec<String>,
+            fallback: VirtualStreamController<()>,
+        }
+
+        impl ViewPlugin for ResearchPlugin {
+            type Route = ResearchRoute;
+            type Settings = ();
+            type Message = ResearchMsg;
+            type TabState = VirtualStreamController<()>;
+
+            fn id(&self) -> &'static str {
+                "research"
+            }
+
+            fn name(&self) -> &'static str {
+                "Research Stream"
+            }
+
+            fn route_meta(&self, _route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some("research://stream".to_string()),
+                    default_title: "Research Stream".to_string(),
+                    icon: "🔬".to_string(),
+                    display_type: "Stream".to_string(),
+                }
+            }
+
+            fn parse_url(
+                &mut self,
+                input: &str,
+                _active_route: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+                (input == "research://stream").then(|| {
+                    (
+                        NavAction::FocusOrOpen {
+                            title: "Research Stream".to_string(),
+                            route: ResearchRoute,
+                            focus: true,
+                        },
+                        Task::none(),
+                    )
+                })
+            }
+
+            fn on_event(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                event: PluginEvent<Self::Route>,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                if let PluginEvent::SessionTreeLoaded(tabs) = event {
+                    let items_ref = &self.items;
+                    for (tid, _, _, is_priv) in tabs {
+                        let ctrl = state.tab_or_default(tid, is_priv);
+                        ctrl.set_highlighter(Arc::clone(&self.highlighter));
+                        ctrl.hydrate_bodies(items_ref.len(), |idx| {
+                            items_ref
+                                .get(idx)
+                                .map(|(k, b)| (*k, Cow::Borrowed(b.as_str())))
+                        });
+                    }
+                }
+                PluginOutcome::none()
+            }
+
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                match msg {
+                    ResearchMsg::ReplaceFirstCardBody(tid, new_body) => {
+                        if let Some(first) = self.items.first_mut() {
+                            first.1 = new_body.clone();
+                            let key = first.0;
+                            if let Some(ctrl) = state.tab_mut(tid) {
+                                ctrl.body_pool.replace_entry(key, None, &new_body);
+                            }
+                        }
+                        PluginOutcome::none()
+                    }
+                    ResearchMsg::Stream(tid, smsg) => {
+                        let is_priv = state.is_tab_private(tid);
+                        let ctrl = state.tab_or_default(tid, is_priv);
+                        ctrl.set_highlighter(Arc::clone(&self.highlighter));
+                        let est = vec![96.0; self.items.len()];
+                        let items_ref = &self.items;
+                        let (outcome, task) = ctrl.update_with_bodies(
+                            smsg,
+                            "research_scroller",
+                            &est,
+                            12.0,
+                            16.0,
+                            |idx, _| iced::widget::Id::from(format!("rs_card_{idx}")),
+                            |_idx, item_key, _sub| stream_media_id(item_key),
+                            |idx| {
+                                items_ref
+                                    .get(idx)
+                                    .map(|(k, b)| (*k, Cow::Borrowed(b.as_str())))
+                            },
+                            move |m| ResearchMsg::Stream(tid, m),
+                        );
+                        match outcome {
+                            VirtualStreamOutcome::LinkClicked(url) => {
+                                self.clicked_urls.push(url);
+                            }
+                            VirtualStreamOutcome::TokenClicked {
+                                token: BodyClickedToken::Custom { value, .. },
+                                ..
+                            } => {
+                                self.clicked_tags.push(value);
+                            }
+                            _ => {}
+                        }
+                        PluginOutcome::from_task(task)
+                    }
+                }
+            }
+
+            fn view<'a>(
+                &'a self,
+                tab_id: TabId,
+                _route: &Self::Route,
+                snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                ctx: PluginViewContext<'a>,
+            ) -> Element<'a, Self::Message> {
+                let p = ctx.palette;
+                let ctrl = snap.tab(tab_id).unwrap_or(&self.fallback);
+                let mut cfg = VirtualStreamConfig::new("research_scroller");
+                cfg.width_mode = CardWidthMode::Expand;
+
+                ctrl.view_cards(
+                    self.items.len(),
+                    Some(ctrl.focused_idx()),
+                    cfg,
+                    |idx| {
+                        let (key, ref body) = self.items[idx];
+                        (
+                            key,
+                            UniversalCardSpec {
+                                header_items: vec![HeaderItemSpec {
+                                    label: Cow::Owned(format!("Entry #{idx}")),
+                                    font_size: 13.0,
+                                    horizontal_padding: 0.0,
+                                }],
+                                body_text: Some(Cow::Borrowed(body)),
+                                ..UniversalCardSpec::default()
+                            },
+                        )
+                    },
+                    |idx, width_len, _outer_w| {
+                        let (key, ref body) = self.items[idx];
+                        let body_el = iced::widget::container(ctrl.selectable_body(
+                            idx,
+                            key,
+                            None,
+                            body,
+                            &p,
+                            1.0,
+                            13.0,
+                            move |m| ResearchMsg::Stream(tab_id, m),
+                        ))
+                        .id(format!("rs_body_{idx}"))
+                        .boxed();
+
+                        let card = UniversalCard::new(idx, &p)
+                            .id(format!("rs_card_{idx}"))
+                            .width(width_len)
+                            .focused(idx == ctrl.focused_idx())
+                            .push_header_item(
+                                iced::widget::text(format!("Entry #{idx}"))
+                                    .size(13)
+                                    .color(p.text_muted)
+                                    .boxed(),
+                            )
+                            .body(body_el)
+                            .into_element();
+                        (key, card)
+                    },
+                    move |m| ResearchMsg::Stream(tab_id, m),
+                )
+            }
+        }
+
+        let mut items = Vec::with_capacity(160);
+        items.push((
+            5000,
+            "#rust Visit https://example.org/docs for full specification details.".to_string(),
+        ));
+        for i in 1..160u64 {
+            items.push((
+                5000 + i,
+                format!("Research note #{i} with reference https://example.org/item/{i}"),
+            ));
+        }
+
+        let tmp = std::env::temp_dir().join(format!(
+            "bough-iced-selectable-body-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(5)
+        ));
+        let profile = ShellProfile::sandboxed("bough-body-test", "Body Test", true, &tmp);
+        let router = ViewRouter::new()
+            .with_plugin(ResearchPlugin {
+                items: items.clone(),
+                highlighter: Arc::new(TagAndUrlHighlighter),
+                clicked_urls: Vec::new(),
+                clicked_tags: Vec::new(),
+                fallback: VirtualStreamController::new(),
+            })
+            .with_initial_typed_tab::<ResearchPlugin>("research", None, &ResearchRoute);
+        let (mut shell, _) = BrowserShell::new(profile, router);
+        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::ToggleSidebar));
+        let active_tid = shell.focused_tree().and_then(|t| t.active_tab_id).unwrap_or(0);
+
+        // 1. Window hydration strictly bounds hydrated Content buffers (< 80 out of 160 items!)
+        {
+            let ctrl = shell
+                .plugin_tabs::<ResearchPlugin>("research")
+                .and_then(|s| s.get(active_tid))
+                .expect("hydrated tab state");
+            assert!(
+                ctrl.body_pool.len() < 80,
+                "Virtualized 160-item stream must only hydrate mounted window buffers, got {}",
+                ctrl.body_pool.len()
+            );
+            assert!(ctrl.body_pool.contains(5000, None));
+            assert!(
+                !ctrl.body_pool.contains(5130, None),
+                "Distant offscreen item #130 must not be hydrated initially"
+            );
+        }
+
+        let win_size = Size::new(900.0, 600.0);
+        let limits = layout::Limits::new(Size::ZERO, win_size);
+        let vp = Rectangle::with_size(win_size);
+        let mut ui_tree = Tree::empty();
+
+        // 2. Render & screenshot card 0: verify both AccentGreen (#rust) and Accent (https://...) pixels are drawn!
+        let count_color_pixels_in_rect =
+            |rgba: &[u8], img_w: u32, rect: Rectangle, target: Color, tol: i16| -> usize {
+                let [tr, tg, tb, _] = target.into_rgba8();
+                let x0 = (rect.x.max(0.0) as u32).min(img_w);
+                let x1 = ((rect.x + rect.width).ceil().max(0.0) as u32).min(img_w);
+                let img_h = (rgba.len() / 4) as u32 / img_w.max(1);
+                let y0 = (rect.y.max(0.0) as u32).min(img_h);
+                let y1 = ((rect.y + rect.height).ceil().max(0.0) as u32).min(img_h);
+                let mut count = 0usize;
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let idx = ((y * img_w + x) * 4) as usize;
+                        let px = &rgba[idx..idx + 4];
+                        if (px[0] as i16 - tr as i16).abs() <= tol
+                            && (px[1] as i16 - tg as i16).abs() <= tol
+                            && (px[2] as i16 - tb as i16).abs() <= tol
+                        {
+                            count += 1;
+                        }
+                    }
+                }
+                count
+            };
+
+        let body0_bounds = {
+            let mut root = shell.view();
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+            let sz = ui_tree.size;
+            root.draw(
+                &ui_tree,
+                &mut renderer,
+                &iced::Theme::Dark,
+                &iced::advanced::renderer::Style {
+                    text_color: DARK_PALETTE.text_primary,
+                },
+                Layout::new(sz),
+                iced::mouse::Cursor::Unavailable,
+                &vp,
+            );
+            let mut op = find_bounds("rs_body_0");
+            root.operate(
+                &mut ui_tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            match op.finish() {
+                iced::advanced::widget::operation::Outcome::Some(Some(p)) => p.card_screen_bounds,
+                other => panic!("expected rs_body_0 bounds, got {other:?}"),
+            }
+        };
+        let shot1 = renderer.screenshot(
+            Size::new(win_size.width as u32, 140),
+            1.0,
+            DARK_PALETTE.bg_base,
+        );
+        let green_px_before = count_color_pixels_in_rect(
+            &shot1,
+            win_size.width as u32,
+            body0_bounds,
+            DARK_PALETTE.accent_green,
+            35,
+        );
+        let accent_px_before = count_color_pixels_in_rect(
+            &shot1,
+            win_size.width as u32,
+            body0_bounds,
+            DARK_PALETTE.accent,
+            35,
+        );
+        assert!(
+            green_px_before >= 8,
+            "Custom #rust highlighter must draw AccentGreen glyphs, got {green_px_before} px"
+        );
+        assert!(
+            accent_px_before >= 15,
+            "Default/custom URL highlighter must draw Accent glyphs, got {accent_px_before} px"
+        );
+
+        // 3. Single-click #rust (near start of line) -> emits Custom token click; single-click URL -> emits LinkClicked!
+        let click_point = |shell: &mut BrowserShell, tree: &mut Tree, pt: Point| {
+            let msgs = {
+                let mut root = shell.view();
+                tree.diff(&mut root);
+                root.layout(tree, &renderer, &limits);
+                let sz = tree.size;
+                let mut bus = Bus::new();
+                let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+                for ev in [
+                    iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                    iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)),
+                ] {
+                    root.update(
+                        tree,
+                        &ev,
+                        Layout::new(sz),
+                        iced::mouse::Cursor::Available(pt),
+                        &renderer,
+                        &mut ui_shell,
+                        &vp,
+                    );
+                }
+                drop(ui_shell);
+                bus.into_iter().collect::<Vec<_>>()
+            };
+            for m in msgs {
+                let _ = shell.update(m);
+            }
+        };
+
+        // Click on "#rust" (~12px from left edge of rs_body_0)
+        click_point(
+            &mut shell,
+            &mut ui_tree,
+            Point::new(body0_bounds.x + 12.0, body0_bounds.y + 8.0),
+        );
+        assert_eq!(
+            shell.plugin::<ResearchPlugin>("research").map(|p| p.clicked_tags.clone()),
+            Some(vec!["#rust".to_string()])
+        );
+
+        // Click on "https://example.org/docs" (~130px from left edge of rs_body_0)
+        click_point(
+            &mut shell,
+            &mut ui_tree,
+            Point::new(body0_bounds.x + 130.0, body0_bounds.y + 8.0),
+        );
+        assert_eq!(
+            shell.plugin::<ResearchPlugin>("research").map(|p| p.clicked_urls.clone()),
+            Some(vec!["https://example.org/docs".to_string()])
+        );
+
+        // Verify clicking SelectableBody NEVER registers it as a focused input target!
+        {
+            let mut root = shell.view();
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+            let sz = ui_tree.size;
+            let mut count_op = iced::advanced::widget::operation::focusable::count();
+            root.operate(
+                &mut ui_tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut count_op),
+            );
+            let count = match count_op.finish() {
+                iced::advanced::widget::operation::Outcome::Some(c) => c,
+                other => panic!("expected focusable::Count, got {other:?}"),
+            };
+            assert_eq!(
+                count.focused, None,
+                "Read-only SelectableBody must never register as a focused input target"
+            );
+        }
+
+        // 4. Drag-select across URL (starting inside URL and dragging right!) -> selects text, does NOT fire LinkClicked, and Ctrl+C copies!
+        let url_clicks_before_drag = shell
+            .plugin::<ResearchPlugin>("research")
+            .map(|p| p.clicked_urls.len())
+            .unwrap_or(0);
+        let start_pt = Point::new(body0_bounds.x + 95.0, body0_bounds.y + 8.0);
+        let end_pt = Point::new(body0_bounds.x + 220.0, body0_bounds.y + 8.0);
+        for (ev, cur_pt) in [
+            (
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                start_pt,
+            ),
+            (
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: end_pt }),
+                end_pt,
+            ),
+            (
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)),
+                end_pt,
+            ),
+        ] {
+            let msgs = {
+                let mut root = shell.view();
+                ui_tree.diff(&mut root);
+                root.layout(&mut ui_tree, &renderer, &limits);
+                let sz = ui_tree.size;
+                let mut bus = Bus::new();
+                let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+                root.update(
+                    &mut ui_tree,
+                    &ev,
+                    Layout::new(sz),
+                    iced::mouse::Cursor::Available(cur_pt),
+                    &renderer,
+                    &mut ui_shell,
+                    &vp,
+                );
+                drop(ui_shell);
+                bus.into_iter().collect::<Vec<_>>()
+            };
+            for m in msgs {
+                let _ = shell.update(m);
+            }
+        }
+        assert_eq!(
+            shell.plugin::<ResearchPlugin>("research").map(|p| p.clicked_urls.len()),
+            Some(url_clicks_before_drag),
+            "Drag-selecting across a URL must not trigger LinkClicked"
+        );
+        let selected_str = shell
+            .plugin_tabs::<ResearchPlugin>("research")
+            .and_then(|s| s.get(active_tid))
+            .and_then(|c| c.body_pool.get(5000, None))
+            .and_then(|e| e.content.selection())
+            .unwrap_or_default();
+        assert!(
+            !selected_str.is_empty(),
+            "Drag-selecting across SelectableBody must populate selection, got empty"
+        );
+
+        // Press Ctrl+C -> writes selected_str into clipboard!
+        {
+            let mut root = shell.view();
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+            let sz = ui_tree.size;
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+            let copy_ev = iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Character("c".into()),
+                modified_key: iced::keyboard::Key::Character("c".into()),
+                physical_key: iced::keyboard::key::Physical::Code(iced::keyboard::key::Code::KeyC),
+                location: iced::keyboard::Location::Standard,
+                modifiers: iced::keyboard::Modifiers::CTRL,
+                text: None,
+                repeat: false,
+            });
+            root.update(
+                &mut ui_tree,
+                &copy_ev,
+                Layout::new(sz),
+                iced::mouse::Cursor::Available(end_pt),
+                &renderer,
+                &mut ui_shell,
+                &vp,
+            );
+            assert_eq!(
+                ui_shell.clipboard_mut().write,
+                Some(iced::clipboard::Content::Text(selected_str))
+            );
+        }
+
+        // 5. ContentGeneration slot reuse: replace card 0 text with plain non-highlighted text -> zero stale green pixels!
+        let _ = shell.send_plugin_message::<ResearchPlugin>(
+            "research",
+            ResearchMsg::ReplaceFirstCardBody(
+                active_tid,
+                "Plain monochrome replacement paragraph with zero tags or links.".to_string(),
+            ),
+        );
+        {
+            iced::advanced::Renderer::reset(&mut renderer, vp);
+            let mut root = shell.view();
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+            let sz = ui_tree.size;
+            root.draw(
+                &ui_tree,
+                &mut renderer,
+                &iced::Theme::Dark,
+                &iced::advanced::renderer::Style {
+                    text_color: DARK_PALETTE.text_primary,
+                },
+                Layout::new(sz),
+                iced::mouse::Cursor::Unavailable,
+                &vp,
+            );
+        }
+        let shot2 = renderer.screenshot(
+            Size::new(win_size.width as u32, 140),
+            1.0,
+            DARK_PALETTE.bg_base,
+        );
+        let green_px_after = count_color_pixels_in_rect(
+            &shot2,
+            win_size.width as u32,
+            body0_bounds,
+            DARK_PALETTE.accent_green,
+            35,
+        );
+        assert_eq!(
+            green_px_after, 0,
+            "Fresh ContentGeneration on buffer replacement must reset line parser and clear stale AccentGreen pixels"
+        );
+
+        // 6. Action::Scroll pass-through + window pruning when scrolling to bottom of 160-item stream!
+        let _ = shell.send_plugin_message::<ResearchPlugin>(
+            "research",
+            ResearchMsg::Stream(
+                active_tid,
+                VirtualStreamMessage::BodyEvent {
+                    index: 0,
+                    item_key: 5000,
+                    sub_key: None,
+                    event: SelectableBodyEvent::EditorAction(
+                        iced::widget::text_editor::Action::Scroll { lines: 5 },
+                    ),
+                },
+            ),
+        );
+        let scroll_after_wheel = shell
+            .plugin_tabs::<ResearchPlugin>("research")
+            .and_then(|s| s.get(active_tid))
+            .map(|c| c.stream.scroll_y)
+            .unwrap_or(0.0);
+        assert!(
+            (scroll_after_wheel - 120.0).abs() < 0.5,
+            "Action::Scroll(5 lines) must forward +120px scroll delta to enclosing stream, got {scroll_after_wheel}"
+        );
+
+        // Scroll scroller down to bottom of 160-item stream -> hydrates tail item (5159) & prunes top item (5000)!
+        {
+            let mut root = shell.view();
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+            let sz = ui_tree.size;
+            let mut op = scroll_by_offset_op("research_scroller", AbsoluteOffset { x: 0.0, y: 14_000.0 });
+            root.operate(
+                &mut ui_tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+            root.update(
+                &mut ui_tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(
+                    std::time::Instant::now(),
+                )),
+                Layout::new(sz),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut ui_shell,
+                &vp,
+            );
+            drop(ui_shell);
+            drop(root);
+            for m in bus {
+                let _ = shell.update(m);
+            }
+        }
+        {
+            let ctrl = shell
+                .plugin_tabs::<ResearchPlugin>("research")
+                .and_then(|s| s.get(active_tid))
+                .expect("tab state after scroll");
+            assert!(
+                ctrl.body_pool.contains(5159, None),
+                "Tail item #159 must be hydrated after scrolling to bottom"
+            );
+            assert!(
+                !ctrl.body_pool.contains(5000, None),
+                "Offscreen top item #0 must be pruned after scrolling to bottom (focused_idx clamped to bottom)"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

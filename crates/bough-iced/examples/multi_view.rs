@@ -8,13 +8,16 @@
 //!    `TabBadge` primary unread counts, `@pinned` highlight badges, `OFFLINE` alert pills, and
 //!    `FeedItem` projection for cross-plugin `Container` `UnifiedFeed` folders.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use bough_iced::{
-    BrowserShell, CrossUrlMode, FeedItem, NavAction, PageLayout, PluginEvent, PluginOutcome,
-    PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginUpdateContext, PluginViewContext,
-    SearchStatus, ShellProfile, TabBadge, TabId, Toolbar, ViewPlugin, ViewRouter, text_input_style,
-    toolbar_pill,
+    BrowserShell, CardWidthMode, CrossUrlMode, FeedItem, HeaderItemSpec, NavAction, PageLayout,
+    PluginEvent, PluginOutcome, PluginRouteMeta, PluginSnapshot, PluginStateRef,
+    PluginUpdateContext, PluginViewContext, SearchStatus, ShellProfile, TabBadge, TabId, Toolbar,
+    UniversalCard, UniversalCardSpec, ViewPlugin, ViewRouter, VirtualStreamConfig,
+    VirtualStreamController, VirtualStreamMessage, VirtualStreamOutcome, text_input_style,
+    universal_card_action_button, universal_card_pill,
 };
 use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task, Widget};
@@ -498,7 +501,9 @@ struct BookmarksRoute {
 
 #[derive(Debug, Clone)]
 struct BookmarkEntry {
+    id: u64,
     title: String,
+    summary: String,
     target_uri: String,
     unread: bool,
     pinned: bool,
@@ -507,14 +512,17 @@ struct BookmarkEntry {
 
 #[derive(Debug, Clone)]
 enum BookmarksMessage {
+    Stream(TabId, VirtualStreamMessage),
     ToggleUnread(TabId, usize),
     TogglePinned(TabId, usize),
     ToggleOffline(TabId, usize),
     OpenTarget(String),
+    OpenTargetBackground(String),
 }
 
 struct BookmarksPlugin {
     entries: Vec<BookmarkEntry>,
+    fallback_stream: VirtualStreamController,
 }
 
 impl BookmarksPlugin {
@@ -522,27 +530,37 @@ impl BookmarksPlugin {
         Self {
             entries: vec![
                 BookmarkEntry {
+                    id: 1,
                     title: "Welcome Note".to_string(),
+                    summary: "Overview of Tree Style Tabs, RouteHistory, and per-plugin themes."
+                        .to_string(),
                     target_uri: "note://welcome".to_string(),
                     unread: true,
                     pinned: true,
                     offline: false,
                 },
                 BookmarkEntry {
+                    id: 2,
                     title: "Architecture Spec".to_string(),
+                    summary: "Strict split between pure bough-core state and bough-iced widgets."
+                        .to_string(),
                     target_uri: "note://architecture".to_string(),
                     unread: true,
                     pinned: false,
                     offline: false,
                 },
                 BookmarkEntry {
+                    id: 3,
                     title: "Plugin Roadmap".to_string(),
+                    summary: "Cross-plugin Container UnifiedFeed and VirtualStream adoption."
+                        .to_string(),
                     target_uri: "note://roadmap".to_string(),
                     unread: false,
                     pinned: false,
                     offline: false,
                 },
             ],
+            fallback_stream: VirtualStreamController::new(),
         }
     }
 
@@ -563,7 +581,7 @@ impl ViewPlugin for BookmarksPlugin {
     type Route = BookmarksRoute;
     type Settings = ();
     type Message = BookmarksMessage;
-    type TabState = ();
+    type TabState = VirtualStreamController;
 
     fn id(&self) -> &'static str {
         "bookmarks"
@@ -610,13 +628,68 @@ impl ViewPlugin for BookmarksPlugin {
         ))
     }
 
+    fn on_event(
+        &mut self,
+        _ctx: PluginUpdateContext,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        event: PluginEvent<Self::Route>,
+    ) -> PluginOutcome<Self::Route, Self::Message> {
+        let entries = &self.entries;
+        match event {
+            PluginEvent::SessionTreeLoaded(tabs) => {
+                for (tid, _, _, is_priv) in tabs {
+                    state
+                        .tab_or_default(tid, is_priv)
+                        .hydrate_bodies(entries.len(), |i| {
+                            entries.get(i).map(|e| (e.id, Cow::Borrowed(e.summary.as_str())))
+                        });
+                }
+            }
+            PluginEvent::TabActivated {
+                tab_id, is_private, ..
+            }
+            | PluginEvent::TabOpenedBackground {
+                tab_id, is_private, ..
+            }
+            | PluginEvent::TabRestored {
+                tab_id, is_private, ..
+            } => {
+                state
+                    .tab_or_default(tab_id, is_private)
+                    .hydrate_bodies(entries.len(), |i| {
+                        entries.get(i).map(|e| (e.id, Cow::Borrowed(e.summary.as_str())))
+                    });
+            }
+            _ => {}
+        }
+        PluginOutcome::none()
+    }
+
     fn update(
         &mut self,
         ctx: PluginUpdateContext,
-        _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+        mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
         msg: Self::Message,
     ) -> PluginOutcome<Self::Route, Self::Message> {
         match msg {
+            BookmarksMessage::Stream(tid, smsg) => {
+                let is_priv = state.is_tab_private(tid);
+                let est = vec![96.0; self.entries.len()];
+                let (out, task) = state.tab_or_default(tid, is_priv).update(
+                    smsg,
+                    format!("bookmarks_scroller_{tid}"),
+                    &est,
+                    12.0,
+                    16.0,
+                    |idx, _| iced::widget::Id::from(format!("bookmark_card_{tid}_{idx}")),
+                    move |m| BookmarksMessage::Stream(tid, m),
+                );
+                let mut res = PluginOutcome::from_task(task);
+                if let VirtualStreamOutcome::LinkClicked(url) = out {
+                    res = res.with_cross_url(ctx.active_tab, url, CrossUrlMode::OpenChild);
+                }
+                res
+            }
             BookmarksMessage::ToggleUnread(tid, idx) => {
                 if let Some(entry) = self.entries.get_mut(idx) {
                     entry.unread = !entry.unread;
@@ -638,6 +711,11 @@ impl ViewPlugin for BookmarksPlugin {
             BookmarksMessage::OpenTarget(uri) => {
                 PluginOutcome::none().with_cross_url(ctx.active_tab, uri, CrossUrlMode::OpenChild)
             }
+            BookmarksMessage::OpenTargetBackground(uri) => PluginOutcome::none().with_cross_url(
+                ctx.active_tab,
+                uri,
+                CrossUrlMode::OpenBackground,
+            ),
         }
     }
 
@@ -645,7 +723,7 @@ impl ViewPlugin for BookmarksPlugin {
         &'a self,
         tab_id: TabId,
         route: &Self::Route,
-        _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+        snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
         ctx: PluginViewContext<'a>,
     ) -> Element<'a, Self::Message> {
         let p = ctx.palette;
@@ -656,65 +734,116 @@ impl ViewPlugin for BookmarksPlugin {
             .push_pill(format!("{} pinned", badge.highlight_count))
             .view();
 
-        let mut list: iced::widget::Column<Element<'_, Self::Message>> =
-            column![].spacing(8).padding(20);
+        let ctrl = snap.tab(tab_id).unwrap_or(&self.fallback_stream);
+        let mut cfg = VirtualStreamConfig::new(format!("bookmarks_scroller_{tab_id}"));
+        cfg.width_mode = CardWidthMode::Expand;
 
-        for (idx, item) in self.entries.iter().enumerate() {
-            let open_btn = button(
-                row![
-                    text(item.title.clone()).size(14).color(p.text_primary),
-                    text(item.target_uri.clone()).size(12).color(p.text_muted),
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .padding([8, 12])
-            .on_press(BookmarksMessage::OpenTarget(item.target_uri.clone()));
-
-            let unread_btn =
-                button(text(if item.unread { "Unread: ON" } else { "Unread: OFF" }).size(11))
-                    .padding([6, 10])
-                    .on_press(BookmarksMessage::ToggleUnread(tab_id, idx));
-
-            let pin_btn =
-                button(text(if item.pinned { "Pinned: ON" } else { "Pinned: OFF" }).size(11))
-                    .padding([6, 10])
-                    .on_press(BookmarksMessage::TogglePinned(tab_id, idx));
-
-            let off_btn = button(
-                text(if item.offline {
-                    "Alert: OFFLINE"
+        let stream = ctrl.view_cards(
+            self.entries.len(),
+            Some(ctrl.focused_idx()),
+            cfg,
+            |idx| {
+                let item = &self.entries[idx];
+                (
+                    item.id,
+                    UniversalCardSpec {
+                        header_items: vec![
+                            HeaderItemSpec {
+                                label: Cow::Borrowed(if item.offline { "OFFLINE" } else { "READY" }),
+                                font_size: 11.0,
+                                horizontal_padding: 12.0,
+                            },
+                            HeaderItemSpec {
+                                label: Cow::Borrowed(&item.title),
+                                font_size: 13.0,
+                                horizontal_padding: 0.0,
+                            },
+                        ],
+                        right_header_items: vec![HeaderItemSpec {
+                            label: Cow::Borrowed("Open →"),
+                            font_size: 12.0,
+                            horizontal_padding: 16.0,
+                        }],
+                        body_text: Some(Cow::Borrowed(&item.summary)),
+                        ..UniversalCardSpec::default()
+                    },
+                )
+            },
+            |idx, width_len, _outer_w| {
+                let item = &self.entries[idx];
+                let border = if item.offline {
+                    Some((p.danger, 2.0))
+                } else if item.pinned {
+                    Some((p.accent_orange, 2.0))
+                } else if item.unread {
+                    Some((p.accent, 1.5))
                 } else {
-                    "Status: OK"
-                })
-                .size(11),
-            )
-            .padding([6, 10])
-            .on_press(BookmarksMessage::ToggleOffline(tab_id, idx));
+                    None
+                };
 
-            let status_pill = if item.offline {
-                toolbar_pill("OFFLINE", &p)
-            } else {
-                toolbar_pill("READY", &p)
-            };
+                let card = UniversalCard::new(idx, &p)
+                    .id(format!("bookmark_card_{tab_id}_{idx}"))
+                    .width(width_len)
+                    .focused(idx == ctrl.focused_idx())
+                    .semantic_border(border)
+                    .on_press(BookmarksMessage::Stream(
+                        tab_id,
+                        VirtualStreamMessage::FocusItem {
+                            index: idx,
+                            sub_key: None,
+                        },
+                    ))
+                    .on_middle_press(BookmarksMessage::OpenTargetBackground(
+                        item.target_uri.clone(),
+                    ))
+                    .push_header_item(universal_card_pill(
+                        if item.offline { "OFFLINE" } else { "READY" },
+                        &p,
+                    ))
+                    .push_header_item(text(item.title.clone()).size(13).color(p.accent).boxed())
+                    .push_header_item(
+                        text(item.target_uri.clone())
+                            .size(11)
+                            .color(p.text_muted)
+                            .boxed(),
+                    )
+                    .push_right_header_item(universal_card_action_button(
+                        if item.unread { "Unread: ON" } else { "Unread: OFF" },
+                        Some(BookmarksMessage::ToggleUnread(tab_id, idx)),
+                        &p,
+                    ))
+                    .push_right_header_item(universal_card_action_button(
+                        if item.pinned { "Pinned: ON" } else { "Pinned: OFF" },
+                        Some(BookmarksMessage::TogglePinned(tab_id, idx)),
+                        &p,
+                    ))
+                    .push_right_header_item(universal_card_action_button(
+                        if item.offline { "Alert: OFFLINE" } else { "Status: OK" },
+                        Some(BookmarksMessage::ToggleOffline(tab_id, idx)),
+                        &p,
+                    ))
+                    .push_right_header_item(universal_card_action_button(
+                        "Open →",
+                        Some(BookmarksMessage::OpenTarget(item.target_uri.clone())),
+                        &p,
+                    ))
+                    .body(ctrl.selectable_body(
+                        idx,
+                        item.id,
+                        None,
+                        &item.summary,
+                        &p,
+                        1.0,
+                        13.0,
+                        move |m| BookmarksMessage::Stream(tab_id, m),
+                    ))
+                    .into_element();
+                (item.id, card)
+            },
+            move |m| BookmarksMessage::Stream(tab_id, m),
+        );
 
-            list = list.push(
-                row![open_btn, status_pill, unread_btn, pin_btn, off_btn]
-                    .spacing(6)
-                    .align_y(Alignment::Center)
-                    .boxed(),
-            );
-        }
-
-        PageLayout::view(
-            toolbar,
-            scrollable(list)
-                .auto_scroll(true)
-                .height(Length::Fill)
-                .boxed(),
-            &p,
-        )
+        PageLayout::view(toolbar, stream, &p)
     }
 }
 
@@ -747,7 +876,7 @@ fn main() -> iced::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bough_iced::{ShellCommand, ShellMessage};
+    use bough_iced::{ShellCommand, ShellMessage, VirtualStreamMessage};
 
     #[test]
     fn test_multi_view_cross_plugin_routing_and_badges() {
@@ -762,12 +891,30 @@ mod tests {
         let (mut shell, _) = BrowserShell::new(profile, build_demo_router());
         assert_eq!(shell.focused_tree().expect("focused tree").nodes.len(), 2);
 
-        // Select child bookmarks tab and toggle offline alert badge
+        // Select child bookmarks tab and focus card #2 via VirtualStreamController
         let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::SelectNextTab));
         let bookmarks_tab = shell
             .focused_tree()
             .and_then(|t| t.active_tab_id)
             .unwrap_or(0);
+        let _ = shell.send_plugin_message::<BookmarksPlugin>(
+            "bookmarks",
+            BookmarksMessage::Stream(
+                bookmarks_tab,
+                VirtualStreamMessage::FocusItem {
+                    index: 2,
+                    sub_key: None,
+                },
+            ),
+        );
+        assert_eq!(
+            shell
+                .plugin_tabs::<BookmarksPlugin>("bookmarks")
+                .and_then(|s| s.get(bookmarks_tab))
+                .map(|ctrl| ctrl.focused_idx()),
+            Some(2)
+        );
+
         let _ = shell.send_plugin_message::<BookmarksPlugin>(
             "bookmarks",
             BookmarksMessage::ToggleOffline(bookmarks_tab, 0),

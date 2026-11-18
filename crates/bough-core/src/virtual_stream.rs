@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -22,6 +24,31 @@ pub const VIRTUAL_STREAM_SENTINEL_START: u64 = u64::MAX - 16;
 /// virtualization spacer or placeholder sentinels.
 pub fn clamp_stream_item_key(raw: u64) -> u64 {
     raw.min(VIRTUAL_STREAM_SENTINEL_START - 1)
+}
+
+/// Identifies a root stream item (`sub_key: None`) or an intra-card sub-item (`sub_key: Some(...)`)
+/// for per-item inline media expansion, tall-body expansion, and window-hydrated text buffers.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StreamItemKey<SubKey = ()> {
+    pub item_key: u64,
+    pub sub_key: Option<SubKey>,
+}
+
+impl<SubKey> StreamItemKey<SubKey> {
+    pub fn new(item_key: u64, sub_key: Option<SubKey>) -> Self {
+        Self {
+            item_key: clamp_stream_item_key(item_key),
+            sub_key,
+        }
+    }
+
+    pub fn root(item_key: u64) -> Self {
+        Self::new(item_key, None)
+    }
+
+    pub fn sub(item_key: u64, sub_key: SubKey) -> Self {
+        Self::new(item_key, Some(sub_key))
+    }
 }
 
 /// Horizontal sizing rule for stream cards specifying shrink-to-fit width up to an optional cap
@@ -71,6 +98,57 @@ impl VirtualStreamPlan {
             .clone()
             .chain(self.second_range.clone().into_iter().flatten())
     }
+
+    /// Returns the up-to-two non-empty index ranges requiring UI buffer hydration, derived
+    /// directly from this plan's mounted slices so mounted cards and hydrated buffers never drift.
+    pub fn hydration_ranges(&self) -> [Option<Range<usize>>; 2] {
+        [
+            (!self.first_range.is_empty()).then(|| self.first_range.clone()),
+            self.second_range
+                .as_ref()
+                .filter(|r| !r.is_empty())
+                .cloned(),
+        ]
+    }
+
+    /// Returns `true` if `index` lies inside the active hydration window of this plan.
+    pub fn is_hydrated(&self, index: usize) -> bool {
+        self.contains(index)
+    }
+
+    /// Iterates over every item index in the active hydration window in ascending order.
+    pub fn hydration_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.mounted_indices()
+    }
+}
+
+/// Returns `true` when `index` falls inside the exact-shaping geometry lookahead window (`<= 220`
+/// total items, within `±64` items of `focused_vis_idx` or current scroll-ratio center, or in the
+/// trailing `48` items).
+pub fn is_within_geometry_lookahead(
+    index: usize,
+    len: usize,
+    focused_vis_idx: Option<usize>,
+    scroll_y: f32,
+    content_height: f32,
+) -> bool {
+    if len <= 220 || index + 48 >= len {
+        return true;
+    }
+    if let Some(f) = focused_vis_idx {
+        let f_chunk = (f / VIRTUAL_STREAM_CHUNK_SIZE) * VIRTUAL_STREAM_CHUNK_SIZE;
+        if index.abs_diff(f_chunk) <= 64 {
+            return true;
+        }
+    }
+    let ratio = if content_height > 1.0 {
+        (scroll_y / content_height).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let approx_scroll_idx = ((ratio * (len as f32)).round() as usize).min(len.saturating_sub(1));
+    let s_chunk = (approx_scroll_idx / VIRTUAL_STREAM_CHUNK_SIZE) * VIRTUAL_STREAM_CHUNK_SIZE;
+    index.abs_diff(s_chunk) <= 64
 }
 
 /// Pending post-layout scroll alignment or boundary-snap target tracked across two-phase
@@ -91,6 +169,28 @@ pub enum StreamScrollTarget<SubKey = ()> {
     SnapEnd,
 }
 
+/// Post-toggle viewport stabilization request queued when an item's inline media or collapsible
+/// body expands or collapses, evaluated once the next layout pass settles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamPostLayoutCheck<SubKey = ()> {
+    ExpandedMedia {
+        index: usize,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        is_expanded: bool,
+    },
+    ExpandedCard {
+        index: usize,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+    },
+    CollapsedCard {
+        index: usize,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+    },
+}
+
 /// Outcome of processing a viewport scroll update on [`VirtualStream`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScrollUpdateOutcome<SubKey = ()> {
@@ -105,7 +205,7 @@ pub struct ScrollUpdateOutcome<SubKey = ()> {
 /// Toolkit-free state for a windowed vertical sequence of cards or items, tracking root and
 /// optional intra-card `SubKey` focus, scroll metrics with sub-pixel deadband filtering,
 /// symmetrical viewport focus clamping, and pending two-phase scroll stabilization targets.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct VirtualStream<SubKey = ()> {
     pub focused_idx: usize,
     pub sub_focus: Option<SubKey>,
@@ -116,6 +216,26 @@ pub struct VirtualStream<SubKey = ()> {
     pub content_height: f32,
     pub suppress_next_scroll_focus_clamp: bool,
     pub pending_scroll_realign: Option<StreamScrollTarget<SubKey>>,
+    pub pending_post_layout_check: Option<StreamPostLayoutCheck<SubKey>>,
+    pub expanded_media: HashSet<StreamItemKey<SubKey>>,
+    pub expanded_bodies: HashSet<StreamItemKey<SubKey>>,
+}
+
+impl<SubKey: Eq + Hash> PartialEq for VirtualStream<SubKey> {
+    fn eq(&self, other: &Self) -> bool {
+        self.focused_idx == other.focused_idx
+            && self.sub_focus == other.sub_focus
+            && self.scroll_y == other.scroll_y
+            && self.viewport_y == other.viewport_y
+            && self.viewport_width == other.viewport_width
+            && self.viewport_height == other.viewport_height
+            && self.content_height == other.content_height
+            && self.suppress_next_scroll_focus_clamp == other.suppress_next_scroll_focus_clamp
+            && self.pending_scroll_realign == other.pending_scroll_realign
+            && self.pending_post_layout_check == other.pending_post_layout_check
+            && self.expanded_media == other.expanded_media
+            && self.expanded_bodies == other.expanded_bodies
+    }
 }
 
 impl<SubKey> Default for VirtualStream<SubKey> {
@@ -136,9 +256,144 @@ impl<SubKey> VirtualStream<SubKey> {
             content_height: 1000.0,
             suppress_next_scroll_focus_clamp: false,
             pending_scroll_realign: None,
+            pending_post_layout_check: None,
+            expanded_media: HashSet::new(),
+            expanded_bodies: HashSet::new(),
+        }
+    }
+}
+
+impl<SubKey: Eq + Hash> VirtualStream<SubKey> {
+
+    pub fn is_media_expanded(&self, item_key: u64, sub_key: Option<&SubKey>) -> bool
+    where
+        SubKey: Clone,
+    {
+        let key = StreamItemKey::new(item_key, sub_key.cloned());
+        self.expanded_media.contains(&key)
+    }
+
+    pub fn is_root_media_expanded(&self, item_key: u64) -> bool {
+        self.expanded_media.contains(&StreamItemKey::root(item_key))
+    }
+
+    /// Toggles inline media expansion for `(item_key, sub_key)`, returning `true` when now expanded
+    /// and `false` when collapsed.
+    pub fn toggle_media_expanded(&mut self, item_key: u64, sub_key: Option<SubKey>) -> bool {
+        let key = StreamItemKey::new(item_key, sub_key);
+        if self.expanded_media.remove(&key) {
+            false
+        } else {
+            self.expanded_media.insert(key);
+            true
         }
     }
 
+    pub fn set_media_expanded(
+        &mut self,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        expanded: bool,
+    ) -> bool {
+        let key = StreamItemKey::new(item_key, sub_key);
+        if expanded {
+            self.expanded_media.insert(key)
+        } else {
+            self.expanded_media.remove(&key)
+        }
+    }
+
+    pub fn clear_expanded_media(&mut self) {
+        self.expanded_media.clear();
+    }
+
+    pub fn is_body_expanded(&self, item_key: u64, sub_key: Option<&SubKey>) -> bool
+    where
+        SubKey: Clone,
+    {
+        let key = StreamItemKey::new(item_key, sub_key.cloned());
+        self.expanded_bodies.contains(&key)
+    }
+
+    pub fn is_root_body_expanded(&self, item_key: u64) -> bool {
+        self.expanded_bodies.contains(&StreamItemKey::root(item_key))
+    }
+
+    /// Toggles tall-body expansion for `(item_key, sub_key)`, returning `true` when now expanded
+    /// and `false` when collapsed.
+    pub fn toggle_body_expanded(&mut self, item_key: u64, sub_key: Option<SubKey>) -> bool {
+        let key = StreamItemKey::new(item_key, sub_key);
+        if self.expanded_bodies.remove(&key) {
+            false
+        } else {
+            self.expanded_bodies.insert(key);
+            true
+        }
+    }
+
+    pub fn set_body_expanded(
+        &mut self,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        expanded: bool,
+    ) -> bool {
+        let key = StreamItemKey::new(item_key, sub_key);
+        if expanded {
+            self.expanded_bodies.insert(key)
+        } else {
+            self.expanded_bodies.remove(&key)
+        }
+    }
+
+    pub fn set_all_bodies_expanded(
+        &mut self,
+        root_keys: impl IntoIterator<Item = u64>,
+        expanded: bool,
+    ) {
+        for raw_key in root_keys {
+            self.set_body_expanded(raw_key, None, expanded);
+        }
+    }
+
+    pub fn clear_expanded_bodies(&mut self) {
+        self.expanded_bodies.clear();
+    }
+
+    /// Computes a deterministic, order-independent `u64` fingerprint of `expanded_media` and
+    /// `expanded_bodies` suitable for geometry cache invalidation (`0` when nothing is expanded).
+    pub fn expansion_state_hash(&self) -> u64 {
+        if self.expanded_media.is_empty() && self.expanded_bodies.is_empty() {
+            return 0;
+        }
+        fn hash_set_order_independent<K: Hash>(tag: u8, set: &HashSet<K>) -> u64 {
+            let mut xor_acc = 0u64;
+            let mut sum_acc = 0u64;
+            for item in set {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                tag.hash(&mut h);
+                item.hash(&mut h);
+                let val = h.finish();
+                xor_acc ^= val;
+                sum_acc = sum_acc.wrapping_add(val);
+            }
+            let mut out = std::collections::hash_map::DefaultHasher::new();
+            tag.hash(&mut out);
+            set.len().hash(&mut out);
+            xor_acc.hash(&mut out);
+            sum_acc.hash(&mut out);
+            out.finish()
+        }
+
+        let media_h = hash_set_order_independent(1, &self.expanded_media);
+        let body_h = hash_set_order_independent(2, &self.expanded_bodies);
+        let mut combined = std::collections::hash_map::DefaultHasher::new();
+        media_h.hash(&mut combined);
+        body_h.hash(&mut combined);
+        combined.finish()
+    }
+}
+
+impl<SubKey> VirtualStream<SubKey> {
     /// Clamps `focused_idx` into `0..len` (clearing `sub_focus` if `focused_idx` changed or `len == 0`).
     pub fn clamp_focus_index(&mut self, len: usize) {
         if len == 0 {

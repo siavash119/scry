@@ -7,8 +7,12 @@ use bough_core::CardWidthMode;
 use iced::widget::{button, column, container, mouse_area, row, text};
 use iced::{Alignment, Color, Element, Length, Padding, Size, Widget};
 
+use crate::collapsible::{
+    CollapsibleContainer, DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
+    collapsible_toggle_button,
+};
 use crate::media::{
-    compute_fitted_expanded_image_dims, compute_thumbnail_pixel_dims,
+    BuiltCardMedia, compute_fitted_expanded_image_dims, compute_thumbnail_pixel_dims,
     should_push_down_expanded_media,
 };
 use crate::theme::{AppPalette, contrast_text_on_highlight};
@@ -101,6 +105,7 @@ pub struct UniversalCardSpec<'a> {
     pub wrapped_pills: Option<WrappedPillsSpec<'a>>,
     pub body_text: Option<Cow<'a, str>>,
     pub body_max_collapsed_height: Option<f32>,
+    pub is_body_expanded: bool,
     pub footer_min_width: f32,
     pub footer_height: f32,
     pub extra_children_height: f32,
@@ -128,6 +133,7 @@ impl<'a> Default for UniversalCardSpec<'a> {
             wrapped_pills: None,
             body_text: None,
             body_max_collapsed_height: None,
+            is_body_expanded: false,
             footer_min_width: 0.0,
             footer_height: 0.0,
             extra_children_height: 0.0,
@@ -300,10 +306,23 @@ pub fn compute_universal_card_width(
     if let Some(ref body) = spec.body_text
         && !body.is_empty()
     {
-        let bw = measure_exact_text_size(body, s_body, max_right_w)
+        let sz = measure_exact_text_size(body, s_body, max_right_w);
+        right_nat_w = right_nat_w.max(sz.width.ceil());
+        if let Some(cap_h) = spec.body_max_collapsed_height
+            && cap_h.is_finite()
+            && cap_h > 0.0
+            && sz.height > cap_h + 0.5
+        {
+            let btn_w = measure_exact_text_size(
+                DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
+                (11.0 * scale).round(),
+                max_right_w,
+            )
             .width
-            .ceil();
-        right_nat_w = right_nat_w.max(bw);
+            .ceil()
+                + 16.0;
+            right_nat_w = right_nat_w.max(btn_w.min(max_right_w));
+        }
     }
 
     let body_zone_w = if has_media {
@@ -487,10 +506,17 @@ pub fn compute_universal_card_geometry(
             (total_lines.max(1) as f32) * line_h
         };
         let eff_body_h = if let Some(cap_h) = spec.body_max_collapsed_height
+            && cap_h.is_finite()
+            && cap_h > 0.0
             && raw_body_h > cap_h + 0.5
         {
             let toggle_h = (11.0 * scale).round() * 1.3 + 12.0;
-            cap_h + toggle_h
+            let visible_h = if spec.is_body_expanded {
+                raw_body_h
+            } else {
+                cap_h
+            };
+            visible_h + toggle_h
         } else {
             raw_body_h
         };
@@ -755,6 +781,14 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
         self
     }
 
+    /// Attaches a [`BuiltCardMedia`] created via [`crate::media::CardMedia::build`], automatically
+    /// applying its `should_push_down` stacking rule.
+    pub fn card_media(mut self, built: BuiltCardMedia<'a, Message>) -> Self {
+        self.media = Some(built.element);
+        self.should_push_down_media = built.should_push_down;
+        self
+    }
+
     pub fn heading(mut self, title: impl Into<String>, color_override: Option<Color>) -> Self {
         self.heading = Some((title.into(), color_override));
         self
@@ -768,6 +802,83 @@ impl<'a, Message: Clone + 'a> UniversalCard<'a, Message> {
     pub fn body(mut self, body_el: Element<'a, Message>) -> Self {
         self.body = Some(body_el);
         self
+    }
+
+    /// Wraps `body_el` in a height-capped [`CollapsibleContainer`] using default `"▼ Show Full"` /
+    /// `"▲ Collapse"` toggle labels.
+    pub fn collapsible_body(
+        self,
+        body_el: Element<'a, Message>,
+        max_height: f32,
+        is_expanded: bool,
+        on_toggle: Message,
+    ) -> Self {
+        let p = self.palette;
+        let scale = self.font_scale;
+        self.body(
+            CollapsibleContainer::themed(body_el, max_height, is_expanded, on_toggle, &p, scale)
+                .into_element(),
+        )
+    }
+
+    /// Wraps `body_el` in a height-capped [`CollapsibleContainer`] tagged with `container_id`.
+    pub fn collapsible_body_with_id(
+        self,
+        container_id: impl Into<iced::widget::Id>,
+        body_el: Element<'a, Message>,
+        max_height: f32,
+        is_expanded: bool,
+        on_toggle: Message,
+    ) -> Self {
+        let p = self.palette;
+        let scale = self.font_scale;
+        self.body(
+            CollapsibleContainer::themed(body_el, max_height, is_expanded, on_toggle, &p, scale)
+                .id(container_id)
+                .into_element(),
+        )
+    }
+
+    /// Wraps `body_el` in a height-capped [`CollapsibleContainer`] with custom expand/collapse labels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn collapsible_body_with_labels(
+        self,
+        container_id: Option<iced::widget::Id>,
+        body_el: Element<'a, Message>,
+        max_height: f32,
+        is_expanded: bool,
+        expand_label: impl Into<String>,
+        collapse_label: impl Into<String>,
+        on_toggle: Message,
+    ) -> Self {
+        let p = self.palette;
+        let scale = self.font_scale;
+        let btn = collapsible_toggle_button(
+            is_expanded,
+            expand_label,
+            collapse_label,
+            on_toggle,
+            &p,
+            scale,
+        );
+        self.body(
+            CollapsibleContainer::new(
+                body_el,
+                btn,
+                max_height.max(0.0),
+                is_expanded,
+            )
+            .id_maybe(container_id)
+            .into_element(),
+        )
+    }
+
+    /// Convenience alias exposing default expand/collapse labels.
+    pub fn default_collapsible_labels() -> (&'static str, &'static str) {
+        (
+            DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
+            DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL,
+        )
     }
 
     pub fn footer(mut self, footer_el: Element<'a, Message>) -> Self {
