@@ -670,17 +670,16 @@ impl MediaCache {
 
     /// Resolves a decoded, size-capped RGBA [`iced::widget::image::Handle`] for `key`, checking
     /// the handle cache first, then `private_bytes` for [`MediaKey::Ephemeral`] or disk for [`MediaKey::Disk`].
-    pub fn resolve_handle(&self, key: impl Into<MediaKey>) -> iced::widget::image::Handle {
-        let key = key.into();
+    pub fn resolve_handle_ref(&self, key: &MediaKey) -> iced::widget::image::Handle {
         if let Ok(guard) = self.handles.read()
-            && let Some(existing) = guard.get(&key)
+            && let Some(existing) = guard.get(key)
         {
             return existing.clone();
         }
 
-        let decoded = match &key {
+        let decoded = match key {
             MediaKey::Ephemeral(_) => self
-                .get_private_bytes(&key)
+                .get_private_bytes(key)
                 .and_then(|bytes| load_image_handle_from_bytes(&bytes)),
             MediaKey::Disk(path) => try_load_image_handle_from_path(path),
         };
@@ -693,9 +692,14 @@ impl MediaCache {
             if guard.len() >= MAX_CACHED_IMAGE_HANDLES {
                 guard.clear();
             }
-            guard.insert(key, handle.clone());
+            guard.insert(key.clone(), handle.clone());
         }
         handle
+    }
+
+    pub fn resolve_handle(&self, key: impl Into<MediaKey>) -> iced::widget::image::Handle {
+        let key = key.into();
+        self.resolve_handle_ref(&key)
     }
 
     pub fn invalidate_handle(&self, key: impl Into<MediaKey>) {
