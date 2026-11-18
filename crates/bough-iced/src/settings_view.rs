@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use bough_core::{
     CustomColors, ImageScalingMode, KeybindCollision, PluginKeybindSpec, ShellCommand,
-    ShellSettings, ThemePreset, default_shell_keybinds, parse_keybind_sequence_csv,
+    ShellSettings, ThemePreset, default_shell_keybinds, default_stream_keybind_specs,
+    parse_keybind_sequence_csv,
 };
 use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Size, Widget};
@@ -41,9 +42,12 @@ pub(crate) enum ColorDraftKey {
     Plugin { plugin_id: String, field: String },
 }
 
+pub(crate) const UNIFIED_FEED_KEYBIND_SCOPE: &str = "__unified_feed__";
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum KeybindDraftKey {
     Shell(String),
+    Stream(String),
     Plugin {
         plugin_id: String,
         action_id: String,
@@ -136,6 +140,12 @@ pub(crate) enum ShellSettingsMessage {
     },
     ResetShellKeybind(String),
     ResetAllShellKeybinds,
+    SetStreamKeybind {
+        action_id: String,
+        raw_csv: String,
+    },
+    ResetStreamKeybind(String),
+    ResetAllStreamKeybinds,
     SetPluginKeybind {
         plugin_id: String,
         action_id: String,
@@ -1235,6 +1245,134 @@ fn view_keybindings_section<'a>(
             shell_rows.boxed(),
             &p,
         ));
+    }
+
+    // 1b. Built-in Stream (Container Unified Feed) Keybinds
+    if !ctx.is_standalone || !shell_settings.stream_keybinds.is_empty() {
+        let stream_specs = default_stream_keybind_specs();
+        let has_stream_overrides = !shell_settings.stream_keybinds.is_empty()
+            || ctx
+                .keybind_drafts
+                .keys()
+                .any(|k| matches!(k, KeybindDraftKey::Stream(_)));
+        let mut stream_rows: iced::widget::Column<Element<'a, ShellSettingsMessage>> =
+            column![].spacing(6);
+        let mut any_stream_shown = false;
+
+        for spec in &stream_specs {
+            let effective_seqs = shell_settings
+                .stream_keybinds
+                .get(&spec.action_id)
+                .unwrap_or(&spec.default_sequences);
+            let effective_csv = effective_seqs.join(", ");
+            let draft_key = KeybindDraftKey::Stream(spec.action_id.clone());
+            let shown_csv = ctx
+                .keybind_drafts
+                .get(&draft_key)
+                .cloned()
+                .unwrap_or_else(|| effective_csv.clone());
+
+            if !filter_lower.is_empty()
+                && !spec.action_id.to_lowercase().contains(&filter_lower)
+                && !spec.label.to_lowercase().contains(&filter_lower)
+                && !"unified feed stream navigation".contains(&filter_lower)
+                && !effective_csv.to_lowercase().contains(&filter_lower)
+                && !shown_csv.to_lowercase().contains(&filter_lower)
+            {
+                continue;
+            }
+            any_stream_shown = true;
+
+            let is_modified = effective_seqs != &spec.default_sequences;
+            let is_invalid = parse_keybind_sequence_csv(&shown_csv).is_err();
+            let show_row_reset = is_modified
+                || is_invalid
+                || (ctx.keybind_drafts.contains_key(&draft_key)
+                    && shown_csv != spec.default_sequences.join(", "));
+
+            let aid_in = spec.action_id.clone();
+            let aid_rst = spec.action_id.clone();
+            let collision_opt = ctx.collisions.iter().find(|c| {
+                c.plugin_id == UNIFIED_FEED_KEYBIND_SCOPE && c.plugin_action_id == spec.action_id
+            });
+
+            let label_str = if is_modified {
+                format!("{} •", spec.label)
+            } else {
+                spec.label.clone()
+            };
+            let label_color = if is_modified { p.accent } else { p.text_primary };
+            let mut label_col: iced::widget::Column<Element<'a, ShellSettingsMessage>> =
+                column![text(label_str).size(13).color(label_color).boxed()].spacing(2);
+            if let Some(col_info) = collision_opt {
+                label_col = label_col.push(
+                    text(format!(
+                        "⚠ Overlaps Shell '{}'",
+                        col_info.shell_command.description()
+                    ))
+                    .size(11)
+                    .color(p.accent_orange)
+                    .boxed(),
+                );
+            }
+
+            let input_w = if stack_rows {
+                Length::Fill
+            } else {
+                Length::Fixed(190.0)
+            };
+            let input = text_input("Unbound", shown_csv)
+                .size(12)
+                .padding([5, 8])
+                .width(input_w)
+                .style(move |_theme, status| validated_text_input_style(&p, status, is_invalid))
+                .on_input(move |v| ShellSettingsMessage::SetStreamKeybind {
+                    action_id: aid_in.clone(),
+                    raw_csv: v,
+                });
+
+            let reset_slot: Element<'a, ShellSettingsMessage> = if show_row_reset {
+                settings_reset_chip("Reset", &p, ShellSettingsMessage::ResetStreamKeybind(aid_rst))
+            } else {
+                Space::new().width(Length::Fixed(46.0)).boxed()
+            };
+            let right_controls = row![input.boxed(), reset_slot]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .boxed();
+            let row_el: Element<'a, ShellSettingsMessage> = if stack_rows {
+                column![label_col.boxed(), right_controls]
+                    .spacing(4)
+                    .width(Length::Fill)
+                    .boxed()
+            } else {
+                row![
+                    container(label_col.boxed()).width(Length::Fill),
+                    right_controls,
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .width(Length::Fill)
+                .boxed()
+            };
+            stream_rows = stream_rows.push(row_el);
+        }
+
+        if any_stream_shown || filter_lower.is_empty() {
+            let stream_reset = has_stream_overrides.then(|| {
+                (
+                    "Reset Section".to_string(),
+                    ShellSettingsMessage::ResetAllStreamKeybinds,
+                )
+            });
+            col = col.push(settings_card(
+                "Unified Feed",
+                Some("Built-in cross-plugin Container Unified Feed stream navigation shortcuts."),
+                stream_reset,
+                stream_rows.boxed(),
+                &p,
+            ));
+        }
     }
 
     // 2. Per-Plugin Keybinds

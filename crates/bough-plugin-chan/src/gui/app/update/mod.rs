@@ -102,7 +102,7 @@ impl ChanPlugin {
                     let is_private = key.is_ephemeral();
                     media.insert_gif(key, anim, is_private);
                     for (_id, state) in tabs.iter_live() {
-                        if !state.expanded_media.is_empty()
+                        if !state.is_media_expansion_empty()
                             && let Ok(mut guard) = state.measured_layout_cache.write()
                         {
                             guard.card_heights.clear();
@@ -146,13 +146,12 @@ impl ChanPlugin {
                     && let Some(tab_kind) = Self::tab_kind(topo, tab_id)
                     && let Some(state) = tabs.get_mut(tab_id)
                     && let Some(exp_path) = state
-                        .expanded_media
-                        .iter()
+                        .expanded_media_paths()
+                        .into_iter()
                         .find(|p| p.last() == Some(&post_no))
-                        .cloned()
                     && state.is_focused_media_path(&tab_kind, &exp_path, &self.compiled_filters)
                 {
-                    state.pending_media_check_path = Some(exp_path);
+                    state.set_pending_media_check(exp_path);
                 }
                 Task::none()
             }
@@ -960,14 +959,12 @@ impl ChanPlugin {
                     let (realign_nav, view_mode) = {
                         let state = tabs.entry_or_default(id, is_private);
                         let new_y = viewport.absolute_offset().y;
-                        let prior_vs =
-                            state.archive_virtual_stream(state.viewport_width, state.viewport_height);
                         if state.pending_scroll_realign.is_none()
-                            && prior_vs.is_within_scroll_deadband(
+                            && state.stream.is_within_scroll_deadband(
                                 new_y,
+                                viewport.content.height,
                                 viewport.bounds.width,
                                 viewport.bounds.height,
-                                viewport.content.height,
                             )
                         {
                             return Task::none();
@@ -981,7 +978,7 @@ impl ChanPlugin {
                         state.viewport_width = viewport.bounds.width;
                         state.content_height = viewport.content.height;
                         let inserted = state.ensure_comment_contents_for_scroll();
-                        let nav = state.pending_scroll_realign.take().filter(|_| inserted);
+                        let nav = state.take_pending_scroll_realign_nav().filter(|_| inserted);
                         if !suppress_clamp
                             && !y_unchanged
                             && nav.is_none()
@@ -1023,20 +1020,21 @@ impl ChanPlugin {
                                             })
                                             .collect()
                                     };
-                                    let cur_vis_idx = filtered
-                                        .binary_search_by_key(&state.focused_idx, |&(orig_i, _)| {
-                                            orig_i
-                                        })
-                                        .unwrap_or_else(|pos| {
-                                            pos.min(filtered.len().saturating_sub(1))
-                                        });
-                                    let mut vstream = state.archive_virtual_stream(
-                                        viewport.bounds.width,
-                                        viewport.bounds.height,
-                                    );
-                                    vstream.focused_idx = cur_vis_idx;
-                                    if vstream.clamp_focus_to_viewport(&vis_heights, 12.0, 12.0) {
-                                        filtered.get(vstream.focused_idx).map(|&(orig_i, _)| orig_i)
+                                    let mut raw_bounds = Vec::with_capacity(filtered.len());
+                                    let mut cursor = 12.0f32;
+                                    for (vis_i, &(orig_i, _)) in filtered.iter().enumerate() {
+                                        let h = vis_heights[vis_i];
+                                        let top = cursor;
+                                        let bottom = cursor + h;
+                                        raw_bounds.push((orig_i, top, bottom));
+                                        cursor = bottom + 12.0;
+                                    }
+                                    let raw_total_h = cursor.max(1.0);
+                                    if state
+                                        .stream
+                                        .clamp_focus_to_viewport_bounds(&raw_bounds, raw_total_h)
+                                    {
+                                        Some(state.focused_idx)
                                     } else {
                                         None
                                     }
@@ -1044,11 +1042,8 @@ impl ChanPlugin {
                             } else {
                                 None
                             };
-                            if let Some(new_orig_idx) = clamped_orig_idx
-                                && new_orig_idx != state.focused_idx
-                            {
-                                state.focused_idx = new_orig_idx;
-                                state.focused_nested_path = None;
+                            if let Some(new_orig_idx) = clamped_orig_idx {
+                                state.set_focused_nested_path(None);
                                 state.ensure_comment_content_at(new_orig_idx);
                             }
                         }
@@ -1100,7 +1095,7 @@ impl ChanPlugin {
                     (base_y + delta).max(0.0)
                 };
                 if clear_realign {
-                    state.pending_scroll_realign = None;
+                    state.set_pending_scroll_realign_nav(None);
                 }
                 state.suppress_next_scroll_focus_clamp = true;
             }
@@ -1114,7 +1109,7 @@ impl ChanPlugin {
             && let Some(id) = topo.active_tab
             && let Some(state) = tabs.get_mut(id)
         {
-            state.pending_scroll_realign = None;
+            state.set_pending_scroll_realign_nav(None);
             state.suppress_next_scroll_focus_clamp = false;
         }
         Task::none()
@@ -1136,9 +1131,9 @@ impl ChanPlugin {
                 let selected =
                     state.is_focused_media_path(tab_kind, &path, &self.compiled_filters);
                 let p_target = if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
-                    if let Some(ref nested) = state.focused_nested_path
+                    if let Some(nested) = state.focused_nested_path()
                         && nested.len() > 1
-                        && (path == nested.as_slice()
+                        && (path == nested
                             || (path.len() == 1 && nested.last() == path.first()))
                     {
                         Some(crate::gui::components::thread_view::post_path_card_id(

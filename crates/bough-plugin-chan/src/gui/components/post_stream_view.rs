@@ -1,14 +1,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bough_core::{VIRTUAL_STREAM_THRESHOLD, is_within_geometry_lookahead};
 use bough_iced::{
-    BOTTOM_SPACER_KEY, KeyedVirtualColumn, MIDDLE_SPACER_KEY, PLACEHOLDER_KEY, PageLayout,
-    TOP_SPACER_KEY, Toolbar, toolbar_button, toolbar_disabled_button_style, toolbar_toggle_button,
+    KeyedVirtualColumn, PLACEHOLDER_KEY, PageLayout, Toolbar, VirtualSliceMountSpec,
+    mount_virtual_stream_slice, toolbar_button, toolbar_disabled_button_style,
+    toolbar_toggle_button,
 };
 use iced::advanced::widget::text::Ellipsis;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Id, Space};
+use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Id};
 use iced::{Alignment, Element, Length, Widget};
 
 use crate::gui::components::container_merged_view::{
@@ -18,7 +18,7 @@ use crate::gui::components::container_merged_view::{
 use crate::gui::components::post_card::{
     build_thread_post_media_with_zoom, compute_stream_post_card_geometry,
     resolve_post_card_width_with_mode, stream_item_cache_key, HeaderItemSpec, PostCard,
-    PostCardWidthSpec, PostMediaLayoutConfig,
+    PostCardWidthSpec, PostMediaLayoutConfig, PostMediaRequest, StreamPostGeometryParams,
 };
 use crate::gui::components::rich_comment::{render_selectable_comment, QuoteAction};
 use crate::gui::components::thread_view::{
@@ -391,9 +391,7 @@ impl PostStreamView {
                 })
                 .boxed()
         } else {
-            let vstream = ctx
-                .tab_state
-                .post_virtual_stream(ctx.viewport_width, ctx.viewport_height);
+            let vstream = &ctx.tab_state.stream;
             let geometry_key = ctx.tab_state.layout_geometry_key_with_card_width(
                 ctx.viewport_width,
                 ctx.viewport_height,
@@ -417,233 +415,68 @@ impl PostStreamView {
                 let vis = ctx
                     .tab_state
                     .stream_visibility(variant.default_board(), ctx.filters);
-                let mut visible_items: Vec<StreamPostRef<'a>> =
-                    Vec::with_capacity(vis.visible_indices.len());
-                for &idx in &vis.visible_indices {
-                    if let Some(item) = stream.get(idx) {
-                        visible_items.push(item);
-                    }
-                }
+                let visible_items: Vec<StreamPostRef<'a>> = vis
+                    .visible_indices
+                    .iter()
+                    .filter_map(|&idx| stream.get(idx))
+                    .collect();
                 let focused_vis_idx = vis
                     .visible_indices
                     .binary_search(&vstream.focused_idx)
                     .ok();
-
                 let rendered_count = visible_items.len();
-                if rendered_count <= VIRTUAL_STREAM_THRESHOLD {
-                    for item in visible_items {
-                        let (card_el, _) = Self::view_single_post(
-                            variant,
-                            stream,
-                            item,
-                            replies_map,
-                            &stream_index,
-                            false,
-                            ctx,
-                        );
-                        let key =
-                            stream_item_cache_key(variant.is_container(), item.board_code, item.post.no);
-                        post_list.push(key, card_el);
-                    }
-                } else {
-                    let mut is_exact_flags = vec![false; rendered_count];
-                    let mut est_heights = vec![0.0f32; rendered_count];
-                    let mut missing_items: Vec<(usize, u64, bool)> = Vec::new();
 
-                    // Snapshot cached card & estimated heights in a single short read lock
-                    if let Ok(guard) = ctx.tab_state.measured_layout_cache.read()
-                        && guard.geometry_key == geometry_key
-                    {
-                        for (vis_i, item) in visible_items.iter().enumerate() {
-                            let key = stream_item_cache_key(
-                                variant.is_container(),
-                                item.board_code,
-                                item.post.no,
-                            );
-                            if let Some(&exact_h) = guard.card_heights.get(&key) {
-                                is_exact_flags[vis_i] = true;
-                                est_heights[vis_i] = exact_h;
-                                continue;
-                            }
-                            let near = is_within_geometry_lookahead(
-                                vis_i,
-                                rendered_count,
-                                focused_vis_idx,
-                                vstream.scroll_y,
-                                vstream.content_height,
-                            );
-                            if !near && let Some(&approx_h) = guard.estimated_heights.get(&key) {
-                                est_heights[vis_i] = approx_h;
-                                continue;
-                            }
-                            missing_items.push((vis_i, key, near));
-                        }
-                    } else {
-                        for (vis_i, item) in visible_items.iter().enumerate() {
-                            let key = stream_item_cache_key(
-                                variant.is_container(),
-                                item.board_code,
-                                item.post.no,
-                            );
-                            let near = is_within_geometry_lookahead(
-                                vis_i,
-                                rendered_count,
-                                focused_vis_idx,
-                                vstream.scroll_y,
-                                vstream.content_height,
-                            );
-                            missing_items.push((vis_i, key, near));
-                        }
-                    }
-
-                    let mut newly_measured: Vec<(u64, f32, f32, bool)> =
-                        Vec::with_capacity(missing_items.len());
-                    for (vis_i, key, near) in missing_items {
+                mount_virtual_stream_slice(
+                    &mut post_list,
+                    VirtualSliceMountSpec {
+                        stream: vstream,
+                        cache: &ctx.tab_state.measured_layout_cache,
+                        geometry_key,
+                        len: rendered_count,
+                        focused_vis_idx,
+                        spacing: 12.0,
+                        unvirtualized: false,
+                        skip_premeasure_below_threshold: true,
+                        viewport_height_override: Some(ctx.viewport_height),
+                    },
+                    |vis_i| {
+                        let item = &visible_items[vis_i];
+                        stream_item_cache_key(variant.is_container(), item.board_code, item.post.no)
+                    },
+                    |vis_i, exact| {
                         let item = &visible_items[vis_i];
                         let is_matched = ctx
                             .highlight_matches
-                            .map(|m| m.contains(&item.index))
-                            .unwrap_or(false);
-                        let (w, h) = compute_stream_post_card_geometry(
+                            .is_some_and(|m| m.contains(&item.index));
+                        compute_stream_post_card_geometry(
                             &ctx.tab_state.inner,
                             item,
-                            variant.is_container(),
                             &stream_index,
-                            ctx.font_scale,
-                            ctx.viewport_width,
-                            ctx.viewport_height,
-                            ctx.post_card_width_mode,
-                            ctx.post_card_max_width,
+                            StreamPostGeometryParams {
+                                is_container: variant.is_container(),
+                                font_scale: ctx.font_scale,
+                                viewport_width: ctx.viewport_width,
+                                viewport_height: ctx.viewport_height,
+                                width_mode: ctx.post_card_width_mode,
+                                max_card_width: ctx.post_card_max_width,
+                            },
                             is_matched,
-                            near,
-                        );
-                        is_exact_flags[vis_i] = near;
-                        newly_measured.push((key, w, h, near));
-                        est_heights[vis_i] = h;
-                    }
-
-                    let mut vplan = vstream.plan(&est_heights, focused_vis_idx);
-
-                    // Ensure every card inside the chosen mounted slices has an exact pre-layout height
-                    let mut heights_refined = false;
-                    for range in [Some(vplan.first_range.clone()), vplan.second_range.clone()]
-                        .into_iter()
-                        .flatten()
-                    {
-                        for vis_i in range {
-                            if is_exact_flags[vis_i] {
-                                continue;
-                            }
-                            let item = &visible_items[vis_i];
-                            let key = stream_item_cache_key(
-                                variant.is_container(),
-                                item.board_code,
-                                item.post.no,
-                            );
-                            let is_matched = ctx
-                                .highlight_matches
-                                .map(|m| m.contains(&item.index))
-                                .unwrap_or(false);
-                            let (exact_w, exact_h) = compute_stream_post_card_geometry(
-                                &ctx.tab_state.inner,
-                                item,
-                                variant.is_container(),
-                                &stream_index,
-                                ctx.font_scale,
-                                ctx.viewport_width,
-                                ctx.viewport_height,
-                                ctx.post_card_width_mode,
-                                ctx.post_card_max_width,
-                                is_matched,
-                                true,
-                            );
-                            is_exact_flags[vis_i] = true;
-                            newly_measured.push((key, exact_w, exact_h, true));
-                            if (est_heights[vis_i] - exact_h).abs() >= 0.5 {
-                                est_heights[vis_i] = exact_h;
-                                heights_refined = true;
-                            }
-                        }
-                    }
-                    if heights_refined {
-                        vplan = vstream.plan(&est_heights, focused_vis_idx);
-                    }
-
-                    if !newly_measured.is_empty()
-                        && let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write()
-                    {
-                        guard.ensure_key(geometry_key);
-                        for (key, w, h, exact) in newly_measured {
-                            if exact {
-                                guard.card_heights.insert(key, h);
-                                guard.card_widths.insert(key, w);
-                            } else {
-                                guard.estimated_heights.insert(key, h);
-                            }
-                        }
-                    }
-
-                    if vplan.top_spacer_px > 0.0 {
-                        post_list.push(
-                            TOP_SPACER_KEY,
-                            Space::new()
-                                .width(Length::Fill)
-                                .height(Length::Fixed(vplan.top_spacer_px))
-                                .boxed(),
-                        );
-                    }
-                    for &item in &visible_items[vplan.first_range] {
-                        let (card_el, _) = Self::view_single_post(
+                            exact,
+                        )
+                    },
+                    |vis_i, _| {
+                        Self::view_single_post(
                             variant,
                             stream,
-                            item,
+                            visible_items[vis_i],
                             replies_map,
                             &stream_index,
                             false,
                             ctx,
-                        );
-                        let key =
-                            stream_item_cache_key(variant.is_container(), item.board_code, item.post.no);
-                        post_list.push(key, card_el);
-                    }
-                    if let Some(second_range) = vplan.second_range {
-                        if vplan.middle_spacer_px > 0.0 {
-                            post_list.push(
-                                MIDDLE_SPACER_KEY,
-                                Space::new()
-                                    .width(Length::Fill)
-                                    .height(Length::Fixed(vplan.middle_spacer_px))
-                                    .boxed(),
-                            );
-                        }
-                        for &item in &visible_items[second_range] {
-                            let (card_el, _) = Self::view_single_post(
-                                variant,
-                                stream,
-                                item,
-                                replies_map,
-                                &stream_index,
-                                false,
-                                ctx,
-                            );
-                            let key = stream_item_cache_key(
-                                variant.is_container(),
-                                item.board_code,
-                                item.post.no,
-                            );
-                            post_list.push(key, card_el);
-                        }
-                    }
-                    if vplan.bottom_spacer_px > 0.0 {
-                        post_list.push(
-                            BOTTOM_SPACER_KEY,
-                            Space::new()
-                                .width(Length::Fill)
-                                .height(Length::Fixed(vplan.bottom_spacer_px))
-                                .boxed(),
-                        );
-                    }
-                }
+                        )
+                        .0
+                    },
+                );
 
                 if rendered_count == 0 && view_mode == ThreadViewMode::SelectedOnly {
                     post_list.push(
@@ -848,21 +681,24 @@ impl PostStreamView {
         let (file_info_element, media_element, should_push_down, _) =
             build_thread_post_media_with_zoom(
                 ctx.with_thumbnail_size(thumb_size),
-                board_code,
-                thread_no,
-                post,
-                &current_path,
-                media_mode,
-                (!for_screenshot)
-                    .then(|| PostStreamMessage::ToggleExpandMedia(current_path.clone())),
-                (!for_screenshot)
-                    .then(|| PostStreamMessage::ToggleZoomMedia(current_path.clone())),
-                (!for_screenshot).then_some(PostStreamMessage::OpenMediaExternal(post.no)),
-                PostMediaLayoutConfig {
-                    max_inner_width: max_card_inner_w,
-                    max_expanded_height: max_exp_h,
-                    col_gap: 12.0,
-                    extra_min_text_width: 0.0,
+                PostMediaRequest {
+                    board_code,
+                    thread_no,
+                    post,
+                    current_path: &current_path,
+                    expansion_mode: media_mode,
+                    on_toggle_media: (!for_screenshot)
+                        .then(|| PostStreamMessage::ToggleExpandMedia(current_path.clone())),
+                    on_toggle_zoom: (!for_screenshot)
+                        .then(|| PostStreamMessage::ToggleZoomMedia(current_path.clone())),
+                    on_open_external: (!for_screenshot)
+                        .then_some(PostStreamMessage::OpenMediaExternal(post.no)),
+                    layout: PostMediaLayoutConfig {
+                        max_inner_width: max_card_inner_w,
+                        max_expanded_height: max_exp_h,
+                        col_gap: 12.0,
+                        extra_min_text_width: 0.0,
+                    },
                 },
             );
 
@@ -896,10 +732,11 @@ impl PostStreamView {
             &current_path,
             replies_map,
             stream_index,
+            for_screenshot,
             ctx,
         );
 
-        let is_root_focused = is_focused && ctx.tab_state.focused_nested_path.is_none();
+        let is_root_focused = is_focused && ctx.tab_state.focused_nested_path().is_none();
         let is_you = ctx.tab_state.is_you_post(post.no);
         let quotes_you = ctx.tab_state.quotes_you_post(post);
         let is_selected = !for_screenshot && ctx.tab_state.is_post_selected(post.no);
@@ -964,7 +801,7 @@ impl PostStreamView {
                             number_prefix: "#",
                             has_number_button: true,
                             has_select_button: !for_screenshot,
-                            has_delete_button: true,
+                            has_delete_button: !for_screenshot,
                             is_you,
                             quotes_you,
                             is_matched,
@@ -1011,6 +848,7 @@ impl PostStreamView {
             .id(variant.card_id(post.no))
             .body_id(variant.body_id(post.no))
             .card_width(card_width_len)
+            .for_screenshot(for_screenshot)
             .focused(is_root_focused)
             .matched(is_matched)
             .selected(is_selected)
@@ -1022,46 +860,50 @@ impl PostStreamView {
             .media(media_element, should_push_down)
             .replies_row(reply_buttons)
             .comment(com_element)
-            .delete_bar(delete_bar)
-            .on_number_click(PostStreamMessage::QuotePostInThread {
-                board_code: board_code.to_string(),
-                thread_no,
-                post_no: post.no,
-            })
-            .on_toggle_you(PostStreamMessage::TogglePostYou(post.no))
-            .on_delete_request(PostStreamMessage::OpenDeletePost(post.no))
-            .on_press(PostStreamMessage::PostFocused(idx));
-
-        if variant.is_container() {
-            let source_badge = mouse_area(
-                container(
-                    text(format!("/{}/#{}", board_code, thread_no))
-                        .size(11)
-                        .wrapping(Wrapping::None)
-                        .color(p.accent),
-                )
-                .padding([1, 4])
-                .style(move |_theme| iced::widget::container::Style {
-                    background: Some(p.bg_input.into()),
-                    border: iced::Border {
-                        color: p.border_color,
-                        width: 1.0,
-                        radius: 3.0.into(),
-                    },
-                    ..Default::default()
-                }),
-            )
-            .on_press(PostStreamMessage::OpenThread {
-                board_code: board_code.to_string(),
-                thread_no,
-                post_no: post.no,
-            })
-            .interaction(iced::mouse::Interaction::Pointer);
-            post_card = post_card.push_leading_header(source_badge);
-        }
+            .delete_bar(delete_bar);
 
         if !for_screenshot {
-            post_card = post_card.on_toggle_select(PostStreamMessage::ToggleSelectPost(post.no));
+            post_card = post_card
+                .on_number_click(PostStreamMessage::QuotePostInThread {
+                    board_code: board_code.to_string(),
+                    thread_no,
+                    post_no: post.no,
+                })
+                .on_toggle_you(PostStreamMessage::TogglePostYou(post.no))
+                .on_delete_request(PostStreamMessage::OpenDeletePost(post.no))
+                .on_toggle_select(PostStreamMessage::ToggleSelectPost(post.no))
+                .on_press(PostStreamMessage::PostFocused(idx));
+        }
+
+        if variant.is_container() {
+            let source_badge_inner = container(
+                text(format!("/{}/#{}", board_code, thread_no))
+                    .size(11)
+                    .wrapping(Wrapping::None)
+                    .color(p.accent),
+            )
+            .padding([1, 4])
+            .style(move |_theme| iced::widget::container::Style {
+                background: Some(p.bg_input.into()),
+                border: iced::Border {
+                    color: p.border_color,
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                ..Default::default()
+            });
+            if for_screenshot {
+                post_card = post_card.push_leading_header(source_badge_inner);
+            } else {
+                let source_badge = mouse_area(source_badge_inner)
+                    .on_press(PostStreamMessage::OpenThread {
+                        board_code: board_code.to_string(),
+                        thread_no,
+                        post_no: post.no,
+                    })
+                    .interaction(iced::mouse::Interaction::Pointer);
+                post_card = post_card.push_leading_header(source_badge);
+            }
         }
 
         for nested_el in nested_elements {
@@ -1077,6 +919,7 @@ impl PostStreamView {
         current_path: &[u64],
         replies_map: &HashMap<u64, Vec<u64>>,
         stream_index: &StreamIndexData,
+        for_screenshot: bool,
         ctx: ViewContext<'a, '_>,
     ) -> (Vec<Element<'a, PostStreamMessage>>, f32) {
         let stream_copy = *stream;
@@ -1098,6 +941,7 @@ impl PostStreamView {
             current_path,
             &find_post,
             replies_map,
+            for_screenshot,
             ctx,
         )
     }

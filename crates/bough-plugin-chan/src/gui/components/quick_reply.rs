@@ -927,7 +927,7 @@ impl QuickReplyPanel {
                 .padding([6, 8])
                 .size(12)
                 .style(move |_t, status| text_editor_style(&p, status))
-                .highlight_with::<BodyTextParser>(
+                .highlight_with::<BodyTextParser<crate::model::api::post::QuoteTarget>>(
                     highlighter_settings,
                     move |hl: BodyHighlight, _theme: &iced::Theme| format_body_highlight(hl, &p),
                 )

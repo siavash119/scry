@@ -59,7 +59,7 @@ impl ChanPlugin {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let state = tabs.entry_or_default(id, is_private);
                     state.focused_idx = idx;
-                    state.focused_nested_path = None;
+                    state.set_focused_nested_path(None);
                     state.ensure_comment_content_at(idx);
                 }
                 Task::none()
@@ -72,7 +72,7 @@ impl ChanPlugin {
                     if let Some(&reply_no) = path.last() {
                         state.ensure_comment_content_for_post_no(reply_no);
                     }
-                    state.focused_nested_path = Some(path);
+                    state.set_focused_nested_path(Some(path));
                 }
                 Task::none()
             }
@@ -176,7 +176,7 @@ impl ChanPlugin {
                         state.viewport_width = viewport.bounds.width;
                         state.content_height = viewport.content.height;
                         let inserted = state.ensure_comment_contents_for_scroll();
-                        let nav = state.pending_scroll_realign.take().filter(|_| inserted);
+                        let nav = state.take_pending_scroll_realign_nav().filter(|_| inserted);
                         if !suppress_clamp
                             && !y_unchanged
                             && nav.is_none()

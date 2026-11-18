@@ -12,7 +12,7 @@ use bough_iced::{
 use crate::gui::components::post_card::{
     estimate_post_card_height, layout_geometry_key_with_card_width, stream_item_cache_key,
 };
-use crate::gui::components::rich_comment::{chan_body_highlighter, chan_token_to_quote_target};
+use crate::gui::components::rich_comment::chan_body_highlighter;
 use crate::model::api::index::IndexPage;
 use crate::model::api::post::QuoteTarget;
 use crate::model::api::{PostSubmissionOutcome, Thread};
@@ -285,10 +285,7 @@ impl TabSession {
                 heights.push(h);
             }
 
-            let vstream = self
-                .inner
-                .post_virtual_stream(self.inner.viewport_width, self.inner.viewport_height);
-            let plan = vstream.plan(&heights, focused_vis_idx);
+            let plan = self.inner.stream.plan(&heights, focused_vis_idx);
 
             let mut hydrated: HashMap<usize, (u64, String)> =
                 HashMap::with_capacity(plan.mounted_count());
@@ -379,9 +376,6 @@ impl TabSession {
     }
 
     fn sync_archive_body_pool(&mut self) -> bool {
-        let vstream = self
-            .inner
-            .archive_virtual_stream(self.inner.viewport_width, self.inner.viewport_height);
         let vis_records: Vec<(u64, u64, String)> = {
             let Some(records) = self.inner.archive_threads() else {
                 return false;
@@ -426,8 +420,8 @@ impl TabSession {
         };
 
         let total_vis = vis_records.len();
-        let focused_vis = Some(vstream.focused_idx.min(total_vis - 1));
-        let plan = vstream.plan(&est_heights, focused_vis);
+        let focused_vis = Some(self.inner.stream.focused_idx.min(total_vis - 1));
+        let plan = self.inner.stream.plan(&est_heights, focused_vis);
 
         let mut inserted_new = false;
         for vis_i in plan.hydration_indices() {
@@ -521,13 +515,15 @@ impl TabSession {
             &self.inner,
             &self.measured_layout_cache,
             item,
-            is_container,
             stream_index,
-            font_scale,
-            self.inner.viewport_width,
-            self.inner.viewport_height,
-            width_mode,
-            max_card_width,
+            crate::gui::components::post_card::StreamPostGeometryParams {
+                is_container,
+                font_scale,
+                viewport_width: self.inner.viewport_width,
+                viewport_height: self.inner.viewport_height,
+                width_mode,
+                max_card_width,
+            },
         )
     }
 
@@ -566,13 +562,15 @@ impl TabSession {
                     model_session,
                     &cache,
                     item,
-                    is_container,
                     stream_index,
-                    font_scale,
-                    model_session.viewport_width,
-                    model_session.viewport_height,
-                    width_mode,
-                    max_card_width,
+                    crate::gui::components::post_card::StreamPostGeometryParams {
+                        is_container,
+                        font_scale,
+                        viewport_width: model_session.viewport_width,
+                        viewport_height: model_session.viewport_height,
+                        width_mode,
+                        max_card_width,
+                    },
                 )
             },
         );
@@ -824,7 +822,7 @@ impl TabSession {
     }
 
     pub fn toggle_sub_post_nesting(&mut self, tab_kind: &TabKind) -> bool {
-        let focused_parent = self.inner.focused_nested_path.clone();
+        let focused_parent = self.inner.stream.sub_focus.clone();
         let expanded = self.inner.toggle_sub_post_nesting(tab_kind);
         if let Some(parent_path) = focused_parent {
             if expanded {
@@ -955,19 +953,18 @@ impl TabSession {
 
     // --- Bough SelectableBody / HydratedBodyPool interaction helpers ---
 
-    fn map_body_outcome(outcome: BodyInteractionOutcome) -> CommentInteractionOutcome {
+    fn map_body_outcome(outcome: BodyInteractionOutcome<QuoteTarget>) -> CommentInteractionOutcome {
+        let into_target = |tok: bough_iced::BodyClickedToken<QuoteTarget>| match tok {
+            bough_iced::BodyClickedToken::Url(url) => QuoteTarget::Url(url),
+            bough_iced::BodyClickedToken::Custom(target) => target,
+        };
         match outcome {
             BodyInteractionOutcome::ScrollDelta(dy) => CommentInteractionOutcome::ScrollDelta(dy),
-            BodyInteractionOutcome::TokenClicked(token) => chan_token_to_quote_target(&token)
-                .map_or(
-                    CommentInteractionOutcome::None,
-                    CommentInteractionOutcome::QuoteClicked,
-                ),
+            BodyInteractionOutcome::TokenClicked(token) => {
+                CommentInteractionOutcome::QuoteClicked(into_target(token))
+            }
             BodyInteractionOutcome::TokenSecondaryClicked(token) => {
-                chan_token_to_quote_target(&token).map_or(
-                    CommentInteractionOutcome::None,
-                    CommentInteractionOutcome::QuoteSecondaryClicked,
-                )
+                CommentInteractionOutcome::QuoteSecondaryClicked(into_target(token))
             }
             BodyInteractionOutcome::Focused | BodyInteractionOutcome::None => {
                 CommentInteractionOutcome::None
@@ -1184,7 +1181,7 @@ mod tests {
         };
         assert_eq!(cached_h, 180.0);
 
-        session.expanded_media.push(vec![100]);
+        session.set_media_expanded_at_path(&[100], true);
         let invalidated_h = {
             let stream = session.post_stream(&kind).unwrap();
             let item = stream.get(0).unwrap();
@@ -1216,17 +1213,12 @@ mod tests {
             });
         }
         let kind = TabKind::thread("g", 1000, "Viewport Clamp", "4chan");
-        let mut session = TabSession::from_model(crate::model::session::TabSession {
-            route: RouteSession::Thread(ThreadSession {
-                thread: Some(Thread { posts }),
-                ..Default::default()
-            }),
-            viewport_width: 900.0,
-            viewport_height: 600.0,
-            focused_idx: 0,
-            focused_nested_path: Some(vec![1000, 1001]),
-            ..Default::default()
-        });
+        let mut model_session = crate::model::session::TabSession::with_thread(Thread { posts });
+        model_session.viewport_width = 900.0;
+        model_session.viewport_height = 600.0;
+        model_session.focused_idx = 0;
+        model_session.set_focused_nested_path(Some(vec![1000, 1001]));
+        let mut session = TabSession::from_model(model_session);
 
         session.scroll_y = 60.0;
         assert!(!session.clamp_focus_to_viewport(&kind, &[], 1.0));
@@ -1235,7 +1227,7 @@ mod tests {
         session.scroll_y = 540.0;
         assert!(session.clamp_focus_to_viewport(&kind, &[], 1.0));
         assert!((2..=4).contains(&session.focused_idx));
-        assert!(session.focused_nested_path.is_none());
+        assert!(session.focused_nested_path().is_none());
 
         session.scroll_y = 2200.0;
         session.clamp_focus_to_viewport(&kind, &[], 1.0);

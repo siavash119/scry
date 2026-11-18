@@ -295,6 +295,7 @@ pub enum PluginPanelAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CrossUrlMode {
     OpenChild,
+    OpenChildBackground,
     OpenBackground,
     ReplaceActive,
     ForceExternal,

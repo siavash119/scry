@@ -389,17 +389,17 @@ fn test_expand_images_in_nested_replies() {
 
     // 2. Expand image inside nested reply (Post 20 under Post 10)
     let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![10, 20])));
-    assert!(app.tab(t1).expanded_media.contains(&vec![10, 20]), "Nested reply media must be marked expanded");
+    assert!(app.tab(t1).is_media_path_expanded(&[10, 20]), "Nested reply media must be marked expanded");
 
     // CRUCIAL: Original reply image MUST NOT be expanded!
-    assert!(!app.tab(t1).expanded_media.contains(&vec![20]), "Original reply image must NOT be expanded when expanding in nested reply");
+    assert!(!app.tab(t1).is_media_path_expanded(&[20]), "Original reply image must NOT be expanded when expanding in nested reply");
 
     // 3. Render view: nested reply renders expanded image cleanly without panic
     let _ = app.view();
 
     // 4. Toggle expand again: collapses back to thumbnail
     let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![10, 20])));
-    assert!(!app.tab(t1).expanded_media.contains(&vec![10, 20]), "Second toggle collapses nested reply media");
+    assert!(!app.tab(t1).is_media_path_expanded(&[10, 20]), "Second toggle collapses nested reply media");
 
     let _ = app.view();
 }
@@ -728,8 +728,8 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
 
     // 1. Initially no nested posts; expand post 10's image
     assert!(app.tab(t1).nested_quotes.is_empty());
-    app.tab_mut(t1).expanded_media.push(vec![10]);
-    assert!(app.tab(t1).expanded_media.contains(&vec![10]));
+    app.tab_mut(t1).set_media_expanded_at_path(&[10], true);
+    assert!(app.tab(t1).is_media_path_expanded(&[10]));
 
     // 2. Press 'c' keybind: nests all replies (20, 30) and quotes (5) for selected post 10 (just 1 level)
     let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
@@ -741,7 +741,7 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
         "Auto-expanded nested replies and quotes must be sorted by post number"
     );
     assert_eq!(app.tab(t1).nested_quotes.len(), 3, "Only 1 level of nesting");
-    assert!(app.tab(t1).expanded_media.contains(&vec![10]), "Image must remain expanded when nesting");
+    assert!(app.tab(t1).is_media_path_expanded(&[10]), "Image must remain expanded when nesting");
 
     // 3. Render view confirms all nested posts render cleanly
     let _ = app.view();
@@ -753,7 +753,7 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
         "Pressing 'c' again must close all nested posts under selected post"
     );
     assert!(
-        app.tab(t1).expanded_media.contains(&vec![10]),
+        app.tab(t1).is_media_path_expanded(&[10]),
         "Unnesting all quotes/replies must NOT un-expand image"
     );
 
@@ -1256,12 +1256,12 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
         let state = app.tab(t_id);
         assert!(state.nested_quotes.contains(&(vec![100], 105)));
         assert!(state.nested_quotes.contains(&(vec![100], 110)));
-        assert_eq!(state.focused_nested_path, None);
+        assert_eq!(state.focused_nested_path(), None);
     }
 
     // 2. Keybind 'J' (NavigateNextNested) selects the first nested reply: [100, 105]
     let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
-    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 105]));
+    assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
     // 3. Keybind 'C' (ToggleSubNesting) nests replies to the selected nested reply 105
     let _ = app.cmd(rschan::model::command::AppCommand::ToggleSubNesting);
@@ -1269,36 +1269,36 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
 
     // 4. Keybind 'J' navigates recursively down into [100, 105, 108]
     let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
-    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 105, 108]));
+    assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105, 108][..]));
 
     // 5. Next 'J' moves to sibling branch [100, 110]
     let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
-    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 110]));
+    assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 110][..]));
 
     // 6. Next 'J' reaches the end and loops back to root post (None)
     let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
-    assert_eq!(app.tab(t_id).focused_nested_path, None);
+    assert_eq!(app.tab(t_id).focused_nested_path(), None);
 
     // 7. Keybind 'K' (NavigatePrevNested) loops backwards to last nested reply: [100, 110]
     let _ = app.cmd(rschan::model::command::AppCommand::NavigatePrevNested);
-    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 110]));
+    assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 110][..]));
 
     // 8. Keybind 'K' moves back to [100, 105, 108]
     let _ = app.cmd(rschan::model::command::AppCommand::NavigatePrevNested);
-    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 105, 108]));
+    assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105, 108][..]));
 
     // 9. Keybind 'K' moves back to [100, 105]
     let _ = app.cmd(rschan::model::command::AppCommand::NavigatePrevNested);
-    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 105]));
+    assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
     // 10. When nested reply is selected, 'o' (OpenSelected) expands image inline
-    assert!(!app.tab(t_id).expanded_media.contains(&vec![100, 105]));
+    assert!(!app.tab(t_id).is_media_path_expanded(&[100, 105]));
     let _ = app.cmd(rschan::model::command::AppCommand::OpenSelected);
-    assert!(app.tab(t_id).expanded_media.contains(&vec![100, 105]));
+    assert!(app.tab(t_id).is_media_path_expanded(&[100, 105]));
 
     // Pressing 'o' again collapses the nested reply image
     let _ = app.cmd(rschan::model::command::AppCommand::OpenSelected);
-    assert!(!app.tab(t_id).expanded_media.contains(&vec![100, 105]));
+    assert!(!app.tab(t_id).is_media_path_expanded(&[100, 105]));
 
     // 11. When nested reply 105 is selected, 'O' (OpenImageExternal) visits the reply in the thread
     let _ = app.cmd(rschan::model::command::AppCommand::OpenImageExternal);
@@ -1307,14 +1307,14 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
         "'O' must visit the reply post (index 1 for post 105) in the thread"
     );
     assert_eq!(
-        app.tab(t_id).focused_nested_path, None,
+        app.tab(t_id).focused_nested_path(), None,
         "'O' must reset focused_nested_path after visiting reply"
     );
 
     // 12. Move focus back to post 100, select nested reply [100, 105], then press 'c'
     app.tab_mut(t_id).focused_idx = 0;
     let _ = app.cmd(rschan::model::command::AppCommand::NavigateNextNested);
-    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 105]));
+    assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
     // 'c' always un-nests at the root level:
     let _ = app.cmd(rschan::model::command::AppCommand::TogglePostNesting);
@@ -1323,7 +1323,7 @@ fn test_nested_replies_j_k_o_big_o_and_c_big_c_keybinds() {
         "'c' must always un-nest all replies at root level"
     );
     assert_eq!(
-        app.tab(t_id).focused_nested_path, None,
+        app.tab(t_id).focused_nested_path(), None,
         "'c' must reset focused_nested_path when un-nesting"
     );
 
@@ -1423,12 +1423,12 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
     // Nest 105 under 100
     let _ = app.cmd(AppCommand::TogglePostNesting);
     let _ = app.cmd(AppCommand::NavigateNextNested);
-    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 105]));
+    assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
     // Step A: Visit reply 105 in thread via 'O' (OpenImageExternal)
     let _ = app.cmd(AppCommand::OpenImageExternal);
     assert_eq!(app.tab(t_id).focused_idx, 1); // Post 105
-    assert_eq!(app.tab(t_id).focused_nested_path, None);
+    assert_eq!(app.tab(t_id).focused_nested_path(), None);
 
     // Jump list now contains the original position at post 100 with nested path [100, 105]
     assert_eq!(
@@ -1449,12 +1449,12 @@ fn test_jump_list_ctrl_o_and_ctrl_i_keybinds_and_navigation() {
     // Step C: Press Ctrl+o (JumpBackward) -> should jump back to post 105 (index 1)
     let _ = app.cmd(AppCommand::JumpBackward);
     assert_eq!(app.tab(t_id).focused_idx, 1); // Back at post 105!
-    assert_eq!(app.tab(t_id).focused_nested_path, None);
+    assert_eq!(app.tab(t_id).focused_nested_path(), None);
 
     // Step D: Press Ctrl+o again -> should jump back to post 100 with nested path [100, 105]
     let _ = app.cmd(AppCommand::JumpBackward);
     assert_eq!(app.tab(t_id).focused_idx, 0); // Back at post 100!
-    assert_eq!(app.tab(t_id).focused_nested_path, Some(vec![100, 105]));
+    assert_eq!(app.tab(t_id).focused_nested_path(), Some(&[100, 105][..]));
 
     // Step E: Press Ctrl+i (JumpForward) -> jumps forward to post 105
     let _ = app.cmd(AppCommand::JumpForward);
@@ -1772,7 +1772,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     }
 
     // 2. Focus nested reply [500, 505] and press 'y' -> copies nested reply text
-    app.tab_mut(t_id).focused_nested_path = Some(vec![500, 505]);
+    app.tab_mut(t_id).set_focused_nested_path(Some(vec![500, 505]));
     let _ = app.press_iced_key(
         &Key::Character("y".into()),
         &Code::KeyY,
@@ -1787,7 +1787,7 @@ fn test_copy_post_text_and_media_keybinds_and_custom_config() {
     }
 
     // 3. Return focus to root post 500 and press 'p' -> copies original media (2x2 PNG) to clipboard
-    app.tab_mut(t_id).focused_nested_path = None;
+    app.tab_mut(t_id).set_focused_nested_path(None);
     let _ = app.press_iced_key(
         &Key::Character("p".into()),
         &Code::KeyP,
@@ -2776,11 +2776,12 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
     );
     assert_eq!(
         app.tab(t_id).pending_scroll_realign,
-        Some(NavTarget::AlignCard {
+        NavTarget::AlignCard {
             item_no: 2200,
             nested_path: None,
             align_top: true,
-        })
+        }
+        .to_scroll_target()
     );
 }
 
@@ -4488,8 +4489,8 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
         let state = app.tab_mut(thread_tab);
         state.viewport_width = 1400.0;
         state.viewport_height = 1000.0;
-        state.expanded_media.push(vec![100]);
-        state.expanded_media.push(vec![101]);
+        state.set_media_expanded_at_path(&[100], true);
+        state.set_media_expanded_at_path(&[101], true);
     }
 
     let renderer = iced::futures::executor::block_on(
@@ -4620,7 +4621,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
                 ..Default::default()
             });
         }
-        state.expanded_media.push(vec![102]);
+        state.set_media_expanded_at_path(&[102], true);
         state.viewport_width = 1600.0;
         state.viewport_height = 1400.0;
     }
@@ -5996,8 +5997,9 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
     use rschan::bough_iced::scroll_ops::find_bounds;
     use rschan::bough_iced::{compute_universal_card_geometry, compute_universal_card_width};
     use rschan::gui::components::post_card::{
-        HeaderItemSpec, PostCardWidthSpec, build_stream_post_universal_card_spec,
-        compute_natural_post_card_width, compute_stream_post_card_geometry,
+        HeaderItemSpec, PostCardWidthSpec, StreamPostGeometryParams,
+        build_stream_post_universal_card_spec, compute_natural_post_card_width,
+        compute_stream_post_card_geometry,
     };
     use rschan::gui::components::thread_view::post_card_id;
     use rschan::model::api::Thread;
@@ -6135,13 +6137,19 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
     let vp_w = content_vp_w.viewport_screen_bounds.width;
     let vp_h = content_vp_w.viewport_screen_bounds.height;
 
+    let geo_params = StreamPostGeometryParams {
+        is_container: false,
+        font_scale: 1.0,
+        viewport_width: vp_w,
+        viewport_height: vp_h,
+        width_mode: CardWidthMode::Tight,
+        max_card_width: 0.0,
+    };
     let stream_u_spec = build_stream_post_universal_card_spec(
         &st.inner,
         &item0,
-        false,
         &idx_data,
-        1.0,
-        vp_h,
+        geo_params,
         false,
     );
     let (_, univ_w, univ_h) = compute_universal_card_geometry(
@@ -6156,13 +6164,8 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
     let (stream_w, stream_h) = compute_stream_post_card_geometry(
         &st.inner,
         &item0,
-        false,
         &idx_data,
-        1.0,
-        vp_w,
-        vp_h,
-        CardWidthMode::Tight,
-        0.0,
+        geo_params,
         false,
         true,
     );
@@ -6499,8 +6502,8 @@ fn test_post_stream_thread_container_and_nested_reply_full_resolution_zoom() {
         let _ = app.cmd(AppCommand::TogglePostNesting);
         let _ = app.cmd(AppCommand::NavigateNextNested);
         assert_eq!(
-            app.tab(active_tab).focused_nested_path,
-            Some(vec![960_000, 960_001])
+            app.tab(active_tab).focused_nested_path(),
+            Some(&[960_000, 960_001][..])
         );
         let _ = app.cmd(AppCommand::ToggleInlineExpand);
         assert_eq!(
@@ -6537,15 +6540,13 @@ fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
     use iced::advanced::{Shell, Widget};
     use iced::{Point, Rectangle, Size};
     use rschan::bough_iced::{BodyClickedToken, BodyHighlight, BodyLineHighlighter, find_bounds};
-    use rschan::gui::components::rich_comment::{
-        ChanLineHighlighter, chan_body_highlighter, chan_token_to_quote_target,
-    };
+    use rschan::gui::components::rich_comment::{ChanLineHighlighter, chan_body_highlighter};
     use rschan::gui::components::thread_view::post_card_id;
     use rschan::model::api::Thread;
     use rschan::model::api::post::{Post, QuoteTarget};
     use rschan::model::command::AppCommand;
 
-    // 1. ChanLineHighlighter plugs >>quote, >>>/board/thread, URL, and >greentext into BodyLineHighlighter
+    // 1. ChanLineHighlighter plugs >>quote, >>>/board/thread, URL, and >greentext into BodyLineHighlighter<QuoteTarget>
     let hl = ChanLineHighlighter;
     let line = ">implying >>123456 and >>>/g/999999 at https://crates.io real";
     let spans = hl.highlight_line(line);
@@ -6565,15 +6566,15 @@ fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
     let shared_hl = chan_body_highlighter();
     let tok_local = shared_hl.token_at_col(line, 12).expect("local quote token");
     assert_eq!(
-        chan_token_to_quote_target(&tok_local),
-        Some(QuoteTarget::Local(123_456))
+        tok_local,
+        BodyClickedToken::Custom(QuoteTarget::Local(123_456))
     );
     let tok_cross = shared_hl
         .token_at_col(line, 26)
         .expect("cross-thread quote token");
     assert_eq!(
-        chan_token_to_quote_target(&tok_cross),
-        Some(QuoteTarget::CrossThread {
+        tok_cross,
+        BodyClickedToken::Custom(QuoteTarget::CrossThread {
             board_code: "g".to_string(),
             thread_no: 999_999,
             post_no: None,
@@ -6583,10 +6584,6 @@ fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
     assert_eq!(
         tok_url,
         BodyClickedToken::Url("https://crates.io".to_string())
-    );
-    assert_eq!(
-        chan_token_to_quote_target(&tok_url),
-        Some(QuoteTarget::Url("https://crates.io".to_string()))
     );
 
     // 2. Live ReadOnlyEditorGuard single-click vs drag-selection vs right-click jump + HydratedBodyPool pruning
@@ -6821,14 +6818,14 @@ async fn test_post_stream_projects_virtual_stream_subkey_and_mounts_keyed_virtua
     let _ = app.cmd(AppCommand::TogglePostNesting);
     let _ = app.cmd(AppCommand::NavigateNextNested);
     assert_eq!(
-        app.tab(thread_id).focused_nested_path,
-        Some(vec![880_000, 880_001])
+        app.tab(thread_id).focused_nested_path(),
+        Some(&[880_000, 880_001][..])
     );
     let _ = app.cmd(AppCommand::ToggleInlineExpand);
     let _ = app.cmd(AppCommand::ToggleMediaZoom);
 
-    // Verify `TabSession::post_virtual_stream` projects root + `NestedReplyPath` sub_focus & FullResolution media
-    let vs = app.tab(thread_id).post_virtual_stream(1200.0, 800.0);
+    // Verify `TabSession.stream` directly owns root + `NestedReplyPath` sub_focus & FullResolution media
+    let vs = &app.tab(thread_id).stream;
     assert_eq!(vs.focused_idx, 0);
     assert_eq!(vs.sub_focus, Some(vec![880_000, 880_001]));
     assert_eq!(

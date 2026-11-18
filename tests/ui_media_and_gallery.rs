@@ -83,23 +83,23 @@ fn test_e_keybind_downloads_and_expands_images_gifs_not_videos() {
     app.tab_mut(t1).set_thread_data(Some(thread));
 
     // 1. Initial state: nothing expanded
-    assert!(app.tab(t1).expanded_media.is_empty());
+    assert!(app.tab(t1).is_media_expansion_empty());
 
     // 2. Press 'E' (ToggleAllInlineExpand)
     let _ = app.cmd(rschan::model::command::AppCommand::ToggleAllInlineExpand);
 
     // Images and gifs (101, 102) must be expanded
-    assert!(app.tab(t1).expanded_media.contains(&vec![101]));
-    assert!(app.tab(t1).expanded_media.contains(&vec![102]));
+    assert!(app.tab(t1).is_media_path_expanded(&[101]));
+    assert!(app.tab(t1).is_media_path_expanded(&[102]));
 
     // Videos (103, 104) must NOT be expanded or opened
-    assert!(!app.tab(t1).expanded_media.contains(&vec![103]));
-    assert!(!app.tab(t1).expanded_media.contains(&vec![104]));
-    assert_eq!(app.tab(t1).expanded_media.len(), 2);
+    assert!(!app.tab(t1).is_media_path_expanded(&[103]));
+    assert!(!app.tab(t1).is_media_path_expanded(&[104]));
+    assert_eq!(app.tab(t1).expanded_media_paths().len(), 2);
 
     // 3. Press 'E' again -> collapses all
     let _ = app.cmd(rschan::model::command::AppCommand::ToggleAllInlineExpand);
-    assert!(app.tab(t1).expanded_media.is_empty());
+    assert!(app.tab(t1).is_media_expansion_empty());
 }
 
 #[test]
@@ -226,11 +226,11 @@ fn test_o_keybind_image_expansion_does_not_double_request() {
     app.tab_mut(t1).focused_idx = 0;
 
     // 1. Initial state: not expanded
-    assert!(app.tab(t1).expanded_media.is_empty());
+    assert!(app.tab(t1).is_media_expansion_empty());
 
     // 2. Press 'o' (OpenSelected) -> expands image
     let _ = app.cmd(rschan::model::command::AppCommand::OpenSelected);
-    assert!(app.tab(t1).expanded_media.contains(&vec![1001]));
+    assert!(app.tab(t1).is_media_path_expanded(&[1001]));
 
     // 3. View renders expanded post card: uses get_existing_thread_media without spawning duplicate background download
     let _view = app.view();
@@ -238,7 +238,7 @@ fn test_o_keybind_image_expansion_does_not_double_request() {
 
     // 4. Press 'o' again -> collapses image
     let _ = app.cmd(rschan::model::command::AppCommand::OpenSelected);
-    assert!(!app.tab(t1).expanded_media.contains(&vec![1001]));
+    assert!(!app.tab(t1).is_media_path_expanded(&[1001]));
 }
 
 #[test]
@@ -315,7 +315,7 @@ fn test_viewing_thread_does_not_download_original_media_until_expanded() {
     let _ = app.send(Message::PostStream(
         rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![501]),
     ));
-    assert!(app.tab(t1).expanded_media.contains(&vec![501]));
+    assert!(app.tab(t1).is_media_path_expanded(&[501]));
 
     // 3. Rendering thread view with expanded image now resolves/downloads original media
     let _ = app.view();
@@ -347,7 +347,7 @@ fn test_downloaded_original_displays_immediately_on_message() {
     let _ = app.send(Message::PostStream(
         rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![999]),
     ));
-    assert!(app.tab(t1).expanded_media.contains(&vec![999]));
+    assert!(app.tab(t1).is_media_path_expanded(&[999]));
 
     // 2. Create the mock downloaded original file on disk
     let original_file = rschan::model::archive_store::ArchiveStore::new(&temp_dir)
@@ -622,7 +622,7 @@ fn test_expanded_image_pushes_text_under_image() {
     let _ = app.view();
 
     // 2. Expand wide image (1920x1080): width exceeds 55% of card, so text is pushed down under image
-    app.tab_mut(t1).expanded_media.push(vec![800]);
+    app.tab_mut(t1).set_media_expanded_at_path(&[800], true);
     let _ = app.view();
 
     // 3. Compact / narrow image (300x300): leaves plenty of room (>300px), so text stays side-by-side
@@ -644,12 +644,12 @@ fn test_expanded_image_pushes_text_under_image() {
         let state = app.tab_mut(t1);
         state.thread_data_mut().unwrap().posts.push(compact_post);
         state.ensure_comment_contents();
-        state.expanded_media.push(vec![801]);
+        state.set_media_expanded_at_path(&[801], true);
     }
     let _ = app.view();
 
     // 4. Collapse images back to thumbnails
-    app.tab_mut(t1).expanded_media.clear();
+    app.tab_mut(t1).stream.clear_expanded_media();
     let _ = app.view();
 }
 
@@ -1126,7 +1126,7 @@ fn test_selected_post_image_expansion_aligns_post_bottom_only_when_image_stays_i
     let _ = app.send(Message::PostStream(PostStreamMessage::PostFocused(2)));
     {
         let state = app.tab_mut(tab_id);
-        state.pending_media_check_path = None;
+        state.stream.pending_post_layout_check = None;
         state.scroll_y = 0.0;
     }
     let unexp_502 = resolve_bounds(&app, 502);
@@ -1255,8 +1255,8 @@ fn test_expanded_media_pushes_down_text_only_below_min_text_width() {
         let state = app.tab_mut(tab_id);
         state.viewport_width = 1600.0;
         state.viewport_height = 1000.0;
-        state.expanded_media.push(vec![600]);
-        state.expanded_media.push(vec![601]);
+        state.set_media_expanded_at_path(&[600], true);
+        state.set_media_expanded_at_path(&[601], true);
     }
 
     let renderer = iced::futures::executor::block_on(

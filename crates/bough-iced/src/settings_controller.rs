@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use bough_core::{
-    CompiledKeybinds, CustomColors, DockablePanelPrefs, DomainKey, DomainKeyCode, DomainNamedKey,
-    ImageScalingMode, KeyPressInput, KeySequenceState, MIN_SETTINGS_WINDOW_HEIGHT,
-    MIN_SETTINGS_WINDOW_WIDTH, PluginThemeOverride, SequenceMatchOutcome, SettingsBundle,
-    ShellCommand, ShellSettings, ThemePreset, assign_plugin_keybind_exclusive,
-    assign_shell_keybind_exclusive, parse_keybind_sequence_csv,
+    CompiledKeybinds, CompiledPluginKeybinds, CustomColors, DockablePanelPrefs, DomainKey,
+    DomainKeyCode, DomainNamedKey, ImageScalingMode, KeyPressInput, KeySequenceState,
+    MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH, PluginThemeOverride,
+    SequenceMatchOutcome, SettingsBundle, ShellCommand, ShellSettings, ThemePreset,
+    assign_plugin_keybind_exclusive, assign_shell_keybind_exclusive, default_stream_keybind_specs,
+    parse_keybind_sequence_csv,
 };
 use iced::{Element, Size, Task, Widget};
 
@@ -22,8 +23,8 @@ use crate::profile::{
 use crate::router::{RouterMessage, ViewRouter};
 use crate::settings_view::{
     ColorDraftKey, KeybindDraftKey, PendingSettingsReset, SettingsBackupStatus,
-    SettingsBackupUiState, SettingsViewContext, ShellSettingsMessage, ordered_settings_sections,
-    settings_detail_pane_size, view_settings_tab,
+    SettingsBackupUiState, SettingsViewContext, ShellSettingsMessage, UNIFIED_FEED_KEYBIND_SCOPE,
+    ordered_settings_sections, settings_detail_pane_size, view_settings_tab,
 };
 use crate::theme::{AppPalette, CustomColorsExt, resolve_palette};
 
@@ -433,6 +434,7 @@ pub struct SettingsController {
     profile: ShellProfile,
     settings: ShellSettings,
     compiled_keybinds: CompiledKeybinds<ShellCommand>,
+    compiled_stream_keybinds: CompiledPluginKeybinds,
     key_seq_state: KeySequenceState,
     cached_global_palette: AppPalette,
     cached_plugin_palettes: HashMap<String, AppPalette>,
@@ -498,6 +500,10 @@ impl SettingsController {
         let settings = Self::load_effective_shell_settings(&profile, io.as_ref());
         profile.apply_shell_path_overrides(&settings);
         let compiled_keybinds = CompiledKeybinds::from_overrides(&settings.shell_keybinds);
+        let compiled_stream_keybinds = CompiledPluginKeybinds::compile(
+            &default_stream_keybind_specs(),
+            &settings.stream_keybinds,
+        );
         let cached_global_palette =
             resolve_palette(&settings.theme, settings.custom_colors.as_ref());
         let mut cached_plugin_palettes = HashMap::new();
@@ -523,6 +529,7 @@ impl SettingsController {
             profile,
             settings,
             compiled_keybinds,
+            compiled_stream_keybinds,
             key_seq_state: KeySequenceState::default(),
             cached_global_palette,
             cached_plugin_palettes,
@@ -589,6 +596,18 @@ impl SettingsController {
 
     fn recompile_shell_keybinds(&mut self) {
         self.compiled_keybinds = CompiledKeybinds::from_overrides(&self.settings.shell_keybinds);
+        self.compiled_stream_keybinds = CompiledPluginKeybinds::compile(
+            &default_stream_keybind_specs(),
+            &self.settings.stream_keybinds,
+        );
+        self.key_seq_state.clear();
+    }
+
+    fn recompile_stream_keybinds(&mut self) {
+        self.compiled_stream_keybinds = CompiledPluginKeybinds::compile(
+            &default_stream_keybind_specs(),
+            &self.settings.stream_keybinds,
+        );
         self.key_seq_state.clear();
     }
 
@@ -665,6 +684,10 @@ impl SettingsController {
         &self.compiled_keybinds
     }
 
+    pub fn compiled_stream_keybinds(&self) -> &CompiledPluginKeybinds {
+        &self.compiled_stream_keybinds
+    }
+
     pub fn has_pending_key_sequence(&self) -> bool {
         !self.key_seq_state.pending.is_empty()
     }
@@ -732,6 +755,12 @@ impl SettingsController {
     pub fn shell_keybind_draft(&self, action_name: &str) -> Option<&str> {
         self.keybind_drafts
             .get(&KeybindDraftKey::Shell(action_name.to_string()))
+            .map(String::as_str)
+    }
+
+    pub fn stream_keybind_draft(&self, action_id: &str) -> Option<&str> {
+        self.keybind_drafts
+            .get(&KeybindDraftKey::Stream(action_id.to_string()))
             .map(String::as_str)
     }
 
@@ -1303,6 +1332,47 @@ impl SettingsController {
         self.persist_shell_settings();
     }
 
+    pub fn set_stream_keybind(
+        &mut self,
+        action_id: impl Into<String>,
+        raw_csv: impl Into<String>,
+    ) {
+        let action_id = action_id.into();
+        let raw_csv = raw_csv.into();
+        let draft_key = KeybindDraftKey::Stream(action_id.clone());
+        self.keybind_drafts
+            .insert(draft_key.clone(), raw_csv.clone());
+        if let Ok(parsed) = parse_keybind_sequence_csv(&raw_csv) {
+            let specs = default_stream_keybind_specs();
+            assign_plugin_keybind_exclusive(
+                &mut self.settings.stream_keybinds,
+                &specs,
+                &action_id,
+                parsed,
+            );
+            self.keybind_drafts
+                .retain(|k, _| k == &draft_key || !matches!(k, KeybindDraftKey::Stream(_)));
+            self.recompile_stream_keybinds();
+            self.persist_shell_settings();
+        }
+    }
+
+    pub fn reset_stream_keybind(&mut self, action_id: &str) {
+        self.settings.stream_keybinds.remove(action_id);
+        self.keybind_drafts
+            .remove(&KeybindDraftKey::Stream(action_id.to_string()));
+        self.recompile_stream_keybinds();
+        self.persist_shell_settings();
+    }
+
+    pub fn reset_all_stream_keybinds(&mut self) {
+        self.settings.stream_keybinds.clear();
+        self.keybind_drafts
+            .retain(|k, _| !matches!(k, KeybindDraftKey::Stream(_)));
+        self.recompile_stream_keybinds();
+        self.persist_shell_settings();
+    }
+
     pub fn set_plugin_keybind(
         &mut self,
         plugin_id: impl Into<String>,
@@ -1373,6 +1443,7 @@ impl SettingsController {
 
     pub fn reset_all_keybinds(&mut self, router: &mut ViewRouter) {
         self.settings.shell_keybinds.clear();
+        self.settings.stream_keybinds.clear();
         self.settings.plugin_keybinds.clear();
         self.keybind_drafts.clear();
         self.recompile_shell_keybinds();
@@ -1867,6 +1938,18 @@ impl SettingsController {
                 self.reset_all_shell_keybinds();
                 SettingsOutcome::none()
             }
+            ShellSettingsMessage::SetStreamKeybind { action_id, raw_csv } => {
+                self.set_stream_keybind(action_id, raw_csv);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetStreamKeybind(action_id) => {
+                self.reset_stream_keybind(&action_id);
+                SettingsOutcome::none()
+            }
+            ShellSettingsMessage::ResetAllStreamKeybinds => {
+                self.reset_all_stream_keybinds();
+                SettingsOutcome::none()
+            }
             ShellSettingsMessage::SetPluginKeybind {
                 plugin_id,
                 action_id,
@@ -2082,11 +2165,17 @@ impl SettingsController {
         let p = self.global_palette();
         let detail_size = settings_detail_pane_size(surface_size);
         let summaries = router.settings_summaries(&self.settings, self.profile.is_standalone);
-        let collisions = router.keybind_collisions(
+        let mut collisions = router.keybind_collisions(
             &self.compiled_keybinds,
             &self.settings,
             self.profile.is_standalone,
         );
+        if !self.profile.is_standalone || !self.settings.stream_keybinds.is_empty() {
+            collisions.extend(
+                self.compiled_stream_keybinds
+                    .detect_shell_collisions(UNIFIED_FEED_KEYBIND_SCOPE, &self.compiled_keybinds),
+            );
+        }
         let active_plugin = router.active_plugin_for_settings_section(
             sec,
             &self.settings,
@@ -2340,12 +2429,83 @@ mod tests {
             Some(&Vec::new())
         );
 
-        // reset_all_keybinds clears both shell & plugin overrides and drafts
+        // reset_all_keybinds clears shell, stream, & plugin overrides and drafts
+        ctrl.set_stream_keybind("stream_next", "d");
+        assert_eq!(
+            ctrl.stream_keybinds.get("stream_next"),
+            Some(&vec!["d".to_string()])
+        );
         ctrl.reset_all_keybinds(&mut router);
         assert!(ctrl.shell_keybinds.is_empty());
+        assert!(ctrl.stream_keybinds.is_empty());
         assert!(ctrl.plugin_keybinds.is_empty());
         assert_eq!(ctrl.shell_keybind_draft("open_search"), None);
+        assert_eq!(ctrl.stream_keybind_draft("stream_next"), None);
         assert_eq!(ctrl.plugin_keybind_draft("mock", "bookmark"), None);
+    }
+
+    #[test]
+    fn test_stream_keybinds_customization_conflict_stripping_persistence_and_reset() {
+        let mut ctrl = SettingsController::in_memory();
+        let mut seq = KeySequenceState::default();
+
+        // Malformed CSV retains raw draft without mutating stream_keybinds
+        ctrl.set_stream_keybind("stream_next", "Ctrl+NotARealKey!!!");
+        assert_eq!(
+            ctrl.stream_keybind_draft("stream_next"),
+            Some("Ctrl+NotARealKey!!!")
+        );
+        assert!(!ctrl.stream_keybinds.contains_key("stream_next"));
+
+        // Rebind stream_next -> "d", then rebind stream_prev -> "d" (strips "d" from stream_next)
+        ctrl.set_stream_keybind("stream_next", "d");
+        assert_eq!(
+            ctrl.compiled_stream_keybinds().match_input(
+                "__unified_feed__",
+                &KeyPressInput::char("d", DomainKeyCode::KeyD),
+                false,
+                &mut seq,
+            ),
+            SequenceMatchOutcome::Matched("stream_next".to_string())
+        );
+
+        ctrl.set_stream_keybind("stream_prev", "d");
+        assert_eq!(ctrl.stream_keybinds.get("stream_next"), Some(&Vec::new()));
+        assert_eq!(
+            ctrl.stream_keybinds.get("stream_prev"),
+            Some(&vec!["d".to_string()])
+        );
+
+        // Reload from persisted shell.json preserves stream_keybinds & compiled_stream_keybinds
+        let reloaded = ctrl.reload_from_io();
+        assert_eq!(
+            reloaded.stream_keybinds.get("stream_prev"),
+            Some(&vec!["d".to_string()])
+        );
+        assert_eq!(
+            reloaded.compiled_stream_keybinds().match_input(
+                "__unified_feed__",
+                &KeyPressInput::char("d", DomainKeyCode::KeyD),
+                false,
+                &mut seq,
+            ),
+            SequenceMatchOutcome::Matched("stream_prev".to_string())
+        );
+
+        // Individual & section reset restore defaults
+        ctrl.reset_stream_keybind("stream_prev");
+        assert!(!ctrl.stream_keybinds.contains_key("stream_prev"));
+        ctrl.reset_all_stream_keybinds();
+        assert!(ctrl.stream_keybinds.is_empty());
+        assert_eq!(
+            ctrl.compiled_stream_keybinds().match_input(
+                "__unified_feed__",
+                &KeyPressInput::char("j", DomainKeyCode::KeyJ),
+                false,
+                &mut seq,
+            ),
+            SequenceMatchOutcome::Matched("stream_next".to_string())
+        );
     }
 
     #[test]

@@ -106,31 +106,31 @@ fn test_container_tab_jk_navigation_and_images() {
     let _ = app.send(Message::PostStream(
         rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![100]),
     ));
-    assert!(app.tab(c1).expanded_media.contains(&vec![100]));
+    assert!(app.tab(c1).is_media_path_expanded(&[100]));
     let _ = app.send(Message::PostStream(
         rschan::gui::components::PostStreamMessage::ToggleExpandMedia(vec![100]),
     ));
-    assert!(!app.tab(c1).expanded_media.contains(&vec![100]));
+    assert!(!app.tab(c1).is_media_path_expanded(&[100]));
 
     // 10. Test 'e' keybind (ToggleInlineExpand) expands selected post media in container tab
     app.tab_mut(c1).focused_idx = 0; // Post 100
     let _ = app.cmd(rschan::model::command::AppCommand::ToggleInlineExpand);
     assert!(
-        app.tab(c1).expanded_media.contains(&vec![100]),
+        app.tab(c1).is_media_path_expanded(&[100]),
         "'e' key must expand selected post media in container tab"
     );
     // Pressing 'e' again collapses it
     let _ = app.cmd(rschan::model::command::AppCommand::ToggleInlineExpand);
     assert!(
-        !app.tab(c1).expanded_media.contains(&vec![100]),
+        !app.tab(c1).is_media_path_expanded(&[100]),
         "'e' key must collapse expanded post media in container tab"
     );
 
     // 11. Test 'E' keybind (ToggleAllInlineExpand) expands all images in container tab
     let _ = app.cmd(rschan::model::command::AppCommand::ToggleAllInlineExpand);
-    assert!(app.tab(c1).expanded_media.contains(&vec![100]));
+    assert!(app.tab(c1).is_media_path_expanded(&[100]));
     let _ = app.cmd(rschan::model::command::AppCommand::ToggleAllInlineExpand);
-    assert!(app.tab(c1).expanded_media.is_empty());
+    assert!(app.tab(c1).is_media_expansion_empty());
 
     // 12. Test GIF playback on container tab
     let gif_post = rschan::gui::components::container_merged_view::MergedPostItem {
@@ -150,7 +150,7 @@ fn test_container_tab_jk_navigation_and_images() {
         thread_no: 300,
     };
     app.tab_mut(c1).merged_session_mut().posts.push(gif_post);
-    app.tab_mut(c1).expanded_media.push(vec![300]);
+    app.tab_mut(c1).set_media_expanded_at_path(&[300], true);
 
     // Check that subscription detects expanded GIF in container tab and creates animation ticker
     let _sub = app.subscription();
@@ -859,16 +859,16 @@ fn test_container_merged_view_images_only_gallery_mode_and_keybinds() {
     drop(app.view());
 
     // 2. Keybind 'o' (OpenSelected) expands inline
-    assert!(app.tab(c1).expanded_media.is_empty());
+    assert!(app.tab(c1).is_media_expansion_empty());
     let _ = app.cmd(rschan::model::command::AppCommand::OpenSelected);
     assert!(
-        app.tab(c1).expanded_media.contains(&vec![100]),
+        app.tab(c1).is_media_path_expanded(&[100]),
         "'o' key must expand selected post media inline in container"
     );
     // Pressing 'o' again collapses it
     let _ = app.cmd(rschan::model::command::AppCommand::OpenSelected);
     assert!(
-        !app.tab(c1).expanded_media.contains(&vec![100]),
+        !app.tab(c1).is_media_path_expanded(&[100]),
         "'o' key must collapse expanded media inline in container"
     );
 
@@ -983,7 +983,7 @@ fn test_container_shift_o_jumps_in_same_merged_view() {
         ];
         state.focused_idx = 0;
         state.nested_quotes.push((vec![200], 205));
-        state.focused_nested_path = Some(vec![200, 205]);
+        state.set_focused_nested_path(Some(vec![200, 205]));
     }
 
     // When nested reply [200, 205] is selected in merged view, Shift+o (OpenImageExternal)
@@ -1001,7 +1001,7 @@ fn test_container_shift_o_jumps_in_same_merged_view() {
         "Must jump to post 205 (index 1) in same merged container view"
     );
     assert_eq!(
-        state.focused_nested_path, None,
+        state.focused_nested_path(), None,
         "focused_nested_path must be reset after visiting"
     );
 
@@ -1010,8 +1010,8 @@ fn test_container_shift_o_jumps_in_same_merged_view() {
     let state = app.tab(c_id);
     assert_eq!(state.focused_idx, 0, "Must jump back to post 200");
     assert_eq!(
-        state.focused_nested_path,
-        Some(vec![200, 205]),
+        state.focused_nested_path(),
+        Some(&[200, 205][..]),
         "Must restore nested path selection"
     );
 

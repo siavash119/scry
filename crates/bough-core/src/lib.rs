@@ -17,11 +17,12 @@ pub use feed::{
     sort_feed_items_chronologically,
 };
 pub use virtual_stream::{
-    CardWidthMode, DEFAULT_CARD_MAX_WIDTH, MediaExpansionMode, ScrollUpdateOutcome, StreamItemKey,
-    StreamPostLayoutCheck, StreamScrollTarget, VIRTUAL_STREAM_CARD_SPACING,
-    VIRTUAL_STREAM_CHUNK_SIZE, VIRTUAL_STREAM_SENTINEL_START, VIRTUAL_STREAM_THRESHOLD,
-    VirtualStream, VirtualStreamPlan, clamp_stream_item_key, compute_virtual_stream_plan,
-    compute_virtual_stream_plan_with_spacing, is_within_geometry_lookahead,
+    CardWidthMode, DEFAULT_CARD_MAX_WIDTH, MediaExpansionMode, ScrollUpdateOutcome,
+    ScrollViewportMetrics, StreamItemKey, StreamPostLayoutCheck, StreamScrollTarget,
+    VIRTUAL_STREAM_CARD_SPACING, VIRTUAL_STREAM_CHUNK_SIZE, VIRTUAL_STREAM_SENTINEL_START,
+    VIRTUAL_STREAM_THRESHOLD, VirtualStream, VirtualStreamPlan, clamp_stream_item_key,
+    compute_virtual_stream_plan, compute_virtual_stream_plan_with_spacing,
+    is_within_geometry_lookahead,
 };
 pub use keybind::{
     CompiledKeybinds, CompiledPluginKeybinds, CompiledSequenceMap, DomainKey, DomainKeyCode,
@@ -902,7 +903,18 @@ mod tests {
         // 4. Programmatic scroll suppression prevents clamping on the next scroll tick
         stream.focused_idx = 35;
         stream.suppress_next_scroll_focus_clamp = true;
-        let out = stream.on_scrolled(200.0, 48.0, 900.0, 500.0, total_content_h, &heights, 12.0, 16.0);
+        let out = stream.on_scrolled(
+            ScrollViewportMetrics {
+                scroll_y: 200.0,
+                viewport_y: 48.0,
+                viewport_width: 900.0,
+                viewport_height: 500.0,
+                content_height: total_content_h,
+            },
+            &heights,
+            12.0,
+            16.0,
+        );
         assert!(out.accepted);
         assert!(!out.focus_clamped);
         assert_eq!(stream.focused_idx, 35);
@@ -1416,5 +1428,71 @@ mod tests {
         assert!(stream.clamp_focus_to_viewport_bounds(&sparse_bounds, 1060.0));
         assert_eq!(stream.focused_idx, 12);
         assert_eq!(stream.sub_focus, None);
+    }
+
+    #[test]
+    fn test_feed_item_matches_query_regex_and_invalid_regex_literal_fallback() {
+        let mk_item = |id: &str, title: Option<&str>, author: Option<&str>, body: &str, src: &str| {
+            FeedItem {
+                id: id.to_string(),
+                plugin_id: "notes".to_string(),
+                plugin_badge: "📝".to_string(),
+                source_tab_id: 1,
+                source_label: src.to_string(),
+                author: author.map(str::to_string),
+                title: title.map(str::to_string),
+                body_summary: body.to_string(),
+                timestamp_unix: 1000,
+                timestamp_display: "now".to_string(),
+                thumbnail_path: None,
+                is_unread: false,
+                is_highlighted: false,
+                target_url: format!("note:{id}"),
+            }
+        };
+
+        let items = vec![
+            mk_item(
+                "1",
+                Some("Architecture Spec v2"),
+                Some("Alice"),
+                "Covers VirtualStream and UniversalCard #402.",
+                "note:arch",
+            ),
+            mk_item(
+                "2",
+                Some("Syntax Error Log"),
+                Some("Bob"),
+                "Parser reported [unclosed bracket and *leading star.",
+                "note:errors",
+            ),
+            mk_item(
+                "3",
+                None,
+                None,
+                "Release 2026-11-18 shipped on tokio runtime.",
+                "/g/ - Technology",
+            ),
+        ];
+
+        // Case-insensitive regex across title, author, body_summary, and source_label
+        assert_eq!(matching_feed_item_indices(&items, r"arch.*spec"), vec![0]);
+        assert_eq!(matching_feed_item_indices(&items, r"#\d{3}"), vec![0]);
+        assert_eq!(
+            matching_feed_item_indices(&items, r"^(alice|bob)$"),
+            vec![0, 1]
+        );
+        assert_eq!(
+            matching_feed_item_indices(&items, r"\d{4}-\d{2}-\d{2}\s+shipped"),
+            vec![2]
+        );
+        assert_eq!(matching_feed_item_indices(&items, r"^/g/\s+-\s+tech"), vec![2]);
+
+        // Malformed regex syntax falls back gracefully to case-insensitive literal substring matching
+        assert!(items[1].matches_query("[UNCLOSED"));
+        assert_eq!(matching_feed_item_indices(&items, "[unclosed"), vec![1]);
+        assert_eq!(matching_feed_item_indices(&items, "*leading"), vec![1]);
+        assert_eq!(matching_feed_item_indices(&items, "(unclosed"), Vec::<usize>::new());
+        assert_eq!(matching_feed_item_indices(&items, r"trailing\"), Vec::<usize>::new());
     }
 }

@@ -3,7 +3,7 @@ use std::sync::{Arc, OnceLock};
 
 use bough_iced::theme::AppPalette;
 use bough_iced::{
-    BodyClickedToken, BodyHighlight, BodyLineHighlighter, SelectableBodyEvent,
+    BodyClickedToken, BodyHighlight, BodyLineHighlighter, SelectableBodyEvent, SelectableBodyStyle,
     build_selectable_body,
 };
 use iced::Widget;
@@ -22,68 +22,13 @@ pub use bough_iced::read_only_body_key_binding as read_only_comment_key_binding;
 /// Re-export Bough's shared collapsible container metrics helper (`(overflows, visible_height, total_height)`).
 pub use bough_iced::compute_collapsible_metrics as compute_collapsible_comment_metrics;
 
-const QUOTE_LOCAL_KIND: &str = "chan_quote_local";
-const QUOTE_BOARD_KIND: &str = "chan_quote_board";
-const QUOTE_THREAD_KIND: &str = "chan_quote_thread";
-
-/// Converts an imageboard [`QuoteTarget`] into a domain-neutral [`BodyClickedToken`].
-pub fn chan_quote_target_to_token(target: QuoteTarget) -> BodyClickedToken {
-    match target {
-        QuoteTarget::Url(url) => BodyClickedToken::Url(url),
-        QuoteTarget::Local(post_no) => BodyClickedToken::Custom {
-            kind: QUOTE_LOCAL_KIND.to_string(),
-            value: post_no.to_string(),
-        },
-        QuoteTarget::CrossBoard(board) => BodyClickedToken::Custom {
-            kind: QUOTE_BOARD_KIND.to_string(),
-            value: board,
-        },
-        QuoteTarget::CrossThread {
-            board_code,
-            thread_no,
-            post_no,
-        } => {
-            let value = match post_no {
-                Some(p_no) => format!("{board_code}:{thread_no}:{p_no}"),
-                None => format!("{board_code}:{thread_no}"),
-            };
-            BodyClickedToken::Custom {
-                kind: QUOTE_THREAD_KIND.to_string(),
-                value,
-            }
-        }
-    }
-}
-
-/// Decodes a [`BodyClickedToken`] emitted by [`ChanLineHighlighter`] back into an imageboard [`QuoteTarget`].
-pub fn chan_token_to_quote_target(token: &BodyClickedToken) -> Option<QuoteTarget> {
-    match token {
-        BodyClickedToken::Url(url) => Some(QuoteTarget::Url(url.clone())),
-        BodyClickedToken::Custom { kind, value } => match kind.as_str() {
-            QUOTE_LOCAL_KIND => value.parse::<u64>().ok().map(QuoteTarget::Local),
-            QUOTE_BOARD_KIND => Some(QuoteTarget::CrossBoard(value.clone())),
-            QUOTE_THREAD_KIND => {
-                let mut parts = value.split(':');
-                let board_code = parts.next()?.to_string();
-                let thread_no = parts.next()?.parse::<u64>().ok()?;
-                let post_no = parts.next().and_then(|s| s.parse::<u64>().ok());
-                Some(QuoteTarget::CrossThread {
-                    board_code,
-                    thread_no,
-                    post_no,
-                })
-            }
-            _ => None,
-        },
-    }
-}
-
 /// Imageboard [`BodyLineHighlighter`] plugging `ChanPlugin`'s local/cross-thread `>>quote`,
-/// HTTP/HTTPS URL, and `>greentext` syntax rules into Bough's shared selectable body widget.
+/// HTTP/HTTPS URL, and `>greentext` syntax rules into Bough's shared selectable body widget
+/// using typed [`QuoteTarget`] tokens.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ChanLineHighlighter;
 
-impl BodyLineHighlighter for ChanLineHighlighter {
+impl BodyLineHighlighter<QuoteTarget> for ChanLineHighlighter {
     fn highlight_line(&self, line: &str) -> Vec<(Range<usize>, BodyHighlight)> {
         let trimmed = line.trim();
         let is_greentext = trimmed.starts_with('>') && !trimmed.starts_with(">>");
@@ -114,14 +59,17 @@ impl BodyLineHighlighter for ChanLineHighlighter {
         ranges
     }
 
-    fn token_at_col(&self, line: &str, char_col: usize) -> Option<BodyClickedToken> {
-        crate::model::api::quote_target_at_col(line, char_col).map(chan_quote_target_to_token)
+    fn token_at_col(&self, line: &str, char_col: usize) -> Option<BodyClickedToken<QuoteTarget>> {
+        match crate::model::api::quote_target_at_col(line, char_col)? {
+            QuoteTarget::Url(url) => Some(BodyClickedToken::Url(url)),
+            other => Some(BodyClickedToken::Custom(other)),
+        }
     }
 }
 
 /// Returns the shared zero-allocation [`ChanLineHighlighter`] instance.
-pub fn chan_body_highlighter() -> Arc<dyn BodyLineHighlighter> {
-    static CHAN_HL: OnceLock<Arc<dyn BodyLineHighlighter>> = OnceLock::new();
+pub fn chan_body_highlighter() -> Arc<dyn BodyLineHighlighter<QuoteTarget>> {
+    static CHAN_HL: OnceLock<Arc<dyn BodyLineHighlighter<QuoteTarget>>> = OnceLock::new();
     Arc::clone(CHAN_HL.get_or_init(|| Arc::new(ChanLineHighlighter)))
 }
 
@@ -153,9 +101,7 @@ pub fn render_selectable_comment<'a>(
             &entry.content,
             Some(entry.generation.get()),
             chan_body_highlighter(),
-            ctx.palette,
-            ctx.font_scale,
-            base_font_size,
+            SelectableBodyStyle::new(ctx.palette, ctx.font_scale, base_font_size),
             move |event| PostStreamMessage::CommentBodyEvent {
                 path: path_vec.clone(),
                 post_no,
@@ -207,9 +153,7 @@ pub fn render_selectable_comment_static<'a, Message: 'a + Clone>(
             &entry.content,
             Some(entry.generation.get()),
             chan_body_highlighter(),
-            ctx.palette,
-            ctx.font_scale,
-            base_font_size,
+            SelectableBodyStyle::new(ctx.palette, ctx.font_scale, base_font_size),
             move |event| on_event(path_vec.clone(), post_no, event),
         )
     } else {
@@ -229,13 +173,11 @@ pub fn op_comment_container_id(post_no: u64) -> iced::widget::Id {
 /// Renders a selectable static OP comment wrapped in [`bough_iced::CollapsibleContainer`] so comments
 /// exceeding `ctx.op_comment_max_height * scale` are clipped with overflow hidden by default and can
 /// be expanded/collapsed via a toggle button or keyboard command.
-#[allow(clippy::too_many_arguments)]
 pub fn render_collapsible_op_comment<'a, Message: 'a + Clone>(
     ctx: ViewContext<'a, '_>,
     raw_com: &str,
     current_path: &[u64],
     post_no: u64,
-    base_font_size: f32,
     is_expanded: bool,
     on_toggle_expand: Message,
     on_event: impl Fn(Vec<u64>, u64, SelectableBodyEvent) -> Message + Clone + 'a,
@@ -245,7 +187,7 @@ pub fn render_collapsible_op_comment<'a, Message: 'a + Clone>(
         raw_com,
         current_path,
         post_no,
-        base_font_size,
+        13.0,
         on_event,
     );
 
@@ -590,7 +532,7 @@ mod tests {
             fingerprint: compute_body_highlighter_fingerprint(&prev_content, Some(1), &palette, 0),
             highlighter: Arc::clone(&hl),
         };
-        let mut parser = <BodyTextParser as Parser>::new(&prev_settings);
+        let mut parser = <BodyTextParser<QuoteTarget> as Parser>::new(&prev_settings);
 
         for line in prev_content.lines() {
             let _ = parser.parse_line(&line.text).count();

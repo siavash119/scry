@@ -51,7 +51,7 @@ fn test_o_keybind_from_board_view_opens_thread_not_expand_image() {
 
     // 5. Verify image is NOT expanded
     assert!(
-        app.tab(active_id).expanded_media.is_empty(),
+        app.tab(active_id).is_media_expansion_empty(),
         "Opening thread from board must not expand image"
     );
 }
@@ -85,27 +85,38 @@ fn test_e_keybind_from_board_view_expands_image_and_toggles() {
     app.tab_mut(board_tab_id).set_board_data(Some(board_index));
     app.tab_mut(board_tab_id).focused_idx = 0;
 
-    // 3. Initially not expanded
-    assert!(app.tab(board_tab_id).expanded_media.is_empty());
+    // 3. Initially not expanded; ToggleMediaZoom ('z') is strictly a no-op on BoardView!
+    assert!(app.tab(board_tab_id).is_media_expansion_empty());
+    let _ = app.cmd(AppCommand::ToggleMediaZoom);
+    assert!(
+        app.tab(board_tab_id).is_media_expansion_empty(),
+        "ToggleMediaZoom ('z') must be a no-op on BoardView"
+    );
 
     // 4. Press 'e' (ToggleInlineExpand) from board view
     let _ = app.cmd(AppCommand::ToggleInlineExpand);
 
     // 5. Verify image 123456 is expanded!
-    assert!(app.tab(board_tab_id).expanded_media.contains(&vec![123456]));
+    assert!(app.tab(board_tab_id).is_media_path_expanded(&[123456]));
+    let _ = app.cmd(AppCommand::ToggleMediaZoom);
+    assert_eq!(
+        app.tab(board_tab_id).media_expansion_mode_at_path(&[123456]),
+        rschan::bough_core::MediaExpansionMode::Fit,
+        "ToggleMediaZoom ('z') must not promote BoardView media to FullResolution"
+    );
 
     // 6. View renders cleanly with expanded media
     let _ = app.view();
 
     // 7. Press 'e' again -> collapses it
     let _ = app.cmd(AppCommand::ToggleInlineExpand);
-    assert!(app.tab(board_tab_id).expanded_media.is_empty());
+    assert!(app.tab(board_tab_id).is_media_expansion_empty());
 
     // 8. Test clicking thumbnail via BoardMessage::ToggleExpandMedia
     let _ = app.send(Message::Board(
         rschan::gui::components::board_view::BoardMessage::ToggleExpandMedia(123456),
     ));
-    assert!(app.tab(board_tab_id).expanded_media.contains(&vec![123456]));
+    assert!(app.tab(board_tab_id).is_media_path_expanded(&[123456]));
 
     // 9. Verify CheckMediaExpandedBounds executes for board view
     let _ = app.send(Message::CheckMediaExpandedBounds(vec![123456]));
@@ -159,7 +170,7 @@ fn test_e_keybind_from_board_view_opens_video() {
     let _ = app.cmd(AppCommand::ToggleInlineExpand);
 
     // Videos are opened externally, so they are not kept in inline expanded_media
-    assert!(!app.tab(board_tab_id).expanded_media.contains(&vec![888888]));
+    assert!(!app.tab(board_tab_id).is_media_path_expanded(&[888888]));
 }
 
 #[test]
@@ -200,13 +211,13 @@ fn test_board_view_nested_reply_media_expansion() {
     app.tab_mut(board_tab_id).set_board_data(Some(board_index));
 
     // 1. Initially reply media is not expanded
-    assert!(!app.tab(board_tab_id).expanded_media.contains(&vec![2001]));
+    assert!(!app.tab(board_tab_id).is_media_path_expanded(&[2001]));
 
     // 2. Click reply thumbnail to expand
     let _ = app.send(Message::Board(
         rschan::gui::components::board_view::BoardMessage::ToggleExpandMedia(2001),
     ));
-    assert!(app.tab(board_tab_id).expanded_media.contains(&vec![2001]));
+    assert!(app.tab(board_tab_id).is_media_path_expanded(&[2001]));
 
     // 3. View renders with expanded nested reply without panic
     let _ = app.view();
@@ -215,7 +226,7 @@ fn test_board_view_nested_reply_media_expansion() {
     let _ = app.send(Message::Board(
         rschan::gui::components::board_view::BoardMessage::ToggleExpandMedia(2001),
     ));
-    assert!(!app.tab(board_tab_id).expanded_media.contains(&vec![2001]));
+    assert!(!app.tab(board_tab_id).is_media_path_expanded(&[2001]));
 }
 
 #[test]
