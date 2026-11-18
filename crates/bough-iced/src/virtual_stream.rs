@@ -576,6 +576,95 @@ impl<SubKey> VirtualStreamController<SubKey> {
         )
     }
 
+    /// Steps focus forward (`j` / `ArrowDown`) and initiates scroll stabilization into view.
+    pub fn step_next<Message: MaybeSend + 'static>(
+        &mut self,
+        len: usize,
+        sub_items: Option<&dyn Fn(usize) -> Vec<SubKey>>,
+        scroller_id: impl Into<Id>,
+        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
+    ) -> Task<Message>
+    where
+        SubKey: Clone + PartialEq + MaybeSend + 'static,
+    {
+        let Some(target) = self.stream.navigate_next(len, sub_items) else {
+            return Task::none();
+        };
+        self.scroll_to_target(target, scroller_id, resolve_card_id, map_msg)
+    }
+
+    /// Steps focus backward (`k` / `ArrowUp`) and initiates scroll stabilization into view.
+    pub fn step_prev<Message: MaybeSend + 'static>(
+        &mut self,
+        len: usize,
+        sub_items: Option<&dyn Fn(usize) -> Vec<SubKey>>,
+        scroller_id: impl Into<Id>,
+        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
+    ) -> Task<Message>
+    where
+        SubKey: Clone + PartialEq + MaybeSend + 'static,
+    {
+        let Some(target) = self.stream.navigate_prev(len, sub_items) else {
+            return Task::none();
+        };
+        self.scroll_to_target(target, scroller_id, resolve_card_id, map_msg)
+    }
+
+    /// Jumps focus to the top item (`g g` / `Home`) and snaps the scroller to `0.0`.
+    pub fn jump_top<Message: MaybeSend + 'static>(
+        &mut self,
+        len: usize,
+        scroller_id: impl Into<Id>,
+        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
+    ) -> Task<Message>
+    where
+        SubKey: Clone + MaybeSend + 'static,
+    {
+        let Some(target) = self.stream.navigate_top(len) else {
+            return Task::none();
+        };
+        self.scroll_to_target(target, scroller_id, resolve_card_id, map_msg)
+    }
+
+    /// Jumps focus to the bottom item (`G` / `End`) and snaps the scroller to the end.
+    pub fn jump_bottom<Message: MaybeSend + 'static>(
+        &mut self,
+        len: usize,
+        scroller_id: impl Into<Id>,
+        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
+    ) -> Task<Message>
+    where
+        SubKey: Clone + MaybeSend + 'static,
+    {
+        let Some(target) = self.stream.navigate_bottom(len) else {
+            return Task::none();
+        };
+        self.scroll_to_target(target, scroller_id, resolve_card_id, map_msg)
+    }
+
+    /// Steps focus to the next or previous index in `matching_indices` with wrap-around and
+    /// scrolls the target item into view.
+    pub fn step_search_match<Message: MaybeSend + 'static>(
+        &mut self,
+        matching_indices: &[usize],
+        forward: bool,
+        scroller_id: impl Into<Id>,
+        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
+    ) -> Task<Message>
+    where
+        SubKey: Clone + MaybeSend + 'static,
+    {
+        let Some(target) = self.stream.step_search_match(matching_indices, forward) else {
+            return Task::none();
+        };
+        self.scroll_to_target(target, scroller_id, resolve_card_id, map_msg)
+    }
+
     /// Processes a [`VirtualStreamMessage`], handling deadband-filtered viewport scroll updates,
     /// symmetrical focus clamping, card click-focus, and Phase-1 / Phase-2 bounds stabilization.
     #[allow(clippy::too_many_arguments)]

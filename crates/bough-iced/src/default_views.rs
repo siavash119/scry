@@ -1,11 +1,15 @@
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 
-use bough_core::{CardWidthMode, ContainerViewMode, FeedItem, RouteMeta, TabId, TabTree};
+use bough_core::{
+    CardWidthMode, ContainerViewMode, FeedItem, RouteMeta, TabId, TabTree,
+    matching_feed_item_indices,
+};
 use iced::widget::{Space, button, column, container, image, row, scrollable, text};
 use iced::{Alignment, ContentFit, Element, Length, Widget};
 
 use crate::page_layout::PageLayout;
+use crate::search_bar::TabSearchState;
 use crate::theme::AppPalette;
 use crate::toolbar::{Toolbar, toolbar_button, toolbar_toggle_button};
 use crate::universal_card::{
@@ -328,7 +332,7 @@ fn unified_feed_header_text(item: &FeedItem) -> String {
     }
 }
 
-fn unified_feed_card_spec(item: &FeedItem) -> UniversalCardSpec<'_> {
+fn unified_feed_card_spec(item: &FeedItem, is_matched: bool) -> UniversalCardSpec<'_> {
     let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
     let header_str = unified_feed_header_text(item);
     let media = if item.thumbnail_path.is_some() {
@@ -362,16 +366,22 @@ fn unified_feed_card_spec(item: &FeedItem) -> UniversalCardSpec<'_> {
             font_size: 12.0,
             horizontal_padding: 16.0,
         }],
+        is_matched,
         media,
         body_text: Some(Cow::Borrowed(&item.body_summary)),
         ..UniversalCardSpec::default()
     }
 }
 
-fn unified_feed_state_hash(newest_first: bool, items_len: usize) -> u64 {
+fn unified_feed_state_hash(
+    newest_first: bool,
+    items_len: usize,
+    highlight_query: Option<&str>,
+) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     newest_first.hash(&mut hasher);
     items_len.hash(&mut hasher);
+    highlight_query.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -382,11 +392,34 @@ pub fn estimate_unified_feed_item_heights(
     stream_ctrl: &VirtualStreamController<()>,
     newest_first: bool,
 ) -> Vec<f32> {
+    estimate_unified_feed_item_heights_with_search(items, stream_ctrl, newest_first, None)
+}
+
+/// Computes per-item heights for a `Container` `UnifiedFeed`, accounting for active search
+/// highlight state when present.
+pub fn estimate_unified_feed_item_heights_with_search(
+    items: &[FeedItem],
+    stream_ctrl: &VirtualStreamController<()>,
+    newest_first: bool,
+    search: Option<&TabSearchState>,
+) -> Vec<f32> {
+    let highlight_query = search
+        .filter(|s| s.highlight_enabled && !s.query.trim().is_empty())
+        .map(|s| s.query.trim());
+    let mut matched_flags = vec![false; items.len()];
+    if let Some(q) = highlight_query {
+        for m_idx in matching_feed_item_indices(items, q) {
+            if let Some(slot) = matched_flags.get_mut(m_idx) {
+                *slot = true;
+            }
+        }
+    }
+
     let vp_w = stream_ctrl.stream.viewport_width.max(320.0);
     let vp_h = stream_ctrl.stream.viewport_height.max(240.0);
     let mut cfg = VirtualStreamConfig::new("unified_feed_est");
     cfg.width_mode = CardWidthMode::Expand;
-    cfg.state_hash = unified_feed_state_hash(newest_first, items.len());
+    cfg.state_hash = unified_feed_state_hash(newest_first, items.len(), highlight_query);
     let geometry_key = cfg.geometry_key(vp_w, vp_h);
 
     let mut heights = Vec::with_capacity(items.len());
@@ -401,8 +434,9 @@ pub fn estimate_unified_feed_item_heights(
         let exact = items.len() <= 220
             || idx.abs_diff(stream_ctrl.focused_idx()) <= 64
             || idx + 48 >= items.len();
+        let is_matched = matched_flags.get(idx).copied().unwrap_or(false);
         let (_, _, h) = compute_universal_card_geometry(
-            &unified_feed_card_spec(item),
+            &unified_feed_card_spec(item, is_matched),
             CardWidthMode::Expand,
             0.0,
             vp_w,
@@ -424,6 +458,7 @@ pub fn view_container_unified_feed<'a>(
     items: &[FeedItem],
     newest_first: bool,
     stream_ctrl: &'a VirtualStreamController<()>,
+    search: Option<&TabSearchState>,
     mode_bar: Option<Element<'a, DefaultViewMessage>>,
     media_cache: &crate::media::MediaCache,
     palette: &AppPalette,
@@ -461,12 +496,24 @@ pub fn view_container_unified_feed<'a>(
         .center_y(Length::Fill)
         .boxed()
     } else {
+        let highlight_query = search
+            .filter(|s| s.highlight_enabled && !s.query.trim().is_empty())
+            .map(|s| s.query.trim());
+        let mut matched_flags = vec![false; items.len()];
+        if let Some(q) = highlight_query {
+            for m_idx in matching_feed_item_indices(items, q) {
+                if let Some(slot) = matched_flags.get_mut(m_idx) {
+                    *slot = true;
+                }
+            }
+        }
+
         let focused_idx = stream_ctrl
             .focused_idx()
             .min(items.len().saturating_sub(1));
         let mut cfg = VirtualStreamConfig::new(unified_feed_scroller_id(container_id));
         cfg.width_mode = CardWidthMode::Expand;
-        cfg.state_hash = unified_feed_state_hash(newest_first, items.len());
+        cfg.state_hash = unified_feed_state_hash(newest_first, items.len(), highlight_query);
 
         stream_ctrl.view_cards(
             items.len(),
@@ -474,10 +521,12 @@ pub fn view_container_unified_feed<'a>(
             cfg,
             |idx| {
                 let item = &items[idx];
-                (item.stable_u64_key(), unified_feed_card_spec(item))
+                let is_matched = matched_flags.get(idx).copied().unwrap_or(false);
+                (item.stable_u64_key(), unified_feed_card_spec(item, is_matched))
             },
             |idx, width_len, _outer_w| {
                 let item = &items[idx];
+                let is_matched = matched_flags.get(idx).copied().unwrap_or(false);
                 let key = item.stable_u64_key();
                 let header_str = unified_feed_header_text(item);
                 let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
@@ -507,6 +556,7 @@ pub fn view_container_unified_feed<'a>(
                     .id(unified_feed_card_id(container_id, idx))
                     .width(width_len)
                     .focused(idx == focused_idx)
+                    .matched(is_matched)
                     .semantic_border(semantic_border)
                     .on_press(DefaultViewMessage::UnifiedFeedStream {
                         container_id,

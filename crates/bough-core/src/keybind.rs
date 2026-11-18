@@ -100,6 +100,8 @@ pub enum DomainKeyCode {
     ArrowRight,
     PageUp,
     PageDown,
+    Home,
+    End,
     F2,
     Other,
 }
@@ -999,6 +1001,22 @@ pub fn extract_candidate_chords(input: &KeyPressInput) -> Vec<KeybindChord> {
                 alt,
             });
         }
+        DomainKey::Named(DomainNamedKey::Home) => {
+            candidates.push(KeybindChord {
+                key: "home".to_string(),
+                ctrl,
+                shift,
+                alt,
+            });
+        }
+        DomainKey::Named(DomainNamedKey::End) => {
+            candidates.push(KeybindChord {
+                key: "end".to_string(),
+                ctrl,
+                shift,
+                alt,
+            });
+        }
         DomainKey::Named(DomainNamedKey::F2) => {
             candidates.push(KeybindChord {
                 key: "f2".to_string(),
@@ -1069,6 +1087,8 @@ pub fn extract_candidate_chords(input: &KeyPressInput) -> Vec<KeybindChord> {
         DomainKeyCode::ArrowRight => Some("arrowright"),
         DomainKeyCode::PageUp => Some("pageup"),
         DomainKeyCode::PageDown => Some("pagedown"),
+        DomainKeyCode::Home => Some("home"),
+        DomainKeyCode::End => Some("end"),
         DomainKeyCode::F2 => Some("f2"),
         DomainKeyCode::Delete => Some("delete"),
         _ => None,
@@ -1486,6 +1506,60 @@ pub fn default_shell_keybinds() -> HashMap<String, Vec<String>> {
     m.insert("open_settings".to_string(), vec!["Ctrl+,".to_string()]);
     m.insert("close_overlay".to_string(), vec!["Escape".to_string()]);
     m
+}
+
+/// Canonical action identifier for stepping focus to the next item in a [`crate::VirtualStream`].
+pub const STREAM_ACTION_NEXT: &str = "stream_next";
+/// Canonical action identifier for stepping focus to the previous item in a [`crate::VirtualStream`].
+pub const STREAM_ACTION_PREV: &str = "stream_prev";
+/// Canonical action identifier for jumping focus to the top of a [`crate::VirtualStream`].
+pub const STREAM_ACTION_TOP: &str = "stream_top";
+/// Canonical action identifier for jumping focus to the bottom of a [`crate::VirtualStream`].
+pub const STREAM_ACTION_BOTTOM: &str = "stream_bottom";
+/// Canonical action identifier for activating/opening the focused item in a [`crate::VirtualStream`].
+pub const STREAM_ACTION_ACTIVATE: &str = "stream_activate";
+
+/// Reusable single-chord and multi-chord stream navigation keybinding specs (`j`/`ArrowDown`,
+/// `k`/`ArrowUp`, `g g`/`Home`, `G`/`End`, `Enter`/`o`, all blocked while a text input holds focus)
+/// with zero [`ShellCommand`] collisions.
+pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
+    vec![
+        PluginKeybindSpec {
+            action_id: STREAM_ACTION_NEXT.to_string(),
+            label: "Next Item".to_string(),
+            default_sequences: vec!["j".to_string(), "ArrowDown".to_string()],
+            allow_while_input_focused: false,
+            category: Some("Stream Navigation".to_string()),
+        },
+        PluginKeybindSpec {
+            action_id: STREAM_ACTION_PREV.to_string(),
+            label: "Previous Item".to_string(),
+            default_sequences: vec!["k".to_string(), "ArrowUp".to_string()],
+            allow_while_input_focused: false,
+            category: Some("Stream Navigation".to_string()),
+        },
+        PluginKeybindSpec {
+            action_id: STREAM_ACTION_TOP.to_string(),
+            label: "Jump to Top".to_string(),
+            default_sequences: vec!["g g".to_string(), "Home".to_string()],
+            allow_while_input_focused: false,
+            category: Some("Stream Navigation".to_string()),
+        },
+        PluginKeybindSpec {
+            action_id: STREAM_ACTION_BOTTOM.to_string(),
+            label: "Jump to Bottom".to_string(),
+            default_sequences: vec!["G".to_string(), "End".to_string()],
+            allow_while_input_focused: false,
+            category: Some("Stream Navigation".to_string()),
+        },
+        PluginKeybindSpec {
+            action_id: STREAM_ACTION_ACTIVATE.to_string(),
+            label: "Open Focused Item".to_string(),
+            default_sequences: vec!["Enter".to_string(), "o".to_string()],
+            allow_while_input_focused: false,
+            category: Some("Stream Navigation".to_string()),
+        },
+    ]
 }
 
 /// Assigns `new_sequences` to `action_id` in `overrides`, stripping any newly claimed

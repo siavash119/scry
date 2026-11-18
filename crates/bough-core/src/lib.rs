@@ -11,7 +11,10 @@ pub mod tab_store;
 pub mod virtual_stream;
 pub mod workspace;
 
-pub use feed::{ContainerViewMode, FeedItem, MediaKey, sort_feed_items_chronologically};
+pub use feed::{
+    ContainerViewMode, FeedItem, MediaKey, matching_feed_item_indices,
+    sort_feed_items_chronologically,
+};
 pub use virtual_stream::{
     CardWidthMode, DEFAULT_CARD_MAX_WIDTH, ScrollUpdateOutcome, StreamScrollTarget,
     VIRTUAL_STREAM_CARD_SPACING, VIRTUAL_STREAM_CHUNK_SIZE, VIRTUAL_STREAM_SENTINEL_START,
@@ -21,11 +24,13 @@ pub use virtual_stream::{
 pub use keybind::{
     CompiledKeybinds, CompiledPluginKeybinds, CompiledSequenceMap, DomainKey, DomainKeyCode,
     DomainNamedKey, KeyPressInput, KeySequenceState, KeybindAction, KeybindChord,
-    KeybindCollision, KeybindSequence, PluginKeybindSpec, SequenceMatchOutcome, ShellCommand,
-    assign_keybind_exclusive, assign_plugin_keybind_exclusive, assign_shell_keybind_exclusive,
-    compile_action_map, default_shell_keybinds, extract_candidate_chords,
-    is_editing_chord_blocked_in_input, parse_action_with_compiled, parse_keybind_sequence_csv,
-    parse_plugin_sequence_csv, parse_shell_chord_csv,
+    KeybindCollision, KeybindSequence, PluginKeybindSpec, STREAM_ACTION_ACTIVATE,
+    STREAM_ACTION_BOTTOM, STREAM_ACTION_NEXT, STREAM_ACTION_PREV, STREAM_ACTION_TOP,
+    SequenceMatchOutcome, ShellCommand, assign_keybind_exclusive, assign_plugin_keybind_exclusive,
+    assign_shell_keybind_exclusive, compile_action_map, default_shell_keybinds,
+    default_stream_keybind_specs, extract_candidate_chords, is_editing_chord_blocked_in_input,
+    parse_action_with_compiled, parse_keybind_sequence_csv, parse_plugin_sequence_csv,
+    parse_shell_chord_csv,
 };
 pub use palette::{CustomColors, PluginThemeOverride, ThemePreset, resolve_theme_colors};
 pub use profile::{
@@ -900,5 +905,206 @@ mod tests {
         assert!(!out.focus_clamped);
         assert_eq!(stream.focused_idx, 35);
         assert!(!stream.suppress_next_scroll_focus_clamp);
+    }
+
+    #[test]
+    fn test_default_stream_keybind_specs_and_virtual_stream_navigation_and_search() {
+        // 1. default_stream_keybind_specs compiles cleanly with zero ShellCommand collisions
+        let specs = default_stream_keybind_specs();
+        let compiled = CompiledPluginKeybinds::compile(&specs, &HashMap::new());
+        let shell_compiled = CompiledKeybinds::<ShellCommand>::default();
+        assert!(
+            compiled
+                .detect_shell_collisions("__unified_feed__", &shell_compiled)
+                .is_empty(),
+            "default_stream_keybind_specs must have zero ShellCommand collisions"
+        );
+
+        let mut seq_state = KeySequenceState::default();
+        let j_key = KeyPressInput::char("j", DomainKeyCode::KeyJ);
+        let down_key = KeyPressInput::named(DomainNamedKey::ArrowDown, DomainKeyCode::ArrowDown);
+        let k_key = KeyPressInput::char("k", DomainKeyCode::KeyK);
+        let up_key = KeyPressInput::named(DomainNamedKey::ArrowUp, DomainKeyCode::ArrowUp);
+        let g_key = KeyPressInput::char("g", DomainKeyCode::KeyG);
+        let home_key = KeyPressInput::named(DomainNamedKey::Home, DomainKeyCode::Home);
+        let cap_g_key = KeyPressInput::char("G", DomainKeyCode::KeyG).with_shift();
+        let end_key = KeyPressInput::named(DomainNamedKey::End, DomainKeyCode::End);
+        let enter_key = KeyPressInput::named(DomainNamedKey::Enter, DomainKeyCode::Enter);
+        let o_key = KeyPressInput::char("o", DomainKeyCode::KeyO);
+
+        for (inp, expected) in [
+            (&j_key, STREAM_ACTION_NEXT),
+            (&down_key, STREAM_ACTION_NEXT),
+            (&k_key, STREAM_ACTION_PREV),
+            (&up_key, STREAM_ACTION_PREV),
+            (&home_key, STREAM_ACTION_TOP),
+            (&cap_g_key, STREAM_ACTION_BOTTOM),
+            (&end_key, STREAM_ACTION_BOTTOM),
+            (&enter_key, STREAM_ACTION_ACTIVATE),
+            (&o_key, STREAM_ACTION_ACTIVATE),
+        ] {
+            assert_eq!(
+                compiled.match_input("__unified_feed__", inp, false, &mut seq_state),
+                SequenceMatchOutcome::Matched(expected.to_string())
+            );
+            assert_eq!(
+                compiled.match_input("__unified_feed__", inp, true, &mut seq_state),
+                SequenceMatchOutcome::None,
+                "Stream keybind {expected} must be blocked while a text input is focused"
+            );
+        }
+
+        // Multi-chord 'g g' enters PendingPrefix on first 'g' and matches STREAM_ACTION_TOP on second 'g'
+        assert_eq!(
+            compiled.match_input("__unified_feed__", &g_key, false, &mut seq_state),
+            SequenceMatchOutcome::PendingPrefix
+        );
+        assert_eq!(
+            compiled.match_input("__unified_feed__", &g_key, false, &mut seq_state),
+            SequenceMatchOutcome::Matched(STREAM_ACTION_TOP.to_string())
+        );
+        assert_eq!(
+            compiled.match_input("__unified_feed__", &g_key, true, &mut seq_state),
+            SequenceMatchOutcome::None
+        );
+
+        // 2. FeedItem case-insensitive matching across title, author, body_summary, and source_label
+        let make_item = |id: &str, title: Option<&str>, author: Option<&str>, body: &str, src: &str| {
+            FeedItem {
+                id: id.to_string(),
+                plugin_id: "demo".to_string(),
+                plugin_badge: "📰".to_string(),
+                source_tab_id: 1,
+                source_label: src.to_string(),
+                author: author.map(str::to_string),
+                title: title.map(str::to_string),
+                body_summary: body.to_string(),
+                timestamp_unix: 100,
+                timestamp_display: "12:00".to_string(),
+                thumbnail_path: None,
+                is_unread: false,
+                is_highlighted: false,
+                target_url: format!("demo://{id}"),
+            }
+        };
+        let feed = vec![
+            make_item("0", Some("Compiler Architecture"), None, "plain body", "Tech"),
+            make_item("1", None, Some("Ada Lovelace"), "analytical notes", "History"),
+            make_item("2", None, None, "Virtualized Layout Engine", "Engineering"),
+            make_item("3", None, None, "misc update", "CyberSecurity"),
+        ];
+        assert!(!feed[0].matches_query(""));
+        assert!(!feed[0].matches_query("   "));
+        assert!(feed[0].matches_query("compiler"));
+        assert!(feed[1].matches_query("LOVELACE"));
+        assert!(feed[2].matches_query("layout engine"));
+        assert!(feed[3].matches_query("cybersec"));
+        assert_eq!(
+            matching_feed_item_indices(&feed, "e"),
+            vec![0, 1, 2, 3]
+        );
+        assert_eq!(
+            matching_feed_item_indices(&feed, "lovelace"),
+            vec![1]
+        );
+
+        // 3. VirtualStream cursor navigation (flat + pre-order DFS sub_items) & wrap-around search stepping
+        let mut stream = VirtualStream::<u64>::new();
+        assert_eq!(
+            stream.navigate_next(4, None),
+            Some(StreamScrollTarget::FocusStep {
+                index: 1,
+                sub_key: None,
+                is_down: true,
+            })
+        );
+        assert_eq!(stream.focused_idx, 1);
+
+        let sub_fn = |idx: usize| -> Vec<u64> {
+            if idx == 1 { vec![101, 102] } else { Vec::new() }
+        };
+        assert_eq!(
+            stream.navigate_next(4, Some(&sub_fn)),
+            Some(StreamScrollTarget::FocusStep {
+                index: 1,
+                sub_key: Some(101),
+                is_down: true,
+            })
+        );
+        assert_eq!(
+            stream.navigate_next(4, Some(&sub_fn)),
+            Some(StreamScrollTarget::FocusStep {
+                index: 1,
+                sub_key: Some(102),
+                is_down: true,
+            })
+        );
+        assert_eq!(
+            stream.navigate_next(4, Some(&sub_fn)),
+            Some(StreamScrollTarget::FocusStep {
+                index: 2,
+                sub_key: None,
+                is_down: true,
+            })
+        );
+        assert_eq!(
+            stream.navigate_prev(4, Some(&sub_fn)),
+            Some(StreamScrollTarget::FocusStep {
+                index: 1,
+                sub_key: Some(102),
+                is_down: false,
+            })
+        );
+
+        assert_eq!(stream.navigate_bottom(4), Some(StreamScrollTarget::SnapEnd));
+        assert_eq!(stream.focused_idx, 3);
+        assert_eq!(stream.sub_focus, None);
+        assert!(stream.suppress_next_scroll_focus_clamp);
+
+        assert_eq!(stream.navigate_top(4), Some(StreamScrollTarget::SnapStart));
+        assert_eq!(stream.focused_idx, 0);
+        assert_eq!(stream.scroll_y, 0.0);
+
+        // Wrap-around search match stepping across [2, 15, 280]
+        stream.focused_idx = 2;
+        stream.sub_focus = Some(999);
+        assert_eq!(
+            stream.step_search_match(&[2, 15, 280], true),
+            Some(StreamScrollTarget::AlignEdge {
+                index: 15,
+                sub_key: None,
+                align_top: true,
+            })
+        );
+        assert_eq!(stream.focused_idx, 15);
+        assert_eq!(stream.sub_focus, None);
+
+        assert_eq!(
+            stream.step_search_match(&[2, 15, 280], true),
+            Some(StreamScrollTarget::AlignEdge {
+                index: 280,
+                sub_key: None,
+                align_top: true,
+            })
+        );
+        // Forward past 280 wraps around to 2
+        assert_eq!(
+            stream.step_search_match(&[2, 15, 280], true),
+            Some(StreamScrollTarget::AlignEdge {
+                index: 2,
+                sub_key: None,
+                align_top: true,
+            })
+        );
+        // Backward before 2 wraps around to 280
+        assert_eq!(
+            stream.step_search_match(&[2, 15, 280], false),
+            Some(StreamScrollTarget::AlignEdge {
+                index: 280,
+                sub_key: None,
+                align_top: true,
+            })
+        );
+        assert_eq!(stream.step_search_match(&[], true), None);
     }
 }
