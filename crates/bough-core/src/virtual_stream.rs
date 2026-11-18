@@ -1,0 +1,492 @@
+use std::ops::Range;
+
+use serde::{Deserialize, Serialize};
+
+/// Default pixel width cap (`760`px) when using [`CardWidthMode::Tight`] or [`CardWidthMode::Fixed`].
+pub const DEFAULT_CARD_MAX_WIDTH: u32 = 760;
+
+/// Maximum visible item count rendered unvirtualized (`0..n` with zero spacers).
+pub const VIRTUAL_STREAM_THRESHOLD: usize = 80;
+
+/// Quantization chunk size (`16` items) for virtualized stream window slices.
+pub const VIRTUAL_STREAM_CHUNK_SIZE: usize = 16;
+
+/// Default vertical spacing (`12.0`px) between cards in a [`VirtualStreamPlan`].
+pub const VIRTUAL_STREAM_CARD_SPACING: f32 = 12.0;
+
+/// First reserved `u64` key (`u64::MAX - 16`) for spacer and placeholder widgets inside a keyed
+/// virtual column; all stream item keys must be strictly `< VIRTUAL_STREAM_SENTINEL_START`.
+pub const VIRTUAL_STREAM_SENTINEL_START: u64 = u64::MAX - 16;
+
+/// Clamps any raw `u64` item key below [`VIRTUAL_STREAM_SENTINEL_START`] so it never collides with
+/// virtualization spacer or placeholder sentinels.
+pub fn clamp_stream_item_key(raw: u64) -> u64 {
+    raw.min(VIRTUAL_STREAM_SENTINEL_START - 1)
+}
+
+/// Horizontal sizing rule for stream cards specifying shrink-to-fit width up to an optional cap
+/// (`Tight`), a fixed pixel width (`Fixed`), or full stream width (`Expand`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardWidthMode {
+    #[default]
+    Tight,
+    Fixed,
+    Expand,
+}
+
+/// Describes up to two contiguous non-overlapping index ranges of visible items to mount in a
+/// virtualized stream, along with exact pixel heights for top, middle, and bottom spacers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VirtualStreamPlan {
+    pub top_spacer_px: f32,
+    pub first_range: Range<usize>,
+    pub middle_spacer_px: f32,
+    pub second_range: Option<Range<usize>>,
+    pub bottom_spacer_px: f32,
+}
+
+impl VirtualStreamPlan {
+    /// Returns the total number of mounted items across `first_range` and `second_range`.
+    pub fn mounted_count(&self) -> usize {
+        self.first_range.len()
+            + self
+                .second_range
+                .as_ref()
+                .map_or(0, std::ops::Range::len)
+    }
+
+    /// Returns `true` if `index` is mounted in either `first_range` or `second_range`.
+    pub fn contains(&self, index: usize) -> bool {
+        self.first_range.contains(&index)
+            || self
+                .second_range
+                .as_ref()
+                .is_some_and(|r| r.contains(&index))
+    }
+
+    /// Iterates over every mounted visible item index in ascending order.
+    pub fn mounted_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.first_range
+            .clone()
+            .chain(self.second_range.clone().into_iter().flatten())
+    }
+}
+
+/// Pending post-layout scroll alignment or boundary-snap target tracked across two-phase
+/// virtualization stabilization.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamScrollTarget<SubKey = ()> {
+    FocusStep {
+        index: usize,
+        sub_key: Option<SubKey>,
+        is_down: bool,
+    },
+    AlignEdge {
+        index: usize,
+        sub_key: Option<SubKey>,
+        align_top: bool,
+    },
+    SnapStart,
+    SnapEnd,
+}
+
+/// Outcome of processing a viewport scroll update on [`VirtualStream`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScrollUpdateOutcome<SubKey = ()> {
+    /// `false` when the scroll event fell inside the sub-pixel deadband and required no state update.
+    pub accepted: bool,
+    /// `true` when user scrolling moved `focused_idx` to keep focus clamped inside the viewport.
+    pub focus_clamped: bool,
+    /// Pending Phase-2 stabilization target to re-verify once newly mounted items lay out.
+    pub realign_target: Option<StreamScrollTarget<SubKey>>,
+}
+
+/// Toolkit-free state for a windowed vertical sequence of cards or items, tracking root and
+/// optional intra-card `SubKey` focus, scroll metrics with sub-pixel deadband filtering,
+/// symmetrical viewport focus clamping, and pending two-phase scroll stabilization targets.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VirtualStream<SubKey = ()> {
+    pub focused_idx: usize,
+    pub sub_focus: Option<SubKey>,
+    pub scroll_y: f32,
+    pub viewport_y: f32,
+    pub viewport_width: f32,
+    pub viewport_height: f32,
+    pub content_height: f32,
+    pub suppress_next_scroll_focus_clamp: bool,
+    pub pending_scroll_realign: Option<StreamScrollTarget<SubKey>>,
+}
+
+impl<SubKey> Default for VirtualStream<SubKey> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<SubKey> VirtualStream<SubKey> {
+    pub fn new() -> Self {
+        Self {
+            focused_idx: 0,
+            sub_focus: None,
+            scroll_y: 0.0,
+            viewport_y: 48.0,
+            viewport_width: 900.0,
+            viewport_height: 700.0,
+            content_height: 1000.0,
+            suppress_next_scroll_focus_clamp: false,
+            pending_scroll_realign: None,
+        }
+    }
+
+    /// Clamps `focused_idx` into `0..len` (clearing `sub_focus` if `focused_idx` changed or `len == 0`).
+    pub fn clamp_focus_index(&mut self, len: usize) {
+        if len == 0 {
+            self.focused_idx = 0;
+            self.sub_focus = None;
+        } else if self.focused_idx >= len {
+            self.focused_idx = len - 1;
+            self.sub_focus = None;
+        }
+    }
+
+    /// Directly focuses `index` (and optional `sub_key`), returning `true` if focus changed.
+    pub fn set_focus(&mut self, index: usize, sub_key: Option<SubKey>) -> bool
+    where
+        SubKey: PartialEq,
+    {
+        let changed = self.focused_idx != index || self.sub_focus != sub_key;
+        self.focused_idx = index;
+        self.sub_focus = sub_key;
+        changed
+    }
+
+    /// Effective `scroll_y` passed to [`compute_virtual_stream_plan`] so streams pinned near the
+    /// bottom (`scroll_y + viewport_height + 60.0 >= content_height`) always mount the tail slice.
+    pub fn effective_plan_scroll_y(&self) -> f32 {
+        if self.content_height > 0.0
+            && self.scroll_y + self.viewport_height + 60.0 >= self.content_height
+        {
+            f32::MAX
+        } else {
+            self.scroll_y
+        }
+    }
+
+    /// Computes a [`VirtualStreamPlan`] for `est_heights` using this stream's viewport metrics and
+    /// `focused_vis_idx`.
+    pub fn plan(&self, est_heights: &[f32], focused_vis_idx: Option<usize>) -> VirtualStreamPlan {
+        compute_virtual_stream_plan(
+            est_heights,
+            self.effective_plan_scroll_y(),
+            self.viewport_height,
+            focused_vis_idx,
+        )
+    }
+
+    /// Returns `true` when a scroll update is sub-deadband (`< 0.5`px scroll delta and `< 1.0`px
+    /// viewport/content dimension delta) away from the top/bottom scroll boundaries and no
+    /// two-phase realignment is pending.
+    pub fn is_within_scroll_deadband(
+        &self,
+        new_scroll_y: f32,
+        new_viewport_w: f32,
+        new_viewport_h: f32,
+        new_content_h: f32,
+    ) -> bool {
+        if self.pending_scroll_realign.is_some() {
+            return false;
+        }
+        let y_unchanged = (self.scroll_y - new_scroll_y).abs() < 0.5;
+        let w_unchanged = (self.viewport_width - new_viewport_w).abs() < 1.0;
+        let h_unchanged = (self.viewport_height - new_viewport_h).abs() < 1.0;
+        let ch_unchanged = (self.content_height - new_content_h).abs() < 1.0;
+        if !(y_unchanged && w_unchanged && h_unchanged && ch_unchanged) {
+            return false;
+        }
+        // Never swallow an exact snap onto the top or bottom boundary when previously off-boundary.
+        let snapping_top = new_scroll_y <= 0.5 && self.scroll_y > 0.5;
+        let max_scroll = (new_content_h - new_viewport_h).max(0.0);
+        let snapping_bottom =
+            max_scroll > 0.0 && new_scroll_y >= max_scroll - 0.5 && self.scroll_y < max_scroll - 0.5;
+        !(snapping_top || snapping_bottom)
+    }
+
+    /// Symmetrically clamps `focused_idx` inside `[scroll_y, scroll_y + viewport_height]` using
+    /// `heights` (with `card_spacing` and `vertical_padding`), clearing `sub_focus` whenever
+    /// `focused_idx` moves to a visible card.
+    pub fn clamp_focus_to_viewport(
+        &mut self,
+        heights: &[f32],
+        card_spacing: f32,
+        vertical_padding: f32,
+    ) -> bool {
+        if heights.is_empty() {
+            return false;
+        }
+        let pad = vertical_padding.max(0.0);
+        let spacing = card_spacing.max(0.0);
+        let mut raw_bounds: Vec<(usize, f32, f32)> = Vec::with_capacity(heights.len());
+        let mut cursor = pad;
+        for (idx, &h) in heights.iter().enumerate() {
+            let top = cursor;
+            let bottom = cursor + h.max(1.0);
+            raw_bounds.push((idx, top, bottom));
+            cursor = bottom + spacing;
+        }
+        let raw_total_h = (cursor - spacing + pad).max(1.0);
+
+        if (self.content_height - 1000.0).abs() < 1.0 && raw_total_h > 0.0 {
+            self.content_height = raw_total_h;
+        }
+
+        let scale = if self.content_height > 0.0 && raw_total_h > 0.0 {
+            (self.content_height / raw_total_h).clamp(0.2, 5.0)
+        } else {
+            1.0
+        };
+
+        let scaled_bounds: Vec<(usize, f32, f32)> = raw_bounds
+            .into_iter()
+            .map(|(idx, top, bottom)| (idx, top * scale, bottom * scale))
+            .collect();
+
+        let vp_top = self.scroll_y.max(0.0);
+        let vp_h = self.viewport_height.max(200.0);
+        let vp_bottom = vp_top + vp_h;
+        let vp_center = 0.5 * (vp_top + vp_bottom);
+
+        let is_substantially_visible = |top: f32, bottom: f32| -> bool {
+            let card_h = (bottom - top).max(1.0);
+            let overlap = (bottom.min(vp_bottom) - top.max(vp_top)).max(0.0);
+            let min_overlap = (card_h.min(vp_h * 0.5) * 0.5).max(16.0).min(card_h);
+            overlap >= min_overlap
+        };
+
+        let current_entry = scaled_bounds.get(self.focused_idx).copied();
+        let scrolled_down = if let Some((_, cur_top, cur_bottom)) = current_entry {
+            if is_substantially_visible(cur_top, cur_bottom) {
+                return false;
+            }
+            let cur_center = 0.5 * (cur_top + cur_bottom);
+            cur_center < vp_center
+        } else {
+            true
+        };
+
+        let target_idx = if scrolled_down {
+            scaled_bounds
+                .iter()
+                .find(|&&(_, top, bottom)| is_substantially_visible(top, bottom))
+                .or_else(|| {
+                    scaled_bounds
+                        .iter()
+                        .filter(|&&(_, top, bottom)| bottom > vp_top && top < vp_bottom)
+                        .max_by(|a, b| {
+                            let ov_a = (a.2.min(vp_bottom) - a.1.max(vp_top)).max(0.0);
+                            let ov_b = (b.2.min(vp_bottom) - b.1.max(vp_top)).max(0.0);
+                            ov_a.partial_cmp(&ov_b).unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                })
+                .or_else(|| {
+                    if scaled_bounds.first().is_some_and(|first| vp_top <= first.1) {
+                        scaled_bounds.first()
+                    } else {
+                        scaled_bounds.last()
+                    }
+                })
+                .map(|&(idx, _, _)| idx)
+        } else {
+            scaled_bounds
+                .iter()
+                .rfind(|&&(_, top, bottom)| is_substantially_visible(top, bottom))
+                .or_else(|| {
+                    scaled_bounds
+                        .iter()
+                        .rev()
+                        .filter(|&&(_, top, bottom)| bottom > vp_top && top < vp_bottom)
+                        .max_by(|a, b| {
+                            let ov_a = (a.2.min(vp_bottom) - a.1.max(vp_top)).max(0.0);
+                            let ov_b = (b.2.min(vp_bottom) - b.1.max(vp_top)).max(0.0);
+                            ov_a.partial_cmp(&ov_b).unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                })
+                .or_else(|| {
+                    if scaled_bounds.last().is_some_and(|last| vp_bottom >= last.2) {
+                        scaled_bounds.last()
+                    } else {
+                        scaled_bounds.first()
+                    }
+                })
+                .map(|&(idx, _, _)| idx)
+        };
+
+        if let Some(new_idx) = target_idx
+            && new_idx != self.focused_idx
+        {
+            self.focused_idx = new_idx;
+            self.sub_focus = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Processes a viewport scroll event, applying deadband filtering, Phase-2 realignment extraction,
+    /// and symmetrical viewport focus clamping on unsuppressed user scrolls.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_scrolled(
+        &mut self,
+        new_scroll_y: f32,
+        new_viewport_y: f32,
+        new_viewport_w: f32,
+        new_viewport_h: f32,
+        new_content_h: f32,
+        est_heights: &[f32],
+        card_spacing: f32,
+        vertical_padding: f32,
+    ) -> ScrollUpdateOutcome<SubKey> {
+        if self.is_within_scroll_deadband(
+            new_scroll_y,
+            new_viewport_w,
+            new_viewport_h,
+            new_content_h,
+        ) {
+            return ScrollUpdateOutcome {
+                accepted: false,
+                focus_clamped: false,
+                realign_target: None,
+            };
+        }
+
+        let y_changed = (self.scroll_y - new_scroll_y).abs() >= 0.5;
+        let suppress_clamp = std::mem::take(&mut self.suppress_next_scroll_focus_clamp);
+        self.scroll_y = new_scroll_y;
+        self.viewport_y = new_viewport_y;
+        self.viewport_width = new_viewport_w;
+        self.viewport_height = new_viewport_h;
+        self.content_height = new_content_h;
+
+        let realign_target = self.pending_scroll_realign.take();
+        let focus_clamped = if !suppress_clamp && y_changed && realign_target.is_none() {
+            self.clamp_focus_to_viewport(est_heights, card_spacing, vertical_padding)
+        } else {
+            false
+        };
+
+        ScrollUpdateOutcome {
+            accepted: true,
+            focus_clamped,
+            realign_target,
+        }
+    }
+}
+
+/// Computes the two-slice virtualized window plan for a vertical card stream using default
+/// [`VIRTUAL_STREAM_CARD_SPACING`] (`12.0`px).
+///
+/// Streams with `<= 80` visible items are returned unvirtualized (`0..n` with zero spacers).
+/// Streams above `80` items quantize ranges to `16`-item chunks, mounting the active viewport
+/// slice (plus overscan) and an optional focused-item slice when focus lies outside the viewport.
+pub fn compute_virtual_stream_plan(
+    est_heights: &[f32],
+    scroll_y: f32,
+    viewport_height: f32,
+    focused_vis_idx: Option<usize>,
+) -> VirtualStreamPlan {
+    compute_virtual_stream_plan_with_spacing(
+        est_heights,
+        scroll_y,
+        viewport_height,
+        focused_vis_idx,
+        VIRTUAL_STREAM_CARD_SPACING,
+    )
+}
+
+/// Computes the two-slice virtualized window plan with a caller-specified `card_spacing`.
+pub fn compute_virtual_stream_plan_with_spacing(
+    est_heights: &[f32],
+    scroll_y: f32,
+    viewport_height: f32,
+    focused_vis_idx: Option<usize>,
+    card_spacing: f32,
+) -> VirtualStreamPlan {
+    let n = est_heights.len();
+    if n <= VIRTUAL_STREAM_THRESHOLD {
+        return VirtualStreamPlan {
+            top_spacer_px: 0.0,
+            first_range: 0..n,
+            middle_spacer_px: 0.0,
+            second_range: None,
+            bottom_spacer_px: 0.0,
+        };
+    }
+
+    let spacing = card_spacing.max(0.0);
+    let mut cum_y = Vec::with_capacity(n + 1);
+    let mut acc = 0.0f32;
+    cum_y.push(0.0);
+    for &h in est_heights {
+        acc += h.max(24.0) + spacing;
+        cum_y.push(acc);
+    }
+
+    let vp_h = viewport_height.max(600.0);
+    let total_est_h = cum_y.last().copied().unwrap_or(0.0);
+    let max_est_scroll = (total_est_h - vp_h).max(0.0);
+    let clamped_scroll = scroll_y.clamp(0.0, max_est_scroll);
+    let overscan = 900.0;
+
+    let raw_s_start = cum_y
+        .partition_point(|&y| y < (clamped_scroll - overscan).max(0.0))
+        .saturating_sub(1)
+        .min(n - 1);
+    let raw_s_end = cum_y
+        .partition_point(|&y| y <= clamped_scroll + vp_h + overscan)
+        .clamp((raw_s_start + 32).min(n), n);
+    let s_start = (raw_s_start / VIRTUAL_STREAM_CHUNK_SIZE) * VIRTUAL_STREAM_CHUNK_SIZE;
+    let s_end = (raw_s_end.div_ceil(VIRTUAL_STREAM_CHUNK_SIZE) * VIRTUAL_STREAM_CHUNK_SIZE).min(n);
+
+    let scroll_center_idx = cum_y
+        .partition_point(|&y| y < clamped_scroll)
+        .saturating_sub(1)
+        .min(n - 1);
+    let f_idx = focused_vis_idx.unwrap_or(scroll_center_idx).min(n - 1);
+    let f_chunk = (f_idx / VIRTUAL_STREAM_CHUNK_SIZE) * VIRTUAL_STREAM_CHUNK_SIZE;
+    let f_start = f_chunk.saturating_sub(VIRTUAL_STREAM_CHUNK_SIZE);
+    let f_end = (f_chunk + VIRTUAL_STREAM_CHUNK_SIZE * 3).min(n);
+
+    let spacer_px = |a: usize, b: usize| -> f32 {
+        if b > a {
+            ((cum_y[b] - cum_y[a]) - spacing).max(0.0)
+        } else {
+            0.0
+        }
+    };
+
+    if f_start <= s_end + VIRTUAL_STREAM_CHUNK_SIZE && s_start <= f_end + VIRTUAL_STREAM_CHUNK_SIZE
+    {
+        let u_start = s_start.min(f_start);
+        let u_end = s_end.max(f_end).min(n);
+        VirtualStreamPlan {
+            top_spacer_px: spacer_px(0, u_start),
+            first_range: u_start..u_end,
+            middle_spacer_px: 0.0,
+            second_range: None,
+            bottom_spacer_px: spacer_px(u_end, n),
+        }
+    } else {
+        let (r1, r2) = if s_start < f_start {
+            (s_start..s_end, f_start..f_end)
+        } else {
+            (f_start..f_end, s_start..s_end)
+        };
+        VirtualStreamPlan {
+            top_spacer_px: spacer_px(0, r1.start),
+            first_range: r1.clone(),
+            middle_spacer_px: spacer_px(r1.end, r2.start),
+            second_range: Some(r2.clone()),
+            bottom_spacer_px: spacer_px(r2.end, n),
+        }
+    }
+}

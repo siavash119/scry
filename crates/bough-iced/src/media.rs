@@ -151,6 +151,61 @@ pub fn compute_aspect_fitted_size(
     )
 }
 
+/// Computes pixel `(width, height)` for a card thumbnail scaled so its longer side equals `max_box`
+/// (preserving aspect ratio with shorter side clamped to `>= 35.0`px), falling back from
+/// `(tn_w, tn_h)` to `(orig_w, orig_h)` to `(125, 125)`.
+pub fn compute_thumbnail_pixel_dims(
+    tn_w: Option<u32>,
+    tn_h: Option<u32>,
+    orig_w: Option<u32>,
+    orig_h: Option<u32>,
+    max_box: f32,
+) -> (f32, f32) {
+    let eff_box = max_box.max(35.0);
+    let (w, h) = match (tn_w, tn_h, orig_w, orig_h) {
+        (Some(tw), Some(th), _, _) if tw > 0 && th > 0 => (tw as f32, th as f32),
+        (_, _, Some(ow), Some(oh)) if ow > 0 && oh > 0 => (ow as f32, oh as f32),
+        _ => (125.0, 125.0),
+    };
+    if w >= h {
+        let scale = eff_box / w;
+        (eff_box.round(), (h * scale).round().max(35.0))
+    } else {
+        let scale = eff_box / h;
+        ((w * scale).round().max(35.0), eff_box.round())
+    }
+}
+
+/// Computes fitted `(width, height)` for an inline-expanded card image within `(avail_w, avail_h)`
+/// without upscaling beyond `1.0x`.
+pub fn compute_fitted_expanded_image_dims(
+    orig_w: u32,
+    orig_h: u32,
+    avail_w: f32,
+    avail_h: f32,
+) -> (f32, f32) {
+    let wf = (orig_w.max(1)) as f32;
+    let hf = (orig_h.max(1)) as f32;
+    let max_w = avail_w.max(120.0);
+    let max_h = avail_h.max(200.0);
+    let scale = (max_w / wf).min(max_h / hf).clamp(0.0, 1.0);
+    ((wf * scale).round().max(1.0), (hf * scale).round().max(1.0))
+}
+
+/// Returns `true` when an inline-expanded image of width `expanded_w` should stack vertically above
+/// the card's text column rather than squeezing side-by-side text below readable minimum width.
+pub fn should_push_down_expanded_media(
+    avail_content_w: f32,
+    expanded_w: f32,
+    col_gap: f32,
+    font_scale: f32,
+    extra_min_text_w: f32,
+) -> bool {
+    let scale = font_scale.clamp(0.5, 3.0);
+    let min_text_w = (300.0 * scale).max(extra_min_text_w);
+    avail_content_w - expanded_w - col_gap < min_text_w
+}
+
 /// Reconciles actual decoded GPU texture dimensions (`tex_size`) with optional known full-image
 /// metadata (`natural_size`) and temporary thumbnail-placeholder status (`is_thumbnail_fallback`).
 pub fn resolve_effective_intrinsic_size(

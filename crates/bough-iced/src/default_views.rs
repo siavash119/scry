@@ -1,10 +1,35 @@
-use bough_core::{ContainerViewMode, FeedItem, RouteMeta, TabId, TabTree};
+use std::borrow::Cow;
+use std::hash::{Hash, Hasher};
+
+use bough_core::{CardWidthMode, ContainerViewMode, FeedItem, RouteMeta, TabId, TabTree};
 use iced::widget::{Space, button, column, container, image, row, scrollable, text};
 use iced::{Alignment, ContentFit, Element, Length, Widget};
 
 use crate::page_layout::PageLayout;
 use crate::theme::AppPalette;
 use crate::toolbar::{Toolbar, toolbar_button, toolbar_toggle_button};
+use crate::universal_card::{
+    CardMediaSpec, HeaderItemSpec, UniversalCard, UniversalCardSpec, compute_universal_card_geometry,
+    universal_card_action_button, universal_card_pill,
+};
+use crate::virtual_stream::{
+    VirtualStreamConfig, VirtualStreamController, VirtualStreamMessage,
+};
+
+/// Stable scrollable widget [`iced::widget::Id`] for a `Container`'s `UnifiedFeed`.
+pub fn unified_feed_scroller_id(container_id: TabId) -> iced::widget::Id {
+    iced::widget::Id::from(format!("unified_feed_scroller_{container_id}"))
+}
+
+/// Stable outer card widget [`iced::widget::Id`] for item `index` inside a `Container`'s `UnifiedFeed`.
+pub fn unified_feed_card_id(container_id: TabId, index: usize) -> iced::widget::Id {
+    iced::widget::Id::from(format!("unified_feed_card_{container_id}_{index}"))
+}
+
+/// Stable `"Open →"` button container [`iced::widget::Id`] for item `index` inside a `Container`'s `UnifiedFeed`.
+pub fn unified_feed_open_btn_id(container_id: TabId, index: usize) -> iced::widget::Id {
+    iced::widget::Id::from(format!("unified_feed_open_btn_{container_id}_{index}"))
+}
 
 /// Messages emitted by built-in `Blank`, `Container` (Overview & Unified Feed), Dormant Plugin,
 /// and Unclaimed URL views.
@@ -19,6 +44,14 @@ pub enum DefaultViewMessage {
     OpenFeedItem {
         source_tab_id: TabId,
         target_url: String,
+    },
+    OpenFeedItemBackground {
+        source_tab_id: TabId,
+        target_url: String,
+    },
+    UnifiedFeedStream {
+        container_id: TabId,
+        message: VirtualStreamMessage<()>,
     },
     EnablePlugin(String),
     OpenSettingsSection(String),
@@ -286,11 +319,111 @@ pub fn build_container_mode_bar<'a>(
         .boxed()
 }
 
-/// Built-in cross-plugin chronological `UnifiedFeed` surface for `Container` folders.
+fn unified_feed_header_text(item: &FeedItem) -> String {
+    match (&item.author, &item.title) {
+        (Some(a), Some(t)) if !t.is_empty() => format!("{a} — {t}"),
+        (None, Some(t)) if !t.is_empty() => t.clone(),
+        (Some(a), _) => a.clone(),
+        _ => item.source_label.clone(),
+    }
+}
+
+fn unified_feed_card_spec(item: &FeedItem) -> UniversalCardSpec<'_> {
+    let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
+    let header_str = unified_feed_header_text(item);
+    let media = if item.thumbnail_path.is_some() {
+        CardMediaSpec::Fixed {
+            width: 56.0,
+            height: 56.0,
+        }
+    } else {
+        CardMediaSpec::None
+    };
+    UniversalCardSpec {
+        header_items: vec![
+            HeaderItemSpec {
+                label: Cow::Owned(badge_str),
+                font_size: 11.0,
+                horizontal_padding: 12.0,
+            },
+            HeaderItemSpec {
+                label: Cow::Owned(header_str),
+                font_size: 13.0,
+                horizontal_padding: 0.0,
+            },
+            HeaderItemSpec {
+                label: Cow::Borrowed(&item.timestamp_display),
+                font_size: 11.0,
+                horizontal_padding: 0.0,
+            },
+        ],
+        right_header_items: vec![HeaderItemSpec {
+            label: Cow::Borrowed("Open →"),
+            font_size: 12.0,
+            horizontal_padding: 16.0,
+        }],
+        media,
+        body_text: Some(Cow::Borrowed(&item.body_summary)),
+        ..UniversalCardSpec::default()
+    }
+}
+
+fn unified_feed_state_hash(newest_first: bool, items_len: usize) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    newest_first.hash(&mut hasher);
+    items_len.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Computes per-item heights (preferring cached exact measurements from `stream_ctrl`) for
+/// viewport focus clamping and scroll updates on a `Container` `UnifiedFeed`.
+pub fn estimate_unified_feed_item_heights(
+    items: &[FeedItem],
+    stream_ctrl: &VirtualStreamController<()>,
+    newest_first: bool,
+) -> Vec<f32> {
+    let vp_w = stream_ctrl.stream.viewport_width.max(320.0);
+    let vp_h = stream_ctrl.stream.viewport_height.max(240.0);
+    let mut cfg = VirtualStreamConfig::new("unified_feed_est");
+    cfg.width_mode = CardWidthMode::Expand;
+    cfg.state_hash = unified_feed_state_hash(newest_first, items.len());
+    let geometry_key = cfg.geometry_key(vp_w, vp_h);
+
+    let mut heights = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let key = item.stable_u64_key();
+        if let Ok(guard) = stream_ctrl.measured_cache.read()
+            && let Some(h) = guard.get_height(geometry_key, key)
+        {
+            heights.push(h);
+            continue;
+        }
+        let exact = items.len() <= 220
+            || idx.abs_diff(stream_ctrl.focused_idx()) <= 64
+            || idx + 48 >= items.len();
+        let (_, _, h) = compute_universal_card_geometry(
+            &unified_feed_card_spec(item),
+            CardWidthMode::Expand,
+            0.0,
+            vp_w,
+            vp_h,
+            32.0,
+            exact,
+        );
+        heights.push(h);
+    }
+    heights
+}
+
+/// Built-in cross-plugin chronological `UnifiedFeed` surface for `Container` folders, rendered via
+/// [`VirtualStreamController`] and [`UniversalCard`].
+#[allow(clippy::too_many_arguments)]
 pub fn view_container_unified_feed<'a>(
+    container_id: TabId,
     folder_title: &str,
     items: &[FeedItem],
     newest_first: bool,
+    stream_ctrl: &'a VirtualStreamController<()>,
     mode_bar: Option<Element<'a, DefaultViewMessage>>,
     media_cache: &crate::media::MediaCache,
     palette: &AppPalette,
@@ -328,46 +461,76 @@ pub fn view_container_unified_feed<'a>(
         .center_y(Length::Fill)
         .boxed()
     } else {
-        let mut feed_col: iced::widget::Column<Element<'_, DefaultViewMessage>> =
-            column![].spacing(8).padding(16);
+        let focused_idx = stream_ctrl
+            .focused_idx()
+            .min(items.len().saturating_sub(1));
+        let mut cfg = VirtualStreamConfig::new(unified_feed_scroller_id(container_id));
+        cfg.width_mode = CardWidthMode::Expand;
+        cfg.state_hash = unified_feed_state_hash(newest_first, items.len());
 
-        for item in items {
-            let header_text = match (&item.author, &item.title) {
-                (Some(a), Some(t)) if !t.is_empty() => format!("{} — {}", a, t),
-                (None, Some(t)) if !t.is_empty() => t.clone(),
-                (Some(a), _) => a.clone(),
-                _ => item.source_label.clone(),
-            };
-            let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
-            let time_str = item.timestamp_display.clone();
-            let body_str = item.body_summary.clone();
-            let is_hl = item.is_highlighted;
-            let is_unread = item.is_unread;
+        stream_ctrl.view_cards(
+            items.len(),
+            Some(focused_idx),
+            cfg,
+            |idx| {
+                let item = &items[idx];
+                (item.stable_u64_key(), unified_feed_card_spec(item))
+            },
+            |idx, width_len, _outer_w| {
+                let item = &items[idx];
+                let key = item.stable_u64_key();
+                let header_str = unified_feed_header_text(item);
+                let badge_str = format!("{} {}", item.plugin_badge, item.source_label);
+                let time_str = item.timestamp_display.clone();
+                let body_str = item.body_summary.clone();
 
-            let meta_row = row![
-                container(text(badge_str).size(11).color(p.text_primary))
-                    .padding([2, 6])
-                    .style(move |_theme| iced::widget::container::Style {
-                        background: Some(p.bg_card_alt.into()),
-                        border: iced::Border {
-                            color: p.border_subtle,
-                            width: 1.0,
-                            radius: 4.0.into(),
-                        },
-                        ..Default::default()
+                let semantic_border = if item.is_highlighted {
+                    Some((p.accent_orange, 2.0))
+                } else if item.is_unread {
+                    Some((p.accent, 1.5))
+                } else {
+                    None
+                };
+
+                let open_btn = container(universal_card_action_button(
+                    "Open →",
+                    Some(DefaultViewMessage::OpenFeedItem {
+                        source_tab_id: item.source_tab_id,
+                        target_url: item.target_url.clone(),
                     }),
-                text(header_text).size(13).color(p.accent),
-                Space::new().width(Length::Fill),
-                text(time_str).size(11).color(p.text_muted),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
+                    &p,
+                ))
+                .id(unified_feed_open_btn_id(container_id, idx))
+                .boxed();
 
-            let text_col = column![meta_row, text(body_str).size(13).color(p.text_primary)]
-                .spacing(6)
-                .width(Length::Fill);
+                let mut card = UniversalCard::new(idx, &p)
+                    .id(unified_feed_card_id(container_id, idx))
+                    .width(width_len)
+                    .focused(idx == focused_idx)
+                    .semantic_border(semantic_border)
+                    .on_press(DefaultViewMessage::UnifiedFeedStream {
+                        container_id,
+                        message: VirtualStreamMessage::FocusItem {
+                            index: idx,
+                            sub_key: None,
+                        },
+                    })
+                    .on_middle_press(DefaultViewMessage::OpenFeedItemBackground {
+                        source_tab_id: item.source_tab_id,
+                        target_url: item.target_url.clone(),
+                    })
+                    .push_header_item(universal_card_pill(badge_str, &p))
+                    .push_header_item(text(header_str).size(13).color(p.accent).boxed())
+                    .push_header_item(
+                        text(time_str)
+                            .size(11)
+                            .wrapping(iced::widget::text::Wrapping::None)
+                            .color(p.text_muted)
+                            .boxed(),
+                    )
+                    .push_right_header_item(open_btn)
+                    .body(text(body_str).size(13).color(p.text_primary).boxed());
 
-            let card_inner: Element<'_, DefaultViewMessage> =
                 if let Some(ref thumb_path) = item.thumbnail_path {
                     let thumb = container(
                         image(media_cache.resolve_handle(thumb_path))
@@ -385,52 +548,16 @@ pub fn view_container_unified_feed<'a>(
                         ..Default::default()
                     })
                     .boxed();
-                    row![thumb, text_col.boxed()]
-                        .spacing(12)
-                        .align_y(Alignment::Center)
-                        .width(Length::Fill)
-                        .boxed()
-                } else {
-                    text_col.boxed()
-                };
+                    card = card.media(thumb, false);
+                }
 
-            let card_btn = button(card_inner)
-                .width(Length::Fill)
-                .padding([10, 14])
-            .style(move |_theme, status| iced::widget::button::Style {
-                background: Some(
-                    if matches!(status, iced::widget::button::Status::Hovered) {
-                        p.bg_card_hover
-                    } else {
-                        p.bg_card
-                    }
-                    .into(),
-                ),
-                border: iced::Border {
-                    color: if is_hl {
-                        p.accent_orange
-                    } else if is_unread {
-                        p.accent
-                    } else {
-                        p.border_color
-                    },
-                    width: if is_hl || is_unread { 1.5 } else { 1.0 },
-                    radius: 6.0.into(),
-                },
-                ..Default::default()
-            })
-            .on_press(DefaultViewMessage::OpenFeedItem {
-                source_tab_id: item.source_tab_id,
-                target_url: item.target_url.clone(),
-            });
-
-            feed_col = feed_col.push(card_btn.boxed());
-        }
-
-        scrollable(feed_col)
-            .auto_scroll(true)
-            .height(Length::Fill)
-            .boxed()
+                (key, card.into_element())
+            },
+            move |message| DefaultViewMessage::UnifiedFeedStream {
+                container_id,
+                message,
+            },
+        )
     };
 
     let full_body = if let Some(bar) = mode_bar {
