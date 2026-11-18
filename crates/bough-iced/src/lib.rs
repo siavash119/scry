@@ -16,13 +16,16 @@ pub mod shell;
 pub mod sidebar;
 pub mod theme;
 pub mod toolbar;
+pub mod universal_card;
+pub mod virtual_stream;
 pub mod workspace;
 
 pub use bough_core::*;
 pub use default_views::{
-    DefaultViewMessage, build_container_mode_bar, view_blank_tab, view_container_overview,
-    view_container_overview_with_bar, view_container_unified_feed, view_dormant_plugin_tab,
-    view_unclaimed_url_tab,
+    DefaultViewMessage, build_container_mode_bar, estimate_unified_feed_item_heights,
+    unified_feed_card_id, unified_feed_open_btn_id, unified_feed_scroller_id, view_blank_tab,
+    view_container_overview, view_container_overview_with_bar, view_container_unified_feed,
+    view_dormant_plugin_tab, view_unclaimed_url_tab,
 };
 pub use dockable_panel::{
     DOCKABLE_AUTO_DETACH_MARGIN, DOCKABLE_COLLAPSED_HEIGHT, DockableDragOutcome,
@@ -37,9 +40,10 @@ pub use ipc::{ipc_listener_subscription, send_external_open_if_running};
 pub use media::{
     AspectFittedImage, ExternalMediaPlayer, GifAnimation, GifFrame, MAX_SYNC_RGBA_PIXELS,
     MediaCache, SharedPrivateBytes, aspect_fitted_image, compute_aspect_fitted_size,
-    fallback_transparent_handle, handle_pixel_dimensions, load_image_handle_from_bytes,
-    load_image_handle_from_path, open_native_media_player, resolve_effective_intrinsic_size,
-    rgba_image_handle_capped, try_load_image_handle_from_path,
+    compute_fitted_expanded_image_dims, compute_thumbnail_pixel_dims, fallback_transparent_handle,
+    handle_pixel_dimensions, load_image_handle_from_bytes, load_image_handle_from_path,
+    open_native_media_player, resolve_effective_intrinsic_size, rgba_image_handle_capped,
+    should_push_down_expanded_media, try_load_image_handle_from_path,
 };
 pub use page_layout::PageLayout;
 pub use plugin::{
@@ -98,6 +102,16 @@ pub use toolbar::{
     toolbar_container, toolbar_disabled_button_style, toolbar_pill, toolbar_refresh_button,
     toolbar_search_input, toolbar_search_input_with_id, toolbar_toggle_button,
     toolbar_toggle_button_style,
+};
+pub use universal_card::{
+    CardMediaSpec, HeaderItemSpec, UniversalCard, UniversalCardSpec, WrappedPillsSpec,
+    compute_universal_card_geometry, compute_universal_card_width, measure_exact_text_height,
+    measure_exact_text_size, universal_card_action_button, universal_card_pill,
+};
+pub use virtual_stream::{
+    BOTTOM_SPACER_KEY, KeyedVirtualColumn, MIDDLE_SPACER_KEY, MeasuredLayoutCache, PLACEHOLDER_KEY,
+    TOP_SPACER_KEY, VirtualStreamConfig, VirtualStreamController, VirtualStreamMessage,
+    VirtualStreamOutcome, compute_stream_geometry_key,
 };
 pub use workspace::{ShellWorkspace, WindowChrome};
 
@@ -522,5 +536,393 @@ mod tests {
         // Build full view tree to verify widget construction never panics
         let _elem = shell.view();
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_universal_card_width_modes_virtual_stream_culling_and_two_phase_stabilization() {
+        use iced::advanced::shell::{Bus, Waker};
+        use iced::advanced::widget::Operation;
+        use iced::advanced::{Layout, Shell};
+        use iced::{Length, Point, Rectangle};
+        use std::borrow::Cow;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let Some(renderer) = <iced::Renderer as Headless>::new(
+            renderer::Settings::default(),
+            Some("tiny-skia"),
+        )
+        .await
+        else {
+            panic!("headless renderer unavailable");
+        };
+
+        // 1. cosmic_text exact text measurement wraps taller on narrower width
+        let sample = " Cross-plugin virtualized card stream with exact cosmic_text shaping ".repeat(6);
+        let wide_sz = measure_exact_text_size(&sample, 13.0, 800.0);
+        let narrow_sz = measure_exact_text_size(&sample, 13.0, 260.0);
+        assert!(narrow_sz.height > wide_sz.height);
+        assert!((measure_exact_text_height(&sample, 13.0, 260.0) - narrow_sz.height).abs() < 0.01);
+
+        // 2. UniversalCard + UniversalCardSpec width modes (Tight, Fixed, Expand) & body_id split-padding
+        let short_spec = UniversalCardSpec {
+            header_items: vec![HeaderItemSpec {
+                label: Cow::Borrowed("📝 Notes"),
+                font_size: 11.0,
+                horizontal_padding: 12.0,
+            }],
+            right_header_items: vec![HeaderItemSpec {
+                label: Cow::Borrowed("Open →"),
+                font_size: 12.0,
+                horizontal_padding: 16.0,
+            }],
+            body_text: Some(Cow::Borrowed("Short note")),
+            ..UniversalCardSpec::default()
+        };
+        let (tight_len, tight_w, tight_est_h) = compute_universal_card_geometry(
+            &short_spec,
+            CardWidthMode::Tight,
+            760.0,
+            960.0,
+            700.0,
+            32.0,
+            true,
+        );
+        let (_, fixed_w, _) = compute_universal_card_geometry(
+            &short_spec,
+            CardWidthMode::Fixed,
+            640.0,
+            960.0,
+            700.0,
+            32.0,
+            true,
+        );
+        let (expand_len, expand_w, _) = compute_universal_card_geometry(
+            &short_spec,
+            CardWidthMode::Expand,
+            640.0,
+            960.0,
+            700.0,
+            32.0,
+            true,
+        );
+        assert!(matches!(tight_len, Length::Fixed(_)));
+        assert!(tight_w < 500.0, "Tight short card should shrink below 500px, got {tight_w}");
+        assert!((fixed_w - 640.0).abs() < 0.5);
+        assert_eq!(expand_len, Length::Fill);
+        assert!((expand_w - 928.0).abs() < 0.5);
+
+        let mut card_el: Element<'_, ()> = UniversalCard::new(0, &DARK_PALETTE)
+            .id("root_card_0")
+            .body_id("root_body_0")
+            .width(tight_len)
+            .focused(true)
+            .matched(true)
+            .push_header_item(universal_card_pill("📝 Notes", &DARK_PALETTE))
+            .push_right_header_item(universal_card_action_button("Open →", None, &DARK_PALETTE))
+            .body(
+                iced::widget::text("Short note")
+                    .size(13)
+                    .color(DARK_PALETTE.text_primary)
+                    .boxed(),
+            )
+            .into_element();
+        let mut card_tree = Tree::empty();
+        card_tree.diff(&mut card_el);
+        card_el.layout(
+            &mut card_tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, Size::new(928.0, 1000.0)),
+        );
+        assert!(
+            (card_tree.size.width - tight_w).abs() <= 2.0,
+            "Tight layout width {} vs spec {}",
+            card_tree.size.width,
+            tight_w
+        );
+        assert!(
+            (card_tree.size.height - tight_est_h).abs() <= 6.0,
+            "Tight layout height {} vs spec {}",
+            card_tree.size.height,
+            tight_est_h
+        );
+
+        // 3. VirtualStreamController with 320 UniversalCards: two-slice mounting & two-phase stabilization
+        let mut ctrl = VirtualStreamController::<()>::new();
+        ctrl.stream.focused_idx = 290;
+        let win_size = Size::new(960.0, 700.0);
+
+        let build_stream = |ctrl: &VirtualStreamController<()>| -> Element<'static, VirtualStreamMessage<()>> {
+            let mut cfg = VirtualStreamConfig::new("test_stream_scroller");
+            cfg.width_mode = CardWidthMode::Expand;
+            ctrl.view_cards(
+                320,
+                Some(ctrl.stream.focused_idx),
+                cfg,
+                |idx| {
+                    let body = if idx % 3 == 0 {
+                        "Multi-line body summary with extra words that wrap cleanly across standard viewports. ".repeat(3)
+                    } else {
+                        format!("Feed item #{idx} concise summary.")
+                    };
+                    (
+                        idx as u64 + 1,
+                        UniversalCardSpec {
+                            header_items: vec![HeaderItemSpec {
+                                label: Cow::Owned(format!("🍀 Item #{idx}")),
+                                font_size: 13.0,
+                                horizontal_padding: 0.0,
+                            }],
+                            right_header_items: vec![HeaderItemSpec {
+                                label: Cow::Borrowed("Open →"),
+                                font_size: 12.0,
+                                horizontal_padding: 16.0,
+                            }],
+                            body_text: Some(Cow::Owned(body)),
+                            ..UniversalCardSpec::default()
+                        },
+                    )
+                },
+                |idx, width_len, _outer_w| {
+                    let body = if idx % 3 == 0 {
+                        "Multi-line body summary with extra words that wrap cleanly across standard viewports. ".repeat(3)
+                    } else {
+                        format!("Feed item #{idx} concise summary.")
+                    };
+                    let el = UniversalCard::new(idx, &DARK_PALETTE)
+                        .id(format!("stream_card_{idx}"))
+                        .width(width_len)
+                        .focused(idx == ctrl.stream.focused_idx)
+                        .push_header_item(
+                            iced::widget::text(format!("🍀 Item #{idx}"))
+                                .size(13)
+                                .color(DARK_PALETTE.accent)
+                                .boxed(),
+                        )
+                        .push_right_header_item(universal_card_action_button(
+                            "Open →",
+                            None,
+                            &DARK_PALETTE,
+                        ))
+                        .body(
+                            iced::widget::text(body)
+                                .size(13)
+                                .color(DARK_PALETTE.text_primary)
+                                .boxed(),
+                        )
+                        .into_element();
+                    (idx as u64 + 1, el)
+                },
+                |m| m,
+            )
+        };
+
+        let mut stream_tree = Tree::empty();
+        {
+            let mut root = build_stream(&ctrl);
+            stream_tree.diff(&mut root);
+            root.layout(
+                &mut stream_tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, win_size),
+            );
+
+            let check_mounted = |root: &mut Element<'_, VirtualStreamMessage<()>>,
+                                 tree: &mut Tree,
+                                 card_id: &'static str|
+             -> Option<WidgetPlacement> {
+                let mut op = find_bounds(card_id);
+                let vp = Rectangle::with_size(win_size);
+                root.operate(
+                    tree,
+                    Layout::new(tree.size),
+                    &vp,
+                    &renderer,
+                    &mut iced::advanced::widget::operation::black_box(&mut op),
+                );
+                match op.finish() {
+                    iced::advanced::widget::operation::Outcome::Some(p) => p,
+                    _ => None,
+                }
+            };
+
+            assert!(check_mounted(&mut root, &mut stream_tree, "stream_card_0").is_some());
+            assert!(
+                check_mounted(&mut root, &mut stream_tree, "stream_card_150").is_none(),
+                "Distant unviewed middle card #150 must be virtualized into middle_spacer"
+            );
+            assert!(
+                check_mounted(&mut root, &mut stream_tree, "stream_card_290").is_some(),
+                "Focused offscreen card #290 must be mounted in second slice so find_bounds succeeds"
+            );
+        }
+
+        // 4. Custom Element stream + offscreen CursorMoved / RedrawRequested culling & tree reuse
+        struct EventProbeWidget {
+            probe_hits: Arc<AtomicUsize>,
+            diff_inits: Arc<AtomicUsize>,
+        }
+        impl iced::advanced::widget::Meta for EventProbeWidget {}
+        impl iced::advanced::Widget<VirtualStreamMessage<()>, iced::Theme, iced::Renderer>
+            for EventProbeWidget
+        {
+            fn tag(&self) -> iced::advanced::widget::tree::Tag {
+                iced::advanced::widget::tree::Tag::of::<u64>()
+            }
+            fn state(&self) -> iced::advanced::widget::tree::State {
+                self.diff_inits.fetch_add(1, Ordering::Relaxed);
+                iced::advanced::widget::tree::State::new(1u64)
+            }
+            fn size(&self) -> Size<Length> {
+                Size::new(Length::Fill, Length::Fixed(90.0))
+            }
+            fn layout(
+                &mut self,
+                tree: &mut Tree,
+                _renderer: &iced::Renderer,
+                limits: &layout::Limits,
+            ) {
+                tree.size = limits.resolve(Length::Fill, Length::Fixed(90.0), Size::ZERO);
+            }
+            fn update(
+                &mut self,
+                _tree: &mut Tree,
+                event: &iced::Event,
+                _layout: Layout,
+                _cursor: iced::mouse::Cursor,
+                _renderer: &iced::Renderer,
+                _shell: &mut Shell<'_, VirtualStreamMessage<()>>,
+                _viewport: &Rectangle,
+            ) {
+                if matches!(
+                    event,
+                    iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. })
+                        | iced::Event::Window(iced::window::Event::RedrawRequested(_))
+                ) {
+                    self.probe_hits.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            fn draw(
+                &self,
+                _tree: &Tree,
+                _renderer: &mut iced::Renderer,
+                _theme: &iced::Theme,
+                _style: &iced::advanced::renderer::Style,
+                _layout: Layout,
+                _cursor: iced::mouse::Cursor,
+                _viewport: &Rectangle,
+            ) {
+            }
+        }
+
+        let probe_hits = Arc::new(AtomicUsize::new(0));
+        let diff_inits = Arc::new(AtomicUsize::new(0));
+        let mut custom_ctrl = VirtualStreamController::<()>::new();
+        let mut custom_tree = Tree::empty();
+        {
+            let hits = Arc::clone(&probe_hits);
+            let inits = Arc::clone(&diff_inits);
+            let mut custom_el = custom_ctrl.view_custom(
+                200,
+                Some(0),
+                VirtualStreamConfig::new("custom_scroller"),
+                |idx, _| (idx as u64 + 100, 90.0),
+                move |idx| {
+                    let w = EventProbeWidget {
+                        probe_hits: Arc::clone(&hits),
+                        diff_inits: Arc::clone(&inits),
+                    };
+                    (idx as u64 + 100, w.boxed())
+                },
+                |m| m,
+            );
+            custom_tree.diff(&mut custom_el);
+            let initial_inits = diff_inits.load(Ordering::Relaxed);
+            assert!(initial_inits <= 64, "Only mounted slice trees should initialize: {initial_inits}");
+
+            // Second diff with same keys reuses cached child trees (0 new state allocations!)
+            custom_tree.diff(&mut custom_el);
+            assert_eq!(diff_inits.load(Ordering::Relaxed), initial_inits);
+
+            // Layout inside 960x500 viewport: ~5 cards intersect [0..500], overscan cards (>500px) are culled!
+            let small_win = Size::new(960.0, 500.0);
+            custom_el.layout(
+                &mut custom_tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, small_win),
+            );
+            let tree_size = custom_tree.size;
+            let headless_win = iced::window::Headless;
+            let mut out_bus = Bus::new();
+            let mut shell = Shell::new(&headless_win, Waker::noop(), &mut out_bus);
+            let vp = Rectangle::with_size(small_win);
+            custom_el.update(
+                &mut custom_tree,
+                &iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                    position: Point::new(100.0, 100.0),
+                }),
+                Layout::new(tree_size),
+                iced::mouse::Cursor::Available(Point::new(100.0, 100.0)),
+                &renderer,
+                &mut shell,
+                &vp,
+            );
+            let cursor_hits = probe_hits.swap(0, Ordering::Relaxed);
+            assert!(
+                cursor_hits > 0 && cursor_hits < initial_inits,
+                "Offscreen mounted items must be culled on CursorMoved: hits={cursor_hits} vs mounted={initial_inits}"
+            );
+
+            custom_el.update(
+                &mut custom_tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(
+                    std::time::Instant::now(),
+                )),
+                Layout::new(tree_size),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut shell,
+                &vp,
+            );
+            let redraw_hits = probe_hits.load(Ordering::Relaxed);
+            assert!(
+                redraw_hits > 0 && redraw_hits < initial_inits,
+                "Offscreen mounted items must be culled on RedrawRequested: hits={redraw_hits} vs mounted={initial_inits}"
+            );
+        }
+
+        // 5. Verify two-phase scroll stabilization via BoundsResolved -> Scrolled -> Phase-2 task
+        let _jump_task = custom_ctrl.jump_to_index(
+            180,
+            200,
+            true,
+            "custom_scroller",
+            |idx, _| iced::widget::Id::from(format!("custom_card_{idx}")),
+            |m| m,
+        );
+        assert_eq!(custom_ctrl.focused_idx(), 180);
+        assert!(custom_ctrl.stream.pending_scroll_realign.is_some());
+        assert!(custom_ctrl.stream.suppress_next_scroll_focus_clamp);
+
+        let est_heights = vec![90.0; 200];
+        let (_, _scroll_task) = custom_ctrl.update(
+            VirtualStreamMessage::BoundsResolved {
+                placement: Some(WidgetPlacement {
+                    card_screen_bounds: Rectangle::new(Point::new(16.0, 9500.0), Size::new(900.0, 90.0)),
+                    viewport_screen_bounds: Rectangle::new(Point::new(0.0, 48.0), Size::new(960.0, 500.0)),
+                }),
+                mode: ScrollAlignmentMode::AlignEdge { align_top: true },
+                clear_realign: false,
+            },
+            "custom_scroller",
+            &est_heights,
+            12.0,
+            16.0,
+            |idx, _| iced::widget::Id::from(format!("custom_card_{idx}")),
+            |m| m,
+        );
+        // Phase 1 moved scroll_y toward target while keeping pending_scroll_realign armed for Phase 2!
+        assert!(custom_ctrl.stream.scroll_y > 9000.0);
+        assert!(custom_ctrl.stream.pending_scroll_realign.is_some());
     }
 }

@@ -5507,6 +5507,668 @@ fn test_all_plugin_default_keybinds_and_open_settings_ctrl_comma_validate_cleanl
     assert_eq!(shell.settings().shell_keybind_draft("open_settings"), None);
 }
 
+#[tokio::test]
+async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions() {
+    use iced::advanced::shell::{Bus, Waker};
+    use iced::advanced::widget::Operation;
+    use iced::advanced::{Layout, Shell};
+    use iced::{Element, Point, Rectangle, Task, Widget};
+    use rschan::bough_core::{FeedItem, MediaKey, NavAction, TabId};
+    use rschan::bough_iced::{
+        PluginOutcome, PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginUpdateContext,
+        PluginViewContext, WidgetPlacement, find_bounds, unified_feed_card_id,
+        unified_feed_open_btn_id, unified_feed_scroller_id,
+    };
+
+    #[derive(Debug, Default)]
+    struct TestTimelinePlugin;
+
+    impl ViewPlugin for TestTimelinePlugin {
+        type Route = String;
+        type Settings = ();
+        type Message = ();
+        type TabState = Vec<FeedItem>;
+
+        fn id(&self) -> &'static str {
+            "timeline"
+        }
+
+        fn name(&self) -> &'static str {
+            "Timeline"
+        }
+
+        fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+            PluginRouteMeta {
+                canonical_uri: Some(format!("timeline://{route}")),
+                default_title: format!("Timeline: {route}"),
+                icon: "📰".to_string(),
+                display_type: "Timeline".to_string(),
+            }
+        }
+
+        fn parse_url(
+            &mut self,
+            input: &str,
+            _active_route: Option<&Self::Route>,
+            _is_private: bool,
+        ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+            let slug = input.strip_prefix("timeline://")?;
+            Some((
+                NavAction::FocusOrOpen {
+                    title: format!("Timeline: {slug}"),
+                    route: slug.to_string(),
+                    focus: true,
+                },
+                Task::none(),
+            ))
+        }
+
+        fn update(
+            &mut self,
+            _ctx: PluginUpdateContext,
+            _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+            _msg: Self::Message,
+        ) -> PluginOutcome<Self::Route, Self::Message> {
+            PluginOutcome::none()
+        }
+
+        fn view<'a>(
+            &'a self,
+            _tab_id: TabId,
+            route: &Self::Route,
+            _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+            ctx: PluginViewContext<'a>,
+        ) -> Element<'a, Self::Message> {
+            iced::widget::text(format!("Timeline {route}"))
+                .color(ctx.palette.text_primary)
+                .boxed()
+        }
+
+        fn feed_items(
+            &self,
+            tab_id: TabId,
+            _route: &Self::Route,
+            snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+        ) -> Vec<FeedItem> {
+            snap.tab(tab_id).cloned().unwrap_or_default()
+        }
+    }
+
+    let sandbox = TestSandbox::new("unified_feed_320_tracer");
+    let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+    let mut router = ViewRouter::new();
+    router.register_plugin(TestTimelinePlugin);
+    router.register_plugin(NotesPlugin::new());
+    let (mut shell, _) = BrowserShell::new(profile, router);
+
+    // Create a Container folder with a Timeline child tab + a Notes child tab -> resolves to UnifiedFeed
+    let container_id = shell
+        .modify_focused_tab(rschan::bough_core::TabModifyOp::AddContainer {
+            parent_id: None,
+            title: "Cross-Plugin Feed".to_string(),
+            select: true,
+        })
+        .0
+        .expect("container_id");
+
+    let tl_route = "stream".to_string();
+    let tl_meta = shell
+        .plugin::<TestTimelinePlugin>("timeline")
+        .expect("timeline plugin")
+        .route_meta(&tl_route);
+    let tl_tab_id = shell
+        .modify_focused_tab(rschan::bough_core::TabModifyOp::AddTab {
+            parent_id: Some(container_id),
+            title: "Main Stream".to_string(),
+            kind: ShellTabKind::View(
+                PluginRoute::from_typed("timeline", tl_meta, &tl_route).expect("tl route"),
+            ),
+            force_private: false,
+            select: false,
+        })
+        .0
+        .expect("tl_tab_id");
+
+    let notes_route = NotesRoute {
+        slug: "welcome".to_string(),
+    };
+    let notes_meta = shell
+        .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+        .expect("notes plugin")
+        .route_meta(&notes_route);
+    let _notes_tab_id = shell
+        .modify_focused_tab(rschan::bough_core::TabModifyOp::AddTab {
+            parent_id: Some(container_id),
+            title: "Welcome Note".to_string(),
+            kind: ShellTabKind::View(
+                PluginRoute::from_typed(NOTES_PLUGIN_ID, notes_meta, &notes_route)
+                    .expect("notes route"),
+            ),
+            force_private: false,
+            select: false,
+        })
+        .0
+        .expect("notes_tab_id");
+
+    // Populate 320 FeedItems on tl_tab_id (newest_first = true => item 0 has highest timestamp)
+    let thumb_key = MediaKey::ephemeral("feed_thumb_0.png");
+    let mut img_buf = Vec::new();
+    {
+        let mut cursor = std::io::Cursor::new(&mut img_buf);
+        let rgba = image::RgbaImage::from_pixel(32, 32, image::Rgba([40, 140, 240, 255]));
+        rgba.write_to(&mut cursor, image::ImageFormat::Png)
+            .expect("encode png");
+    }
+    shell
+        .media_cache_mut()
+        .store_private_bytes(&thumb_key, img_buf);
+
+    let generated_items: Vec<FeedItem> = (0..320)
+        .map(|i| FeedItem {
+            id: format!("item_{i}"),
+            plugin_id: "timeline".to_string(),
+            plugin_badge: "📰".to_string(),
+            source_tab_id: tl_tab_id,
+            source_label: "Main Stream".to_string(),
+            author: Some(format!("Author {i}")),
+            title: Some(format!("Headline #{i}")),
+            body_summary: format!("Summary body for cross-plugin feed item #{i}."),
+            timestamp_unix: 2_000_000_000 - (i as i64),
+            timestamp_display: format!("12:{:02}", i % 60),
+            thumbnail_path: (i % 4 == 0).then(|| thumb_key.clone()),
+            is_unread: i % 2 == 0,
+            is_highlighted: i % 5 == 0,
+            target_url: if i == 1 {
+                String::new()
+            } else {
+                format!("timeline://article-{i}")
+            },
+        })
+        .collect();
+    shell
+        .plugin_tabs_mut::<TestTimelinePlugin>("timeline")
+        .expect("timeline tabs")
+        .insert(tl_tab_id, generated_items, false);
+
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(
+        container_id,
+    )));
+    assert_eq!(
+        shell.resolved_container_view_mode(shell.focused_tree().expect("tree"), container_id),
+        Some(ContainerViewMode::UnifiedFeed)
+    );
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(0));
+
+    let renderer = <iced::Renderer as Headless>::new(
+        renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("headless renderer");
+    let win_size = Size::new(1280.0, 840.0);
+    let limits = layout::Limits::new(Size::ZERO, win_size);
+    let viewport = Rectangle::with_size(win_size);
+
+    let locate = |shell: &BrowserShell,
+                  tree: &mut Tree,
+                  target_id: iced::widget::Id|
+     -> Option<WidgetPlacement> {
+        let mut root = shell.view();
+        tree.diff(&mut root);
+        root.layout(tree, &renderer, &limits);
+        let mut op = find_bounds(target_id);
+        root.operate(
+            tree,
+            Layout::new(tree.size),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+        match op.finish() {
+            iced::advanced::widget::operation::Outcome::Some(p) => p,
+            _ => None,
+        }
+    };
+
+    let send_mouse = |shell: &mut BrowserShell,
+                      tree: &mut Tree,
+                      pos: Point,
+                      button: iced::mouse::Button| {
+        let msgs = {
+            let mut root = shell.view();
+            tree.diff(&mut root);
+            root.layout(tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+            let cursor = iced::mouse::Cursor::Available(pos);
+            root.update(
+                tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(button)),
+                Layout::new(sz),
+                cursor,
+                &renderer,
+                &mut ui_shell,
+                &viewport,
+            );
+            root.update(
+                tree,
+                &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(button)),
+                Layout::new(sz),
+                cursor,
+                &renderer,
+                &mut ui_shell,
+                &viewport,
+            );
+            drop(ui_shell);
+            bus.into_iter().collect::<Vec<_>>()
+        };
+        for m in msgs {
+            let _ = shell.update(m);
+        }
+    };
+
+    let mut ui_tree = Tree::empty();
+    let card0_bounds = locate(&shell, &mut ui_tree, unified_feed_card_id(container_id, 0))
+        .expect("card 0 mounted");
+    assert!(card0_bounds.card_screen_bounds.height > 40.0);
+    assert!(
+        locate(&shell, &mut ui_tree, unified_feed_card_id(container_id, 180)).is_none(),
+        "Offscreen item #180 in 321-item UnifiedFeed must be unmounted into virtualization spacers"
+    );
+
+    // Measure 8 focus-step layout passes once warm (confirming keyed tree reuse + cached geometry)
+    let t_steps = std::time::Instant::now();
+    for step_idx in 1..=8 {
+        let _ = shell.update(ShellMessage::DefaultView(
+            DefaultViewMessage::UnifiedFeedStream {
+                container_id,
+                message: rschan::bough_iced::VirtualStreamMessage::FocusItem {
+                    index: step_idx,
+                    sub_key: None,
+                },
+            },
+        ));
+        assert!(locate(&shell, &mut ui_tree, unified_feed_card_id(container_id, step_idx)).is_some());
+    }
+    let avg_step_ms = (t_steps.elapsed().as_secs_f64() * 1000.0) / 8.0;
+    assert!(
+        avg_step_ms < 35.0,
+        "Virtualized 321-item UnifiedFeed focus step layout must stay fast, got {avg_step_ms:.2}ms/step"
+    );
+
+    // 1. Left-clicking card #2's body focuses item #2 without navigating away from container_id
+    let card2 = locate(&shell, &mut ui_tree, unified_feed_card_id(container_id, 2))
+        .expect("card 2 mounted");
+    let card2_body_pt = Point::new(
+        card2.card_screen_bounds.x + 80.0,
+        card2.card_screen_bounds.y + card2.card_screen_bounds.height - 14.0,
+    );
+    send_mouse(&mut shell, &mut ui_tree, card2_body_pt, iced::mouse::Button::Left);
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(2));
+    assert_eq!(
+        shell.focused_tree().expect("tree").active_tab_id,
+        Some(container_id)
+    );
+
+    // 2. Middle-clicking card #3's body opens timeline://article-3 in a BACKGROUND child tab
+    let card3 = locate(&shell, &mut ui_tree, unified_feed_card_id(container_id, 3))
+        .expect("card 3 mounted");
+    let card3_pt = Point::new(
+        card3.card_screen_bounds.x + 120.0,
+        card3.card_screen_bounds.y + 30.0,
+    );
+    let nodes_before_mid = shell.focused_tree().expect("tree").nodes.len();
+    send_mouse(&mut shell, &mut ui_tree, card3_pt, iced::mouse::Button::Middle);
+    assert_eq!(
+        shell.focused_tree().expect("tree").nodes.len(),
+        nodes_before_mid + 1,
+        "Middle-click must open target URL as a new background child tab"
+    );
+    assert_eq!(
+        shell.focused_tree().expect("tree").active_tab_id,
+        Some(container_id),
+        "Middle-click background open must keep UnifiedFeed container active"
+    );
+    assert!(
+        shell
+            .focused_tree()
+            .expect("tree")
+            .nodes
+            .values()
+            .any(|n| n.parent_id == Some(tl_tab_id)
+                && n.kind.canonical_uri().as_deref() == Some("timeline://article-3"))
+    );
+
+    // 3. Clicking "Open →" on card #1 (which has empty target_url) focuses source_tab_id (tl_tab_id)
+    let open1 = locate(&shell, &mut ui_tree, unified_feed_open_btn_id(container_id, 1))
+        .expect("open button 1 mounted");
+    let open1_pt = Point::new(
+        open1.card_screen_bounds.x + open1.card_screen_bounds.width * 0.5,
+        open1.card_screen_bounds.y + open1.card_screen_bounds.height * 0.5,
+    );
+    send_mouse(&mut shell, &mut ui_tree, open1_pt, iced::mouse::Button::Left);
+    assert_eq!(
+        shell.focused_tree().expect("tree").active_tab_id,
+        Some(tl_tab_id),
+        "Clicking Open -> when target_url is empty must focus source_tab_id"
+    );
+
+    // Switch back to container_id and click "Open →" on card #2 -> opens timeline://article-2 as focused child tab!
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(
+        container_id,
+    )));
+    let open2 = locate(&shell, &mut ui_tree, unified_feed_open_btn_id(container_id, 2))
+        .expect("open button 2 mounted");
+    let open2_pt = Point::new(
+        open2.card_screen_bounds.x + open2.card_screen_bounds.width * 0.5,
+        open2.card_screen_bounds.y + open2.card_screen_bounds.height * 0.5,
+    );
+    send_mouse(&mut shell, &mut ui_tree, open2_pt, iced::mouse::Button::Left);
+    let active_after_open = shell
+        .focused_tree()
+        .expect("tree")
+        .get_active_tab()
+        .expect("active child tab");
+    assert_eq!(active_after_open.parent_id, Some(tl_tab_id));
+    assert_eq!(
+        active_after_open.kind.canonical_uri().as_deref(),
+        Some("timeline://article-2")
+    );
+
+    // 4. Scrolling UnifiedFeed viewport via Scrollable clamps focused_idx symmetrically into viewport
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(
+        container_id,
+    )));
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(2));
+    {
+        struct ScrollDown {
+            target: iced::widget::Id,
+        }
+        impl Operation<()> for ScrollDown {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+                operate(self);
+            }
+            fn scrollable(
+                &mut self,
+                id: Option<&iced::widget::Id>,
+                bounds: Rectangle,
+                content: Size,
+                _translation: iced::Vector,
+                state: &mut dyn iced::advanced::widget::operation::Scrollable,
+            ) {
+                if id == Some(&self.target) {
+                    state.scroll_by(
+                        iced::widget::operation::scrollable::AbsoluteOffset { x: 0.0, y: 1800.0 },
+                        iced::widget::operation::Animation::Instant,
+                        bounds,
+                        content,
+                    );
+                }
+            }
+        }
+        let msgs = {
+            let mut root = shell.view();
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+            let sz = ui_tree.size;
+            let mut op = ScrollDown {
+                target: unified_feed_scroller_id(container_id),
+            };
+            root.operate(
+                &mut ui_tree,
+                Layout::new(sz),
+                &viewport,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+            root.update(
+                &mut ui_tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(
+                    std::time::Instant::now(),
+                )),
+                Layout::new(sz),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut ui_shell,
+                &viewport,
+            );
+            drop(ui_shell);
+            bus.into_iter().collect::<Vec<_>>()
+        };
+        for m in msgs {
+            let _ = shell.update(m);
+        }
+    }
+    let clamped_focus = shell.unified_feed_focused_idx(container_id).unwrap_or(0);
+    assert!(
+        clamped_focus > 5,
+        "Scrolling UnifiedFeed down by 1800px must clamp focused_idx into visible viewport, got {clamped_focus}"
+    );
+}
+
+#[test]
+fn test_unified_feed_history_eviction_and_private_tab_and_window_immediate_purge() {
+    use rschan::bough_core::{MAX_CLOSED_TABS, TabModifyOp};
+    use rschan::bough_iced::VirtualStreamMessage;
+
+    let sandbox = TestSandbox::new("unified_feed_privacy_and_eviction");
+    let mut shell = create_multi_plugin_shell(&sandbox);
+    let main_wid = iced::window::Id::unique();
+    let _ = shell.update(ShellMessage::MainWindowOpened(main_wid));
+
+    // 1. Normal Container UnifiedFeed: stash on close, restore on reopen, prune on eviction
+    let pub_cid = shell
+        .modify_focused_tab(TabModifyOp::AddContainer {
+            parent_id: None,
+            title: "Public Feed".to_string(),
+            select: true,
+        })
+        .0
+        .expect("pub_cid");
+    let notes_route = NotesRoute {
+        slug: "welcome".to_string(),
+    };
+    let notes_meta = shell
+        .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+        .expect("notes")
+        .route_meta(&notes_route);
+    for idx in 0..5 {
+        let _ = shell.modify_focused_tab(TabModifyOp::AddTab {
+            parent_id: Some(pub_cid),
+            title: format!("Welcome {idx}"),
+            kind: ShellTabKind::View(
+                PluginRoute::from_typed(NOTES_PLUGIN_ID, notes_meta.clone(), &notes_route)
+                    .expect("notes route"),
+            ),
+            force_private: false,
+            select: false,
+        });
+    }
+
+    let _ = shell.update(ShellMessage::DefaultView(
+        DefaultViewMessage::SetContainerMode(pub_cid, ContainerViewMode::UnifiedFeed),
+    ));
+    let _ = shell.update(ShellMessage::DefaultView(
+        DefaultViewMessage::UnifiedFeedStream {
+            container_id: pub_cid,
+            message: VirtualStreamMessage::FocusItem {
+                index: 3,
+                sub_key: None,
+            },
+        },
+    ));
+    assert_eq!(shell.unified_feed_focused_idx(pub_cid), Some(3));
+
+    // Close normal container -> remains stashed for ClosedTabEntry undo
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::CloseTab(pub_cid)));
+    assert!(shell.has_unified_feed_state(pub_cid));
+    assert_eq!(shell.unified_feed_focused_idx(pub_cid), None);
+
+    // Reopen closed container -> restores focused_idx == 3!
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::ReopenClosedTab));
+    assert_eq!(shell.unified_feed_focused_idx(pub_cid), Some(3));
+
+    // Close again and evict via MAX_CLOSED_TABS overflow -> state is pruned from memory!
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::CloseTab(pub_cid)));
+    assert!(shell.has_unified_feed_state(pub_cid));
+    for i in 0..=MAX_CLOSED_TABS {
+        let tid = shell
+            .modify_focused_tab(TabModifyOp::AddTab {
+                parent_id: None,
+                title: format!("Evict {i}"),
+                kind: ShellTabKind::View(
+                    PluginRoute::from_typed(NOTES_PLUGIN_ID, notes_meta.clone(), &notes_route)
+                        .expect("route"),
+                ),
+                force_private: false,
+                select: false,
+            })
+            .0
+            .expect("tid");
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::CloseTab(tid)));
+    }
+    assert!(
+        !shell.has_unified_feed_state(pub_cid),
+        "Evicting a closed container from history must prune its UnifiedFeed VirtualStream state"
+    );
+
+    // Also verify explicit SidebarMessage::ClearClosedTabs prunes stashed container state
+    let pub_cid2 = shell
+        .modify_focused_tab(TabModifyOp::AddContainer {
+            parent_id: None,
+            title: "Public Feed 2".to_string(),
+            select: true,
+        })
+        .0
+        .expect("pub_cid2");
+    let _ = shell.modify_focused_tab(TabModifyOp::AddTab {
+        parent_id: Some(pub_cid2),
+        title: "Welcome 2".to_string(),
+        kind: ShellTabKind::View(
+            PluginRoute::from_typed(NOTES_PLUGIN_ID, notes_meta.clone(), &notes_route)
+                .expect("notes route"),
+        ),
+        force_private: false,
+        select: false,
+    });
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::CloseTab(pub_cid2)));
+    assert!(shell.has_unified_feed_state(pub_cid2));
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::ClearClosedTabs));
+    assert!(!shell.has_unified_feed_state(pub_cid2));
+
+    // 2. PrivateTab Container in normal window + two PrivateWindows:
+    // Open two PrivateWindows first so `all_private_closed` stays false when closing a single PrivateTab container!
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewPrivateWindow));
+    let pw1_id = shell.workspace().focused_id().expect("pw1");
+    let pw1_cid = shell
+        .modify_focused_tab(TabModifyOp::AddContainer {
+            parent_id: None,
+            title: "PW1 Feed".to_string(),
+            select: true,
+        })
+        .0
+        .expect("pw1_cid");
+    let _ = shell.modify_focused_tab(TabModifyOp::AddTab {
+        parent_id: Some(pw1_cid),
+        title: "Secret Note 1".to_string(),
+        kind: ShellTabKind::View(
+            PluginRoute::from_typed(NOTES_PLUGIN_ID, notes_meta.clone(), &notes_route)
+                .expect("notes route"),
+        ),
+        force_private: true,
+        select: false,
+    });
+    assert!(shell.has_unified_feed_state(pw1_cid));
+
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewPrivateWindow));
+    let pw2_id = shell.workspace().focused_id().expect("pw2");
+    let pw2_cid = shell
+        .modify_focused_tab(TabModifyOp::AddContainer {
+            parent_id: None,
+            title: "PW2 Feed".to_string(),
+            select: true,
+        })
+        .0
+        .expect("pw2_cid");
+    let _ = shell.modify_focused_tab(TabModifyOp::AddTab {
+        parent_id: Some(pw2_cid),
+        title: "Secret Note 2".to_string(),
+        kind: ShellTabKind::View(
+            PluginRoute::from_typed(NOTES_PLUGIN_ID, notes_meta.clone(), &notes_route)
+                .expect("notes route"),
+        ),
+        force_private: true,
+        select: false,
+    });
+    assert!(shell.has_unified_feed_state(pw2_cid));
+
+    // Focus normal window and create TWO PrivateTab containers (`priv_cid_closed` and `priv_cid_live`)
+    let _ = shell.update(ShellMessage::WindowFocused(main_wid));
+    let priv_cid_closed = shell
+        .modify_focused_tab(TabModifyOp::AddTab {
+            parent_id: None,
+            title: "Private Container To Close".to_string(),
+            kind: ShellTabKind::Container,
+            force_private: true,
+            select: true,
+        })
+        .0
+        .expect("priv_cid_closed");
+    let _ = shell.modify_focused_tab(TabModifyOp::AddTab {
+        parent_id: Some(priv_cid_closed),
+        title: "Private Child".to_string(),
+        kind: ShellTabKind::View(
+            PluginRoute::from_typed(NOTES_PLUGIN_ID, notes_meta.clone(), &notes_route)
+                .expect("notes route"),
+        ),
+        force_private: true,
+        select: false,
+    });
+    let priv_cid_live = shell
+        .modify_focused_tab(TabModifyOp::AddTab {
+            parent_id: None,
+            title: "Private Container Staying Open".to_string(),
+            kind: ShellTabKind::Container,
+            force_private: true,
+            select: false,
+        })
+        .0
+        .expect("priv_cid_live");
+    assert!(shell.has_unified_feed_state(priv_cid_closed));
+    assert!(shell.has_unified_feed_state(priv_cid_live));
+
+    // Close `priv_cid_closed` -> MUST be purged immediately from memory even while pw1, pw2, and priv_cid_live remain open!
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::CloseTab(
+        priv_cid_closed,
+    )));
+    assert!(
+        !shell.has_unified_feed_state(priv_cid_closed),
+        "Closing a PrivateTab container must purge its UnifiedFeed state immediately from memory"
+    );
+    assert!(shell.has_unified_feed_state(priv_cid_live));
+
+    // Close pw1, then close pw2 (the LAST PrivateWindow, while priv_cid_live is still open in normal window!)
+    let _ = shell.update(ShellMessage::WindowClosed(pw1_id));
+    let _ = shell.update(ShellMessage::WindowClosed(pw2_id));
+    assert!(
+        !shell.has_unified_feed_state(pw1_cid) && !shell.has_unified_feed_state(pw2_cid),
+        "Closing the last PrivateWindow must immediately purge all PrivateWindow UnifiedFeed states"
+    );
+    assert!(
+        shell.has_unified_feed_state(priv_cid_live),
+        "Live PrivateTab container in normal window must remain intact until closed"
+    );
+
+    // Finally close priv_cid_live -> purged immediately!
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::CloseTab(
+        priv_cid_live,
+    )));
+    assert!(!shell.has_unified_feed_state(priv_cid_live));
+}
+
 
 
 

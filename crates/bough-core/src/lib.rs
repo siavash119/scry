@@ -8,9 +8,16 @@ pub mod palette;
 pub mod profile;
 pub mod tab;
 pub mod tab_store;
+pub mod virtual_stream;
 pub mod workspace;
 
 pub use feed::{ContainerViewMode, FeedItem, MediaKey, sort_feed_items_chronologically};
+pub use virtual_stream::{
+    CardWidthMode, DEFAULT_CARD_MAX_WIDTH, ScrollUpdateOutcome, StreamScrollTarget,
+    VIRTUAL_STREAM_CARD_SPACING, VIRTUAL_STREAM_CHUNK_SIZE, VIRTUAL_STREAM_SENTINEL_START,
+    VIRTUAL_STREAM_THRESHOLD, VirtualStream, VirtualStreamPlan, clamp_stream_item_key,
+    compute_virtual_stream_plan, compute_virtual_stream_plan_with_spacing,
+};
 pub use keybind::{
     CompiledKeybinds, CompiledPluginKeybinds, CompiledSequenceMap, DomainKey, DomainKeyCode,
     DomainNamedKey, KeyPressInput, KeySequenceState, KeybindAction, KeybindChord,
@@ -730,5 +737,168 @@ mod tests {
         );
         assert!(CustomColors::normalize_hex_color("#123").is_none());
         assert!(CustomColors::normalize_hex_color("#zzzzzz").is_none());
+    }
+
+    #[test]
+    fn test_card_width_mode_serde_and_two_slice_virtual_stream_plan() {
+        // 1. CardWidthMode defaults to Tight and round-trips snake_case JSON compatible with ChanPlugin
+        assert_eq!(CardWidthMode::default(), CardWidthMode::Tight);
+        assert_eq!(DEFAULT_CARD_MAX_WIDTH, 760);
+        for (mode, expected_json) in [
+            (CardWidthMode::Tight, "\"tight\""),
+            (CardWidthMode::Fixed, "\"fixed\""),
+            (CardWidthMode::Expand, "\"expand\""),
+        ] {
+            let encoded = serde_json::to_string(&mode).expect("serialize CardWidthMode");
+            assert_eq!(encoded, expected_json);
+            let decoded: CardWidthMode =
+                serde_json::from_str(expected_json).expect("deserialize CardWidthMode");
+            assert_eq!(decoded, mode);
+        }
+
+        // 2. <= 80 items mounts 0..n unvirtualized with zero spacers
+        let small_heights = vec![100.0; 80];
+        let small_plan = compute_virtual_stream_plan(&small_heights, 500.0, 700.0, Some(10));
+        assert_eq!(small_plan.first_range, 0..80);
+        assert_eq!(small_plan.second_range, None);
+        assert_eq!(small_plan.top_spacer_px, 0.0);
+        assert_eq!(small_plan.middle_spacer_px, 0.0);
+        assert_eq!(small_plan.bottom_spacer_px, 0.0);
+        assert_eq!(small_plan.mounted_count(), 80);
+
+        // 3. > 80 items (320 cards, each 100px tall + 12px spacing => total height = 320*100 + 319*12 = 35828px)
+        let heights = vec![100.0; 320];
+        let expected_total_h = 320.0 * 100.0 + 319.0 * 12.0;
+
+        // Scroll near top (0.0), focus near bottom (index 290): produces two distinct 16-chunked slices
+        let split_plan = compute_virtual_stream_plan(&heights, 0.0, 700.0, Some(290));
+        assert_eq!(split_plan.first_range.start, 0);
+        assert_eq!(split_plan.first_range.end % 16, 0);
+        assert_eq!(split_plan.top_spacer_px, 0.0);
+        let second = split_plan
+            .second_range
+            .clone()
+            .expect("distant focus produces second slice");
+        assert!(second.contains(&290));
+        assert_eq!(second.start % 16, 0);
+        assert!(split_plan.middle_spacer_px > 0.0);
+        assert!(split_plan.bottom_spacer_px >= 0.0);
+        assert!(split_plan.mounted_count() < 128);
+
+        // Exact height conservation: spacers + mounted card heights + inter-element gaps == expected_total_h
+        let mounted_count = split_plan.mounted_count();
+        let mounted_cards_h = (mounted_count as f32) * 100.0;
+        let element_count = mounted_count
+            + usize::from(split_plan.top_spacer_px > 0.0)
+            + usize::from(split_plan.middle_spacer_px > 0.0)
+            + usize::from(split_plan.bottom_spacer_px > 0.0);
+        let gaps_h = (element_count.saturating_sub(1) as f32) * 12.0;
+        let reconstructed_h = split_plan.top_spacer_px
+            + split_plan.middle_spacer_px
+            + split_plan.bottom_spacer_px
+            + mounted_cards_h
+            + gaps_h;
+        assert!(
+            (reconstructed_h - expected_total_h).abs() < 0.01,
+            "reconstructed_h={} vs expected_total_h={}",
+            reconstructed_h,
+            expected_total_h
+        );
+
+        // When focus is inside/adjacent to viewport slice, slices merge into one with zero middle spacer
+        let merged_plan = compute_virtual_stream_plan(&heights, 0.0, 700.0, Some(12));
+        assert_eq!(merged_plan.second_range, None);
+        assert_eq!(merged_plan.middle_spacer_px, 0.0);
+        assert!(merged_plan.contains(12));
+        assert!(!merged_plan.contains(250));
+
+        // 4. FeedItem::stable_u64_key is deterministic, distinct across items, and below sentinel range
+        let item_a = FeedItem {
+            id: "101".to_string(),
+            plugin_id: "chan".to_string(),
+            plugin_badge: "🍀".to_string(),
+            source_tab_id: 3,
+            source_label: "/g/".to_string(),
+            author: None,
+            title: None,
+            body_summary: "hello".to_string(),
+            timestamp_unix: 1,
+            timestamp_display: "1".to_string(),
+            thumbnail_path: None,
+            is_unread: false,
+            is_highlighted: false,
+            target_url: "https://boards.4chan.org/g/thread/101".to_string(),
+        };
+        let mut item_b = item_a.clone();
+        item_b.id = "102".to_string();
+        assert_eq!(item_a.stable_u64_key(), item_a.stable_u64_key());
+        assert_ne!(item_a.stable_u64_key(), item_b.stable_u64_key());
+        assert!(item_a.stable_u64_key() < VIRTUAL_STREAM_SENTINEL_START);
+        assert!(item_b.stable_u64_key() < VIRTUAL_STREAM_SENTINEL_START);
+    }
+
+    #[test]
+    fn test_virtual_stream_scroll_deadband_and_symmetrical_viewport_focus_clamping() {
+        // 40 cards, each 100px tall, 12px spacing, 16px top/bottom padding
+        let heights = vec![100.0; 40];
+        let total_content_h = 32.0 + 40.0 * 100.0 + 39.0 * 12.0; // 4496.0 + 32 = 4500.0
+
+        let mut stream = VirtualStream::<u64>::default();
+        assert_eq!(stream.focused_idx, 0);
+        assert_eq!(stream.sub_focus, None);
+
+        // Initial viewport setup at top (0.0, viewport_h = 500.0)
+        stream.scroll_y = 100.0;
+        stream.viewport_width = 900.0;
+        stream.viewport_height = 500.0;
+        stream.content_height = total_content_h;
+
+        // 1. Sub-deadband jitter (< 0.5px scroll delta, < 1.0px dimension delta) away from boundaries is ignored
+        assert!(stream.is_within_scroll_deadband(100.3, 900.4, 500.2, total_content_h));
+        // Snapping to top boundary (0.0) or moving >= 0.5px is NOT ignored by deadband
+        assert!(!stream.is_within_scroll_deadband(0.0, 900.0, 500.0, total_content_h));
+        assert!(!stream.is_within_scroll_deadband(100.6, 900.0, 500.0, total_content_h));
+        assert!(!stream.is_within_scroll_deadband(100.0, 920.0, 500.0, total_content_h));
+
+        // 2. Symmetrical focus clamping on downward scroll:
+        // Start focused at card 0 with an intra-card sub_focus set.
+        stream.focused_idx = 0;
+        stream.sub_focus = Some(42);
+        stream.scroll_y = 0.0;
+        // At scroll_y = 0, card 0 [16..116] is substantially visible -> focus & sub_focus unchanged
+        assert!(!stream.clamp_focus_to_viewport(&heights, 12.0, 16.0));
+        assert_eq!(stream.focused_idx, 0);
+        assert_eq!(stream.sub_focus, Some(42));
+
+        // Scroll down to y = 1150.0 (viewport [1150..1650]):
+        // Card k occupies [16 + 112*k .. 116 + 112*k]:
+        //   k = 10 -> [1136 .. 1236] (overlap = 86px >= 50px -> first substantially visible card!)
+        stream.scroll_y = 1150.0;
+        assert!(stream.clamp_focus_to_viewport(&heights, 12.0, 16.0));
+        assert_eq!(stream.focused_idx, 10);
+        assert_eq!(
+            stream.sub_focus, None,
+            "Clamping focus to viewport must clear offscreen intra-card sub_focus"
+        );
+
+        // 3. Symmetrical focus clamping on upward scroll:
+        // Focus is now at card 20 ([2256..2356]), and user scrolls UP to y = 500.0 (viewport [500..1000]).
+        // Since cur_center (2306) > vp_center (750), clamping scans backward (`rfind`) to the last
+        // substantially visible card near the bottom of [500..1000]:
+        //   k = 8 -> [912 .. 1012] (overlap = 88px >= 50px!)
+        //   k = 9 -> [1024 .. 1124] (overlap = 0px)
+        stream.focused_idx = 20;
+        stream.scroll_y = 500.0;
+        assert!(stream.clamp_focus_to_viewport(&heights, 12.0, 16.0));
+        assert_eq!(stream.focused_idx, 8);
+
+        // 4. Programmatic scroll suppression prevents clamping on the next scroll tick
+        stream.focused_idx = 35;
+        stream.suppress_next_scroll_focus_clamp = true;
+        let out = stream.on_scrolled(200.0, 48.0, 900.0, 500.0, total_content_h, &heights, 12.0, 16.0);
+        assert!(out.accepted);
+        assert!(!out.focus_clamped);
+        assert_eq!(stream.focused_idx, 35);
+        assert!(!stream.suppress_next_scroll_focus_clamp);
     }
 }

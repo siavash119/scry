@@ -113,6 +113,35 @@ pub struct FeedItem {
     pub target_url: String,
 }
 
+impl FeedItem {
+    /// Computes a deterministic 64-bit FNV-1a key strictly below
+    /// [`crate::virtual_stream::VIRTUAL_STREAM_SENTINEL_START`] for keyed widget-tree recycling
+    /// and layout measurement caching.
+    pub fn stable_u64_key(&self) -> u64 {
+        const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+        const FNV_PRIME: u64 = 0x0100_0000_01b3;
+
+        let mut h = FNV_OFFSET;
+        for b in self.plugin_id.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(FNV_PRIME);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(FNV_PRIME);
+        for b in self.source_tab_id.to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(FNV_PRIME);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(FNV_PRIME);
+        for b in self.id.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(FNV_PRIME);
+        }
+        crate::virtual_stream::clamp_stream_item_key(h)
+    }
+}
+
 /// Sorts [`FeedItem`]s deterministically by timestamp (`newest_first` or chronological oldest-first).
 pub fn sort_feed_items_chronologically(items: &mut [FeedItem], newest_first: bool) {
     items.sort_by(|a, b| {
