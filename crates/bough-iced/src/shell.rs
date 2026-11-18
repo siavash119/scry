@@ -2,21 +2,23 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use bough_core::{
-    CompiledKeybinds, ContainerViewMode, DockablePanelPrefs, DomainKey, DomainNamedKey,
-    ExternalOpenRequest, HistoryDirection, HistoryPruneOp, KeyPressInput, KeySequenceState,
-    NavAction, ParsedShellCli, PluginTabStore, RouteMeta, SequenceMatchOutcome, ShellCommand,
-    ShellSettings, ShellTabKind, SubtreeDropPos, TabId, TabModifyOp, TabStep, TabTree,
-    TreeArrange, WindowGeometry, WorkspaceEffects, WorkspaceWindow, parse_shell_cli_args,
-    sort_feed_items_chronologically, strip_profile_dir_args,
+    CompiledKeybinds, CompiledPluginKeybinds, ContainerViewMode, DockablePanelPrefs, DomainKey,
+    DomainKeyCode, DomainNamedKey, ExternalOpenRequest, FeedItem, HistoryDirection, HistoryPruneOp,
+    KeyPressInput, KeySequenceState, NavAction, ParsedShellCli, PluginTabStore, RouteMeta,
+    STREAM_ACTION_ACTIVATE, STREAM_ACTION_BOTTOM, STREAM_ACTION_NEXT, STREAM_ACTION_PREV,
+    STREAM_ACTION_TOP, SequenceMatchOutcome, ShellCommand, ShellSettings, ShellTabKind,
+    SubtreeDropPos, TabId, TabModifyOp, TabStep, TabTree, TreeArrange, WindowGeometry,
+    WorkspaceEffects, WorkspaceWindow, default_stream_keybind_specs, matching_feed_item_indices,
+    parse_shell_cli_args, sort_feed_items_chronologically, strip_profile_dir_args,
 };
 use iced::widget::{Space, column, container, mouse_area, row};
 use iced::{Element, Length, Subscription, Task, Widget};
 
 use crate::default_views::{
-    DefaultViewMessage, build_container_mode_bar, estimate_unified_feed_item_heights,
-    unified_feed_card_id, unified_feed_scroller_id, view_blank_tab,
-    view_container_overview_with_bar, view_container_unified_feed, view_dormant_plugin_tab,
-    view_unclaimed_url_tab,
+    DefaultViewMessage, build_container_mode_bar,
+    estimate_unified_feed_item_heights_with_search, unified_feed_card_id,
+    unified_feed_scroller_id, view_blank_tab, view_container_overview_with_bar,
+    view_container_unified_feed, view_dormant_plugin_tab, view_unclaimed_url_tab,
 };
 use crate::virtual_stream::VirtualStreamController;
 use crate::dockable_panel::{
@@ -35,7 +37,9 @@ use crate::plugin::{
 };
 use crate::profile::ShellProfile;
 use crate::router::{RouterHeaderAction, RouterMessage, ViewRouter};
-use crate::search_bar::{SearchBar, SearchBarMessage, TabSearchState, bottom_search_input_id};
+use crate::search_bar::{
+    SearchBar, SearchBarMessage, SearchStatus, TabSearchState, bottom_search_input_id,
+};
 use crate::settings_controller::{
     SettingsController, SettingsEvent, SettingsOutcome, SettingsSurface,
 };
@@ -128,6 +132,7 @@ pub struct BrowserShell {
     pub(crate) tab_blink: Option<TabBlinkState>,
     pub(crate) current_modifiers: iced::keyboard::Modifiers,
     pub(crate) key_seq_state: KeySequenceState,
+    pub(crate) stream_keybinds: CompiledPluginKeybinds,
     pub(crate) search_states: HashMap<TabId, TabSearchState>,
     pub(crate) unified_feeds: PluginTabStore<VirtualStreamController<()>>,
     pub(crate) empty_unified_feed: VirtualStreamController<()>,
@@ -325,6 +330,10 @@ impl BrowserShell {
             tab_blink: None,
             current_modifiers: iced::keyboard::Modifiers::empty(),
             key_seq_state: KeySequenceState::default(),
+            stream_keybinds: CompiledPluginKeybinds::compile(
+                &default_stream_keybind_specs(),
+                &HashMap::new(),
+            ),
             search_states: HashMap::new(),
             unified_feeds: PluginTabStore::new(),
             empty_unified_feed: VirtualStreamController::new(),
@@ -1725,15 +1734,22 @@ impl BrowserShell {
                     None
                 }
             }
-            ShellTabKind::Container => self
-                .router
-                .homogeneous_container_plugin(
-                    tab_tree,
-                    active.id,
-                    &self.settings,
-                    self.settings.profile().is_standalone,
-                )
-                .map(|(pid, _)| pid),
+            ShellTabKind::Container => {
+                if self.resolved_container_view_mode(tab_tree, active.id)
+                    == Some(ContainerViewMode::PluginMerged)
+                {
+                    self.router
+                        .homogeneous_container_plugin(
+                            tab_tree,
+                            active.id,
+                            &self.settings,
+                            self.settings.profile().is_standalone,
+                        )
+                        .map(|(pid, _)| pid)
+                } else {
+                    None
+                }
+            }
             ShellTabKind::Blank => None,
         }
     }
@@ -1785,6 +1801,178 @@ impl BrowserShell {
             }
         };
         Some(resolved)
+    }
+
+    fn active_unified_feed_container(&self) -> Option<TabId> {
+        let tree = self.focused_tree()?;
+        let active = tree.get_active_tab()?;
+        if !active.is_container() {
+            return None;
+        }
+        (self.resolved_container_view_mode(tree, active.id)
+            == Some(ContainerViewMode::UnifiedFeed))
+            .then_some(active.id)
+    }
+
+    fn collect_sorted_unified_feed_items(
+        &self,
+        tab_tree: &TabTree<PluginRoute>,
+        container_id: TabId,
+    ) -> Vec<FeedItem> {
+        let (mut items, _) = self.router.collect_feed_items(
+            &self.workspace,
+            tab_tree,
+            container_id,
+            &self.media_cache,
+            &self.settings,
+            self.settings.profile().is_standalone,
+        );
+        sort_feed_items_chronologically(&mut items, self.settings.unified_feed_newest_first);
+        items
+    }
+
+    fn handle_unified_feed_stream_action(
+        &mut self,
+        container_id: TabId,
+        action_id: &str,
+    ) -> Task<ShellMessage> {
+        let Some(wid) = self.workspace.window_containing_tab(container_id) else {
+            return Task::none();
+        };
+        let Some((feed_items, is_priv)) = self.workspace.window(wid).map(|win| {
+            let tree = win.tab_tree();
+            let priv_flag = tree.is_private_window
+                || tree.nodes.get(&container_id).is_some_and(|n| n.is_private);
+            (
+                self.collect_sorted_unified_feed_items(tree, container_id),
+                priv_flag,
+            )
+        }) else {
+            return Task::none();
+        };
+
+        let len = feed_items.len();
+        if len == 0 {
+            return Task::none();
+        }
+        if action_id == STREAM_ACTION_ACTIVATE {
+            let ctrl = self.unified_feeds.entry_or_default(container_id, is_priv);
+            ctrl.stream.clamp_focus_index(len);
+            if let Some(item) = feed_items.get(ctrl.focused_idx()) {
+                return self.handle_default_view_message(DefaultViewMessage::OpenFeedItem {
+                    source_tab_id: item.source_tab_id,
+                    target_url: item.target_url.clone(),
+                });
+            }
+            return Task::none();
+        }
+
+        let ctrl = self.unified_feeds.entry_or_default(container_id, is_priv);
+        let scroller = unified_feed_scroller_id(container_id);
+        let card_id_fn = move |idx: usize, _: Option<&()>| unified_feed_card_id(container_id, idx);
+        let map_msg_fn = move |m| {
+            ShellMessage::DefaultView(DefaultViewMessage::UnifiedFeedStream {
+                container_id,
+                message: m,
+            })
+        };
+        match action_id {
+            STREAM_ACTION_NEXT => ctrl.step_next(len, None, scroller, card_id_fn, map_msg_fn),
+            STREAM_ACTION_PREV => ctrl.step_prev(len, None, scroller, card_id_fn, map_msg_fn),
+            STREAM_ACTION_TOP => ctrl.jump_top(len, scroller, card_id_fn, map_msg_fn),
+            STREAM_ACTION_BOTTOM => ctrl.jump_bottom(len, scroller, card_id_fn, map_msg_fn),
+            _ => Task::none(),
+        }
+    }
+
+    fn unified_feed_search_status_for_tree(
+        &self,
+        tab_tree: &TabTree<PluginRoute>,
+        container_id: TabId,
+        query: &str,
+    ) -> SearchStatus {
+        if query.trim().is_empty() {
+            return SearchStatus::default();
+        }
+        let feed_items = self.collect_sorted_unified_feed_items(tab_tree, container_id);
+        let matches = matching_feed_item_indices(&feed_items, query);
+        let focused_idx = self
+            .unified_feeds
+            .get(container_id)
+            .map(VirtualStreamController::focused_idx)
+            .unwrap_or(0)
+            .min(feed_items.len().saturating_sub(1));
+        let current_match_idx = matches.iter().position(|&idx| idx == focused_idx);
+        SearchStatus {
+            match_count: matches.len(),
+            current_match_idx,
+        }
+    }
+
+    /// Returns the live in-page [`SearchStatus`] (`match_count` and `current_match_idx`) for a
+    /// `Container`'s `UnifiedFeed` using its current [`TabSearchState`] query.
+    pub fn unified_feed_search_status(&self, container_id: TabId) -> SearchStatus {
+        let Some(query) = self
+            .search_states
+            .get(&container_id)
+            .map(|s| s.query.as_str())
+        else {
+            return SearchStatus::default();
+        };
+        let Some(wid) = self.workspace.window_containing_tab(container_id) else {
+            return SearchStatus::default();
+        };
+        let Some(win) = self.workspace.window(wid) else {
+            return SearchStatus::default();
+        };
+        self.unified_feed_search_status_for_tree(win.tab_tree(), container_id, query)
+    }
+
+    fn step_unified_feed_search(
+        &mut self,
+        container_id: TabId,
+        forward: bool,
+    ) -> Task<ShellMessage> {
+        let query = self
+            .search_states
+            .get(&container_id)
+            .map(|s| s.query.clone())
+            .unwrap_or_default();
+        if query.trim().is_empty() {
+            return Task::none();
+        }
+        let Some(wid) = self.workspace.window_containing_tab(container_id) else {
+            return Task::none();
+        };
+        let Some((feed_items, is_priv)) = self.workspace.window(wid).map(|win| {
+            let tree = win.tab_tree();
+            let priv_flag = tree.is_private_window
+                || tree.nodes.get(&container_id).is_some_and(|n| n.is_private);
+            (
+                self.collect_sorted_unified_feed_items(tree, container_id),
+                priv_flag,
+            )
+        }) else {
+            return Task::none();
+        };
+        let matches = matching_feed_item_indices(&feed_items, &query);
+        if matches.is_empty() {
+            return Task::none();
+        }
+        let ctrl = self.unified_feeds.entry_or_default(container_id, is_priv);
+        ctrl.stream.clamp_focus_index(feed_items.len());
+        ctrl.step_search_match(
+            &matches,
+            forward,
+            unified_feed_scroller_id(container_id),
+            move |idx, _| unified_feed_card_id(container_id, idx),
+            move |m| {
+                ShellMessage::DefaultView(DefaultViewMessage::UnifiedFeedStream {
+                    container_id,
+                    message: m,
+                })
+            },
+        )
     }
 
     /// Returns the focused item index of a live `Container` `UnifiedFeed` stream, if present.
@@ -3049,10 +3237,15 @@ impl BrowserShell {
                     return Task::none();
                 };
                 let newest_first = self.settings.unified_feed_newest_first;
+                let search_state = self.search_states.get(&container_id);
                 let ctrl = self.unified_feeds.entry_or_default(container_id, is_priv);
                 ctrl.stream.clamp_focus_index(feed_items.len());
-                let est_heights =
-                    estimate_unified_feed_item_heights(&feed_items, ctrl, newest_first);
+                let est_heights = estimate_unified_feed_item_heights_with_search(
+                    &feed_items,
+                    ctrl,
+                    newest_first,
+                    search_state,
+                );
                 let (_, task) = ctrl.update(
                     message,
                     unified_feed_scroller_id(container_id),
@@ -3085,6 +3278,37 @@ impl BrowserShell {
         let Some(active_id) = self.focused_tree().and_then(|t| t.active_tab_id) else {
             return Task::none();
         };
+        if self.active_unified_feed_container() == Some(active_id) {
+            return match smsg {
+                SearchBarMessage::QueryChanged(q) => {
+                    self.search_states.entry(active_id).or_default().query = q;
+                    Task::none()
+                }
+                SearchBarMessage::Next => self.step_unified_feed_search(active_id, true),
+                SearchBarMessage::Prev => self.step_unified_feed_search(active_id, false),
+                SearchBarMessage::Submit => {
+                    let step_task = self.step_unified_feed_search(active_id, true);
+                    let unfocus_task = iced::advanced::widget::operate(
+                        iced::advanced::widget::operation::focusable::unfocus(),
+                    );
+                    Task::batch(vec![step_task, unfocus_task])
+                }
+                SearchBarMessage::ToggleHighlight => {
+                    let entry = self.search_states.entry(active_id).or_default();
+                    entry.highlight_enabled = !entry.highlight_enabled;
+                    Task::none()
+                }
+                SearchBarMessage::Close => {
+                    if let Some(wid) = self.workspace.focused_id() {
+                        self.chrome.entry(wid).or_default().is_search_open = false;
+                    }
+                    if let Some(entry) = self.search_states.get_mut(&active_id) {
+                        entry.highlight_enabled = false;
+                    }
+                    Task::none()
+                }
+            };
+        }
         let active_pid = self
             .focused_tree()
             .and_then(|t| self.active_plugin_for_tree(t))
@@ -3437,6 +3661,36 @@ impl BrowserShell {
                 return Task::none();
             }
             SequenceMatchOutcome::None => {}
+        }
+
+        // 3b. Built-in Container UnifiedFeed scoped stream navigation (`default_stream_keybind_specs()`)
+        if let Some(container_id) = self.active_unified_feed_container() {
+            let has_modal_overlay = self.focused_chrome().is_some_and(|ch| {
+                ch.renaming_tab.is_some() || ch.context_menu_tab.is_some() || ch.is_history_open
+            });
+            if !has_modal_overlay {
+                let is_ctrl_f = input.has_ctrl_or_cmd()
+                    && !input.alt
+                    && !input.shift
+                    && (matches!(&input.key, DomainKey::Character(c) if c.eq_ignore_ascii_case("f"))
+                        || input.code == DomainKeyCode::KeyF);
+                if is_ctrl_f {
+                    self.key_seq_state.clear();
+                    return self.execute_shell_command(window_id, ShellCommand::OpenSearch);
+                }
+                match self.stream_keybinds.match_input(
+                    "__unified_feed__",
+                    &input,
+                    is_input_focused,
+                    &mut self.key_seq_state,
+                ) {
+                    SequenceMatchOutcome::Matched(action_id) => {
+                        return self.handle_unified_feed_stream_action(container_id, &action_id);
+                    }
+                    SequenceMatchOutcome::PendingPrefix => return Task::none(),
+                    SequenceMatchOutcome::None => {}
+                }
+            }
         }
 
         // 4. Scoped plugin keybinds (supports single-key & multi-key sequences)
@@ -3987,6 +4241,7 @@ impl BrowserShell {
             SidebarMessage::NavigateBack => self.navigate_back(),
             SidebarMessage::NavigateForward => self.navigate_forward(),
             SidebarMessage::TabSelected(id) => {
+                self.key_seq_state.clear();
                 if let Some(wid) = self.workspace.focused_id() {
                     self.chrome.entry(wid).or_default().context_menu_tab = None;
                     let fx = self.workspace.modify_tab(wid, TabModifyOp::Select(id));
@@ -4753,7 +5008,11 @@ impl BrowserShell {
                     let st = self.search_states.get(&active_id);
                     let q = st.map(|s| s.query.as_str()).unwrap_or("");
                     let hl = st.map(|s| s.highlight_enabled).unwrap_or(true);
-                    let status = if let Some(pid) = self.active_plugin_for_tree(tab_tree) {
+                    let status = if self.resolved_container_view_mode(tab_tree, active_id)
+                        == Some(ContainerViewMode::UnifiedFeed)
+                    {
+                        self.unified_feed_search_status_for_tree(tab_tree, active_id, q)
+                    } else if let Some(pid) = self.active_plugin_for_tree(tab_tree) {
                         self.router.search_status(
                             &self.workspace,
                             pid,
@@ -4982,6 +5241,7 @@ impl BrowserShell {
                     &feed_items,
                     newest_first,
                     stream_ctrl,
+                    view_ctx.search,
                     Some(mode_bar),
                     &self.media_cache,
                     &p,

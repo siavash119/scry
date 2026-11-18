@@ -140,6 +140,61 @@ impl FeedItem {
         }
         crate::virtual_stream::clamp_stream_item_key(h)
     }
+
+    /// Returns `true` when `query` (trimmed, non-empty) matches this item's `title`, `author`,
+    /// `body_summary`, or `source_label` case-insensitively.
+    pub fn matches_query(&self, query: &str) -> bool {
+        let needle = query.trim();
+        if needle.is_empty() {
+            return false;
+        }
+        let needle_lower = needle.to_lowercase();
+        self.matches_lower_needle(&needle_lower)
+    }
+
+    fn matches_lower_needle(&self, needle_lower: &str) -> bool {
+        self.title
+            .as_deref()
+            .is_some_and(|t| contains_case_insensitive_lower(t, needle_lower))
+            || self
+                .author
+                .as_deref()
+                .is_some_and(|a| contains_case_insensitive_lower(a, needle_lower))
+            || contains_case_insensitive_lower(&self.body_summary, needle_lower)
+            || contains_case_insensitive_lower(&self.source_label, needle_lower)
+    }
+}
+
+fn contains_case_insensitive_lower(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return false;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h_bytes = haystack.as_bytes();
+        let n_bytes = needle_lower.as_bytes();
+        if n_bytes.len() > h_bytes.len() {
+            return false;
+        }
+        return h_bytes
+            .windows(n_bytes.len())
+            .any(|win| win.eq_ignore_ascii_case(n_bytes));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
+/// Returns the ascending indices of all [`FeedItem`]s in `items` matching `query` case-insensitively
+/// across `title`, `author`, `body_summary`, and `source_label`.
+pub fn matching_feed_item_indices(items: &[FeedItem], query: &str) -> Vec<usize> {
+    let needle = query.trim();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let needle_lower = needle.to_lowercase();
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| item.matches_lower_needle(&needle_lower).then_some(idx))
+        .collect()
 }
 
 /// Sorts [`FeedItem`]s deterministically by timestamp (`newest_first` or chronological oldest-first).

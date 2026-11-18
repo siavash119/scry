@@ -278,6 +278,8 @@ pub fn key_press_input_from_iced(
         Code::ArrowRight => DomainKeyCode::ArrowRight,
         Code::PageUp => DomainKeyCode::PageUp,
         Code::PageDown => DomainKeyCode::PageDown,
+        Code::Home => DomainKeyCode::Home,
+        Code::End => DomainKeyCode::End,
         Code::F2 => DomainKeyCode::F2,
         _ => DomainKeyCode::Other,
     };
