@@ -11,7 +11,7 @@ use crate::gui::components::container_merged_view::{
     CONTAINER_SCROLLABLE_ID,
 };
 use crate::gui::components::post_card::{
-    build_thread_post_media_configured, compute_stream_post_card_geometry,
+    build_thread_post_media_with_zoom, compute_stream_post_card_geometry,
     estimate_post_card_height as estimate_card_height, resolve_post_card_width,
     stream_item_cache_key, HeaderItemSpec, MeasuredPostLayoutCache, PostCard, PostCardWidthSpec,
     PostMediaLayoutConfig,
@@ -393,13 +393,8 @@ impl PostStreamView {
                 ctx.post_card_width_mode,
                 ctx.post_card_max_width,
             );
-            if let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write()
-                && guard.geometry_key != geometry_key
-            {
-                guard.geometry_key = geometry_key;
-                guard.card_heights.clear();
-                guard.card_widths.clear();
-                guard.card_y_offsets.clear();
+            if let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write() {
+                guard.ensure_key(geometry_key);
             }
             let mut post_list = KeyedPostColumn::new(
                 Arc::clone(&ctx.tab_state.measured_layout_cache),
@@ -756,7 +751,7 @@ impl PostStreamView {
         visible_items: &[StreamPostRef<'_>],
         focused_vis_idx: Option<usize>,
         stream_index: &StreamIndexData,
-        geometry_key: (u32, u32, bool, u64),
+        geometry_key: u64,
         ctx: ViewContext<'_, '_>,
     ) {
         let total = visible_items.len();
@@ -764,14 +759,8 @@ impl PostStreamView {
             return;
         }
         // Reset measured cache if geometry key changed (e.g. viewport width or font scale changed)
-        if let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write()
-            && guard.geometry_key != geometry_key
-        {
-            guard.geometry_key = geometry_key;
-            guard.card_heights.clear();
-            guard.card_widths.clear();
-            guard.card_y_offsets.clear();
-            guard.total_content_height = 0.0;
+        if let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write() {
+            guard.ensure_key(geometry_key);
         }
 
         let focus_center = focused_vis_idx.unwrap_or(0).min(total - 1);
@@ -803,7 +792,7 @@ impl PostStreamView {
         variant: PostStreamVariant<'_>,
         item: &StreamPostRef<'_>,
         stream_index: &StreamIndexData,
-        geometry_key: (u32, u32, bool, u64),
+        geometry_key: u64,
         ctx: ViewContext<'_, '_>,
     ) -> f32 {
         let cache_key =
@@ -832,13 +821,7 @@ impl PostStreamView {
             true,
         );
         if let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write() {
-            if guard.geometry_key != geometry_key {
-                guard.geometry_key = geometry_key;
-                guard.card_heights.clear();
-                guard.card_widths.clear();
-                guard.card_y_offsets.clear();
-                guard.total_content_height = 0.0;
-            }
+            guard.ensure_key(geometry_key);
             guard.card_heights.insert(cache_key, exact_h);
             guard.card_widths.insert(cache_key, exact_w);
         }
@@ -875,19 +858,23 @@ impl PostStreamView {
             .min(ctx.viewport_width - 40.0)
             .max(160.0);
         let max_exp_h = (ctx.viewport_height - 140.0).max(200.0);
+        let media_mode = ctx.tab_state.media_expansion_mode_at_path(&current_path);
         let (file_info_element, media_element, should_push_down, _) =
-            build_thread_post_media_configured(
+            build_thread_post_media_with_zoom(
                 ctx.with_thumbnail_size(thumb_size),
                 board_code,
                 thread_no,
                 post,
                 &current_path,
-                PostStreamMessage::ToggleExpandMedia(current_path.clone()),
-                Some(PostStreamMessage::OpenMediaExternal(post.no)),
+                media_mode,
+                (!for_screenshot)
+                    .then(|| PostStreamMessage::ToggleExpandMedia(current_path.clone())),
+                None,
+                (!for_screenshot).then_some(PostStreamMessage::OpenMediaExternal(post.no)),
                 PostMediaLayoutConfig {
                     max_inner_width: max_card_inner_w,
                     max_expanded_height: max_exp_h,
-                    col_gap: 8.0,
+                    col_gap: 12.0,
                     extra_min_text_width: 0.0,
                 },
             );
@@ -1216,13 +1203,13 @@ pub(crate) struct KeyedPostColumn<'a, Message> {
     spacing: f32,
     padding: iced::Padding,
     measured_cache: Arc<RwLock<MeasuredPostLayoutCache>>,
-    geometry_key: (u32, u32, bool, u64),
+    geometry_key: u64,
 }
 
 impl<'a, Message> KeyedPostColumn<'a, Message> {
     pub(crate) fn new(
         measured_cache: Arc<RwLock<MeasuredPostLayoutCache>>,
-        geometry_key: (u32, u32, bool, u64),
+        geometry_key: u64,
     ) -> Self {
         Self {
             keys: Vec::new(),
@@ -1325,12 +1312,7 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
         );
 
         if let Ok(mut guard) = self.measured_cache.write() {
-            if guard.geometry_key != self.geometry_key {
-                guard.geometry_key = self.geometry_key;
-                guard.card_heights.clear();
-                guard.card_widths.clear();
-                guard.card_y_offsets.clear();
-            }
+            guard.ensure_key(self.geometry_key);
             guard.total_content_height = tree.size.height;
             for (&key, child_tree) in self.keys.iter().zip(tree.children.iter()) {
                 if key < u64::MAX - 16 && child_tree.size.height > 0.0 {

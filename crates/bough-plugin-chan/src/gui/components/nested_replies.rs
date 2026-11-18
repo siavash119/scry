@@ -261,7 +261,7 @@ pub fn render_nested_replies_with_width<'a>(
                 PostMediaLayoutConfig {
                     max_inner_width: (avail_nested_outer_w - 16.0).max(160.0),
                     max_expanded_height: available_h,
-                    col_gap: 6.0,
+                    col_gap: 10.0,
                     extra_min_text_width: 0.0,
                 },
             );

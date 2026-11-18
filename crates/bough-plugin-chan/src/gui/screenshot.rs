@@ -326,6 +326,7 @@ impl ScreenshotRenderJob {
             is_refreshing: false,
             image_scaling_mode: bough_core::ImageScalingMode::TiledCpu,
             scale_factor: 1.0,
+            modifiers: iced::keyboard::Modifiers::empty(),
         };
 
         let element = match &self.tab_kind {

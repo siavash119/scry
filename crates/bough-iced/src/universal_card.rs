@@ -225,7 +225,7 @@ pub fn compute_universal_card_width(
     max_card_width: f32,
 ) -> f32 {
     let scale = spec.font_scale.clamp(0.5, 3.0);
-    let s_body = ((if spec.is_compact { 12.0 } else { 13.0 }) * scale).round();
+    let s_body = ((if spec.is_compact { 11.0 } else { 13.0 }) * scale).round();
     let s_sub = ((if spec.is_compact { 13.0 } else { 15.0 }) * scale).round();
     let h_pad = (spec.padding.left + spec.padding.right).max(0.0);
     let col_gap = if spec.is_compact { 10.0 } else { 12.0 };
@@ -282,9 +282,10 @@ pub fn compute_universal_card_width(
     let mut sub_header_max_w = 0.0f32;
     for sub in &spec.sub_header_texts {
         if !sub.is_empty() {
-            let sw = measure_exact_text_size(sub, 11.0 * scale, f32::INFINITY)
+            let sw = measure_exact_text_size(sub, 11.0 * scale, max_inner_w)
                 .width
-                .ceil();
+                .ceil()
+                + 4.0;
             sub_header_max_w = sub_header_max_w.max(sw);
         }
     }
@@ -295,7 +296,7 @@ pub fn compute_universal_card_width(
         max_inner_w,
         col_gap,
         scale,
-        spec.min_inner_width,
+        spec.footer_min_width,
     );
     let max_right_w = if has_media && !push_down {
         (max_inner_w - media_w - col_gap).max(80.0)
@@ -303,7 +304,7 @@ pub fn compute_universal_card_width(
         max_inner_w
     };
 
-    let mut right_nat_w = spec.footer_min_width;
+    let mut right_nat_w = spec.footer_min_width.min(max_right_w);
     if let Some(ref heading) = spec.heading_text
         && !heading.is_empty()
     {
@@ -337,7 +338,7 @@ pub fn compute_universal_card_width(
         && !body.is_empty()
     {
         let sz = measure_exact_text_size(body, s_body, max_right_w);
-        right_nat_w = right_nat_w.max(sz.width.ceil());
+        right_nat_w = right_nat_w.max((sz.width.ceil() + 6.0).min(max_right_w));
         if let Some(cap_h) = spec.body_max_collapsed_height
             && cap_h.is_finite()
             && cap_h > 0.0
@@ -367,12 +368,15 @@ pub fn compute_universal_card_width(
         right_nat_w
     };
 
-    let content_nat_w = header_w
-        .max(sub_header_max_w)
-        .max(body_zone_w)
-        .max(spec.min_inner_width);
     let min_outer = 220.0_f32.min(eff_cap);
-    (content_nat_w + h_pad + 2.0).ceil().clamp(min_outer, eff_cap)
+    let stream_cap = avail_stream_w.max(eff_cap).max(min_outer);
+    let body_outer = (sub_header_max_w.max(body_zone_w) + h_pad)
+        .ceil()
+        .clamp(min_outer, eff_cap);
+    let header_and_children_outer = ((header_w + 4.0).max(spec.min_inner_width) + h_pad)
+        .ceil()
+        .clamp(min_outer, stream_cap);
+    body_outer.max(header_and_children_outer)
 }
 
 /// Computes `(Length, outer_width_px, outer_height_px)` for a [`UniversalCard`] from its paired
@@ -388,7 +392,7 @@ pub fn compute_universal_card_geometry(
     exact_shaping: bool,
 ) -> (Length, f32, f32) {
     let scale = spec.font_scale.clamp(0.5, 3.0);
-    let s_body = ((if spec.is_compact { 12.0 } else { 13.0 }) * scale).round();
+    let s_body = ((if spec.is_compact { 11.0 } else { 13.0 }) * scale).round();
     let s_sub = ((if spec.is_compact { 13.0 } else { 15.0 }) * scale).round();
     let line_h = s_body * 1.3;
     let sub_line_h = s_sub * 1.3;
@@ -403,12 +407,18 @@ pub fn compute_universal_card_geometry(
     let eff_max_w = if matches!(mode, CardWidthMode::Expand) || max_card_width <= 0.0 {
         avail_stream_w
     } else {
-        avail_stream_w.min(max_card_width.max(220.0))
+        avail_stream_w.min(max_card_width.max(200.0))
     };
 
     let (width_len, card_outer_w) = match mode {
         CardWidthMode::Expand => (Length::Fill, avail_stream_w),
-        CardWidthMode::Fixed => (Length::Fixed(eff_max_w), eff_max_w),
+        CardWidthMode::Fixed => {
+            if max_card_width > 0.0 {
+                (Length::Fixed(eff_max_w), eff_max_w)
+            } else {
+                (Length::Fill, avail_stream_w)
+            }
+        }
         CardWidthMode::Tight => {
             let w = if exact_shaping {
                 compute_universal_card_width(spec, avail_stream_w, max_card_width)
@@ -423,13 +433,17 @@ pub fn compute_universal_card_geometry(
     let inner_width = (card_outer_w - h_pad).max(120.0);
 
     // 1. Header zone height
-    let has_right_buttons = !spec.right_header_items.is_empty();
+    let has_tall_right_buttons = spec
+        .right_header_items
+        .iter()
+        .any(|it| it.horizontal_padding >= 12.0 || it.font_size >= 12.0);
     let has_pills = spec.is_matched
+        || !spec.right_header_items.is_empty()
         || spec
             .header_items
             .iter()
             .any(|it| it.horizontal_padding > 0.0);
-    let base_header_h = line_h.max(if has_right_buttons {
+    let base_header_h = line_h.max(if has_tall_right_buttons {
         23.6
     } else if has_pills {
         19.0
@@ -458,7 +472,7 @@ pub fn compute_universal_card_geometry(
         max_inner_w,
         col_gap,
         scale,
-        spec.min_inner_width,
+        spec.footer_min_width,
     );
     let right_col_w = if has_media && !push_down {
         (inner_width - media_w - col_gap).max(40.0)

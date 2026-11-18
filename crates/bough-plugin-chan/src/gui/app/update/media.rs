@@ -43,6 +43,28 @@ impl ChanPlugin {
         self.dispatch_media_toggle_outcome(tabs, topo, tab_id, outcome)
     }
 
+    /// Toggles `Fit ↔ 1:1` (`FullResolution`) media zoom at `path` for the given tab, delegating
+    /// state mutation to `TabSession::toggle_media_zoom_at_path` and returning any needed download task.
+    pub(crate) fn toggle_media_zoom_at_path(
+        &mut self,
+        tabs: &mut PluginTabStore<TabSession>,
+        topo: ChanTopology<'_>,
+        tab_id: TabId,
+        tab_kind: &TabKind,
+        path: Vec<u64>,
+        require_visible_if_root: bool,
+    ) -> Task<Message> {
+        let is_private = self.is_tab_private(tabs, topo, tab_id);
+        let state = tabs.entry_or_default(tab_id, is_private);
+        let outcome = state.toggle_media_zoom_at_path(
+            tab_kind,
+            path,
+            &self.compiled_filters,
+            require_visible_if_root,
+        );
+        self.dispatch_media_toggle_outcome(tabs, topo, tab_id, outcome)
+    }
+
     /// Converts a pure domain `MediaToggleOutcome` into its corresponding async download or video task.
     pub(crate) fn dispatch_media_toggle_outcome(
         &self,

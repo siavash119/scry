@@ -1,55 +1,59 @@
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use iced::widget::{button, column, container, mouse_area, row, scrollable, text, Row, Space};
+use bough_core::{
+    VIRTUAL_STREAM_THRESHOLD, VirtualStream, clamp_stream_item_key, is_within_geometry_lookahead,
+};
+use bough_iced::{
+    BOTTOM_SPACER_KEY, CardMediaSpec, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, KeyedVirtualColumn,
+    MIDDLE_SPACER_KEY, PLACEHOLDER_KEY, PageLayout, TOP_SPACER_KEY, Toolbar, UniversalCardSpec,
+    compute_stream_geometry_key, compute_universal_card_geometry, measure_exact_text_size,
+    toolbar_button, toolbar_button_style, toolbar_toggle_button_style,
+};
+use iced::widget::{Row, Space, button, column, container, mouse_area, row, scrollable, text};
 use iced::{Alignment, Element, Length, Widget};
 
-use crate::gui::components::post_card::{
-    build_thread_post_media_configured, compute_fitted_expanded_image_dims,
-    resolve_post_card_width, should_push_down_expanded_media, HeaderItemSpec, PostCard,
-    PostCardWidthSpec, PostMediaLayoutConfig,
-};
-use crate::gui::components::post_stream_view::KeyedPostColumn;
-use crate::gui::components::rich_comment::{
-    compute_collapsible_comment_metrics, measure_exact_text_height, measure_exact_text_size,
-    render_collapsible_op_comment,
-};
-use crate::gui::media::compute_thumbnail_pixel_dims;
-use bough_iced::{
-    PageLayout, Toolbar, toolbar_button, toolbar_button_style, toolbar_toggle_button_style,
-};
 use crate::gui::components::ViewContext;
-use crate::model::db::{format_unix_timestamp, ArchivedThreadRecord};
-use crate::model::session::{
-    compute_virtual_stream_plan, is_archive_record_visible_with_options,
+use crate::gui::components::post_card::{
+    PostCard, PostMediaLayoutConfig, build_thread_post_media_with_zoom, configure_post_card_media,
 };
+use crate::gui::components::rich_comment::render_collapsible_op_comment;
+use crate::model::db::{ArchivedThreadRecord, format_unix_timestamp};
+use crate::model::session::is_archive_record_visible_with_options;
 use crate::model::settings::PostCardWidthMode;
 
-fn archive_card_cache_key(board: &str, thread_no: u64) -> u64 {
+/// Deterministic collision-free item cache key (`< VIRTUAL_STREAM_SENTINEL_START`) for an archived
+/// thread card inside [`KeyedVirtualColumn`] and [`bough_iced::MeasuredLayoutCache`].
+pub fn archive_card_cache_key(board: &str, thread_no: u64) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     "archive".hash(&mut hasher);
     board.hash(&mut hasher);
     thread_no.hash(&mut hasher);
-    hasher.finish().min(u64::MAX - 17)
+    clamp_stream_item_key(hasher.finish())
 }
 
-fn archive_geometry_key(ctx: ViewContext<'_, '_>, selected_board: Option<&str>) -> (u32, u32, bool, u64) {
-    let vw = ctx.viewport_width.max(1.0).round() as u32;
-    let fs = (ctx.font_scale.clamp(0.5, 3.0) * 100.0).round() as u32;
+fn archive_geometry_key(
+    ctx: ViewContext<'_, '_>,
+    selected_board: Option<&str>,
+    vstream: &VirtualStream<()>,
+) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     "archive_view".hash(&mut hasher);
     selected_board.hash(&mut hasher);
     ctx.tab_state.archive_full_media_only().hash(&mut hasher);
-    ctx.tab_state.expanded_media.hash(&mut hasher);
-    ctx.tab_state.expanded_comments.hash(&mut hasher);
+    vstream.expansion_state_hash().hash(&mut hasher);
     ctx.tab_state.in_page_search_highlight.hash(&mut hasher);
-    ctx.post_card_width_mode.hash(&mut hasher);
-    (ctx.post_card_max_width.max(0.0).round() as u32).hash(&mut hasher);
     (ctx.op_comment_max_height.max(0.0).round() as u32).hash(&mut hasher);
-    if !ctx.tab_state.expanded_media.is_empty() {
-        (ctx.viewport_height.max(1.0).round() as u32).hash(&mut hasher);
-    }
-    (vw, fs, false, hasher.finish())
+    compute_stream_geometry_key(
+        ctx.viewport_width,
+        ctx.viewport_height,
+        ctx.font_scale,
+        ctx.post_card_width_mode,
+        ctx.post_card_max_width,
+        hasher.finish(),
+        !vstream.expanded_media.is_empty(),
+    )
 }
 
 pub const ARCHIVE_SCROLLABLE_ID: &str = "archive_scrollable";
@@ -60,9 +64,20 @@ pub fn archive_thread_card_id(thread_no: u64) -> iced::widget::Id {
 
 #[derive(Debug, Clone)]
 pub enum ArchiveMessage {
-    OpenThread { board_code: String, thread_no: u64, title: String },
-    OpenThreadBackground { board_code: String, thread_no: u64, title: String },
-    DeleteThread { board_code: String, thread_no: u64 },
+    OpenThread {
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    },
+    OpenThreadBackground {
+        board_code: String,
+        thread_no: u64,
+        title: String,
+    },
+    DeleteThread {
+        board_code: String,
+        thread_no: u64,
+    },
     FilterChanged(String),
     BoardSelected(String),
     ToggleBoardPicker,
@@ -72,6 +87,7 @@ pub enum ArchiveMessage {
     RebuildDatabase,
     ThreadFocused(usize),
     ToggleExpandMedia(u64),
+    ToggleZoomMedia(u64),
     ToggleExpandComment(u64),
     CommentAction {
         path: Vec<u64>,
@@ -84,6 +100,357 @@ pub enum ArchiveMessage {
 pub struct ArchiveView;
 
 impl ArchiveView {
+    /// Fast $O(1)$ fallback height estimate for an unvisited archived thread card before layout.
+    pub fn fast_archive_card_height_estimate(
+        record: &ArchivedThreadRecord,
+        font_scale: f32,
+    ) -> f32 {
+        let scale = font_scale.clamp(0.5, 3.0);
+        let s_meta = (11.0 * scale).round();
+        let mut header_items = Vec::with_capacity(6);
+        header_items.push(bough_iced::HeaderItemSpec {
+            label: Cow::Owned(format!("/{}/", record.board)),
+            font_size: s_meta,
+            horizontal_padding: 12.0,
+        });
+        header_items.push(bough_iced::HeaderItemSpec {
+            label: Cow::Owned(format!("#{}", record.thread_no)),
+            font_size: (13.0 * scale).round(),
+            horizontal_padding: 0.0,
+        });
+        let media = if record.op_media_tim.is_some() {
+            CardMediaSpec::Thumbnail {
+                tn_w: None,
+                tn_h: None,
+                orig_w: record.op_media_w,
+                orig_h: record.op_media_h,
+                max_box: 150.0,
+                extra_height: if record
+                    .op_media_ext
+                    .as_deref()
+                    .is_some_and(|e| e.eq_ignore_ascii_case(".webm") || e.eq_ignore_ascii_case(".mp4"))
+                {
+                    24.0
+                } else {
+                    0.0
+                },
+            }
+        } else {
+            CardMediaSpec::None
+        };
+        let spec = UniversalCardSpec {
+            font_scale: scale,
+            is_compact: false,
+            padding: 10.0.into(),
+            header_items,
+            right_header_items: Vec::new(),
+            is_matched: false,
+            sub_header_texts: Vec::new(),
+            extra_header_height: 0.0,
+            media,
+            heading_text: record.subject.as_deref().map(Cow::Borrowed),
+            wrapped_pills: None,
+            body_text: record.comment.as_deref().map(Cow::Borrowed),
+            body_max_collapsed_height: Some((180.0 * scale).round()),
+            is_body_expanded: false,
+            footer_min_width: 420.0,
+            footer_height: (s_meta * 1.3).max(16.0),
+            extra_children_height: 0.0,
+            min_inner_width: 420.0,
+        };
+        let (_, _, h) = compute_universal_card_geometry(
+            &spec,
+            PostCardWidthMode::Expand,
+            0.0,
+            960.0,
+            800.0,
+            24.0,
+            false,
+        );
+        h
+    }
+
+    fn measure_meta_footer_width(
+        record: &ArchivedThreadRecord,
+        s_meta: f32,
+        exact_shaping: bool,
+    ) -> f32 {
+        let replies_str = format!("💬 {} replies", record.replies_count);
+        let images_str = format!("🖼 {} images", record.images_count);
+        let folder_str = format!("📁 {}", record.folder_path);
+        let bumped_str = format!("Last bumped: {}", format_unix_timestamp(record.last_modified));
+        if exact_shaping {
+            measure_exact_text_size(&replies_str, s_meta, f32::INFINITY)
+                .width
+                .ceil()
+                + measure_exact_text_size(&images_str, s_meta, f32::INFINITY)
+                    .width
+                    .ceil()
+                + measure_exact_text_size(&folder_str, s_meta, f32::INFINITY)
+                    .width
+                    .ceil()
+                + measure_exact_text_size(&bumped_str, s_meta, f32::INFINITY)
+                    .width
+                    .ceil()
+                + 48.0
+        } else {
+            let approx_chars =
+                replies_str.len() + images_str.len() + folder_str.len() + bumped_str.len();
+            (approx_chars as f32) * (s_meta * 0.56) + 48.0
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_archive_card_spec<'a>(
+        orig_idx: usize,
+        record: &'a ArchivedThreadRecord,
+        vstream: &VirtualStream<()>,
+        highlight_matches: Option<&[usize]>,
+        s_meta: f32,
+        font_scale: f32,
+        exact_shaping: bool,
+        ctx: ViewContext<'_, '_>,
+    ) -> UniversalCardSpec<'a> {
+        let scale = font_scale.clamp(0.5, 3.0);
+        let s_body = (13.0 * scale).round();
+        let thread_no = record.thread_no;
+        let is_matched = highlight_matches.is_some_and(|m| m.contains(&orig_idx));
+        let expansion_mode = vstream.root_media_expansion_mode(thread_no);
+        let is_body_expanded = vstream.is_root_body_expanded(thread_no);
+        let available_stream_w = (ctx.viewport_width - 24.0).max(240.0);
+        let max_archive_outer_w = ctx.effective_max_card_width(available_stream_w);
+        let max_archive_exp_h = (ctx.viewport_height - 140.0).max(200.0);
+        let meta_w = Self::measure_meta_footer_width(record, s_meta, exact_shaping);
+
+        let mut header_items = Vec::with_capacity(9);
+        header_items.push(bough_iced::HeaderItemSpec {
+            label: Cow::Owned(format!("/{}/", record.board)),
+            font_size: s_meta,
+            horizontal_padding: 12.0,
+        });
+        header_items.push(bough_iced::HeaderItemSpec {
+            label: Cow::Owned(format!("#{}", thread_no)),
+            font_size: s_body,
+            horizontal_padding: 0.0,
+        });
+        let raw_author = record
+            .author
+            .as_deref()
+            .filter(|a| !a.is_empty())
+            .unwrap_or("Anonymous");
+        header_items.push(bough_iced::HeaderItemSpec {
+            label: if exact_shaping {
+                Cow::Owned(crate::model::api::clean_html_comment(raw_author))
+            } else {
+                Cow::Borrowed(raw_author)
+            },
+            font_size: s_body,
+            horizontal_padding: 0.0,
+        });
+        if let Some(trip) = record.tripcode.as_deref().filter(|t| !t.is_empty()) {
+            header_items.push(bough_iced::HeaderItemSpec {
+                label: Cow::Borrowed(trip),
+                font_size: s_body,
+                horizontal_padding: 0.0,
+            });
+        }
+        header_items.push(bough_iced::HeaderItemSpec {
+            label: Cow::Owned(format_unix_timestamp(record.op_time)),
+            font_size: s_meta,
+            horizontal_padding: 0.0,
+        });
+        if record.is_sticky {
+            header_items.push(bough_iced::HeaderItemSpec {
+                label: Cow::Borrowed("📌 Sticky"),
+                font_size: s_meta,
+                horizontal_padding: 0.0,
+            });
+        }
+        if record.is_closed {
+            header_items.push(bough_iced::HeaderItemSpec {
+                label: Cow::Borrowed("🔒 Closed"),
+                font_size: s_meta,
+                horizontal_padding: 0.0,
+            });
+        }
+        if record.is_dead {
+            header_items.push(bough_iced::HeaderItemSpec {
+                label: Cow::Borrowed("💀 Dead"),
+                font_size: s_meta,
+                horizontal_padding: 0.0,
+            });
+        }
+        if record.is_fully_archived {
+            header_items.push(bough_iced::HeaderItemSpec {
+                label: Cow::Borrowed("💾 Full Media"),
+                font_size: s_meta,
+                horizontal_padding: 0.0,
+            });
+        }
+
+        let right_header_items = vec![
+            bough_iced::HeaderItemSpec {
+                label: Cow::Borrowed("Open Thread →"),
+                font_size: 12.0,
+                horizontal_padding: 16.0,
+            },
+            bough_iced::HeaderItemSpec {
+                label: Cow::Borrowed("🗑 Delete"),
+                font_size: 12.0,
+                horizontal_padding: 16.0,
+            },
+        ];
+
+        let has_file = record.op_media_tim.is_some();
+        let is_video = record.op_media_ext.as_deref().is_some_and(|e| {
+            e.eq_ignore_ascii_case(".webm") || e.eq_ignore_ascii_case(".mp4")
+        });
+        let is_gif = record
+            .op_media_ext
+            .as_deref()
+            .is_some_and(|e| e.eq_ignore_ascii_case(".gif"));
+
+        let media = if !has_file {
+            CardMediaSpec::None
+        } else if exact_shaping {
+            let post = record.to_op_post();
+            configure_post_card_media::<ArchiveMessage>(
+                ctx.with_thumbnail_size(150.0),
+                &record.board,
+                thread_no,
+                &post,
+                &[thread_no],
+                expansion_mode,
+                None,
+                None,
+                None,
+                PostMediaLayoutConfig {
+                    max_inner_width: (max_archive_outer_w - 20.0).max(160.0),
+                    max_expanded_height: max_archive_exp_h,
+                    col_gap: 12.0,
+                    extra_min_text_width: meta_w,
+                },
+            )
+            .resolve_spec(ctx.media)
+        } else if is_video {
+            CardMediaSpec::Thumbnail {
+                tn_w: None,
+                tn_h: None,
+                orig_w: record.op_media_w,
+                orig_h: record.op_media_h,
+                max_box: 150.0,
+                extra_height: 24.0,
+            }
+        } else if expansion_mode.is_full_resolution() && !is_gif {
+            CardMediaSpec::FullResImage {
+                orig_w: record.op_media_w.unwrap_or(150).max(1),
+                orig_h: record.op_media_h.unwrap_or(112).max(1),
+                scrollbar_allowance: HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE,
+            }
+        } else if expansion_mode.is_expanded() {
+            CardMediaSpec::ExpandedImage {
+                orig_w: record.op_media_w.unwrap_or(150).max(1),
+                orig_h: record.op_media_h.unwrap_or(112).max(1),
+                max_expanded_height: max_archive_exp_h,
+            }
+        } else {
+            CardMediaSpec::Thumbnail {
+                tn_w: None,
+                tn_h: None,
+                orig_w: record.op_media_w,
+                orig_h: record.op_media_h,
+                max_box: 150.0,
+                extra_height: 0.0,
+            }
+        };
+
+        let heading_text = record
+            .subject
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .and_then(|s| {
+                if exact_shaping {
+                    let clean = crate::model::api::clean_html_comment(s);
+                    (!clean.is_empty()).then_some(Cow::Owned(clean))
+                } else {
+                    Some(Cow::Borrowed(s))
+                }
+            });
+
+        let body_text = record
+            .comment
+            .as_deref()
+            .filter(|c| !c.is_empty())
+            .and_then(|c| {
+                if exact_shaping {
+                    let clean = crate::model::api::clean_html_comment(c);
+                    (!clean.is_empty()).then_some(Cow::Owned(clean))
+                } else {
+                    Some(Cow::Borrowed(c))
+                }
+            });
+
+        let body_max_collapsed_height =
+            if ctx.op_comment_max_height > 0.0 && ctx.op_comment_max_height.is_finite() {
+                Some((ctx.op_comment_max_height * scale).round())
+            } else {
+                None
+            };
+
+        UniversalCardSpec {
+            font_scale,
+            is_compact: false,
+            padding: 10.0.into(),
+            header_items,
+            right_header_items,
+            is_matched,
+            sub_header_texts: Vec::new(),
+            extra_header_height: 0.0,
+            media,
+            heading_text,
+            wrapped_pills: None,
+            body_text,
+            body_max_collapsed_height,
+            is_body_expanded,
+            footer_min_width: meta_w,
+            footer_height: (s_meta * 1.3).max(16.0),
+            extra_children_height: 0.0,
+            min_inner_width: meta_w.max(420.0),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compute_archive_card_geometry(
+        orig_idx: usize,
+        record: &ArchivedThreadRecord,
+        vstream: &VirtualStream<()>,
+        highlight_matches: Option<&[usize]>,
+        s_meta: f32,
+        font_scale: f32,
+        exact_shaping: bool,
+        ctx: ViewContext<'_, '_>,
+    ) -> (Length, f32, f32) {
+        let spec = Self::build_archive_card_spec(
+            orig_idx,
+            record,
+            vstream,
+            highlight_matches,
+            s_meta,
+            font_scale,
+            exact_shaping,
+            ctx,
+        );
+        compute_universal_card_geometry(
+            &spec,
+            ctx.post_card_width_mode,
+            ctx.post_card_max_width,
+            ctx.viewport_width,
+            ctx.viewport_height,
+            24.0,
+            exact_shaping,
+        )
+    }
+
     pub fn view<'a>(
         board_filter: Option<&'a str>,
         ctx: ViewContext<'a, '_>,
@@ -101,7 +468,6 @@ impl ArchiveView {
         let is_scanning = ctx.tab_state.is_scanning();
         let scan_status_message = ctx.tab_state.scan_status_message();
         let focused_idx = ctx.tab_state.focused_idx;
-        let expanded_media = &ctx.tab_state.expanded_media;
         let scale = font_scale.clamp(0.5, 3.0);
         let s_meta = (11.0 * scale).round();
 
@@ -165,15 +531,15 @@ impl ArchiveView {
             .size(12)
             .wrapping(iced::widget::text::Wrapping::None),
         )
-            .padding([4, 8])
-            .style(move |_theme, status| {
-                if is_scanning {
-                    toolbar_toggle_button_style(&p, true, status)
-                } else {
-                    toolbar_button_style(&p, status)
-                }
-            })
-            .on_press(ArchiveMessage::RescanArchive);
+        .padding([4, 8])
+        .style(move |_theme, status| {
+            if is_scanning {
+                toolbar_toggle_button_style(&p, true, status)
+            } else {
+                toolbar_button_style(&p, status)
+            }
+        })
+        .on_press(ArchiveMessage::RescanArchive);
 
         let rebuild_btn = toolbar_button("↺ Rebuild DB", palette, ArchiveMessage::RebuildDatabase);
 
@@ -203,21 +569,19 @@ impl ArchiveView {
 
         let toolbar_container = toolbar.view();
 
-        // 2. Thread List / Cards (virtualized + cached via KeyedPostColumn)
-        let geometry_key = archive_geometry_key(ctx, board_filter);
-        if let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write()
-            && guard.geometry_key != geometry_key
-        {
-            guard.geometry_key = geometry_key;
-            guard.card_heights.clear();
-            guard.card_widths.clear();
-            guard.card_y_offsets.clear();
-            guard.total_content_height = 0.0;
+        // 2. Thread List / Cards (virtualized + cached via Bough's VirtualStream & KeyedVirtualColumn)
+        let vstream = ctx
+            .tab_state
+            .archive_virtual_stream(ctx.viewport_width, ctx.viewport_height);
+        let geometry_key = archive_geometry_key(ctx, board_filter, &vstream);
+        if let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write() {
+            guard.ensure_key(geometry_key);
         }
         let mut thread_list =
-            KeyedPostColumn::new(Arc::clone(&ctx.tab_state.measured_layout_cache), geometry_key)
+            KeyedVirtualColumn::new(Arc::clone(&ctx.tab_state.measured_layout_cache), geometry_key)
                 .spacing(12.0)
-                .padding(12.0);
+                .padding(12.0)
+                .cache_item_layouts(true);
 
         match threads {
             None => {
@@ -228,7 +592,7 @@ impl ArchiveView {
                 )
                 .padding(24)
                 .center_x(Length::Fill);
-                thread_list.push(u64::MAX - 5, loading.boxed());
+                thread_list.push(PLACEHOLDER_KEY, loading.boxed());
             }
             Some(records) => {
                 let filtered: Vec<(usize, &ArchivedThreadRecord)> = records
@@ -261,8 +625,8 @@ impl ArchiveView {
                     .padding(32)
                     .center_x(Length::Fill);
 
-                    thread_list.push(u64::MAX - 4, empty_container.boxed());
-                } else if filtered.len() <= 80 {
+                    thread_list.push(PLACEHOLDER_KEY, empty_container.boxed());
+                } else if filtered.len() <= VIRTUAL_STREAM_THRESHOLD {
                     for (visible_idx, &(orig_idx, record)) in filtered.iter().enumerate() {
                         let key = archive_card_cache_key(&record.board, record.thread_no);
                         let card = Self::view_archive_card(
@@ -270,10 +634,11 @@ impl ArchiveView {
                             orig_idx,
                             record,
                             focused_idx,
-                            expanded_media,
+                            &vstream,
                             highlight_matches,
                             s_meta,
                             font_scale,
+                            geometry_key,
                             ctx,
                         );
                         thread_list.push(key, card);
@@ -282,88 +647,129 @@ impl ArchiveView {
                     let focused_vis_idx = filtered
                         .binary_search_by_key(&focused_idx, |&(orig_i, _)| orig_i)
                         .ok();
-                    let est_heights: Vec<f32> = filtered
-                        .iter()
-                        .enumerate()
-                        .map(|(vis_i, &(orig_idx, record))| {
-                            let near_focus = focused_vis_idx
-                                .map_or(vis_i < 48, |fi| vis_i.abs_diff(fi) <= 48);
-                            Self::estimate_archive_card_height(
-                                orig_idx,
-                                record,
-                                expanded_media,
-                                highlight_matches,
-                                s_meta,
-                                font_scale,
-                                geometry_key,
-                                near_focus,
-                                ctx,
-                            )
-                        })
-                        .collect();
 
-                    let effective_scroll_y = if ctx.tab_state.content_height > 0.0
-                        && ctx.tab_state.scroll_y + ctx.viewport_height + 60.0
-                            >= ctx.tab_state.content_height
+                    let total_filtered = filtered.len();
+                    let mut is_exact_flags = vec![false; total_filtered];
+                    let mut est_heights = vec![0.0f32; total_filtered];
+                    let mut missing_items: Vec<(usize, u64, bool)> = Vec::new();
+
+                    // Snapshot cached card & estimated heights in a short read lock without cloning maps
+                    if let Ok(guard) = ctx.tab_state.measured_layout_cache.read()
+                        && guard.geometry_key == geometry_key
                     {
-                        f32::MAX
+                        for (vis_i, &(_, record)) in filtered.iter().enumerate() {
+                            let key = archive_card_cache_key(&record.board, record.thread_no);
+                            if let Some(&exact_h) = guard.card_heights.get(&key) {
+                                is_exact_flags[vis_i] = true;
+                                est_heights[vis_i] = exact_h;
+                                continue;
+                            }
+                            let near = is_within_geometry_lookahead(
+                                vis_i,
+                                total_filtered,
+                                focused_vis_idx,
+                                vstream.scroll_y,
+                                vstream.content_height,
+                            );
+                            if !near && let Some(&approx_h) = guard.estimated_heights.get(&key) {
+                                est_heights[vis_i] = approx_h;
+                                continue;
+                            }
+                            missing_items.push((vis_i, key, near));
+                        }
                     } else {
-                        ctx.tab_state.scroll_y
-                    };
-                    let vplan = compute_virtual_stream_plan(
-                        &est_heights,
-                        effective_scroll_y,
-                        ctx.viewport_height,
-                        focused_vis_idx,
-                    );
+                        for (vis_i, &(_, record)) in filtered.iter().enumerate() {
+                            let key = archive_card_cache_key(&record.board, record.thread_no);
+                            let near = is_within_geometry_lookahead(
+                                vis_i,
+                                total_filtered,
+                                focused_vis_idx,
+                                vstream.scroll_y,
+                                vstream.content_height,
+                            );
+                            missing_items.push((vis_i, key, near));
+                        }
+                    }
 
-                    // Refine any uncached cards inside the mounted virtualized slices before layout
+                    let mut newly_measured: Vec<(u64, f32, f32, bool)> =
+                        Vec::with_capacity(missing_items.len());
+                    for (vis_i, key, near) in missing_items {
+                        let (orig_idx, record) = filtered[vis_i];
+                        let (_, w, h) = Self::compute_archive_card_geometry(
+                            orig_idx,
+                            record,
+                            &vstream,
+                            highlight_matches,
+                            s_meta,
+                            font_scale,
+                            near,
+                            ctx,
+                        );
+                        is_exact_flags[vis_i] = near;
+                        newly_measured.push((key, w, h, near));
+                        est_heights[vis_i] = h;
+                    }
+
+                    let mut vplan = vstream.plan(&est_heights, focused_vis_idx);
+
+                    // Ensure every card inside the chosen mounted slices has an exact pre-layout height
                     let mut heights_refined = false;
-                    let mut est_heights = est_heights;
                     for range in [Some(vplan.first_range.clone()), vplan.second_range.clone()]
                         .into_iter()
                         .flatten()
                     {
                         for vis_i in range {
+                            if is_exact_flags[vis_i] {
+                                continue;
+                            }
                             let (orig_idx, record) = filtered[vis_i];
-                            let exact_h = Self::estimate_archive_card_height(
+                            let key = archive_card_cache_key(&record.board, record.thread_no);
+                            let (_, exact_w, exact_h) = Self::compute_archive_card_geometry(
                                 orig_idx,
                                 record,
-                                expanded_media,
+                                &vstream,
                                 highlight_matches,
                                 s_meta,
                                 font_scale,
-                                geometry_key,
                                 true,
                                 ctx,
                             );
+                            is_exact_flags[vis_i] = true;
+                            newly_measured.push((key, exact_w, exact_h, true));
                             if (est_heights[vis_i] - exact_h).abs() >= 0.5 {
                                 est_heights[vis_i] = exact_h;
                                 heights_refined = true;
                             }
                         }
                     }
-                    let vplan = if heights_refined {
-                        compute_virtual_stream_plan(
-                            &est_heights,
-                            effective_scroll_y,
-                            ctx.viewport_height,
-                            focused_vis_idx,
-                        )
-                    } else {
-                        vplan
-                    };
+                    if heights_refined {
+                        vplan = vstream.plan(&est_heights, focused_vis_idx);
+                    }
+
+                    if !newly_measured.is_empty()
+                        && let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write()
+                    {
+                        guard.ensure_key(geometry_key);
+                        for (key, w, h, exact) in newly_measured {
+                            if exact {
+                                guard.card_heights.insert(key, h);
+                                guard.card_widths.insert(key, w);
+                            } else {
+                                guard.estimated_heights.insert(key, h);
+                            }
+                        }
+                    }
 
                     if vplan.top_spacer_px > 0.0 {
                         thread_list.push(
-                            u64::MAX - 1,
+                            TOP_SPACER_KEY,
                             Space::new()
                                 .width(Length::Fill)
                                 .height(Length::Fixed(vplan.top_spacer_px))
                                 .boxed(),
                         );
                     }
-                    for vis_i in vplan.first_range.clone() {
+                    for vis_i in vplan.first_range {
                         let (orig_idx, record) = filtered[vis_i];
                         let key = archive_card_cache_key(&record.board, record.thread_no);
                         let card = Self::view_archive_card(
@@ -371,10 +777,11 @@ impl ArchiveView {
                             orig_idx,
                             record,
                             focused_idx,
-                            expanded_media,
+                            &vstream,
                             highlight_matches,
                             s_meta,
                             font_scale,
+                            geometry_key,
                             ctx,
                         );
                         thread_list.push(key, card);
@@ -382,7 +789,7 @@ impl ArchiveView {
                     if let Some(second_range) = vplan.second_range {
                         if vplan.middle_spacer_px > 0.0 {
                             thread_list.push(
-                                u64::MAX - 2,
+                                MIDDLE_SPACER_KEY,
                                 Space::new()
                                     .width(Length::Fill)
                                     .height(Length::Fixed(vplan.middle_spacer_px))
@@ -397,10 +804,11 @@ impl ArchiveView {
                                 orig_idx,
                                 record,
                                 focused_idx,
-                                expanded_media,
+                                &vstream,
                                 highlight_matches,
                                 s_meta,
                                 font_scale,
+                                geometry_key,
                                 ctx,
                             );
                             thread_list.push(key, card);
@@ -408,7 +816,7 @@ impl ArchiveView {
                     }
                     if vplan.bottom_spacer_px > 0.0 {
                         thread_list.push(
-                            u64::MAX - 3,
+                            BOTTOM_SPACER_KEY,
                             Space::new()
                                 .width(Length::Fill)
                                 .height(Length::Fixed(vplan.bottom_spacer_px))
@@ -441,11 +849,7 @@ impl ArchiveView {
                 }
             });
 
-        let page = PageLayout::view(
-            toolbar_container,
-            scroller.boxed(),
-            palette,
-        );
+        let page = PageLayout::view(toolbar_container, scroller.boxed(), palette);
 
         let mut layers: Vec<Element<'a, ArchiveMessage>> = vec![page];
 
@@ -456,7 +860,9 @@ impl ArchiveView {
                 let is_selected = opt == &selected_board_display;
                 let opt_btn = button(
                     row![
-                        text(if is_selected { "✓ " } else { "  " }).size(12).color(p.accent),
+                        text(if is_selected { "✓ " } else { "  " })
+                            .size(12)
+                            .color(p.accent),
                         text(opt.clone()).size(12).color(if is_focused {
                             p.accent
                         } else if is_selected {
@@ -470,7 +876,9 @@ impl ArchiveView {
                 .padding([6, 10])
                 .width(Length::Fill)
                 .style(move |_theme, status| iced::widget::button::Style {
-                    background: if is_focused || matches!(status, iced::widget::button::Status::Hovered) {
+                    background: if is_focused
+                        || matches!(status, iced::widget::button::Status::Hovered)
+                    {
                         Some(p.bg_card_alt.into())
                     } else {
                         Some(p.bg_card.into())
@@ -498,7 +906,10 @@ impl ArchiveView {
                         radius: 6.0.into(),
                     },
                     shadow: iced::Shadow {
-                        color: iced::Color { a: 0.45, ..p.bg_base },
+                        color: iced::Color {
+                            a: 0.45,
+                            ..p.bg_base
+                        },
                         offset: iced::Vector::new(0.0, 4.0),
                         blur_radius: 10.0,
                     },
@@ -511,15 +922,10 @@ impl ArchiveView {
             )
             .on_press(ArchiveMessage::CloseBoardPicker);
 
-            let floating_dropdown = container(
-                column![
-                    Space::new().height(Length::Fixed(44.0)),
-                    row![
-                        Space::new().width(Length::Fixed(190.0)),
-                        dropdown_card,
-                    ],
-                ]
-            )
+            let floating_dropdown = container(column![
+                Space::new().height(Length::Fixed(44.0)),
+                row![Space::new().width(Length::Fixed(190.0)), dropdown_card,],
+            ])
             .width(Length::Fill)
             .height(Length::Fill);
 
@@ -531,276 +937,16 @@ impl ArchiveView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn estimate_archive_card_height(
-        orig_idx: usize,
-        record: &ArchivedThreadRecord,
-        expanded_media: &[Vec<u64>],
-        highlight_matches: Option<&[usize]>,
-        s_meta: f32,
-        font_scale: f32,
-        geometry_key: (u32, u32, bool, u64),
-        exact_shaping: bool,
-        ctx: ViewContext<'_, '_>,
-    ) -> f32 {
-        let cache_key = archive_card_cache_key(&record.board, record.thread_no);
-        if let Ok(guard) = ctx.tab_state.measured_layout_cache.read()
-            && guard.geometry_key == geometry_key
-            && let Some(&h) = guard.card_heights.get(&cache_key)
-        {
-            return h;
-        }
-
-        let scale = font_scale.clamp(0.5, 3.0);
-        let s_body = (13.0 * scale).round();
-        let s_sub = (15.0 * scale).round();
-        let line_h = s_body * 1.3;
-        let sub_line_h = s_sub * 1.3;
-        let thread_no = record.thread_no;
-        let is_matched = highlight_matches.is_some_and(|m| m.contains(&orig_idx));
-        let is_expanded = expanded_media.contains(&vec![thread_no]);
-        let is_comment_expanded = ctx.tab_state.is_comment_expanded(thread_no);
-        let available_stream_w = (ctx.viewport_width - 24.0).max(240.0);
-        let max_archive_outer_w = ctx.effective_max_card_width(available_stream_w);
-        let max_archive_exp_h = (ctx.viewport_height - 140.0).max(200.0);
-        let post = record.to_op_post();
-
-        let (card_outer_w, meta_row_min_w) = if exact_shaping {
-            let replies_str = format!("💬 {} replies", record.replies_count);
-            let images_str = format!("🖼 {} images", record.images_count);
-            let folder_str = format!("📁 {}", record.folder_path);
-            let bumped_str = format!("Last bumped: {}", format_unix_timestamp(record.last_modified));
-            let meta_w = measure_exact_text_size(&replies_str, s_meta, f32::INFINITY)
-                .width
-                .ceil()
-                + measure_exact_text_size(&images_str, s_meta, f32::INFINITY)
-                    .width
-                    .ceil()
-                + measure_exact_text_size(&folder_str, s_meta, f32::INFINITY)
-                    .width
-                    .ceil()
-                + measure_exact_text_size(&bumped_str, s_meta, f32::INFINITY)
-                    .width
-                    .ceil()
-                + 48.0;
-            let w = match ctx.post_card_width_mode {
-                PostCardWidthMode::Expand => available_stream_w,
-                PostCardWidthMode::Fixed => {
-                    if ctx.post_card_max_width > 0.0 {
-                        max_archive_outer_w
-                    } else {
-                        available_stream_w
-                    }
-                }
-                PostCardWidthMode::Tight => {
-                    let board_badge_label = format!("/{}/", record.board);
-                    let leading_items = [HeaderItemSpec {
-                        label: &board_badge_label,
-                        font_size: s_meta,
-                        horizontal_padding: 12.0,
-                    }];
-                    let mut trailing_items = Vec::new();
-                    if record.is_sticky {
-                        trailing_items.push(HeaderItemSpec {
-                            label: "📌 Sticky",
-                            font_size: s_meta,
-                            horizontal_padding: 0.0,
-                        });
-                    }
-                    if record.is_closed {
-                        trailing_items.push(HeaderItemSpec {
-                            label: "🔒 Closed",
-                            font_size: s_meta,
-                            horizontal_padding: 0.0,
-                        });
-                    }
-                    if record.is_dead {
-                        trailing_items.push(HeaderItemSpec {
-                            label: "💀 Dead",
-                            font_size: s_meta,
-                            horizontal_padding: 0.0,
-                        });
-                    }
-                    if record.is_fully_archived {
-                        trailing_items.push(HeaderItemSpec {
-                            label: "💾 Full Media",
-                            font_size: s_meta,
-                            horizontal_padding: 0.0,
-                        });
-                    }
-                    let right_items = [
-                        HeaderItemSpec {
-                            label: "Open Thread →",
-                            font_size: 12.0,
-                            horizontal_padding: 16.0,
-                        },
-                        HeaderItemSpec {
-                            label: "🗑 Delete",
-                            font_size: 12.0,
-                            horizontal_padding: 16.0,
-                        },
-                    ];
-                    let clean_com_owned = record
-                        .comment
-                        .as_deref()
-                        .map(crate::model::api::clean_html_comment);
-                    let (_, tw) = resolve_post_card_width(
-                        ctx,
-                        available_stream_w,
-                        &PostCardWidthSpec {
-                            post: &post,
-                            font_scale,
-                            is_compact: false,
-                            horizontal_padding: 20.0,
-                            max_outer_width: max_archive_outer_w,
-                            max_stream_width: available_stream_w,
-                            max_expanded_height: max_archive_exp_h,
-                            max_thumb_box: 150.0,
-                            is_expanded_media: is_expanded,
-                            show_file_info: false,
-                            replies_count: 0,
-                            clean_comment: clean_com_owned.as_deref(),
-                            number_prefix: "#",
-                            has_number_button: false,
-                            has_select_button: false,
-                            has_delete_button: false,
-                            is_you: false,
-                            quotes_you: false,
-                            is_matched,
-                            show_op_badge: false,
-                            show_sticky_badge: false,
-                            show_deleted_badge: false,
-                            leading_header_items: &leading_items,
-                            trailing_header_items: &trailing_items,
-                            right_header_items: &right_items,
-                            min_inner_width: meta_w.max(420.0),
-                            body_footer_min_width: meta_w,
-                        },
-                    );
-                    tw
-                }
-            };
-            (w, meta_w)
-        } else {
-            (max_archive_outer_w, 420.0)
-        };
-
-        let max_inner_w = (max_archive_outer_w - 20.0).max(160.0);
-        let inner_w = (card_outer_w - 20.0).max(160.0);
-
-        let is_exp_image = is_expanded && post.has_file() && !post.is_video();
-        let (media_w, media_h) = if post.has_file() {
-            if is_exp_image {
-                let (tw, th) = match (post.w, post.h, post.tn_w, post.tn_h) {
-                    (Some(w), Some(h), _, _) if w > 0 && h > 0 => (w, h),
-                    (_, _, Some(tw), Some(th)) if tw > 0 && th > 0 => (tw, th),
-                    _ => (150, 112),
-                };
-                compute_fitted_expanded_image_dims(tw, th, max_inner_w, max_archive_exp_h)
-            } else {
-                let (tw, th) =
-                    compute_thumbnail_pixel_dims(post.tn_w, post.tn_h, post.w, post.h, 150.0);
-                (tw, th + if post.is_video() { 22.3 } else { 0.0 })
-            }
-        } else {
-            (0.0, 0.0)
-        };
-
-        let push_down = is_exp_image
-            && should_push_down_expanded_media(max_inner_w, media_w, 8.0, scale, meta_row_min_w);
-        let right_col_w = if post.has_file() && !push_down {
-            (inner_w - media_w - 8.0).max(40.0)
-        } else {
-            inner_w
-        };
-
-        let mut right_items = 0usize;
-        let mut right_h = 0.0f32;
-        if let Some(sub) = post.clean_sub()
-            && !sub.is_empty()
-        {
-            let h = if exact_shaping {
-                measure_exact_text_height(&sub, s_sub, right_col_w).max(sub_line_h)
-            } else {
-                sub_line_h
-            };
-            right_h += h;
-            right_items += 1;
-        }
-        if let Some(ref raw_com) = record.comment
-            && !raw_com.is_empty()
-        {
-            let full_com_h = if exact_shaping {
-                let clean = crate::model::api::clean_html_comment(raw_com);
-                if clean.is_empty() {
-                    line_h
-                } else {
-                    measure_exact_text_height(&clean, s_body, right_col_w).max(line_h) + 2.0
-                }
-            } else {
-                let approx_lines = (raw_com.len().div_ceil(70)).clamp(1, 8) as f32;
-                approx_lines * line_h + 2.0
-            };
-            let max_op_h = if ctx.op_comment_max_height > 0.0 && ctx.op_comment_max_height.is_finite() {
-                (ctx.op_comment_max_height * scale).round()
-            } else {
-                f32::INFINITY
-            };
-            let btn_h = (11.0 * scale).round() * 1.3 + 8.0;
-            let (_, _, total_com_h) = compute_collapsible_comment_metrics(
-                full_com_h,
-                btn_h,
-                max_op_h,
-                4.0,
-                is_comment_expanded,
-            );
-            right_h += total_com_h;
-            right_items += 1;
-        }
-        // Bottom metadata footer row (`meta_row`)
-        right_h += (s_meta * 1.3).max(16.0);
-        right_items += 1;
-        if right_items > 1 {
-            right_h += ((right_items - 1) as f32) * 4.0;
-        }
-
-        let body_h = if post.has_file() {
-            if push_down {
-                media_h + 6.0 + right_h
-            } else {
-                media_h.max(right_h)
-            }
-        } else {
-            right_h
-        };
-
-        // Top header row (buttons with [4, 8] padding -> ~24.0px) + 6.0 spacing + body_h + 20.0 outer padding
-        let est_total_h = 20.0 + 24.0 + 6.0 + body_h;
-
-        if exact_shaping && let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write() {
-            if guard.geometry_key != geometry_key {
-                guard.geometry_key = geometry_key;
-                guard.card_heights.clear();
-                guard.card_widths.clear();
-                guard.card_y_offsets.clear();
-                guard.total_content_height = 0.0;
-            }
-            guard.card_heights.insert(cache_key, est_total_h);
-            guard.card_widths.insert(cache_key, card_outer_w);
-        }
-
-        est_total_h
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn view_archive_card<'a>(
         visible_idx: usize,
         orig_idx: usize,
         record: &'a ArchivedThreadRecord,
         focused_idx: usize,
-        expanded_media: &[Vec<u64>],
+        vstream: &VirtualStream<()>,
         highlight_matches: Option<&[usize]>,
         s_meta: f32,
         font_scale: f32,
+        geometry_key: u64,
         ctx: ViewContext<'a, '_>,
     ) -> Element<'a, ArchiveMessage> {
         let palette = ctx.palette;
@@ -827,7 +973,7 @@ impl ArchiveView {
 
         let board_badge_label = format!("/{}/", board_code);
         let board_badge = container(
-            text(board_badge_label.clone())
+            text(board_badge_label)
                 .size(s_meta)
                 .wrapping(iced::widget::text::Wrapping::None)
                 .color(p.accent),
@@ -903,54 +1049,45 @@ impl ArchiveView {
         let bumped_str = format!("Last bumped: {}", format_unix_timestamp(record.last_modified));
 
         let op_path = vec![thread_no];
-        let is_comment_expanded = ctx.tab_state.is_comment_expanded(thread_no);
+        let expansion_mode = vstream.root_media_expansion_mode(thread_no);
+        let is_comment_expanded = vstream.is_root_body_expanded(thread_no);
         let available_stream_w = (ctx.viewport_width - 24.0).max(240.0);
         let max_archive_outer_w = ctx.effective_max_card_width(available_stream_w);
         let max_archive_exp_h = (ctx.viewport_height - 140.0).max(200.0);
-        let is_expanded = expanded_media.contains(&vec![thread_no]);
         let mut post = record.to_op_post();
 
         let cached_tight_w = if ctx.post_card_width_mode == PostCardWidthMode::Tight
             && let Ok(guard) = ctx.tab_state.measured_layout_cache.read()
+            && guard.geometry_key == geometry_key
         {
             guard.card_widths.get(&cache_key).copied()
         } else {
             None
         };
 
-        let need_meta_measure = (is_expanded && !post.is_video())
+        let need_meta_measure = (expansion_mode.is_expanded() && !post.is_video())
             || (ctx.post_card_width_mode == PostCardWidthMode::Tight && cached_tight_w.is_none());
         let meta_row_min_w = if need_meta_measure {
-            measure_exact_text_size(&replies_str, s_meta, f32::INFINITY)
-                .width
-                .ceil()
-                + measure_exact_text_size(&images_str, s_meta, f32::INFINITY)
-                    .width
-                    .ceil()
-                + measure_exact_text_size(&folder_str, s_meta, f32::INFINITY)
-                    .width
-                    .ceil()
-                + measure_exact_text_size(&bumped_str, s_meta, f32::INFINITY)
-                    .width
-                    .ceil()
-                + 48.0
+            Self::measure_meta_footer_width(record, s_meta, true)
         } else {
             0.0
         };
 
         let (_file_info, media_widget, should_push_down, resolved_dims) =
-            build_thread_post_media_configured(
+            build_thread_post_media_with_zoom(
                 ctx.with_thumbnail_size(150.0),
                 &record.board,
                 thread_no,
                 &post,
                 &[thread_no],
-                ArchiveMessage::ToggleExpandMedia(thread_no),
+                expansion_mode,
+                Some(ArchiveMessage::ToggleExpandMedia(thread_no)),
+                Some(ArchiveMessage::ToggleZoomMedia(thread_no)),
                 None,
                 PostMediaLayoutConfig {
                     max_inner_width: (max_archive_outer_w - 20.0).max(160.0),
                     max_expanded_height: max_archive_exp_h,
-                    col_gap: 8.0,
+                    col_gap: 12.0,
                     extra_min_text_width: meta_row_min_w,
                 },
             );
@@ -974,90 +1111,18 @@ impl ArchiveView {
                 let tight_w = if let Some(w) = cached_tight_w {
                     w
                 } else {
-                    let leading_items = [HeaderItemSpec {
-                        label: &board_badge_label,
-                        font_size: s_meta,
-                        horizontal_padding: 12.0,
-                    }];
-                    let mut trailing_items = Vec::new();
-                    if record.is_sticky {
-                        trailing_items.push(HeaderItemSpec {
-                            label: "📌 Sticky",
-                            font_size: s_meta,
-                            horizontal_padding: 0.0,
-                        });
-                    }
-                    if record.is_closed {
-                        trailing_items.push(HeaderItemSpec {
-                            label: "🔒 Closed",
-                            font_size: s_meta,
-                            horizontal_padding: 0.0,
-                        });
-                    }
-                    if record.is_dead {
-                        trailing_items.push(HeaderItemSpec {
-                            label: "💀 Dead",
-                            font_size: s_meta,
-                            horizontal_padding: 0.0,
-                        });
-                    }
-                    if record.is_fully_archived {
-                        trailing_items.push(HeaderItemSpec {
-                            label: "💾 Full Media",
-                            font_size: s_meta,
-                            horizontal_padding: 0.0,
-                        });
-                    }
-                    let right_items = [
-                        HeaderItemSpec {
-                            label: "Open Thread →",
-                            font_size: 12.0,
-                            horizontal_padding: 16.0,
-                        },
-                        HeaderItemSpec {
-                            label: "🗑 Delete",
-                            font_size: 12.0,
-                            horizontal_padding: 16.0,
-                        },
-                    ];
-                    let clean_com_owned = record
-                        .comment
-                        .as_deref()
-                        .map(crate::model::api::clean_html_comment);
-                    let (_, w) = resolve_post_card_width(
+                    let (_, w, _) = Self::compute_archive_card_geometry(
+                        orig_idx,
+                        record,
+                        vstream,
+                        highlight_matches,
+                        s_meta,
+                        font_scale,
+                        true,
                         ctx,
-                        available_stream_w,
-                        &PostCardWidthSpec {
-                            post: &post,
-                            font_scale,
-                            is_compact: false,
-                            horizontal_padding: 20.0,
-                            max_outer_width: max_archive_outer_w,
-                            max_stream_width: available_stream_w,
-                            max_expanded_height: max_archive_exp_h,
-                            max_thumb_box: 150.0,
-                            is_expanded_media: is_expanded,
-                            show_file_info: false,
-                            replies_count: 0,
-                            clean_comment: clean_com_owned.as_deref(),
-                            number_prefix: "#",
-                            has_number_button: false,
-                            has_select_button: false,
-                            has_delete_button: false,
-                            is_you: false,
-                            quotes_you: false,
-                            is_matched,
-                            show_op_badge: false,
-                            show_sticky_badge: false,
-                            show_deleted_badge: false,
-                            leading_header_items: &leading_items,
-                            trailing_header_items: &trailing_items,
-                            right_header_items: &right_items,
-                            min_inner_width: meta_row_min_w.max(420.0),
-                            body_footer_min_width: meta_row_min_w,
-                        },
                     );
                     if let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write() {
+                        guard.ensure_key(geometry_key);
                         guard.card_widths.insert(cache_key, w);
                     }
                     w
@@ -1116,7 +1181,7 @@ impl ArchiveView {
             .body_footer(meta_row)
             .on_press(ArchiveMessage::ThreadFocused(orig_idx))
             .on_middle_press(ArchiveMessage::OpenThreadBackground {
-                board_code: board_code.clone(),
+                board_code,
                 thread_no,
                 title: open_title,
             });

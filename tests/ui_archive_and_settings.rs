@@ -3724,3 +3724,451 @@ fn test_archive_view_large_thread_list_virtualization_and_fast_jk_navigation() {
     }
 }
 
+#[test]
+fn test_chan_post_card_width_mode_uses_bough_core_card_width_mode_and_roundtrips_settings_bundle() {
+    use rschan::bough_core::{CardWidthMode, SettingsBundle};
+    use rschan::gui::app::CHAN_PLUGIN_ID;
+    use rschan::gui::components::chan_settings::SettingsMessage;
+    use rschan::model::settings::{AppSettings, PostCardWidthMode, TestSandbox};
+
+    // 1. Existing JSON config files ("tight", "fixed", "expand") deserialize directly into bough_core::CardWidthMode
+    for (wire, expected) in [
+        ("tight", CardWidthMode::Tight),
+        ("fixed", CardWidthMode::Fixed),
+        ("expand", CardWidthMode::Expand),
+    ] {
+        let legacy_json = format!(
+            r#"{{"post_card_width_mode":"{wire}","post_card_max_width":680.0}}"#
+        );
+        let parsed: AppSettings =
+            serde_json::from_str(&legacy_json).expect("deserialize legacy chan settings json");
+        let mode: CardWidthMode = parsed.post_card_width_mode;
+        assert_eq!(mode, expected);
+        assert_eq!(parsed.post_card_max_width, 680.0);
+    }
+
+    // 2. PostCardWidthMode is identical to bough_core::CardWidthMode across SettingsMessage & AppSettings
+    let mut app = create_test_app();
+    let _ = app.send(Message::Settings(
+        SettingsMessage::PostCardWidthModeSelected(CardWidthMode::Fixed),
+    ));
+    let _ = app.send(Message::Settings(
+        SettingsMessage::PostCardMaxWidthInputChanged("680".to_string()),
+    ));
+    let active_mode: CardWidthMode = app.chan().settings.post_card_width_mode;
+    assert_eq!(active_mode, PostCardWidthMode::Fixed);
+    assert_eq!(app.chan().settings.post_card_max_width, 680.0);
+
+    // 3. SettingsBundle export & import round-trips CardWidthMode and post_card_max_width cleanly
+    let bundle_sandbox = TestSandbox::new("card_width_mode_bundle_roundtrip");
+    let bundle_path = bundle_sandbox.join("settings-bundle.json");
+    app.shell
+        .settings_mut()
+        .set_backup_path_draft(bundle_path.to_string_lossy().to_string());
+    let _ = app
+        .shell
+        .apply_settings(|ctrl, router| ctrl.export_to_draft_path(router));
+
+    let raw_bundle = std::fs::read_to_string(&bundle_path).expect("read settings bundle");
+    let parsed_bundle = SettingsBundle::from_json_str(&raw_bundle).expect("parse settings bundle");
+    assert_eq!(
+        parsed_bundle.plugins[CHAN_PLUGIN_ID]["post_card_width_mode"].as_str(),
+        Some("fixed")
+    );
+
+    let mut target_app = create_test_app();
+    assert_eq!(
+        target_app.chan().settings.post_card_width_mode,
+        CardWidthMode::Tight
+    );
+    let _ = target_app.shell.import_all_settings_from_path(&bundle_path);
+    assert_eq!(
+        target_app.chan().settings.post_card_width_mode,
+        CardWidthMode::Fixed
+    );
+    assert_eq!(target_app.chan().settings.post_card_max_width, 680.0);
+}
+
+#[test]
+fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_full_res_zoom() {
+    use std::sync::{Arc, RwLock};
+
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::Operation;
+    use iced::advanced::{Layout, Widget};
+    use iced::{Rectangle, Size};
+    use rschan::bough_core::{ImageScalingMode, MediaExpansionMode, VirtualStream};
+    use rschan::bough_iced::scroll_ops::{WidgetPlacement, find_bounds};
+    use rschan::bough_iced::{MeasuredLayoutCache, SettingsOutcome};
+    use rschan::gui::components::archive_view::{
+        ArchiveMessage, archive_card_cache_key, archive_thread_card_id,
+    };
+    use rschan::gui::components::post_card::{
+        post_media_hscroll_id, post_media_id, post_media_zoom_id,
+    };
+    use rschan::gui::components::rich_comment::op_comment_container_id;
+    use rschan::model::archive_store::ArchiveStore;
+    use rschan::model::db::ArchivedThreadRecord;
+
+    let mut renderer = iced::futures::executor::block_on(
+        <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        ),
+    )
+    .expect("tiny-skia renderer");
+
+    let mut app = create_test_app();
+    let _ = app.set_focused_sidebar_visible(false);
+    let storage_dir = app.chan().settings.storage_directory.clone();
+    let store = ArchiveStore::new(&storage_dir);
+
+    // Write a real 2400x900 high-frequency vertical-stripe PNG for archived OP #610000
+    let op0_time = 1_700_000_000u64;
+    let op0_tim = 1_700_000_000_000u64;
+    let op0_dir = store.thread_dir("g", op0_time, 610_000);
+    let mut stripe_img = image::RgbaImage::new(2400, 900);
+    for (x, _y, px) in stripe_img.enumerate_pixels_mut() {
+        let v = if (x / 4).is_multiple_of(2) { 255u8 } else { 0u8 };
+        *px = image::Rgba([v, v, v, 255]);
+    }
+    let mut png_bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(stripe_img)
+        .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+        .unwrap();
+    store
+        .write_media_file(&op0_dir.join(format!("{op0_tim}.png")), &png_bytes)
+        .unwrap();
+
+    let mut thumb_bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        250,
+        94,
+        image::Rgba([90, 120, 180, 255]),
+    ))
+    .write_to(&mut std::io::Cursor::new(&mut thumb_bytes), image::ImageFormat::Png)
+    .unwrap();
+    store
+        .write_media_file(
+            &store
+                .thread_thumbnails_dir("g", op0_time, 610_000)
+                .join(format!("{op0_tim}s.jpg")),
+            &thumb_bytes,
+        )
+        .unwrap();
+    app.chan().archive.invalidate_negative_caches();
+
+    let long_op_comment = (1..=25)
+        .map(|line| format!("Archive OP line {line} with searchable content"))
+        .collect::<Vec<_>>()
+        .join("<br>");
+
+    let archive_tab = app.add_tab(None, "Local Archive", TabKind::archive(None));
+    let _ = app.select_tab(archive_tab);
+
+    let records: Vec<ArchivedThreadRecord> = (0..320u64)
+        .map(|i| {
+            let t_no = 610_000 + i;
+            let op_time = 1_700_000_000 + i;
+            let tim = 1_700_000_000_000 + i;
+            ArchivedThreadRecord {
+                board: if i % 2 == 0 {
+                    "g".to_string()
+                } else {
+                    "v".to_string()
+                },
+                thread_no: t_no,
+                op_time,
+                last_modified: op_time,
+                subject: Some(format!("Archived Thread #{t_no}")),
+                comment: Some(if i == 0 {
+                    long_op_comment.clone()
+                } else {
+                    format!("Short archived OP #{t_no}")
+                }),
+                author: Some("Anonymous".to_string()),
+                tripcode: None,
+                replies_count: 42,
+                images_count: 12,
+                is_closed: false,
+                is_sticky: i == 0,
+                is_dead: true,
+                op_media_tim: Some(tim),
+                op_media_filename: Some(format!("chart_{i}")),
+                op_media_ext: Some(".png".to_string()),
+                op_media_w: Some(if i == 0 { 2400 } else { 1280 }),
+                op_media_h: Some(if i == 0 { 900 } else { 720 }),
+                op_media_size: Some(256_000),
+                op_media_md5: None,
+                folder_path: store.thread_dir("g", op_time, t_no).to_string_lossy().to_string(),
+                has_thumbnail: true,
+                has_original_media: i == 0,
+                is_fully_archived: i == 0,
+                scanned_at: op_time,
+            }
+        })
+        .collect();
+
+    let _ = app.send(Message::ArchiveThreadsLoaded {
+        tab_id: archive_tab,
+        result: Ok((records, vec!["g".to_string(), "v".to_string()])),
+    });
+
+    // 1. TabSession uses Bough's shared MeasuredLayoutCache and VirtualStream
+    let shared_cache_ref: &Arc<RwLock<MeasuredLayoutCache>> =
+        &app.tab(archive_tab).measured_layout_cache;
+    let vstream: VirtualStream<()> = app.tab(archive_tab).archive_virtual_stream(1280.0, 840.0);
+    assert_eq!(vstream.focused_idx, 0);
+
+    let win_size = Size::new(1280.0, 840.0);
+    let viewport = Rectangle::with_size(win_size);
+    let mut tree = iced::advanced::widget::Tree::empty();
+
+    let resolve_id = |root: &mut iced::Element<'_, ShellMessage>,
+                      tree: &mut iced::advanced::widget::Tree,
+                      renderer: &iced::Renderer,
+                      id: iced::widget::Id|
+     -> Option<WidgetPlacement> {
+        let tree_size = tree.size;
+        let mut op = find_bounds(id);
+        root.operate(
+            tree,
+            Layout::new(tree_size),
+            &viewport,
+            renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+        match op.finish() {
+            iced::advanced::widget::operation::Outcome::Some(p) => p,
+            _ => None,
+        }
+    };
+
+    // Initial layout pass: mounts top chunk, leaves distant #610150 unmounted, populates MeasuredLayoutCache
+    {
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        assert!(resolve_id(&mut root, &mut tree, &renderer, archive_thread_card_id(610_000)).is_some());
+        assert!(
+            resolve_id(&mut root, &mut tree, &renderer, archive_thread_card_id(610_150)).is_none(),
+            "Offscreen archive card #610150 must be virtualized into spacers"
+        );
+        let key0 = archive_card_cache_key("g", 610_000);
+        assert!(
+            shared_cache_ref
+                .read()
+                .unwrap()
+                .card_heights
+                .contains_key(&key0),
+            "KeyedVirtualColumn must record laid-out archive card dimensions into bough_iced::MeasuredLayoutCache"
+        );
+    }
+
+    // 2. Single-digit-millisecond j/k step times across 320 archived threads
+    let step_start = std::time::Instant::now();
+    for step in 1..=6u64 {
+        let _ = app.cmd(AppCommand::NavigateNext);
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        assert!(resolve_id(&mut root, &mut tree, &renderer, archive_thread_card_id(610_000 + step)).is_some());
+    }
+    for step in (0..=5u64).rev() {
+        let _ = app.cmd(AppCommand::NavigatePrev);
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        assert!(resolve_id(&mut root, &mut tree, &renderer, archive_thread_card_id(610_000 + step)).is_some());
+    }
+    let avg_jk_ms = (step_start.elapsed().as_secs_f64() * 1000.0) / 12.0;
+    assert!(
+        avg_jk_ms < 10.0,
+        "ArchiveView j/k step must run in single-digit milliseconds on 320 archived threads (got {avg_jk_ms:.2}ms/step)"
+    );
+    assert_eq!(app.tab(archive_tab).focused_idx, 0);
+
+    // 3. CollapsibleContainer caps tall OP comment by default and expands/collapses cleanly
+    let collapsed_com_h = {
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        resolve_id(&mut root, &mut tree, &renderer, op_comment_container_id(610_000))
+            .expect("op comment container")
+            .card_screen_bounds
+            .height
+    };
+    assert!(
+        collapsed_com_h <= 225.0,
+        "Collapsed tall OP comment must clip via CollapsibleContainer (got {collapsed_com_h}px)"
+    );
+    let _ = app.send(Message::Archive(ArchiveMessage::ToggleExpandComment(610_000)));
+    let expanded_com_h = {
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        resolve_id(&mut root, &mut tree, &renderer, op_comment_container_id(610_000))
+            .expect("expanded op comment container")
+            .card_screen_bounds
+            .height
+    };
+    assert!(expanded_com_h > collapsed_com_h + 150.0);
+    let _ = app.send(Message::Archive(ArchiveMessage::ToggleExpandComment(610_000)));
+
+    // 4. Crisp ImageScalingMode (TiledCpu & DirectGpu) + Fit <-> 1:1 FullResolution zoom on archived OP media
+    let _ = app.cmd(AppCommand::ToggleInlineExpand);
+    assert_eq!(
+        app.tab(archive_tab)
+            .archive_virtual_stream(1280.0, 840.0)
+            .root_media_expansion_mode(610_000),
+        MediaExpansionMode::Fit
+    );
+
+    // Verify sharp TiledCpu rendering & presence of [1:1] zoom button in Fit mode
+    let fit_media_bounds = {
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        assert!(
+            resolve_id(&mut root, &mut tree, &renderer, post_media_zoom_id(&[610_000])).is_some(),
+            "Oversized archived OP image in Fit mode must display [1:1] zoom button"
+        );
+        assert!(
+            resolve_id(&mut root, &mut tree, &renderer, post_media_hscroll_id(&[610_000])).is_none(),
+            "Fit mode must not wrap media in horizontal scroller"
+        );
+        let mb = resolve_id(&mut root, &mut tree, &renderer, post_media_id(&[610_000]))
+            .expect("expanded media bounds")
+            .card_screen_bounds;
+        root.draw(
+            &tree,
+            &mut renderer,
+            &iced::Theme::Dark,
+            &iced::advanced::renderer::Style {
+                text_color: iced::Color::WHITE,
+            },
+            Layout::new(tree.size),
+            iced::mouse::Cursor::Unavailable,
+            &viewport,
+        );
+        let rgba = renderer.screenshot(Size::new(1280, 840), 1.0, iced::Color::BLACK);
+        let shot = image::RgbaImage::from_raw(1280, 840, rgba).unwrap();
+        let sample_y = (mb.y + mb.height * 0.5) as u32;
+        let x_start = (mb.x + 40.0) as u32;
+        let x_end = (mb.x + 240.0).min(1270.0) as u32;
+        let mut min_l = 255u8;
+        let mut max_l = 0u8;
+        for x in x_start..x_end {
+            let l = shot.get_pixel(x, sample_y).0[0];
+            min_l = min_l.min(l);
+            max_l = max_l.max(l);
+        }
+        assert!(
+            max_l.saturating_sub(min_l) >= 180,
+            "Archived OP expanded image must render crisply via ImageScalingMode::TiledCpu (min={min_l}, max={max_l})"
+        );
+        mb
+    };
+
+    // Live switch to DirectGpu also renders cleanly
+    let _ = app.shell.apply_settings(|sc, _| {
+        sc.set_image_scaling_mode(ImageScalingMode::DirectGpu);
+        SettingsOutcome::none()
+    });
+    {
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        root.draw(
+            &tree,
+            &mut renderer,
+            &iced::Theme::Dark,
+            &iced::advanced::renderer::Style {
+                text_color: iced::Color::WHITE,
+            },
+            Layout::new(tree.size),
+            iced::mouse::Cursor::Unavailable,
+            &viewport,
+        );
+        let _ = renderer.screenshot(Size::new(1280, 840), 1.0, iced::Color::BLACK);
+    }
+
+    // Toggle Fit -> 1:1 FullResolution via 'z' (AppCommand::ToggleMediaZoom)
+    let _ = app.cmd(AppCommand::ToggleMediaZoom);
+    assert_eq!(
+        app.tab(archive_tab)
+            .archive_virtual_stream(1280.0, 840.0)
+            .root_media_expansion_mode(610_000),
+        MediaExpansionMode::FullResolution
+    );
+    {
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        assert!(
+            resolve_id(&mut root, &mut tree, &renderer, post_media_hscroll_id(&[610_000])).is_some(),
+            "2400px-wide 1:1 archived OP image must wrap only its media slot in a horizontal scroller"
+        );
+        let card0 = resolve_id(&mut root, &mut tree, &renderer, archive_thread_card_id(610_000))
+            .expect("1:1 archive card")
+            .card_screen_bounds;
+        let media0 = resolve_id(&mut root, &mut tree, &renderer, post_media_id(&[610_000]))
+            .expect("1:1 archive media")
+            .card_screen_bounds;
+        assert!(
+            card0.width <= 1280.0,
+            "1:1 horizontal scroll must stay scoped inside the card without blowing out stream width ({})",
+            card0.width
+        );
+        assert!(
+            media0.height > fit_media_bounds.height + 300.0 && (media0.height - 912.0).abs() <= 2.0,
+            "1:1 media height must equal 900px natural height + 12px horizontal scrollbar allowance, got {}",
+            media0.height
+        );
+    }
+
+    // Toggle 1:1 -> Fit via ArchiveMessage::ToggleZoomMedia, then back to 1:1, then normal click collapses to Thumbnail!
+    let _ = app.send(Message::Archive(ArchiveMessage::ToggleZoomMedia(610_000)));
+    assert_eq!(
+        app.tab(archive_tab)
+            .archive_virtual_stream(1280.0, 840.0)
+            .root_media_expansion_mode(610_000),
+        MediaExpansionMode::Fit
+    );
+    let _ = app.send(Message::Archive(ArchiveMessage::ToggleZoomMedia(610_000)));
+    assert_eq!(
+        app.tab(archive_tab)
+            .archive_virtual_stream(1280.0, 840.0)
+            .root_media_expansion_mode(610_000),
+        MediaExpansionMode::FullResolution
+    );
+    let _ = app.send(Message::Archive(ArchiveMessage::ToggleExpandMedia(610_000)));
+    assert_eq!(
+        app.tab(archive_tab)
+            .archive_virtual_stream(1280.0, 840.0)
+            .root_media_expansion_mode(610_000),
+        MediaExpansionMode::Thumbnail
+    );
+
+    // 5. Enter / OpenSelected opens focused thread as active child tab; middle-click opens in background
+    let _ = app.send(Message::Archive(ArchiveMessage::OpenThreadBackground {
+        board_code: "g".to_string(),
+        thread_no: 610_002,
+        title: "/g/ - Archived Thread #610002".to_string(),
+    }));
+    assert_eq!(
+        app.active_tab_id(),
+        Some(archive_tab),
+        "Middle-click OpenThreadBackground must keep Archive tab focused"
+    );
+    let _ = app.cmd(AppCommand::OpenSelected);
+    assert_ne!(
+        app.active_tab_id(),
+        Some(archive_tab),
+        "Enter / OpenSelected on Archive tab must open focused archived thread as active child tab"
+    );
+}
+
+
+

@@ -584,6 +584,7 @@ pub struct TabSession {
     pub search_filter: String,
     pub view_mode: ThreadViewMode,
     pub expanded_media: Vec<NestedReplyPath>,
+    pub zoomed_media: Vec<NestedReplyPath>,
     pub expanded_comments: Vec<u64>,
     pub nested_quotes: Vec<(NestedReplyPath, u64)>,
     pub focused_idx: usize,
@@ -622,6 +623,7 @@ impl Default for TabSession {
             search_filter: String::new(),
             view_mode: ThreadViewMode::All,
             expanded_media: Vec::new(),
+            zoomed_media: Vec::new(),
             expanded_comments: Vec::new(),
             nested_quotes: Vec::new(),
             focused_idx: 0,
@@ -2309,6 +2311,7 @@ impl TabSession {
             self.pending_media_check_path = Some(vec![post.no]);
         }
         self.expanded_media.clear();
+        self.zoomed_media.clear();
         self.expanded_comments.clear();
         if let Some(no) = focus_expanded_comment {
             self.pending_collapse_check_path = Some(vec![no]);
@@ -3009,6 +3012,7 @@ impl TabSession {
             self.nested_quotes
                 .retain(|(p, q)| !p.starts_with(&prefix) && !(p == &pair.0 && q == &pair.1));
             self.expanded_media.retain(|p| !p.starts_with(&prefix));
+            self.zoomed_media.retain(|p| !p.starts_with(&prefix));
             if self
                 .focused_nested_path
                 .as_ref()
@@ -3043,6 +3047,7 @@ impl TabSession {
                 && self.thread_data().is_none()
                 && self.merged_posts().is_empty()
             {
+                self.zoomed_media.retain(|no| no != &path);
                 if self.expanded_media.contains(&path) {
                     self.expanded_media.retain(|no| no != &path);
                 } else {
@@ -3073,6 +3078,7 @@ impl TabSession {
             };
         }
 
+        self.zoomed_media.retain(|no| no != &path);
         if self.expanded_media.contains(&path) {
             self.expanded_media.retain(|no| no != &path);
             self.pending_media_check_path = Some(path);
@@ -3086,6 +3092,122 @@ impl TabSession {
                 board_code,
             }
         }
+    }
+
+    /// Returns the active [`bough_core::MediaExpansionMode`] (`Thumbnail`, `Fit`, or `FullResolution`)
+    /// for `path`.
+    pub fn media_expansion_mode_at_path(&self, path: &[u64]) -> bough_core::MediaExpansionMode {
+        if !self.expanded_media.iter().any(|p| p.as_slice() == path) {
+            bough_core::MediaExpansionMode::Thumbnail
+        } else if self.zoomed_media.iter().any(|p| p.as_slice() == path) {
+            bough_core::MediaExpansionMode::FullResolution
+        } else {
+            bough_core::MediaExpansionMode::Fit
+        }
+    }
+
+    /// Toggles `Fit ↔ FullResolution` (`1:1`) zoom for `path` (expanding directly to
+    /// `FullResolution` if currently a `Thumbnail`).
+    pub fn toggle_media_zoom_at_path(
+        &mut self,
+        tab_kind: &TabKind,
+        path: NestedReplyPath,
+        filters: &[FilterRule],
+        require_visible_if_root: bool,
+    ) -> MediaToggleOutcome {
+        let Some(&post_no) = path.last() else {
+            return MediaToggleOutcome::None;
+        };
+        let Some((post, thread_no, board_code)) = self.post_with_context_by_no(tab_kind, post_no)
+        else {
+            return MediaToggleOutcome::None;
+        };
+        if !post.has_file() || post.is_video() {
+            return MediaToggleOutcome::None;
+        }
+        let is_gif = post
+            .ext
+            .as_deref()
+            .is_some_and(|e| e.eq_ignore_ascii_case(".gif"));
+        if is_gif {
+            return MediaToggleOutcome::None;
+        }
+        if require_visible_if_root
+            && path.len() == 1
+            && matches!(tab_kind, TabKind::View(ChanRoute::Thread { .. }) | TabKind::Container)
+            && !self.is_post_visible_in_tab(&post, &board_code, filters)
+        {
+            return MediaToggleOutcome::None;
+        }
+
+        if self.expanded_media.contains(&path) {
+            if self.zoomed_media.contains(&path) {
+                self.zoomed_media.retain(|p| p != &path);
+                self.pending_media_check_path = Some(path);
+                MediaToggleOutcome::Collapsed
+            } else {
+                self.zoomed_media.push(path.clone());
+                self.pending_media_check_path = Some(path);
+                MediaToggleOutcome::ExpandedImage {
+                    post,
+                    thread_no,
+                    board_code,
+                }
+            }
+        } else {
+            self.expanded_media.push(path.clone());
+            self.zoomed_media.push(path.clone());
+            self.pending_media_check_path = Some(path);
+            MediaToggleOutcome::ExpandedImage {
+                post,
+                thread_no,
+                board_code,
+            }
+        }
+    }
+
+    /// Projects this tab's Archive Explorer state onto Bough's toolkit-free [`bough_core::VirtualStream`]
+    /// so `ArchiveView` shares `VirtualStream`'s window planning, scroll deadbands, viewport clamping,
+    /// `Fit ↔ 1:1` media expansion modes, and expansion state hashes.
+    pub fn archive_virtual_stream(
+        &self,
+        viewport_width: f32,
+        viewport_height: f32,
+    ) -> bough_core::VirtualStream<()> {
+        let mut vs = bough_core::VirtualStream::new();
+        vs.focused_idx = self.focused_idx;
+        vs.scroll_y = self.scroll_y;
+        vs.viewport_y = self.viewport_y;
+        vs.viewport_width = if viewport_width > 0.0 {
+            viewport_width
+        } else {
+            self.viewport_width
+        };
+        vs.viewport_height = if viewport_height > 0.0 {
+            viewport_height
+        } else {
+            self.viewport_height
+        };
+        vs.content_height = self.content_height;
+        vs.suppress_next_scroll_focus_clamp = self.suppress_next_scroll_focus_clamp;
+        for path in &self.expanded_media {
+            if path.len() == 1 {
+                vs.set_media_expanded(path[0], None, true);
+            }
+        }
+        for path in &self.zoomed_media {
+            if path.len() == 1 && self.expanded_media.contains(path) {
+                vs.set_media_expansion_mode(
+                    path[0],
+                    None,
+                    bough_core::MediaExpansionMode::FullResolution,
+                );
+            }
+        }
+        for &no in &self.expanded_comments {
+            vs.set_body_expanded(no, None, true);
+        }
+        vs
     }
 
     /// Toggles inline expansion for all non-video image/GIF posts in the active `Thread`, `Container`, or `Archive`.
@@ -3129,8 +3251,10 @@ impl TabSession {
 
             if all_already_expanded {
                 self.expanded_media.clear();
+                self.zoomed_media.clear();
             } else {
                 self.expanded_media = all_images.into_iter().map(|no| vec![no]).collect();
+                self.zoomed_media.clear();
             }
             return downloads;
         }
@@ -3151,9 +3275,11 @@ impl TabSession {
 
                 if all_already_expanded {
                     self.expanded_media.clear();
+                    self.zoomed_media.clear();
                     Vec::new()
                 } else {
                     self.expanded_media = candidates.iter().map(|(p, _, _)| vec![p.no]).collect();
+                    self.zoomed_media.clear();
                     candidates
                 }
             }
