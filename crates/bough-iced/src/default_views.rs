@@ -375,13 +375,21 @@ fn unified_feed_card_spec(item: &FeedItem, is_matched: bool) -> UniversalCardSpe
 
 fn unified_feed_state_hash(
     newest_first: bool,
-    items_len: usize,
+    items: &[FeedItem],
     highlight_query: Option<&str>,
 ) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     newest_first.hash(&mut hasher);
-    items_len.hash(&mut hasher);
+    items.len().hash(&mut hasher);
     highlight_query.hash(&mut hasher);
+    let mut content_mix: u64 = 0;
+    for (i, it) in items.iter().enumerate() {
+        let len_sig = (it.body_summary.len() as u64)
+            ^ ((it.title.as_deref().map_or(0, str::len) as u64) << 16)
+            ^ ((u64::from(it.thumbnail_path.is_some())) << 32);
+        content_mix = content_mix.wrapping_add(len_sig.rotate_left((i & 63) as u32));
+    }
+    content_mix.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -419,7 +427,7 @@ pub fn estimate_unified_feed_item_heights_with_search(
     let vp_h = stream_ctrl.stream.viewport_height.max(240.0);
     let mut cfg = VirtualStreamConfig::new("unified_feed_est");
     cfg.width_mode = CardWidthMode::Expand;
-    cfg.state_hash = unified_feed_state_hash(newest_first, items.len(), highlight_query);
+    cfg.state_hash = unified_feed_state_hash(newest_first, items, highlight_query);
     let geometry_key = cfg.geometry_key(vp_w, vp_h);
 
     let mut heights = Vec::with_capacity(items.len());
@@ -522,7 +530,8 @@ pub fn view_container_unified_feed<'a>(
             .min(items.len().saturating_sub(1));
         let mut cfg = VirtualStreamConfig::new(unified_feed_scroller_id(container_id));
         cfg.width_mode = CardWidthMode::Expand;
-        cfg.state_hash = unified_feed_state_hash(newest_first, items.len(), highlight_query);
+        cfg.state_hash = unified_feed_state_hash(newest_first, items, highlight_query);
+        cfg.cache_item_layouts = true;
 
         stream_ctrl.view_cards_with_keys(
             items.len(),
@@ -592,7 +601,7 @@ pub fn view_container_unified_feed<'a>(
 
                 if let Some(ref thumb_path) = item.thumbnail_path {
                     let thumb = container(
-                        image(media_cache.resolve_handle(thumb_path))
+                        image(media_cache.resolve_handle_ref(thumb_path))
                             .width(Length::Fixed(56.0))
                             .height(Length::Fixed(56.0))
                             .content_fit(ContentFit::Cover),

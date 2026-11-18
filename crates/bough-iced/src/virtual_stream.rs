@@ -123,7 +123,17 @@ impl MeasuredLayoutCache {
 struct KeyedVirtualColumnState {
     keys: Vec<u64>,
     cached_trees: HashMap<u64, iced::advanced::widget::Tree>,
+    laid_out_keys: std::collections::HashSet<u64>,
+    laid_out_geom_key: u64,
+    laid_out_max_w: f32,
     flex_cache: iced::advanced::layout::flex::Cache,
+}
+
+fn subtree_has_valid_layout(tree: &iced::advanced::widget::Tree) -> bool {
+    if !tree.children.is_empty() && tree.size == Size::ZERO {
+        return false;
+    }
+    tree.children.iter().all(subtree_has_valid_layout)
 }
 
 /// Vertical flex column widget that recycles child `Widget::Tree` subtrees across frames by `u64`
@@ -137,6 +147,7 @@ pub struct KeyedVirtualColumn<'a, Message> {
     padding: Padding,
     measured_cache: Arc<RwLock<MeasuredLayoutCache>>,
     geometry_key: u64,
+    cache_item_layouts: bool,
     on_post_layout: Option<Message>,
 }
 
@@ -149,6 +160,7 @@ impl<'a, Message> KeyedVirtualColumn<'a, Message> {
             padding: 16.0.into(),
             measured_cache,
             geometry_key,
+            cache_item_layouts: false,
             on_post_layout: None,
         }
     }
@@ -160,6 +172,11 @@ impl<'a, Message> KeyedVirtualColumn<'a, Message> {
 
     pub fn padding(mut self, padding: impl Into<Padding>) -> Self {
         self.padding = padding.into();
+        self
+    }
+
+    pub fn cache_item_layouts(mut self, enabled: bool) -> Self {
+        self.cache_item_layouts = enabled;
         self
     }
 
@@ -197,6 +214,20 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
     fn diff(&mut self, tree: &mut iced::advanced::widget::Tree) {
         let state = tree.state.downcast_mut::<KeyedVirtualColumnState>();
 
+        if state.keys == self.keys && tree.children.len() == self.children.len() {
+            for (&key, (child_tree, child)) in self
+                .keys
+                .iter()
+                .zip(tree.children.iter_mut().zip(self.children.iter_mut()))
+            {
+                if child_tree.tag != child.tag() {
+                    state.laid_out_keys.remove(&key);
+                }
+                child_tree.diff(child);
+            }
+            return;
+        }
+
         for (old_key, old_tree) in state.keys.drain(..).zip(tree.children.drain(..)) {
             state.cached_trees.insert(old_key, old_tree);
         }
@@ -205,10 +236,18 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
         state.keys.reserve(self.keys.len());
 
         for (&key, child) in self.keys.iter().zip(self.children.iter_mut()) {
-            let mut child_tree = state
-                .cached_trees
-                .remove(&key)
-                .unwrap_or_else(|| iced::advanced::widget::Tree::new(&*child));
+            let mut child_tree = match state.cached_trees.remove(&key) {
+                Some(existing) => {
+                    if existing.tag != child.tag() {
+                        state.laid_out_keys.remove(&key);
+                    }
+                    existing
+                }
+                None => {
+                    state.laid_out_keys.remove(&key);
+                    iced::advanced::widget::Tree::new(&*child)
+                }
+            };
             child_tree.diff(child);
             tree.children.push(child_tree);
             state.keys.push(key);
@@ -216,6 +255,7 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
 
         if state.cached_trees.len() > MAX_RECYCLED_WIDGET_TREES {
             state.cached_trees.clear();
+            state.laid_out_keys.clear();
         }
     }
 
@@ -234,19 +274,81 @@ impl<'a, Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
     ) {
         let state = tree.state.downcast_mut::<KeyedVirtualColumnState>();
 
-        tree.size = iced::advanced::layout::flex::resolve(
-            iced::advanced::layout::flex::Axis::Vertical,
-            renderer,
-            limits,
-            Length::Fill,
-            Length::Shrink,
-            self.padding,
-            self.spacing,
-            Alignment::Start,
-            &mut tree.children,
-            &mut self.children,
-            &mut state.flex_cache,
-        );
+        let inner_limits = limits
+            .width(Length::Fill)
+            .height(Length::Shrink)
+            .shrink(self.padding);
+        let cross_dynamic = inner_limits.compression.width || inner_limits.infinite.width;
+        let max_cross = inner_limits.max.width;
+
+        if self.cache_item_layouts && !cross_dynamic && max_cross.is_finite() {
+            if state.laid_out_geom_key != self.geometry_key
+                || (state.laid_out_max_w - max_cross).abs() >= 0.5
+            {
+                state.laid_out_geom_key = self.geometry_key;
+                state.laid_out_max_w = max_cross;
+                state.laid_out_keys.clear();
+            }
+
+            let total_spacing = self.spacing * self.children.len().saturating_sub(1) as f32;
+            let mut available = inner_limits.max.height - total_spacing;
+            let main_compress = inner_limits.compression.height;
+            let compression = Size::new(false, main_compress);
+            let mut cross = 0.0f32;
+
+            for (i, child) in self.children.iter_mut().enumerate() {
+                let key = self.keys[i];
+                let can_reuse = key < VIRTUAL_STREAM_SENTINEL_START
+                    && state.laid_out_keys.contains(&key)
+                    && tree.children[i].size.height > 0.0
+                    && subtree_has_valid_layout(&tree.children[i]);
+
+                if !can_reuse {
+                    let child_limits = iced::advanced::layout::Limits::with_flags(
+                        Size::ZERO,
+                        Size::new(max_cross, available),
+                        compression,
+                        inner_limits.infinite,
+                    );
+                    child.layout(&mut tree.children[i], renderer, &child_limits);
+                    if key < VIRTUAL_STREAM_SENTINEL_START && tree.children[i].size.height > 0.0 {
+                        state.laid_out_keys.insert(key);
+                    }
+                }
+
+                let sz = tree.children[i].size;
+                available -= sz.height;
+                cross = cross.max(sz.width);
+            }
+
+            let resolved_cross = inner_limits.resolve_width(Length::Fill, cross);
+            let mut main_y = self.padding.top;
+            for (i, child_tree) in tree.children.iter_mut().enumerate() {
+                if i > 0 {
+                    main_y += self.spacing;
+                }
+                child_tree.translation = iced::Vector::new(self.padding.left, main_y);
+                main_y += child_tree.size.height;
+            }
+            let resolved_main =
+                inner_limits.resolve_height(Length::Shrink, main_y - self.padding.top);
+            tree.size = Size::new(resolved_cross, resolved_main).expand(self.padding);
+        } else {
+            state.laid_out_keys.clear();
+            tree.size = iced::advanced::layout::flex::resolve(
+                iced::advanced::layout::flex::Axis::Vertical,
+                renderer,
+                limits,
+                Length::Fill,
+                Length::Shrink,
+                self.padding,
+                self.spacing,
+                Alignment::Start,
+                &mut tree.children,
+                &mut self.children,
+                &mut state.flex_cache,
+            );
+        }
 
         if let Ok(mut guard) = self.measured_cache.write() {
             guard.ensure_key(self.geometry_key);
@@ -402,6 +504,7 @@ pub struct VirtualStreamConfig {
     pub font_scale: f32,
     pub state_hash: u64,
     pub include_viewport_height_in_key: bool,
+    pub cache_item_layouts: bool,
     pub unvirtualized: bool,
 }
 
@@ -416,6 +519,7 @@ impl VirtualStreamConfig {
             font_scale: 1.0,
             state_hash: 0,
             include_viewport_height_in_key: false,
+            cache_item_layouts: false,
             unvirtualized: false,
         }
     }
@@ -1489,6 +1593,7 @@ impl<SubKey> VirtualStreamController<SubKey> {
         let mut col = KeyedVirtualColumn::new(Arc::clone(&self.measured_cache), geometry_key)
             .spacing(config.spacing)
             .padding(config.padding)
+            .cache_item_layouts(config.cache_item_layouts)
             .on_post_layout_maybe(post_layout_msg);
 
         if vplan.top_spacer_px > 0.0 {
@@ -1857,6 +1962,7 @@ impl<SubKey> VirtualStreamController<SubKey> {
         let mut col = KeyedVirtualColumn::new(Arc::clone(&self.measured_cache), geometry_key)
             .spacing(config.spacing)
             .padding(config.padding)
+            .cache_item_layouts(config.cache_item_layouts)
             .on_post_layout_maybe(post_layout_msg);
 
         if vplan.top_spacer_px > 0.0 {
