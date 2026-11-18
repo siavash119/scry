@@ -294,7 +294,10 @@ pub fn build_thread_post_media_configured<'a, Message: 'a + Clone>(
         } else if let Some(path) = local_path {
             let handle = ctx.media.resolve_handle(&path);
             if resolved_dims.is_none() {
-                resolved_dims = crate::gui::media::handle_pixel_dimensions(&handle);
+                resolved_dims = ctx
+                    .media
+                    .resolve_full_dimensions(&path)
+                    .or_else(|| crate::gui::media::handle_pixel_dimensions(&handle));
             }
             let full_img = bough_iced::media::AspectFittedImage::new(
                 handle,
@@ -302,7 +305,8 @@ pub fn build_thread_post_media_configured<'a, Message: 'a + Clone>(
                 Some(available_h),
             )
             .natural_size(natural_dims)
-            .thumbnail_fallback(false);
+            .thumbnail_fallback(false)
+            .media_source(ctx.media, path, ctx.image_scaling_mode, ctx.scale_factor);
 
             let btn = button(full_img)
                 .on_press(on_toggle_media)

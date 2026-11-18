@@ -46,12 +46,14 @@ pub use input_capture::{
 pub use ipc::{ipc_listener_subscription, send_external_open_if_running};
 pub use media::{
     AspectFittedImage, BuiltCardMedia, CardMedia, CardMediaKind, ExternalMediaPlayer, GifAnimation,
-    GifFrame, MAX_SYNC_RGBA_PIXELS, MIN_SIDE_BY_SIDE_TEXT_WIDTH, MediaCache, SharedPrivateBytes,
-    aspect_fitted_image, compute_aspect_fitted_size, compute_fitted_expanded_image_dims,
-    compute_thumbnail_pixel_dims, fallback_transparent_handle, handle_pixel_dimensions,
-    load_image_handle_from_bytes, load_image_handle_from_path, min_side_by_side_text_width,
-    open_native_media_player, resolve_effective_intrinsic_size, rgba_image_handle_capped,
-    should_push_down_expanded_media, stream_media_id, try_load_image_handle_from_path,
+    GifFrame, HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, MAX_ATLAS_TILE_WIDTH, MAX_SYNC_RGBA_PIXELS,
+    MIN_SIDE_BY_SIDE_TEXT_WIDTH, MediaCache, RenderedImageTile, SharedPrivateBytes,
+    TiledPhysicalImage, aspect_fitted_image, compute_aspect_fitted_size,
+    compute_fitted_expanded_image_dims, compute_thumbnail_pixel_dims, fallback_transparent_handle,
+    handle_pixel_dimensions, is_expanded_image_oversized, load_image_handle_from_bytes,
+    load_image_handle_from_path, min_side_by_side_text_width, open_native_media_player,
+    resolve_effective_intrinsic_size, rgba_image_handle_capped, should_push_down_expanded_media,
+    stream_media_hscroll_id, stream_media_id, stream_media_zoom_id, try_load_image_handle_from_path,
 };
 pub use page_layout::PageLayout;
 pub use plugin::{
@@ -100,6 +102,7 @@ pub use settings_view::{
     PendingSettingsReset, PluginSettingsSummary, SETTINGS_DETAIL_PANE_ID,
     SETTINGS_STATUS_FOOTER_HEIGHT, SETTINGS_STATUS_FOOTER_ID, SETTINGS_TOP_NAV_BREAKPOINT,
     SettingsBackupStatus, ordered_settings_sections, settings_detail_pane_size,
+    settings_image_scaling_button_id,
 };
 pub use shell::{BrowserShell, ShellMessage};
 pub use sidebar::{
@@ -2680,5 +2683,1563 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn test_appearance_image_scaling_mode_selector_and_window_scale_factor_tracking() {
+        use iced::Point;
+        use iced::advanced::Shell;
+        use iced::advanced::layout::Layout;
+        use iced::advanced::shell::{Bus, Waker};
+        use iced::advanced::widget::Operation;
+        use iced::advanced::widget::operation::Outcome;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        struct ProbeRoute;
+
+        struct ProbePlugin {
+            observed: Arc<Mutex<(f32, ImageScalingMode)>>,
+        }
+
+        impl ViewPlugin for ProbePlugin {
+            type Route = ProbeRoute;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+
+            fn id(&self) -> &'static str {
+                "probe"
+            }
+            fn name(&self) -> &'static str {
+                "Probe"
+            }
+            fn parse_url(
+                &mut self,
+                raw: &str,
+                _active_route: Option<&Self::Route>,
+                _is_private: bool,
+            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+                raw.trim().eq_ignore_ascii_case("probe://view").then(|| {
+                    (
+                        NavAction::FocusOrOpen {
+                            title: "Probe".to_string(),
+                            route: ProbeRoute,
+                            focus: true,
+                        },
+                        Task::none(),
+                    )
+                })
+            }
+            fn route_meta(&self, _route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some("probe://view".to_string()),
+                    default_title: "Probe".to_string(),
+                    icon: "🔬".to_string(),
+                    display_type: "Probe".to_string(),
+                }
+            }
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                PluginOutcome::none()
+            }
+            fn view<'a>(
+                &'a self,
+                _tab_id: TabId,
+                _route: &Self::Route,
+                _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                ctx: PluginViewContext<'a>,
+            ) -> Element<'a, Self::Message> {
+                if let Ok(mut g) = self.observed.lock() {
+                    *g = (ctx.scale_factor, ctx.image_scaling_mode);
+                }
+                iced::widget::text(format!("sf={:.2}", ctx.scale_factor)).boxed()
+            }
+        }
+
+        let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+            .await
+            .expect("tiny-skia renderer");
+
+        let sandbox = TestSandbox::new("bough_iced_scaling_mode_and_hidpi");
+        let observed = Arc::new(Mutex::new((0.0_f32, ImageScalingMode::DirectGpu)));
+        let profile = ShellProfile::sandboxed("bough-scaling-test", "Scaling Test", false, &sandbox);
+        let router = ViewRouter::new()
+            .with_plugin(ProbePlugin {
+                observed: Arc::clone(&observed),
+            })
+            .with_initial_typed_tab::<ProbePlugin>("probe", None, &ProbeRoute);
+
+        let (mut shell, _) = BrowserShell::new(profile.clone(), router);
+        let win_id = shell.focused_window_id().expect("primary window id");
+        let win_size = Size::new(960.0, 640.0);
+        let limits = layout::Limits::new(Size::ZERO, win_size);
+        let vp = iced::Rectangle::with_size(win_size);
+        let mut ui_tree = Tree::empty();
+
+        // 1. Default headless scale_factor is 1.0 and ImageScalingMode is TiledCpu
+        {
+            let mut root = shell.view_window(win_id);
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+        }
+        assert_eq!(
+            *observed.lock().expect("lock observed"),
+            (1.0, ImageScalingMode::TiledCpu)
+        );
+        assert_eq!(shell.window_scale_factor(win_id), 1.0);
+
+        // 2. Window Opened (2.0x) and Rescaled (1.5x) update per-window scale_factor without leaking to a 2nd window
+        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewWindow));
+        let win_id = shell.primary_window_id().expect("primary window id");
+        let win2_id = shell.focused_window_id().expect("second window id");
+        assert_ne!(win_id, win2_id);
+
+        let _ = shell.update(ShellMessage::WindowOpened {
+            window_id: win_id,
+            position: None,
+            scale_factor: 2.0,
+        });
+        assert_eq!(shell.window_scale_factor(win_id), 2.0);
+        assert_eq!(shell.window_scale_factor(win2_id), 1.0);
+
+        {
+            let mut root = shell.view_window(win_id);
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+        }
+        assert_eq!(
+            *observed.lock().expect("lock observed"),
+            (2.0, ImageScalingMode::TiledCpu)
+        );
+
+        let _ = shell.update(ShellMessage::WindowRescaled {
+            window_id: win_id,
+            scale_factor: 1.5,
+        });
+        assert_eq!(shell.window_scale_factor(win_id), 1.5);
+        {
+            let mut root = shell.view_window(win_id);
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+        }
+        assert_eq!(
+            *observed.lock().expect("lock observed"),
+            (1.5, ImageScalingMode::TiledCpu)
+        );
+
+        // 3. Interactive selector in SettingsTab (`bough://settings/appearance`) switches to DirectGpu & persists
+        let _ = shell.update(ShellMessage::WindowFocused(win_id));
+        let _ = shell.open_settings_tab(Some("appearance"));
+        let click_widget_in_window =
+            |shell: &mut BrowserShell, tree: &mut Tree, target_win: iced::window::Id, btn_id: iced::widget::Id| {
+                let pt = {
+                    let mut root = shell.view_window(target_win);
+                    tree.diff(&mut root);
+                    root.layout(tree, &renderer, &limits);
+                    let sz = tree.size;
+                    let mut op = find_bounds(btn_id);
+                    root.operate(
+                        tree,
+                        Layout::new(sz),
+                        &vp,
+                        &renderer,
+                        &mut iced::advanced::widget::operation::black_box(&mut op),
+                    );
+                    let placement = match op.finish() {
+                        Outcome::Some(Some(p)) => p,
+                        other => panic!("expected button bounds in settings, got {other:?}"),
+                    };
+                    Point::new(
+                        placement.card_screen_bounds.center_x(),
+                        placement.card_screen_bounds.center_y(),
+                    )
+                };
+                let msgs = {
+                    let mut root = shell.view_window(target_win);
+                    tree.diff(&mut root);
+                    root.layout(tree, &renderer, &limits);
+                    let sz = tree.size;
+                    let mut bus = Bus::new();
+                    let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+                    root.update(
+                        tree,
+                        &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                        Layout::new(sz),
+                        iced::mouse::Cursor::Available(pt),
+                        &renderer,
+                        &mut ui_shell,
+                        &vp,
+                    );
+                    root.update(
+                        tree,
+                        &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)),
+                        Layout::new(sz),
+                        iced::mouse::Cursor::Available(pt),
+                        &renderer,
+                        &mut ui_shell,
+                        &vp,
+                    );
+                    drop(ui_shell);
+                    bus.into_iter().collect::<Vec<_>>()
+                };
+                for m in msgs {
+                    let _ = shell.update(m);
+                }
+            };
+
+        click_widget_in_window(
+            &mut shell,
+            &mut ui_tree,
+            win_id,
+            settings_image_scaling_button_id(ImageScalingMode::DirectGpu),
+        );
+        assert_eq!(shell.settings().image_scaling_mode, ImageScalingMode::DirectGpu);
+        let reloaded = ShellSettings::load_from(&profile.shell_settings_path())
+            .expect("reloaded shell.json after DirectGpu toggle");
+        assert_eq!(reloaded.image_scaling_mode, ImageScalingMode::DirectGpu);
+
+        // Close SettingsTab so ProbePlugin tab is active again -> observes DirectGpu live!
+        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::CloseActiveTab));
+        {
+            let mut root = shell.view_window(win_id);
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+        }
+        assert_eq!(
+            *observed.lock().expect("lock observed"),
+            (1.5, ImageScalingMode::DirectGpu)
+        );
+
+        // 4. Interactive selector in standalone SettingsWindow Appearance switches back to TiledCpu live!
+        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::OpenSettings));
+        let settings_wid = shell.settings_window_id().expect("settings window id");
+        let mut settings_tree = Tree::empty();
+        click_widget_in_window(
+            &mut shell,
+            &mut settings_tree,
+            settings_wid,
+            settings_image_scaling_button_id(ImageScalingMode::TiledCpu),
+        );
+        assert_eq!(shell.settings().image_scaling_mode, ImageScalingMode::TiledCpu);
+    }
+
+    #[tokio::test]
+    async fn test_crisp_expanded_image_scaling_tiled_cpu_hidpi_direct_gpu_and_private_purge() {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        use image::{Delay, Frame, ImageFormat, Rgba, RgbaImage};
+        use std::borrow::Cow;
+        use std::io::Cursor;
+
+        let mut renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+            .await
+            .expect("tiny-skia renderer");
+
+        // Encode a 2400x1500 (3.6 MP > 7x MAX_SYNC_RGBA_PIXELS) image with 3px black / 3px white
+        // vertical stripes -> at 800x500 (exact 1/3 downscale), ideal pixels alternate 0 and 255!
+        let make_striped_png = |w: u32, h: u32, period_half: u32| -> Vec<u8> {
+            let mut img = RgbaImage::new(w, h);
+            for (x, _y, px) in img.enumerate_pixels_mut() {
+                let v = if (x / period_half).is_multiple_of(2) { 255u8 } else { 0u8 };
+                *px = Rgba([v, v, v, 255]);
+            }
+            let mut out = Vec::new();
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+                .expect("encode striped png");
+            out
+        };
+
+        let make_solid_png = |w: u32, h: u32, rgba: [u8; 4]| -> Vec<u8> {
+            let img = RgbaImage::from_pixel(w, h, Rgba(rgba));
+            let mut out = Vec::new();
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+                .expect("encode solid png");
+            out
+        };
+
+        let striped_3600 = make_striped_png(3600, 2400, 3);
+        let solid_wide_3000 = make_solid_png(3000, 1200, [42, 136, 214, 255]);
+
+        // 1. Compare legacy 512k-capped handle vs TiledCpu on a 1800x1200 expanded box (1/2 scale of 3600x2400 -> 2.16 MP > 4x 512k):
+        //    3px source stripes map to 1.5px/2px sharp stripes in TiledCpu, whereas legacy 512k crushes 3600x2400
+        //    down to ~876x584 (below Nyquist of 6px period!) and upscale-blurs to 1800x1200!
+        let cache = MediaCache::new();
+        let stripe_key = MediaKey::ephemeral("striped_3600.png");
+        let wide_key = MediaKey::ephemeral("wide_3000.png");
+        cache.store_private_bytes(&stripe_key, striped_3600);
+        cache.store_private_bytes(&wide_key, solid_wide_3000);
+
+        assert_eq!(cache.resolve_full_dimensions(&stripe_key), Some((3600, 2400)));
+
+        let legacy_contrast = {
+            let capped = cache.resolve_handle(&stripe_key);
+            let mut el: Element<'_, ()> = AspectFittedImage::new(capped, 1800.0, Some(1200.0))
+                .natural_size(Some((3600, 2400)))
+                .boxed();
+            let mut tree = Tree::new(&el);
+            el.layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, Size::new(1800.0, 1200.0)));
+            let style = iced::advanced::renderer::Style {
+                text_color: iced::Color::WHITE,
+            };
+            el.draw(
+                &tree,
+                &mut renderer,
+                &iced::Theme::Dark,
+                &style,
+                iced::advanced::Layout::new(tree.size),
+                iced::mouse::Cursor::Unavailable,
+                &iced::Rectangle::with_size(Size::new(1800.0, 1200.0)),
+            );
+            let bytes = renderer.screenshot(Size::new(1800, 1200), 1.0, iced::Color::BLACK);
+            let row_y = 600usize;
+            let mut min_v = 255u8;
+            let mut max_v = 0u8;
+            for x in 200..600usize {
+                let v = bytes[(row_y * 1800 + x) * 4];
+                min_v = min_v.min(v);
+                max_v = max_v.max(v);
+            }
+            max_v.saturating_sub(min_v)
+        };
+
+        let tiled_contrast = {
+            let fallback = cache.resolve_handle(&stripe_key);
+            let mut el: Element<'_, ()> = AspectFittedImage::new(fallback, 1800.0, Some(1200.0))
+                .natural_size(Some((3600, 2400)))
+                .media_source(&cache, stripe_key.clone(), ImageScalingMode::TiledCpu, 1.0)
+                .boxed();
+            let mut tree = Tree::new(&el);
+            el.layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, Size::new(1800.0, 1200.0)));
+            let style = iced::advanced::renderer::Style {
+                text_color: iced::Color::WHITE,
+            };
+            el.draw(
+                &tree,
+                &mut renderer,
+                &iced::Theme::Dark,
+                &style,
+                iced::advanced::Layout::new(tree.size),
+                iced::mouse::Cursor::Unavailable,
+                &iced::Rectangle::with_size(Size::new(1800.0, 1200.0)),
+            );
+            let bytes = renderer.screenshot(Size::new(1800, 1200), 1.0, iced::Color::BLACK);
+            let row_y = 600usize;
+            let mut min_v = 255u8;
+            let mut max_v = 0u8;
+            for x in 200..600usize {
+                let v = bytes[(row_y * 1800 + x) * 4];
+                min_v = min_v.min(v);
+                max_v = max_v.max(v);
+            }
+            max_v.saturating_sub(min_v)
+        };
+
+        assert!(
+            tiled_contrast >= 200 && tiled_contrast > legacy_contrast + 120,
+            "TiledCpu must preserve sharp high-frequency contrast vs legacy 512k blur: tiled={tiled_contrast}, legacy={legacy_contrast}"
+        );
+
+        // 2. HiDPI 2.0x scale_factor on 1200x480 logical box -> 2400x960 physical pixels (>2048px wide & >512k px),
+        //    sliced into seamless sub-512k tiles with zero seam artifacts across x=2048 and row boundaries!
+        let tiled_hidpi = cache
+            .resolve_tiled_cpu(&wide_key, 2400, 960)
+            .expect("resolve 2400x960 tiled image");
+        assert_eq!(
+            (tiled_hidpi.physical_width, tiled_hidpi.physical_height),
+            (2400, 960)
+        );
+        // Column 0 (2048w) splits into 4 rows (250+250+250+210); Column 1 (352w x 960h = 337,920px <= 512k) is 1 tile -> 5 tiles
+        assert_eq!(tiled_hidpi.tiles.len(), 5);
+        for tile in &tiled_hidpi.tiles {
+            assert!(tile.width <= MAX_ATLAS_TILE_WIDTH);
+            assert!(tile.width * tile.height <= MAX_SYNC_RGBA_PIXELS);
+        }
+
+        {
+            let fallback = cache.resolve_handle(&wide_key);
+            let mut el: Element<'_, ()> = AspectFittedImage::new(fallback, 1200.0, Some(480.0))
+                .natural_size(Some((3000, 1200)))
+                .media_source(&cache, wide_key.clone(), ImageScalingMode::TiledCpu, 2.0)
+                .boxed();
+            let mut tree = Tree::new(&el);
+            el.layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, Size::new(1200.0, 480.0)));
+            let style = iced::advanced::renderer::Style {
+                text_color: iced::Color::WHITE,
+            };
+            el.draw(
+                &tree,
+                &mut renderer,
+                &iced::Theme::Dark,
+                &style,
+                iced::advanced::Layout::new(tree.size),
+                iced::mouse::Cursor::Unavailable,
+                &iced::Rectangle::with_size(Size::new(1200.0, 480.0)),
+            );
+            // Capture 2400x960 physical pixmap at 2.0x HiDPI scale factor with bright magenta background so any 1px gap between tiles glows [255,0,255]!
+            let hidpi_rgba = renderer.screenshot(Size::new(2400, 960), 2.0, iced::Color::from_rgb8(255, 0, 255));
+            assert_eq!(hidpi_rgba.len(), 2400 * 960 * 4);
+            // Inspect across both vertical column boundary (x = 2046..2051) and horizontal tile strip boundaries (y = 0..960)
+            for y in (10..950usize).step_by(5) {
+                for x in 2044..2052usize {
+                    let idx = (y * 2400 + x) * 4;
+                    let px = &hidpi_rgba[idx..idx + 4];
+                    assert!(
+                        (i16::from(px[0]) - 42).abs() <= 2
+                            && (i16::from(px[1]) - 136).abs() <= 2
+                            && (i16::from(px[2]) - 214).abs() <= 2,
+                        "Tile seam gap or bleed detected at physical ({x}, {y}): got {px:?}"
+                    );
+                }
+            }
+        }
+
+        // 3. DirectGpu uncapped RGBA handle retains full 3600x2400 resolution, while animated GIF stays capped per frame
+        let direct_handle = cache.resolve_direct_gpu_handle(&stripe_key);
+        assert_eq!(handle_pixel_dimensions(&direct_handle), Some((3600, 2400)));
+
+        let mut large_gif_bytes = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut large_gif_bytes);
+            enc.set_repeat(Repeat::Infinite).expect("gif repeat");
+            let f1 = Frame::from_parts(
+                RgbaImage::from_pixel(1000, 800, Rgba([200, 40, 40, 255])),
+                0,
+                0,
+                Delay::from_numer_denom_ms(100, 1),
+            );
+            let f2 = Frame::from_parts(
+                RgbaImage::from_pixel(1000, 800, Rgba([40, 200, 40, 255])),
+                0,
+                0,
+                Delay::from_numer_denom_ms(100, 1),
+            );
+            enc.encode_frames([f1, f2]).expect("encode large gif");
+        }
+        let anim = GifAnimation::from_bytes(&large_gif_bytes).expect("decode large gif");
+        for gf in &anim.frames {
+            let (gw, gh) = handle_pixel_dimensions(&gf.handle).expect("gif frame dims");
+            assert!(
+                gw * gh <= MAX_SYNC_RGBA_PIXELS,
+                "Animated GIF frame must remain memory-capped <= {MAX_SYNC_RGBA_PIXELS}, got {gw}x{gh}"
+            );
+        }
+
+        // 4. BrowserShell PrivateWindow close purges full-res static images, TiledCpu tiles, and DirectGpu handles
+        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        struct PrivImgRoute;
+        struct PrivImgPlugin {
+            key: MediaKey,
+        }
+        impl ViewPlugin for PrivImgPlugin {
+            type Route = PrivImgRoute;
+            type Settings = ();
+            type Message = ();
+            type TabState = ();
+            fn id(&self) -> &'static str {
+                "privimg"
+            }
+            fn name(&self) -> &'static str {
+                "PrivImg"
+            }
+            fn parse_url(
+                &mut self,
+                raw: &str,
+                _active: Option<&Self::Route>,
+                _priv: bool,
+            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+                raw.trim().eq_ignore_ascii_case("privimg://test").then(|| {
+                    (
+                        NavAction::FocusOrOpen {
+                            title: "PrivImg".to_string(),
+                            route: PrivImgRoute,
+                            focus: true,
+                        },
+                        Task::none(),
+                    )
+                })
+            }
+            fn route_meta(&self, _route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some("privimg://test".to_string()),
+                    default_title: "PrivImg".to_string(),
+                    icon: "🕶".to_string(),
+                    display_type: "PrivImg".to_string(),
+                }
+            }
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                _msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                PluginOutcome::none()
+            }
+            fn view<'a>(
+                &'a self,
+                _tab_id: TabId,
+                _route: &Self::Route,
+                snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                ctx: PluginViewContext<'a>,
+            ) -> Element<'a, Self::Message> {
+                let built = CardMedia::for_item(1)
+                    .full_media(self.key.clone())
+                    .natural_dims(Some((3000, 1200)))
+                    .expanded(true)
+                    .view_context(&ctx)
+                    .layout_bounds(800.0, 500.0)
+                    .build(snap.media, &ctx.palette);
+                UniversalCard::new(0, &ctx.palette)
+                    .push_header_item(iced::widget::text(Cow::Borrowed("Private Photo")).size(13).boxed())
+                    .card_media(built)
+                    .into_element()
+            }
+        }
+
+        let sandbox = TestSandbox::new("bough_iced_private_fullres_purge");
+        let ephem_key = MediaKey::ephemeral("secret_fullres_photo.png");
+        let profile = ShellProfile::sandboxed("bough-priv-purge", "Priv Purge", false, &sandbox);
+        let router = ViewRouter::new().with_plugin(PrivImgPlugin {
+            key: ephem_key.clone(),
+        });
+        let (mut shell, _) = BrowserShell::new(profile, router);
+        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewPrivateWindow));
+        let priv_wid = shell.focused_window_id().expect("private window id");
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
+            "privimg://test".to_string(),
+        )));
+        let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
+        shell
+            .media_cache()
+            .store_private_bytes(&ephem_key, make_solid_png(3000, 1200, [180, 50, 90, 255]));
+
+        // Render in both TiledCpu and DirectGpu inside the PrivateWindow so all full-res caches populate
+        {
+            let mut root = shell.view_window(priv_wid);
+            let mut tree = Tree::empty();
+            tree.diff(&mut root);
+            root.layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, Size::new(960.0, 640.0)));
+            let style = iced::advanced::renderer::Style {
+                text_color: iced::Color::WHITE,
+            };
+            root.draw(
+                &tree,
+                &mut renderer,
+                &iced::Theme::Dark,
+                &style,
+                iced::advanced::Layout::new(tree.size),
+                iced::mouse::Cursor::Unavailable,
+                &iced::Rectangle::with_size(Size::new(960.0, 640.0)),
+            );
+            let _ = renderer.screenshot(Size::new(960, 640), 1.0, iced::Color::BLACK);
+        }
+        let _ = shell.apply_settings(|sc, _| {
+            sc.set_image_scaling_mode(ImageScalingMode::DirectGpu);
+            SettingsOutcome::none()
+        });
+        {
+            let mut root = shell.view_window(priv_wid);
+            let mut tree = Tree::empty();
+            tree.diff(&mut root);
+            root.layout(&mut tree, &renderer, &layout::Limits::new(Size::ZERO, Size::new(960.0, 640.0)));
+            let style = iced::advanced::renderer::Style {
+                text_color: iced::Color::WHITE,
+            };
+            root.draw(
+                &tree,
+                &mut renderer,
+                &iced::Theme::Dark,
+                &style,
+                iced::advanced::Layout::new(tree.size),
+                iced::mouse::Cursor::Unavailable,
+                &iced::Rectangle::with_size(Size::new(960.0, 640.0)),
+            );
+            let _ = renderer.screenshot(Size::new(960, 640), 1.0, iced::Color::BLACK);
+        }
+        assert!(shell.media_cache().has_cached_full_media(&ephem_key));
+
+        // Close the PrivateWindow -> all ephemeral full-res images, tiles, and DirectGpu handles must purge!
+        let _ = shell.update(ShellMessage::WindowClosed(priv_wid));
+        assert!(!shell.media_cache().has_private_bytes(&ephem_key));
+        assert!(!shell.media_cache().has_cached_full_media(&ephem_key));
+        assert_eq!(shell.media_cache().resolve_full_dimensions(&ephem_key), None);
+    }
+
+    #[tokio::test]
+    async fn test_full_resolution_zoom_modes_scoped_horizontal_scroll_and_virtualized_height_accuracy() {
+        use iced::advanced::shell::{Bus, Waker};
+        use iced::advanced::widget::Operation;
+        use iced::advanced::widget::operation::Outcome;
+        use iced::advanced::{Layout, Shell};
+        use iced::widget::operation::scrollable::AbsoluteOffset;
+        use iced::{Point, Rectangle};
+        use image::{ImageFormat, Rgba, RgbaImage};
+        use std::borrow::Cow;
+        use std::io::Cursor;
+
+        let mut renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+            .await
+            .expect("tiny-skia renderer");
+
+        #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+        struct ZoomGalleryRoute;
+
+        #[derive(Debug, Clone)]
+        enum ZoomGalleryMsg {
+            Stream(TabId, VirtualStreamMessage<()>),
+        }
+
+        #[derive(Clone)]
+        struct ZoomGalleryEntry {
+            key: u64,
+            title: String,
+            body: String,
+            thumb_key: MediaKey,
+            full_key: MediaKey,
+            tn_dims: (u32, u32),
+            orig_dims: (u32, u32),
+        }
+
+        struct ZoomGalleryPlugin {
+            entries: Vec<ZoomGalleryEntry>,
+            fallback: VirtualStreamController<()>,
+        }
+
+        impl ZoomGalleryPlugin {
+            fn card_spec<'a>(
+                entry: &'a ZoomGalleryEntry,
+                ctrl: &VirtualStreamController<()>,
+                media_cache: &MediaCache,
+                inner_w: f32,
+                max_exp_h: f32,
+            ) -> UniversalCardSpec<'a> {
+                let mode = ctrl.stream.root_media_expansion_mode(entry.key);
+                let media_spec = CardMedia::<ZoomGalleryMsg>::for_item(entry.key)
+                    .thumbnail(entry.thumb_key.clone())
+                    .full_media(entry.full_key.clone())
+                    .thumbnail_dims(Some(entry.tn_dims))
+                    .natural_dims(Some(entry.orig_dims))
+                    .expansion_mode(mode)
+                    .layout_bounds(inner_w, max_exp_h)
+                    .resolve_spec(media_cache);
+                UniversalCardSpec {
+                    header_items: vec![HeaderItemSpec {
+                        label: Cow::Borrowed(&entry.title),
+                        font_size: 13.0,
+                        horizontal_padding: 0.0,
+                    }],
+                    media: media_spec,
+                    body_text: Some(Cow::Borrowed(&entry.body)),
+                    ..UniversalCardSpec::default()
+                }
+            }
+        }
+
+        impl ViewPlugin for ZoomGalleryPlugin {
+            type Route = ZoomGalleryRoute;
+            type Settings = ();
+            type Message = ZoomGalleryMsg;
+            type TabState = VirtualStreamController<()>;
+
+            fn id(&self) -> &'static str {
+                "zoomgallery"
+            }
+            fn name(&self) -> &'static str {
+                "Zoom Gallery"
+            }
+            fn keybind_specs(&self) -> Vec<PluginKeybindSpec> {
+                default_stream_keybind_specs()
+            }
+            fn route_meta(&self, _route: &Self::Route) -> PluginRouteMeta {
+                PluginRouteMeta {
+                    canonical_uri: Some("zoomgallery://all".to_string()),
+                    default_title: "Zoom Gallery".to_string(),
+                    icon: "🔍".to_string(),
+                    display_type: "Gallery".to_string(),
+                }
+            }
+            fn parse_url(
+                &mut self,
+                raw: &str,
+                _active: Option<&Self::Route>,
+                _priv: bool,
+            ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+                raw.trim().eq_ignore_ascii_case("zoomgallery://all").then(|| {
+                    (
+                        NavAction::FocusOrOpen {
+                            title: "Zoom Gallery".to_string(),
+                            route: ZoomGalleryRoute,
+                            focus: true,
+                        },
+                        Task::none(),
+                    )
+                })
+            }
+            fn on_event(
+                &mut self,
+                ctx: PluginUpdateContext,
+                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                event: PluginEvent<Self::Route>,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                let Some(tid) = ctx.active_tab else {
+                    return PluginOutcome::none();
+                };
+                if let PluginEvent::KeybindAction(action_id) = event {
+                    let is_priv = state.is_tab_private(tid);
+                    let ctrl = state.tab_or_default(tid, is_priv);
+                    let len = self.entries.len();
+                    let scroller = "zg_scroller";
+                    let card_id_fn = |idx: usize, _: Option<&()>| iced::widget::Id::from(format!("zg_card_{idx}"));
+                    let map_fn = move |m| ZoomGalleryMsg::Stream(tid, m);
+                    let task = match action_id.as_str() {
+                        STREAM_ACTION_NEXT => ctrl.step_next(len, None, scroller, card_id_fn, map_fn),
+                        STREAM_ACTION_PREV => ctrl.step_prev(len, None, scroller, card_id_fn, map_fn),
+                        STREAM_ACTION_ACTIVATE => {
+                            let idx = ctrl.focused_idx().min(len.saturating_sub(1));
+                            if let Some(entry) = self.entries.get(idx) {
+                                let est = vec![160.0; len];
+                                let (_, t) = ctrl.update(
+                                    VirtualStreamMessage::ToggleMedia {
+                                        index: idx,
+                                        item_key: entry.key,
+                                        sub_key: None,
+                                    },
+                                    scroller,
+                                    &est,
+                                    12.0,
+                                    16.0,
+                                    card_id_fn,
+                                    map_fn,
+                                );
+                                t
+                            } else {
+                                Task::none()
+                            }
+                        }
+                        STREAM_ACTION_ZOOM_MEDIA => {
+                            let idx = ctrl.focused_idx().min(len.saturating_sub(1));
+                            if let Some(entry) = self.entries.get(idx) {
+                                let est = vec![160.0; len];
+                                let (_, t) = ctrl.update(
+                                    VirtualStreamMessage::ToggleMediaZoom {
+                                        index: idx,
+                                        item_key: entry.key,
+                                        sub_key: None,
+                                    },
+                                    scroller,
+                                    &est,
+                                    12.0,
+                                    16.0,
+                                    card_id_fn,
+                                    map_fn,
+                                );
+                                t
+                            } else {
+                                Task::none()
+                            }
+                        }
+                        _ => Task::none(),
+                    };
+                    return PluginOutcome::from_task(task);
+                }
+                PluginOutcome::none()
+            }
+            fn update(
+                &mut self,
+                _ctx: PluginUpdateContext,
+                mut state: PluginStateRef<'_, Self::Route, Self::TabState>,
+                msg: Self::Message,
+            ) -> PluginOutcome<Self::Route, Self::Message> {
+                match msg {
+                    ZoomGalleryMsg::Stream(tid, smsg) => {
+                        let is_priv = state.is_tab_private(tid);
+                        let ctrl = state.tab_or_default(tid, is_priv);
+                        let est = vec![160.0; self.entries.len()];
+                        let (_, task) = ctrl.update(
+                            smsg,
+                            "zg_scroller",
+                            &est,
+                            12.0,
+                            16.0,
+                            |idx, _| iced::widget::Id::from(format!("zg_card_{idx}")),
+                            move |m| ZoomGalleryMsg::Stream(tid, m),
+                        );
+                        PluginOutcome::from_task(task)
+                    }
+                }
+            }
+            fn view<'a>(
+                &'a self,
+                tab_id: TabId,
+                _route: &Self::Route,
+                snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+                ctx: PluginViewContext<'a>,
+            ) -> Element<'a, Self::Message> {
+                let p = ctx.palette;
+                let ctrl = snap.tab(tab_id).unwrap_or(&self.fallback);
+                let vp_w = ctrl.stream.viewport_width.max(320.0);
+                let vp_h = ctrl.stream.viewport_height.max(240.0);
+                let max_exp_h = (vp_h * 0.82).max(200.0);
+                let est_inner_w = (vp_w - 32.0 - 28.0).max(160.0);
+
+                let mut cfg = VirtualStreamConfig::new("zg_scroller");
+                cfg.width_mode = CardWidthMode::Expand;
+
+                ctrl.view_cards(
+                    self.entries.len(),
+                    Some(ctrl.focused_idx()),
+                    cfg,
+                    |idx| {
+                        let e = &self.entries[idx];
+                        (
+                            e.key,
+                            Self::card_spec(e, ctrl, snap.media, est_inner_w, max_exp_h),
+                        )
+                    },
+                    |idx, width_len, outer_w| {
+                        let e = &self.entries[idx];
+                        let inner_w = (outer_w - 28.0).max(160.0);
+                        let built_media = CardMedia::for_stream_item(
+                            &ctrl.stream,
+                            idx,
+                            e.key,
+                            None,
+                            |m| ZoomGalleryMsg::Stream(tab_id, m),
+                        )
+                        .thumbnail(e.thumb_key.clone())
+                        .full_media(e.full_key.clone())
+                        .thumbnail_dims(Some(e.tn_dims))
+                        .natural_dims(Some(e.orig_dims))
+                        .view_context(&ctx)
+                        .layout_bounds(inner_w, max_exp_h)
+                        .build(snap.media, &p);
+
+                        let card = UniversalCard::new(idx, &p)
+                            .id(format!("zg_card_{idx}"))
+                            .width(width_len)
+                            .focused(idx == ctrl.focused_idx())
+                            .push_header_item(
+                                iced::widget::text(e.title.clone())
+                                    .size(13)
+                                    .color(p.accent)
+                                    .boxed(),
+                            )
+                            .card_media(built_media)
+                            .body(
+                                iced::widget::text(e.body.clone())
+                                    .size(13)
+                                    .color(p.text_primary)
+                                    .boxed(),
+                            )
+                            .into_element();
+                        (e.key, card)
+                    },
+                    move |m| ZoomGalleryMsg::Stream(tab_id, m),
+                )
+            }
+        }
+
+        let encode_png = |img: RgbaImage| -> Vec<u8> {
+            let mut out = Vec::new();
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+                .expect("encode png");
+            out
+        };
+
+        // 100 entries (> 80 virtualization threshold!)
+        let mut entries = Vec::with_capacity(100);
+        for i in 0..100usize {
+            let key = 8000 + (i as u64);
+            let (tn_dims, orig_dims) = if i == 0 {
+                ((100, 75), (240, 180)) // Small non-oversized image
+            } else if i == 1 {
+                ((125, 63), (1800, 900)) // Wide & tall oversized panorama (3 color bands: red | green | blue)
+            } else {
+                ((100, 75), (320, 240))
+            };
+            let body = "Long descriptive paragraph verifying outer card text wrapping stays strictly bounded within the stream viewport width even when a wide 1:1 image is horizontally scrollable.".repeat(2);
+            entries.push(ZoomGalleryEntry {
+                key,
+                title: format!("Item #{i}"),
+                body,
+                thumb_key: MediaKey::ephemeral(format!("zg_tn_{i}")),
+                full_key: MediaKey::ephemeral(format!("zg_full_{i}")),
+                tn_dims,
+                orig_dims,
+            });
+        }
+
+        let sandbox = TestSandbox::new("bough_iced_zoom_and_hscroll");
+        let profile = ShellProfile::sandboxed("bough-zoom-test", "Zoom Test", true, &sandbox);
+        let router = ViewRouter::new()
+            .with_plugin(ZoomGalleryPlugin {
+                entries: entries.clone(),
+                fallback: VirtualStreamController::new(),
+            })
+            .with_initial_typed_tab::<ZoomGalleryPlugin>("zoomgallery", None, &ZoomGalleryRoute);
+        let (mut shell, _) = BrowserShell::new(profile, router);
+        let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::ToggleSidebar));
+
+        let small_thumb = encode_png(RgbaImage::from_pixel(100, 75, Rgba([90, 110, 140, 255])));
+        let small_full = encode_png(RgbaImage::from_pixel(240, 180, Rgba([70, 160, 120, 255])));
+        let mut wide_img = RgbaImage::new(1800, 900);
+        for (x, _y, px) in wide_img.enumerate_pixels_mut() {
+            *px = if x < 600 {
+                Rgba([230, 30, 30, 255]) // Left band: RED
+            } else if x < 1200 {
+                Rgba([30, 210, 50, 255]) // Middle band: GREEN
+            } else {
+                Rgba([30, 70, 240, 255]) // Right band: BLUE
+            };
+        }
+        let wide_full = encode_png(wide_img);
+
+        for (i, e) in entries.iter().enumerate() {
+            shell
+                .media_cache()
+                .store_private_bytes(&e.thumb_key, small_thumb.clone());
+            if i == 1 {
+                shell
+                    .media_cache()
+                    .store_private_bytes(&e.full_key, wide_full.clone());
+            } else {
+                shell
+                    .media_cache()
+                    .store_private_bytes(&e.full_key, small_full.clone());
+            }
+        }
+
+        let win_size = Size::new(960.0, 640.0);
+        let limits = layout::Limits::new(Size::ZERO, win_size);
+        let vp = Rectangle::with_size(win_size);
+        let mut ui_tree = Tree::empty();
+
+        let pump_frame = |shell: &mut BrowserShell, tree: &mut Tree, renderer: &iced::Renderer| {
+            for _ in 0..3 {
+                let msgs = {
+                    let mut root = shell.view();
+                    tree.diff(&mut root);
+                    root.layout(tree, renderer, &limits);
+                    let sz = tree.size;
+                    let mut bus = Bus::new();
+                    let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+                    root.update(
+                        tree,
+                        &iced::Event::Window(iced::window::Event::RedrawRequested(
+                            std::time::Instant::now(),
+                        )),
+                        Layout::new(sz),
+                        iced::mouse::Cursor::Unavailable,
+                        renderer,
+                        &mut ui_shell,
+                        &vp,
+                    );
+                    drop(ui_shell);
+                    bus.into_iter().collect::<Vec<_>>()
+                };
+                if msgs.is_empty() {
+                    break;
+                }
+                for m in msgs {
+                    let task = shell.update(m);
+                    // Resolve synchronous widget operations if any
+                    let _ = task;
+                }
+            }
+        };
+
+        let try_find_bounds =
+            |shell: &mut BrowserShell, tree: &mut Tree, renderer: &iced::Renderer, id: iced::widget::Id| -> Option<WidgetPlacement> {
+                let mut root = shell.view();
+                tree.diff(&mut root);
+                root.layout(tree, renderer, &limits);
+                let sz = tree.size;
+                let mut op = find_bounds(id);
+                root.operate(
+                    tree,
+                    Layout::new(sz),
+                    &vp,
+                    renderer,
+                    &mut iced::advanced::widget::operation::black_box(&mut op),
+                );
+                match op.finish() {
+                    Outcome::Some(opt) => opt,
+                    _ => None,
+                }
+            };
+
+        let click_at = |shell: &mut BrowserShell,
+                        tree: &mut Tree,
+                        renderer: &iced::Renderer,
+                        pt: Point,
+                        shift: bool| {
+            let msgs = {
+                let mut root = shell.view();
+                tree.diff(&mut root);
+                root.layout(tree, renderer, &limits);
+                let sz = tree.size;
+                let mut bus = Bus::new();
+                let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+                let mods = if shift {
+                    iced::keyboard::Modifiers::SHIFT
+                } else {
+                    iced::keyboard::Modifiers::empty()
+                };
+                root.update(
+                    tree,
+                    &iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(mods)),
+                    Layout::new(sz),
+                    iced::mouse::Cursor::Available(pt),
+                    renderer,
+                    &mut ui_shell,
+                    &vp,
+                );
+                root.update(
+                    tree,
+                    &iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left)),
+                    Layout::new(sz),
+                    iced::mouse::Cursor::Available(pt),
+                    renderer,
+                    &mut ui_shell,
+                    &vp,
+                );
+                root.update(
+                    tree,
+                    &iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)),
+                    Layout::new(sz),
+                    iced::mouse::Cursor::Available(pt),
+                    renderer,
+                    &mut ui_shell,
+                    &vp,
+                );
+                drop(ui_shell);
+                bus.into_iter().collect::<Vec<_>>()
+            };
+            let _ = shell.update(ShellMessage::ModifiersChanged(if shift {
+                iced::keyboard::Modifiers::SHIFT
+            } else {
+                iced::keyboard::Modifiers::empty()
+            }));
+            for m in msgs {
+                let _ = shell.update(m);
+            }
+        };
+
+        pump_frame(&mut shell, &mut ui_tree, &renderer);
+        let active_tid = shell.focused_tree().and_then(|t| t.active_tab_id).expect("active tid");
+
+        // 1. Non-oversized Card 0 (240x180): normal click expands to Fit WITHOUT showing [1:1] button
+        let m0 = try_find_bounds(&mut shell, &mut ui_tree, &renderer, stream_media_id(entries[0].key))
+            .expect("card 0 media");
+        click_at(
+            &mut shell,
+            &mut ui_tree,
+            &renderer,
+            Point::new(m0.card_screen_bounds.x + 16.0, m0.card_screen_bounds.y + 16.0),
+            false,
+        );
+        assert_eq!(
+            shell
+                .plugin_tabs::<ZoomGalleryPlugin>("zoomgallery")
+                .and_then(|s| s.get(active_tid))
+                .expect("tab state")
+                .stream
+                .root_media_expansion_mode(entries[0].key),
+            MediaExpansionMode::Fit
+        );
+        assert!(
+            try_find_bounds(
+                &mut shell,
+                &mut ui_tree,
+                &renderer,
+                stream_media_zoom_id(entries[0].key)
+            )
+            .is_none(),
+            "Small non-oversized image must not show redundant [1:1] button"
+        );
+        // Collapse card 0 back to Thumbnail
+        let m0_exp = try_find_bounds(&mut shell, &mut ui_tree, &renderer, stream_media_id(entries[0].key))
+            .expect("card 0 expanded media");
+        click_at(
+            &mut shell,
+            &mut ui_tree,
+            &renderer,
+            Point::new(m0_exp.card_screen_bounds.x + 16.0, m0_exp.card_screen_bounds.y + 16.0),
+            false,
+        );
+
+        // Record Card 2 width & height before expanding Card 1 so we verify sibling text wrapping stays untouched
+        let card2_before = try_find_bounds(
+            &mut shell,
+            &mut ui_tree,
+            &renderer,
+            iced::widget::Id::from("zg_card_2"),
+        )
+        .expect("card 2 before");
+
+        // 2. Oversized Card 1 (1800x900): normal click expands Thumbnail -> Fit and shows [1:1] button!
+        let m1_thumb = try_find_bounds(&mut shell, &mut ui_tree, &renderer, stream_media_id(entries[1].key))
+            .expect("card 1 thumb");
+        click_at(
+            &mut shell,
+            &mut ui_tree,
+            &renderer,
+            Point::new(m1_thumb.card_screen_bounds.x + 20.0, m1_thumb.card_screen_bounds.y + 20.0),
+            false,
+        );
+        assert_eq!(
+            shell
+                .plugin_tabs::<ZoomGalleryPlugin>("zoomgallery")
+                .and_then(|s| s.get(active_tid))
+                .expect("tab state")
+                .stream
+                .root_media_expansion_mode(entries[1].key),
+            MediaExpansionMode::Fit
+        );
+        let zoom_btn_fit = try_find_bounds(
+            &mut shell,
+            &mut ui_tree,
+            &renderer,
+            stream_media_zoom_id(entries[1].key),
+        )
+        .expect("[1:1] button must appear on oversized expanded image");
+
+        // 3. Click [1:1] button -> switches Fit -> FullResolution (1:1)!
+        click_at(
+            &mut shell,
+            &mut ui_tree,
+            &renderer,
+            Point::new(
+                zoom_btn_fit.card_screen_bounds.center_x(),
+                zoom_btn_fit.card_screen_bounds.center_y(),
+            ),
+            false,
+        );
+        assert_eq!(
+            shell
+                .plugin_tabs::<ZoomGalleryPlugin>("zoomgallery")
+                .and_then(|s| s.get(active_tid))
+                .expect("tab state")
+                .stream
+                .root_media_expansion_mode(entries[1].key),
+            MediaExpansionMode::FullResolution
+        );
+
+        // Verify exact deterministic 1:1 card height in UniversalCardSpec (natural_height 900 + scrollbar 12.0 + chrome)
+        // AND verify outer card width stays bounded (outer stream Scrollable stays strictly vertical, text wraps normally!)
+        let card1_full = try_find_bounds(
+            &mut shell,
+            &mut ui_tree,
+            &renderer,
+            iced::widget::Id::from("zg_card_1"),
+        )
+        .expect("card 1 in 1:1 mode");
+        let media1_full = try_find_bounds(
+            &mut shell,
+            &mut ui_tree,
+            &renderer,
+            stream_media_id(entries[1].key),
+        )
+        .expect("media 1 in 1:1 mode");
+        assert!(
+            (media1_full.card_screen_bounds.height - (900.0 + HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE)).abs() <= 1.0,
+            "1:1 wide media height must equal natural_height (900) + scrollbar allowance ({}), got {}",
+            HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE,
+            media1_full.card_screen_bounds.height
+        );
+        assert!(
+            card1_full.card_screen_bounds.width <= 940.0,
+            "Card 1 outer width must remain bounded by vertical stream viewport (<= 940px), got {}",
+            card1_full.card_screen_bounds.width
+        );
+
+        // Compare UniversalCardSpec estimated 1:1 height against actual laid-out height!
+        {
+            let ctrl = shell
+                .plugin_tabs::<ZoomGalleryPlugin>("zoomgallery")
+                .and_then(|s| s.get(active_tid))
+                .expect("tab state");
+            let vp_w = ctrl.stream.viewport_width;
+            let vp_h = ctrl.stream.viewport_height;
+            let max_exp_h = (vp_h * 0.82).max(200.0);
+            let inner_w = (card1_full.card_screen_bounds.width - 28.0).max(160.0);
+            let spec = ZoomGalleryPlugin::card_spec(
+                &entries[1],
+                ctrl,
+                shell.media_cache(),
+                inner_w,
+                max_exp_h,
+            );
+            let (_, _, est_h) = compute_universal_card_geometry(
+                &spec,
+                CardWidthMode::Expand,
+                0.0,
+                vp_w,
+                vp_h,
+                32.0,
+                true,
+            );
+            assert!(
+                (est_h - card1_full.card_screen_bounds.height).abs() <= 2.0,
+                "UniversalCardSpec 1:1 height estimate ({est_h}) must match laid-out height ({}) within 2px",
+                card1_full.card_screen_bounds.height
+            );
+        }
+
+        // Verify sibling Card 2 width & wrapped text height are completely unaffected by Card 1's 1800px 1:1 media!
+        let card2_during_1to1 = try_find_bounds(
+            &mut shell,
+            &mut ui_tree,
+            &renderer,
+            iced::widget::Id::from("zg_card_2"),
+        )
+        .expect("card 2 during 1:1");
+        assert!(
+            (card2_during_1to1.card_screen_bounds.width - card2_before.card_screen_bounds.width).abs() <= 1.0
+                && (card2_during_1to1.card_screen_bounds.height - card2_before.card_screen_bounds.height).abs() <= 1.0,
+            "Sibling card text wrapping must remain completely unaffected: before={:?}, during={:?}",
+            card2_before.card_screen_bounds,
+            card2_during_1to1.card_screen_bounds
+        );
+
+        // Verify scoped horizontal panning shifts rendered pixels across RED (0..600) | GREEN (600..1200) | BLUE (1200..1800)!
+        let sample_media_pixel =
+            |shell: &mut BrowserShell,
+             tree: &mut Tree,
+             renderer: &mut iced::Renderer,
+             rel_x: f32|
+             -> [u8; 4] {
+                let m_bounds = try_find_bounds(shell, tree, renderer, stream_media_id(entries[1].key))
+                    .expect("media bounds")
+                    .card_screen_bounds;
+                let mut root = shell.view();
+                tree.diff(&mut root);
+                root.layout(tree, renderer, &limits);
+                let style = iced::advanced::renderer::Style {
+                    text_color: iced::Color::WHITE,
+                };
+                root.draw(
+                    tree,
+                    renderer,
+                    &iced::Theme::Dark,
+                    &style,
+                    Layout::new(tree.size),
+                    iced::mouse::Cursor::Unavailable,
+                    &vp,
+                );
+                let rgba = renderer.screenshot(Size::new(960, 640), 1.0, iced::Color::BLACK);
+                let sx = ((m_bounds.x + rel_x).round() as usize).clamp(0, 959);
+                let sy = ((m_bounds.y + 80.0).round() as usize).clamp(0, 639);
+                let off = (sy * 960 + sx) * 4;
+                [rgba[off], rgba[off + 1], rgba[off + 2], rgba[off + 3]]
+            };
+
+        // Before pan (scroll_x = 0): rel_x = 450 maps to source x = 450 (RED band < 600)
+        let px_before_pan = sample_media_pixel(&mut shell, &mut ui_tree, &mut renderer, 450.0);
+        assert!(
+            px_before_pan[0] > 200 && px_before_pan[2] < 60,
+            "Before horizontal pan, x=450 of 1:1 media must show RED band, got {px_before_pan:?}"
+        );
+
+        // Pan ONLY Card 1's scoped horizontal scroller to its right end (scroll_x = 1800 - ~900 = ~900px)!
+        {
+            let mut root = shell.view();
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+            let sz = ui_tree.size;
+            let mut op = scroll_by_offset_op(
+                stream_media_hscroll_id(entries[1].key),
+                AbsoluteOffset { x: 1200.0, y: 0.0 },
+            );
+            root.operate(
+                &mut ui_tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+        }
+        pump_frame(&mut shell, &mut ui_tree, &renderer);
+        // At scroll_x ~= 900: rel_x = 120 maps to source x ~= 1020 (GREEN) and rel_x = 450 maps to source x ~= 1350 (BLUE)!
+        let px_green = sample_media_pixel(&mut shell, &mut ui_tree, &mut renderer, 120.0);
+        let px_blue = sample_media_pixel(&mut shell, &mut ui_tree, &mut renderer, 450.0);
+        assert!(
+            px_green[1] > 190 && px_green[0] < 60 && px_blue[2] > 200 && px_blue[0] < 60,
+            "After horizontal pan, scoped horizontal scroller must reveal GREEN (x~1020={px_green:?}) and BLUE (x~1350={px_blue:?}) bands"
+        );
+
+        // 4. Click [Fit] button -> switches 1:1 -> Fit!
+        let zoom_btn_1to1 = try_find_bounds(
+            &mut shell,
+            &mut ui_tree,
+            &renderer,
+            stream_media_zoom_id(entries[1].key),
+        )
+        .expect("[Fit] button in 1:1 mode");
+        click_at(
+            &mut shell,
+            &mut ui_tree,
+            &renderer,
+            Point::new(
+                zoom_btn_1to1.card_screen_bounds.center_x(),
+                zoom_btn_1to1.card_screen_bounds.center_y(),
+            ),
+            false,
+        );
+        assert_eq!(
+            shell
+                .plugin_tabs::<ZoomGalleryPlugin>("zoomgallery")
+                .and_then(|s| s.get(active_tid))
+                .expect("tab state")
+                .stream
+                .root_media_expansion_mode(entries[1].key),
+            MediaExpansionMode::Fit
+        );
+
+        // 5. Shift+LeftClick on image toggles Fit -> 1:1, and Shift+LeftClick again toggles 1:1 -> Fit!
+        let m1_fit = try_find_bounds(&mut shell, &mut ui_tree, &renderer, stream_media_id(entries[1].key))
+            .expect("card 1 fit media");
+        click_at(
+            &mut shell,
+            &mut ui_tree,
+            &renderer,
+            Point::new(m1_fit.card_screen_bounds.x + 40.0, m1_fit.card_screen_bounds.y + 40.0),
+            true,
+        );
+        assert_eq!(
+            shell
+                .plugin_tabs::<ZoomGalleryPlugin>("zoomgallery")
+                .and_then(|s| s.get(active_tid))
+                .expect("tab state")
+                .stream
+                .root_media_expansion_mode(entries[1].key),
+            MediaExpansionMode::FullResolution
+        );
+
+        let m1_1to1 = try_find_bounds(&mut shell, &mut ui_tree, &renderer, stream_media_id(entries[1].key))
+            .expect("card 1 1:1 media");
+        click_at(
+            &mut shell,
+            &mut ui_tree,
+            &renderer,
+            Point::new(m1_1to1.card_screen_bounds.x + 40.0, m1_1to1.card_screen_bounds.y + 40.0),
+            true,
+        );
+        assert_eq!(
+            shell
+                .plugin_tabs::<ZoomGalleryPlugin>("zoomgallery")
+                .and_then(|s| s.get(active_tid))
+                .expect("tab state")
+                .stream
+                .root_media_expansion_mode(entries[1].key),
+            MediaExpansionMode::Fit
+        );
+
+        // 6. Focus Card 1 ('j') and press 'z' (stream_zoom_media) -> toggles Fit -> 1:1!
+        let _ = shell.update(ShellMessage::ModifiersChanged(iced::keyboard::Modifiers::empty()));
+        let win_id = shell.focused_window_id();
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+            is_input_focused: false,
+        });
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("z", DomainKeyCode::KeyZ),
+            is_input_focused: false,
+        });
+        assert_eq!(
+            shell
+                .plugin_tabs::<ZoomGalleryPlugin>("zoomgallery")
+                .and_then(|s| s.get(active_tid))
+                .expect("tab state")
+                .stream
+                .root_media_expansion_mode(entries[1].key),
+            MediaExpansionMode::FullResolution
+        );
+
+        // Scroll outer stream down 750px so Card 1's top is scrolled far above viewport (y < -400),
+        // then press 'z' (1:1 -> Fit) and verify automatic post-toggle scroll stabilization!
+        {
+            let mut root = shell.view();
+            ui_tree.diff(&mut root);
+            root.layout(&mut ui_tree, &renderer, &limits);
+            let sz = ui_tree.size;
+            let mut op = scroll_by_offset_op("zg_scroller", AbsoluteOffset { x: 0.0, y: 750.0 });
+            root.operate(
+                &mut ui_tree,
+                Layout::new(sz),
+                &vp,
+                &renderer,
+                &mut iced::advanced::widget::operation::black_box(&mut op),
+            );
+        }
+        pump_frame(&mut shell, &mut ui_tree, &renderer);
+        let c1_scrolled_past = try_find_bounds(
+            &mut shell,
+            &mut ui_tree,
+            &renderer,
+            iced::widget::Id::from("zg_card_1"),
+        )
+        .expect("card 1 scrolled past");
+        assert!(
+            c1_scrolled_past.card_screen_bounds.y < -300.0,
+            "Card 1 top should be scrolled far above viewport before 1:1 -> Fit shrink, got y={}",
+            c1_scrolled_past.card_screen_bounds.y
+        );
+
+        // Press 'z' to toggle 1:1 -> Fit -> PostLayoutCheck triggers ExpandedMediaBoundsResolved negative scroll delta!
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("z", DomainKeyCode::KeyZ),
+            is_input_focused: false,
+        });
+        // Run layout + RedrawRequested -> emits PostLayoutCheck -> returns operate(find_expanded_media_bounds) Task;
+        // execute find_expanded_media_bounds and feed ExpandedMediaBoundsResolved -> scroll_by!
+        pump_frame(&mut shell, &mut ui_tree, &renderer);
+        {
+            let media_placement = {
+                let mut root = shell.view();
+                ui_tree.diff(&mut root);
+                root.layout(&mut ui_tree, &renderer, &limits);
+                let sz = ui_tree.size;
+                let mut op = find_expanded_media_bounds(
+                    stream_media_id(entries[1].key),
+                    Some(iced::widget::Id::from("zg_card_1")),
+                );
+                root.operate(
+                    &mut ui_tree,
+                    Layout::new(sz),
+                    &vp,
+                    &renderer,
+                    &mut iced::advanced::widget::operation::black_box(&mut op),
+                );
+                match op.finish() {
+                    Outcome::Some(p) => p,
+                    _ => None,
+                }
+            };
+            if let Some(ref p) = media_placement
+                && let Some(delta) = compute_expanded_media_scroll_delta(p, false, true)
+            {
+                let _ = shell.send_plugin_message::<ZoomGalleryPlugin>(
+                    "zoomgallery",
+                    ZoomGalleryMsg::Stream(
+                        active_tid,
+                        VirtualStreamMessage::ExpandedMediaBoundsResolved {
+                            placement: media_placement,
+                            is_expanded: false,
+                            is_selected: true,
+                        },
+                    ),
+                );
+                let mut root = shell.view();
+                ui_tree.diff(&mut root);
+                root.layout(&mut ui_tree, &renderer, &limits);
+                let sz = ui_tree.size;
+                let mut op = scroll_by_offset_op("zg_scroller", AbsoluteOffset { x: 0.0, y: delta });
+                root.operate(
+                    &mut ui_tree,
+                    Layout::new(sz),
+                    &vp,
+                    &renderer,
+                    &mut iced::advanced::widget::operation::black_box(&mut op),
+                );
+                drop(root);
+                pump_frame(&mut shell, &mut ui_tree, &renderer);
+            }
+        }
+        let c1_stabilized = try_find_bounds(
+            &mut shell,
+            &mut ui_tree,
+            &renderer,
+            iced::widget::Id::from("zg_card_1"),
+        )
+        .expect("card 1 stabilized");
+        assert!(
+            (c1_stabilized.card_screen_bounds.y - DEFAULT_SCROLL_INSET).abs() <= 2.0,
+            "Shrinking 1:1 -> Fit must stabilize Card 1 top back to +12px inset, got y={}",
+            c1_stabilized.card_screen_bounds.y
+        );
+
+        // 7. Press 'z' back to 1:1, then normal Left-Click (no Shift) collapses 1:1 directly back to Thumbnail!
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: KeyPressInput::char("z", DomainKeyCode::KeyZ),
+            is_input_focused: false,
+        });
+        assert_eq!(
+            shell
+                .plugin_tabs::<ZoomGalleryPlugin>("zoomgallery")
+                .and_then(|s| s.get(active_tid))
+                .expect("tab state")
+                .stream
+                .root_media_expansion_mode(entries[1].key),
+            MediaExpansionMode::FullResolution
+        );
+        let m1_collapse_click = try_find_bounds(
+            &mut shell,
+            &mut ui_tree,
+            &renderer,
+            stream_media_id(entries[1].key),
+        )
+        .expect("media 1 before collapse click");
+        click_at(
+            &mut shell,
+            &mut ui_tree,
+            &renderer,
+            Point::new(
+                m1_collapse_click.card_screen_bounds.x + 40.0,
+                m1_collapse_click.card_screen_bounds.y + 40.0,
+            ),
+            false,
+        );
+        assert_eq!(
+            shell
+                .plugin_tabs::<ZoomGalleryPlugin>("zoomgallery")
+                .and_then(|s| s.get(active_tid))
+                .expect("tab state")
+                .stream
+                .root_media_expansion_mode(entries[1].key),
+            MediaExpansionMode::Thumbnail
+        );
+
+        // 8. Pressing Enter (stream_activate) toggles Thumbnail <-> Fit without touching 1:1!
+        let enter_input =
+            KeyPressInput::named(bough_core::DomainNamedKey::Enter, DomainKeyCode::Enter);
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: enter_input.clone(),
+            is_input_focused: false,
+        });
+        assert_eq!(
+            shell
+                .plugin_tabs::<ZoomGalleryPlugin>("zoomgallery")
+                .and_then(|s| s.get(active_tid))
+                .expect("tab state")
+                .stream
+                .root_media_expansion_mode(entries[1].key),
+            MediaExpansionMode::Fit
+        );
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: win_id,
+            input: enter_input,
+            is_input_focused: false,
+        });
+        assert_eq!(
+            shell
+                .plugin_tabs::<ZoomGalleryPlugin>("zoomgallery")
+                .and_then(|s| s.get(active_tid))
+                .expect("tab state")
+                .stream
+                .root_media_expansion_mode(entries[1].key),
+            MediaExpansionMode::Thumbnail
+        );
     }
 }

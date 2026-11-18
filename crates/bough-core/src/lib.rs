@@ -17,7 +17,7 @@ pub use feed::{
     sort_feed_items_chronologically,
 };
 pub use virtual_stream::{
-    CardWidthMode, DEFAULT_CARD_MAX_WIDTH, ScrollUpdateOutcome, StreamItemKey,
+    CardWidthMode, DEFAULT_CARD_MAX_WIDTH, MediaExpansionMode, ScrollUpdateOutcome, StreamItemKey,
     StreamPostLayoutCheck, StreamScrollTarget, VIRTUAL_STREAM_CARD_SPACING,
     VIRTUAL_STREAM_CHUNK_SIZE, VIRTUAL_STREAM_SENTINEL_START, VIRTUAL_STREAM_THRESHOLD,
     VirtualStream, VirtualStreamPlan, clamp_stream_item_key, compute_virtual_stream_plan,
@@ -28,18 +28,18 @@ pub use keybind::{
     DomainNamedKey, KeyPressInput, KeySequenceState, KeybindAction, KeybindChord,
     KeybindCollision, KeybindSequence, PluginKeybindSpec, STREAM_ACTION_ACTIVATE,
     STREAM_ACTION_BOTTOM, STREAM_ACTION_NEXT, STREAM_ACTION_PREV, STREAM_ACTION_TOP,
-    SequenceMatchOutcome, ShellCommand, assign_keybind_exclusive, assign_plugin_keybind_exclusive,
-    assign_shell_keybind_exclusive, compile_action_map, default_shell_keybinds,
-    default_stream_keybind_specs, extract_candidate_chords, is_editing_chord_blocked_in_input,
-    parse_action_with_compiled, parse_keybind_sequence_csv, parse_plugin_sequence_csv,
-    parse_shell_chord_csv,
+    STREAM_ACTION_ZOOM_MEDIA, SequenceMatchOutcome, ShellCommand, assign_keybind_exclusive,
+    assign_plugin_keybind_exclusive, assign_shell_keybind_exclusive, compile_action_map,
+    default_shell_keybinds, default_stream_keybind_specs, extract_candidate_chords,
+    is_editing_chord_blocked_in_input, parse_action_with_compiled, parse_keybind_sequence_csv,
+    parse_plugin_sequence_csv, parse_shell_chord_csv,
 };
 pub use palette::{CustomColors, PluginThemeOverride, ThemePreset, resolve_theme_colors};
 pub use profile::{
     DEFAULT_SETTINGS_WINDOW_HEIGHT, DEFAULT_SETTINGS_WINDOW_WIDTH, DockablePanelPrefs,
-    ExternalOpenRequest, MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH, ParsedShellCli,
-    PluginCliSubcommand, SETTINGS_BUNDLE_VERSION, SettingsBundle, ShellSettings, TestSandbox,
-    cleanup_test_temp_root, format_shell_help, is_test_env, parse_shell_cli_args,
+    ExternalOpenRequest, ImageScalingMode, MIN_SETTINGS_WINDOW_HEIGHT, MIN_SETTINGS_WINDOW_WIDTH,
+    ParsedShellCli, PluginCliSubcommand, SETTINGS_BUNDLE_VERSION, SettingsBundle, ShellSettings,
+    TestSandbox, cleanup_test_temp_root, format_shell_help, is_test_env, parse_shell_cli_args,
     strip_profile_dir_args, test_process_temp_dir, test_temp_root,
 };
 pub use tab::{
@@ -1184,5 +1184,92 @@ mod tests {
             })
         );
         assert_eq!(stream.step_search_match(&[], true), None);
+    }
+
+    #[test]
+    fn test_virtual_stream_media_expansion_modes_and_zoom_keybind() {
+        // 1. STREAM_ACTION_ZOOM_MEDIA ('z') compiles in default_stream_keybind_specs with zero ShellCommand collisions
+        let specs = default_stream_keybind_specs();
+        let compiled = CompiledPluginKeybinds::compile(&specs, &HashMap::new());
+        let shell_compiled = CompiledKeybinds::<ShellCommand>::default();
+        assert!(
+            compiled
+                .detect_shell_collisions("__unified_feed__", &shell_compiled)
+                .is_empty()
+        );
+        let mut seq_state = KeySequenceState::default();
+        let z_key = KeyPressInput::char("z", DomainKeyCode::KeyZ);
+        assert_eq!(
+            compiled.match_input("__unified_feed__", &z_key, false, &mut seq_state),
+            SequenceMatchOutcome::Matched(STREAM_ACTION_ZOOM_MEDIA.to_string())
+        );
+        assert_eq!(
+            compiled.match_input("__unified_feed__", &z_key, true, &mut seq_state),
+            SequenceMatchOutcome::None
+        );
+
+        // 2. MediaExpansionMode transitions: Thumbnail <-> Fit on toggle_media_expanded, Fit <-> FullResolution on toggle_media_zoom,
+        //    and toggle_media_expanded from FullResolution collapses directly back to Thumbnail!
+        let mut stream: VirtualStream<Vec<u64>> = VirtualStream::new();
+        assert_eq!(
+            stream.root_media_expansion_mode(500),
+            MediaExpansionMode::Thumbnail
+        );
+        assert_eq!(stream.expansion_state_hash(), 0);
+
+        // Normal toggle: Thumbnail -> Fit
+        assert!(stream.toggle_media_expanded(500, None));
+        assert_eq!(stream.root_media_expansion_mode(500), MediaExpansionMode::Fit);
+        let fit_hash = stream.expansion_state_hash();
+        assert_ne!(fit_hash, 0);
+
+        // Zoom toggle: Fit -> FullResolution (1:1) with distinct geometry cache hash
+        assert_eq!(
+            stream.toggle_media_zoom(500, None),
+            MediaExpansionMode::FullResolution
+        );
+        assert_eq!(
+            stream.root_media_expansion_mode(500),
+            MediaExpansionMode::FullResolution
+        );
+        assert!(stream.is_root_media_expanded(500));
+        assert!(stream.is_root_media_zoomed(500));
+        let zoom_hash = stream.expansion_state_hash();
+        assert_ne!(zoom_hash, 0);
+        assert_ne!(zoom_hash, fit_hash);
+
+        // Zoom toggle again: FullResolution -> Fit
+        assert_eq!(stream.toggle_media_zoom(500, None), MediaExpansionMode::Fit);
+        assert_eq!(stream.root_media_expansion_mode(500), MediaExpansionMode::Fit);
+        assert_eq!(stream.expansion_state_hash(), fit_hash);
+
+        // Switch back to FullResolution, then normal left-click toggle -> collapses directly to Thumbnail!
+        assert_eq!(
+            stream.toggle_media_zoom(500, None),
+            MediaExpansionMode::FullResolution
+        );
+        assert!(!stream.toggle_media_expanded(500, None));
+        assert_eq!(
+            stream.root_media_expansion_mode(500),
+            MediaExpansionMode::Thumbnail
+        );
+        assert!(!stream.is_root_media_zoomed(500));
+        assert_eq!(stream.expansion_state_hash(), 0);
+
+        // Sub-item zoom toggle directly from Thumbnail -> FullResolution -> clear_expanded_media resets all
+        assert_eq!(
+            stream.toggle_media_zoom(500, Some(vec![500, 501])),
+            MediaExpansionMode::FullResolution
+        );
+        assert_eq!(
+            stream.media_expansion_mode(500, Some(&vec![500, 501])),
+            MediaExpansionMode::FullResolution
+        );
+        stream.clear_expanded_media();
+        assert_eq!(
+            stream.media_expansion_mode(500, Some(&vec![500, 501])),
+            MediaExpansionMode::Thumbnail
+        );
+        assert_eq!(stream.expansion_state_hash(), 0);
     }
 }

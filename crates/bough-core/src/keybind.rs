@@ -1518,10 +1518,13 @@ pub const STREAM_ACTION_TOP: &str = "stream_top";
 pub const STREAM_ACTION_BOTTOM: &str = "stream_bottom";
 /// Canonical action identifier for activating/opening the focused item in a [`crate::VirtualStream`].
 pub const STREAM_ACTION_ACTIVATE: &str = "stream_activate";
+/// Canonical action identifier for toggling `Fit ↔ 1:1` full-resolution inline media zoom on the
+/// focused item in a [`crate::VirtualStream`].
+pub const STREAM_ACTION_ZOOM_MEDIA: &str = "stream_zoom_media";
 
 /// Reusable single-chord and multi-chord stream navigation keybinding specs (`j`/`ArrowDown`,
-/// `k`/`ArrowUp`, `g g`/`Home`, `G`/`End`, `Enter`/`o`, all blocked while a text input holds focus)
-/// with zero [`ShellCommand`] collisions.
+/// `k`/`ArrowUp`, `g g`/`Home`, `G`/`End`, `Enter`/`o`, `z`, all blocked while a text input holds
+/// focus) with zero [`ShellCommand`] collisions.
 pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
     vec![
         PluginKeybindSpec {
@@ -1556,6 +1559,13 @@ pub fn default_stream_keybind_specs() -> Vec<PluginKeybindSpec> {
             action_id: STREAM_ACTION_ACTIVATE.to_string(),
             label: "Open Focused Item".to_string(),
             default_sequences: vec!["Enter".to_string(), "o".to_string()],
+            allow_while_input_focused: false,
+            category: Some("Stream Navigation".to_string()),
+        },
+        PluginKeybindSpec {
+            action_id: STREAM_ACTION_ZOOM_MEDIA.to_string(),
+            label: "Toggle Full-Resolution Media Zoom".to_string(),
+            default_sequences: vec!["z".to_string()],
             allow_while_input_focused: false,
             category: Some("Stream Navigation".to_string()),
         },

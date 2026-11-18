@@ -95,9 +95,18 @@ pub enum ShellMessage {
     MainWindowOpened(iced::window::Id),
     AppWindowOpened(iced::window::Id),
     DetachedPanelWindowOpened(iced::window::Id),
+    WindowOpened {
+        window_id: iced::window::Id,
+        position: Option<iced::Point>,
+        scale_factor: f32,
+    },
     WindowPositionUpdated {
         window_id: iced::window::Id,
         position: Option<iced::Point>,
+    },
+    WindowRescaled {
+        window_id: iced::window::Id,
+        scale_factor: f32,
     },
     WindowResized {
         window_id: iced::window::Id,
@@ -117,6 +126,7 @@ pub struct BrowserShell {
     pub(crate) router: ViewRouter,
     pub(crate) workspace: ShellWorkspace,
     pub(crate) chrome: HashMap<iced::window::Id, WindowChrome>,
+    pub(crate) window_scale_factors: HashMap<iced::window::Id, f32>,
     pub(crate) primary_os_window_opened: bool,
     pub(crate) media_cache: MediaCache,
     pub(crate) dockable_panels: HashMap<DockablePanelId, DockablePanelState>,
@@ -315,6 +325,7 @@ impl BrowserShell {
             router,
             workspace,
             chrome: HashMap::new(),
+            window_scale_factors: HashMap::new(),
             primary_os_window_opened: false,
             media_cache: MediaCache::new(),
             dockable_panels: HashMap::new(),
@@ -456,6 +467,23 @@ impl BrowserShell {
 
     pub fn window_ids(&self) -> &[iced::window::Id] {
         self.workspace.window_ids()
+    }
+
+    /// Returns the tracked HiDPI physical pixel scale factor for `window_id`, defaulting to `1.0`
+    /// before the OS emits `Opened` / `Rescaled` or in headless renders.
+    pub fn window_scale_factor(&self, window_id: iced::window::Id) -> f32 {
+        self.window_scale_factors
+            .get(&window_id)
+            .copied()
+            .unwrap_or(1.0)
+    }
+
+    fn normalize_scale_factor(scale_factor: f32) -> f32 {
+        if scale_factor.is_finite() && scale_factor > 0.0 {
+            scale_factor.clamp(0.25, 8.0)
+        } else {
+            1.0
+        }
     }
 
     /// Applies a [`TabModifyOp`] to the focused window and commits all resulting [`WorkspaceEffects`]
@@ -776,6 +804,9 @@ impl BrowserShell {
             return;
         }
         self.workspace.rekey_window(old_id, new_id);
+        if let Some(sf) = self.window_scale_factors.remove(&old_id) {
+            self.window_scale_factors.entry(new_id).or_insert(sf);
+        }
         if let Some(ch) = self.chrome.remove(&old_id) {
             self.chrome.insert(new_id, ch);
         } else if let Some(win) = self.workspace.window(new_id) {
@@ -2762,6 +2793,26 @@ impl BrowserShell {
                     }
                 })
             }
+            ShellMessage::WindowOpened {
+                window_id,
+                position,
+                scale_factor,
+            } => {
+                self.window_scale_factors
+                    .insert(window_id, Self::normalize_scale_factor(scale_factor));
+                self.update(ShellMessage::WindowPositionUpdated {
+                    window_id,
+                    position,
+                })
+            }
+            ShellMessage::WindowRescaled {
+                window_id,
+                scale_factor,
+            } => {
+                self.window_scale_factors
+                    .insert(window_id, Self::normalize_scale_factor(scale_factor));
+                Task::none()
+            }
             ShellMessage::WindowPositionUpdated {
                 window_id,
                 position,
@@ -2877,6 +2928,7 @@ impl BrowserShell {
                 self.close_browser_window_by_id(window_id, true)
             }
             ShellMessage::WindowClosed(window_id) => {
+                self.window_scale_factors.remove(&window_id);
                 if self.settings.on_window_closed(window_id) {
                     return Task::none();
                 }
@@ -4914,12 +4966,19 @@ impl BrowserShell {
             if let Some(active_tab) = tab_tree.get_active_tab() {
                 let is_priv = tab_tree.is_private_window || active_tab.is_private;
                 let search_state = self.search_states.get(&active_tab.id);
+                let eff_scale_factor = window_id
+                    .or_else(|| self.workspace.focused_id())
+                    .map(|wid| self.window_scale_factor(wid))
+                    .unwrap_or(1.0);
                 let view_ctx = PluginViewContext {
                     is_private: is_priv,
                     search: search_state,
                     palette: p,
                     window_size,
                     sidebar_width: if sidebar_visible { sidebar_width } else { 0.0 },
+                    scale_factor: eff_scale_factor,
+                    image_scaling_mode: self.settings.image_scaling_mode,
+                    modifiers: self.current_modifiers,
                 };
                 match &active_tab.kind {
                     ShellTabKind::Blank => {
@@ -5265,17 +5324,26 @@ impl BrowserShell {
     pub fn subscription(&self) -> Subscription<ShellMessage> {
         let events = iced::event::listen_with(|event, status, window_id| match event {
             iced::Event::Window(win_ev) => match win_ev {
-                iced::window::Event::Opened { position, .. } => {
-                    Some(ShellMessage::WindowPositionUpdated {
-                        window_id,
-                        position,
-                    })
-                }
+                iced::window::Event::Opened {
+                    position,
+                    scale_factor,
+                    ..
+                } => Some(ShellMessage::WindowOpened {
+                    window_id,
+                    position,
+                    scale_factor,
+                }),
                 iced::window::Event::Moved(pt) => Some(ShellMessage::WindowPositionUpdated {
                     window_id,
                     position: Some(pt),
                 }),
                 iced::window::Event::Focused => Some(ShellMessage::WindowFocused(window_id)),
+                iced::window::Event::Rescaled(scale_factor) => {
+                    Some(ShellMessage::WindowRescaled {
+                        window_id,
+                        scale_factor,
+                    })
+                }
                 iced::window::Event::Resized(sz) => Some(ShellMessage::WindowResized {
                     window_id,
                     width: sz.width,

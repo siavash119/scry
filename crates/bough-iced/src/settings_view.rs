@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use bough_core::{
-    CustomColors, KeybindCollision, PluginKeybindSpec, ShellCommand, ShellSettings, ThemePreset,
-    default_shell_keybinds, parse_keybind_sequence_csv,
+    CustomColors, ImageScalingMode, KeybindCollision, PluginKeybindSpec, ShellCommand,
+    ShellSettings, ThemePreset, default_shell_keybinds, parse_keybind_sequence_csv,
 };
 use iced::widget::{Space, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Size, Widget};
@@ -29,6 +29,11 @@ pub const SETTINGS_DETAIL_PANE_ID: &str = "bough_settings_detail_pane";
 
 /// Stable widget identifier for the fixed-height persistent bottom status footer.
 pub const SETTINGS_STATUS_FOOTER_ID: &str = "bough_settings_status_footer";
+
+/// Stable widget identifier for an [`ImageScalingMode`] selector button inside `SettingsWindow` / `SettingsTab`.
+pub fn settings_image_scaling_button_id(mode: ImageScalingMode) -> iced::widget::Id {
+    iced::widget::Id::from(format!("bough_settings_image_scaling_{}", mode.id()))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum ColorDraftKey {
@@ -110,6 +115,7 @@ pub(crate) enum ShellSettingsMessage {
         value: String,
     },
     ToggleKeepSidebarGlobal(bool),
+    SetImageScalingMode(ImageScalingMode),
     SetPluginThemeOverride {
         plugin_id: String,
         theme: Option<String>,
@@ -740,6 +746,43 @@ fn view_appearance_section<'a>(
         Some("Applies across Browser Shell chrome and plugins that follow the global theme."),
         None,
         global_body.boxed(),
+        &p,
+    ));
+
+    let mut scaling_row: iced::widget::Row<Element<'a, ShellSettingsMessage>> =
+        row![].spacing(6).align_y(Alignment::Center);
+    for &mode in ImageScalingMode::ALL {
+        let is_sel = shell_settings.image_scaling_mode == mode;
+        scaling_row = scaling_row.push(
+            container(toolbar_toggle_button(
+                mode.label(),
+                is_sel,
+                &p,
+                ShellSettingsMessage::SetImageScalingMode(mode),
+            ))
+            .id(settings_image_scaling_button_id(mode))
+            .boxed(),
+        );
+    }
+    let reset_scaling = (shell_settings.image_scaling_mode != ImageScalingMode::default()).then(|| {
+        (
+            "Reset".to_string(),
+            ShellSettingsMessage::SetImageScalingMode(ImageScalingMode::default()),
+        )
+    });
+    col = col.push(settings_card(
+        "Expanded Image Scaling",
+        Some(
+            "Tiled CPU resamples static expanded images with Catmull-Rom bicubic filtering to exact window physical pixels across seamless synchronous tiles; Direct GPU uploads uncapped full-resolution textures directly.",
+        ),
+        reset_scaling,
+        settings_row(
+            "Scaling Backend",
+            Some("Switch live to compare sharpness and scrolling performance."),
+            scaling_row.wrap().boxed(),
+            detail_width,
+            &p,
+        ),
         &p,
     ));
 

@@ -211,7 +211,8 @@ pub fn compute_expanded_media_scroll_delta(
 pub fn find_bounds(target: impl Into<Id>) -> impl Operation<Option<WidgetPlacement>> {
     struct FindBounds {
         target: Id,
-        current_scrollable: Option<(Vector, Rectangle)>,
+        active_scrollable: Option<(Vector, Rectangle)>,
+        pending_scrollable: Option<(Vector, Rectangle)>,
         placement: Option<WidgetPlacement>,
     }
 
@@ -220,9 +221,21 @@ pub fn find_bounds(target: impl Into<Id>) -> impl Operation<Option<WidgetPlaceme
             &mut self,
             operate: &mut dyn FnMut(&mut dyn Operation<Option<WidgetPlacement>>),
         ) {
+            let pushed = self.pending_scrollable.take();
+            let prev = self.active_scrollable;
+            if let Some((child_translation, child_bounds)) = pushed {
+                self.active_scrollable = Some(match prev {
+                    Some((parent_translation, parent_viewport)) => {
+                        (parent_translation + child_translation, parent_viewport)
+                    }
+                    None => (child_translation, child_bounds),
+                });
+            }
             if self.placement.is_none() {
                 operate(self);
             }
+            self.active_scrollable = prev;
+            self.pending_scrollable = None;
         }
 
         fn scrollable(
@@ -233,7 +246,7 @@ pub fn find_bounds(target: impl Into<Id>) -> impl Operation<Option<WidgetPlaceme
             translation: Vector,
             _state: &mut dyn operation::Scrollable,
         ) {
-            self.current_scrollable = Some((translation, bounds));
+            self.pending_scrollable = Some((translation, bounds));
         }
 
         fn container(&mut self, id: Option<&Id>, bounds: Rectangle, _viewport: &Rectangle) {
@@ -242,7 +255,7 @@ pub fn find_bounds(target: impl Into<Id>) -> impl Operation<Option<WidgetPlaceme
             }
 
             if id == Some(&self.target)
-                && let Some((translation, viewport_bounds)) = self.current_scrollable
+                && let Some((translation, viewport_bounds)) = self.active_scrollable
             {
                 let card_screen_bounds = bounds - translation;
                 self.placement = Some(WidgetPlacement {
@@ -259,7 +272,8 @@ pub fn find_bounds(target: impl Into<Id>) -> impl Operation<Option<WidgetPlaceme
 
     FindBounds {
         target: target.into(),
-        current_scrollable: None,
+        active_scrollable: None,
+        pending_scrollable: None,
         placement: None,
     }
 }
@@ -273,7 +287,8 @@ pub fn find_expanded_media_bounds(
     struct FindExpandedMediaBounds {
         media_target: Id,
         post_target: Option<Id>,
-        current_scrollable: Option<(Vector, Rectangle, f32)>,
+        active_scrollable: Option<(Vector, Rectangle, f32)>,
+        pending_scrollable: Option<(Vector, Rectangle, f32)>,
         media_screen_bounds: Option<Rectangle>,
         post_screen_bounds: Option<Rectangle>,
         resolved_viewport: Option<(Rectangle, f32)>,
@@ -291,9 +306,23 @@ pub fn find_expanded_media_bounds(
             &mut self,
             operate: &mut dyn FnMut(&mut dyn Operation<Option<ExpandedMediaPlacement>>),
         ) {
+            let pushed = self.pending_scrollable.take();
+            let prev = self.active_scrollable;
+            if let Some((child_translation, child_bounds, child_content_h)) = pushed {
+                self.active_scrollable = Some(match prev {
+                    Some((parent_translation, parent_viewport, parent_content_h)) => (
+                        parent_translation + child_translation,
+                        parent_viewport,
+                        parent_content_h,
+                    ),
+                    None => (child_translation, child_bounds, child_content_h),
+                });
+            }
             if !self.is_complete() {
                 operate(self);
             }
+            self.active_scrollable = prev;
+            self.pending_scrollable = None;
         }
 
         fn scrollable(
@@ -304,14 +333,14 @@ pub fn find_expanded_media_bounds(
             translation: Vector,
             _state: &mut dyn operation::Scrollable,
         ) {
-            self.current_scrollable = Some((translation, bounds, content.height));
+            self.pending_scrollable = Some((translation, bounds, content.height));
         }
 
         fn container(&mut self, id: Option<&Id>, bounds: Rectangle, _viewport: &Rectangle) {
             if self.is_complete() {
                 return;
             }
-            let Some((translation, viewport_bounds, content_h)) = self.current_scrollable else {
+            let Some((translation, viewport_bounds, content_h)) = self.active_scrollable else {
                 return;
             };
             if self.post_screen_bounds.is_none()
@@ -344,7 +373,8 @@ pub fn find_expanded_media_bounds(
     FindExpandedMediaBounds {
         media_target: media_target.into(),
         post_target,
-        current_scrollable: None,
+        active_scrollable: None,
+        pending_scrollable: None,
         media_screen_bounds: None,
         post_screen_bounds: None,
         resolved_viewport: None,

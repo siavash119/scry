@@ -8,9 +8,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, RwLock};
 
 use bough_core::{
-    CardWidthMode, DEFAULT_CARD_MAX_WIDTH, StreamPostLayoutCheck, StreamScrollTarget,
-    VIRTUAL_STREAM_CARD_SPACING, VIRTUAL_STREAM_SENTINEL_START, VIRTUAL_STREAM_THRESHOLD,
-    VirtualStream, VirtualStreamPlan, clamp_stream_item_key,
+    CardWidthMode, DEFAULT_CARD_MAX_WIDTH, MediaExpansionMode, StreamPostLayoutCheck,
+    StreamScrollTarget, VIRTUAL_STREAM_CARD_SPACING, VIRTUAL_STREAM_SENTINEL_START,
+    VIRTUAL_STREAM_THRESHOLD, VirtualStream, VirtualStreamPlan, clamp_stream_item_key,
     compute_virtual_stream_plan_with_spacing,
 };
 use iced::advanced::widget::Id;
@@ -551,6 +551,11 @@ pub enum VirtualStreamMessage<SubKey = ()> {
         item_key: u64,
         sub_key: Option<SubKey>,
     },
+    ToggleMediaZoom {
+        index: usize,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+    },
     ToggleBody {
         index: usize,
         item_key: u64,
@@ -588,6 +593,12 @@ pub enum VirtualStreamOutcome<SubKey = ()> {
         item_key: u64,
         sub_key: Option<SubKey>,
         is_expanded: bool,
+    },
+    MediaZoomToggled {
+        index: usize,
+        item_key: u64,
+        sub_key: Option<SubKey>,
+        mode: MediaExpansionMode,
     },
     BodyToggled {
         index: usize,
@@ -1187,6 +1198,30 @@ impl<SubKey> VirtualStreamController<SubKey> {
                         item_key: safe_key,
                         sub_key,
                         is_expanded,
+                    },
+                    Task::none(),
+                )
+            }
+            VirtualStreamMessage::ToggleMediaZoom {
+                index,
+                item_key,
+                sub_key,
+            } => {
+                let safe_key = clamp_stream_item_key(item_key);
+                let mode = self.stream.toggle_media_zoom(safe_key, sub_key.clone());
+                self.stream.pending_post_layout_check = Some(StreamPostLayoutCheck::ExpandedMedia {
+                    index,
+                    item_key: safe_key,
+                    sub_key: sub_key.clone(),
+                    is_expanded: mode.is_full_resolution(),
+                });
+                self.stream.suppress_next_scroll_focus_clamp = true;
+                (
+                    VirtualStreamOutcome::MediaZoomToggled {
+                        index,
+                        item_key: safe_key,
+                        sub_key,
+                        mode,
                     },
                     Task::none(),
                 )
