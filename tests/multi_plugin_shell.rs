@@ -6169,6 +6169,1354 @@ fn test_unified_feed_history_eviction_and_private_tab_and_window_immediate_purge
     assert!(!shell.has_unified_feed_state(priv_cid_live));
 }
 
+#[tokio::test]
+async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interference() {
+    use iced::advanced::Widget as _;
+    use iced::advanced::layout::{self, Layout};
+    use iced::advanced::renderer::{self, Headless};
+    use iced::advanced::shell::{Bus, Waker};
+    use iced::advanced::widget::{Operation, Tree};
+    use iced::advanced::{Shell, widget};
+    use iced::{Element, Rectangle, Size, Task, Widget};
+    use rschan::bough_core::{
+        DomainKeyCode, DomainNamedKey, FeedItem, KeyPressInput, NavAction, TabId, TabModifyOp,
+    };
+    use rschan::bough_iced::{
+        PluginOutcome, PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginUpdateContext,
+        PluginViewContext, ScrollAlignmentMode, ViewPlugin, VirtualStreamMessage, WidgetPlacement,
+        find_bounds, unified_feed_card_id, unified_feed_scroller_id,
+    };
+
+    #[derive(Debug, Default)]
+    struct ScopedTimelinePlugin;
+
+    impl ViewPlugin for ScopedTimelinePlugin {
+        type Route = String;
+        type Settings = ();
+        type Message = ();
+        type TabState = Vec<FeedItem>;
+
+        fn id(&self) -> &'static str {
+            "timeline"
+        }
+
+        fn name(&self) -> &'static str {
+            "Timeline"
+        }
+
+        fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+            PluginRouteMeta {
+                canonical_uri: Some(format!("timeline://{route}")),
+                default_title: format!("Timeline: {route}"),
+                icon: "📰".to_string(),
+                display_type: "Timeline".to_string(),
+            }
+        }
+
+        fn parse_url(
+            &mut self,
+            input: &str,
+            _active_route: Option<&Self::Route>,
+            _is_private: bool,
+        ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+            let slug = input.strip_prefix("timeline://")?;
+            Some((
+                NavAction::FocusOrOpen {
+                    title: format!("Timeline: {slug}"),
+                    route: slug.to_string(),
+                    focus: true,
+                },
+                Task::none(),
+            ))
+        }
+
+        fn update(
+            &mut self,
+            _ctx: PluginUpdateContext,
+            _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+            _msg: Self::Message,
+        ) -> PluginOutcome<Self::Route, Self::Message> {
+            PluginOutcome::none()
+        }
+
+        fn view<'a>(
+            &'a self,
+            _tab_id: TabId,
+            route: &Self::Route,
+            _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+            ctx: PluginViewContext<'a>,
+        ) -> Element<'a, Self::Message> {
+            iced::widget::text(format!("Timeline {route}"))
+                .color(ctx.palette.text_primary)
+                .boxed()
+        }
+
+        fn feed_items(
+            &self,
+            tab_id: TabId,
+            _route: &Self::Route,
+            snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+        ) -> Vec<FeedItem> {
+            snap.tab(tab_id).cloned().unwrap_or_default()
+        }
+    }
+
+    let sandbox = TestSandbox::new("unified_feed_scoped_keybinds");
+    let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+    let mut router = ViewRouter::new();
+    router.register_plugin(ScopedTimelinePlugin);
+    router.register_plugin(NotesPlugin::new());
+    router.register_plugin(ChanPlugin::new_plugin());
+    let (mut shell, _) = BrowserShell::new(profile, router);
+
+    // 1. Mixed Container in UnifiedFeed mode with 320 timeline items + 1 note item (321 total)
+    let container_id = shell
+        .modify_focused_tab(TabModifyOp::AddContainer {
+            parent_id: None,
+            title: "Triage Feed".to_string(),
+            select: true,
+        })
+        .0
+        .expect("container_id");
+
+    let tl_route = "inbox".to_string();
+    let tl_meta = shell
+        .plugin::<ScopedTimelinePlugin>("timeline")
+        .expect("timeline")
+        .route_meta(&tl_route);
+    let tl_tab_id = shell
+        .modify_focused_tab(TabModifyOp::AddTab {
+            parent_id: Some(container_id),
+            title: "Inbox".to_string(),
+            kind: ShellTabKind::View(
+                PluginRoute::from_typed("timeline", tl_meta, &tl_route).expect("tl route"),
+            ),
+            force_private: false,
+            select: false,
+        })
+        .0
+        .expect("tl_tab_id");
+
+    let notes_route = NotesRoute {
+        slug: "welcome".to_string(),
+    };
+    let notes_meta = shell
+        .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+        .expect("notes")
+        .route_meta(&notes_route);
+    let notes_tab_id = shell
+        .modify_focused_tab(TabModifyOp::AddTab {
+            parent_id: Some(container_id),
+            title: "Welcome Note".to_string(),
+            kind: ShellTabKind::View(
+                PluginRoute::from_typed(NOTES_PLUGIN_ID, notes_meta, &notes_route)
+                    .expect("notes route"),
+            ),
+            force_private: false,
+            select: false,
+        })
+        .0
+        .expect("notes_tab_id");
+
+    let items: Vec<FeedItem> = (0..320)
+        .map(|i| FeedItem {
+            id: format!("item_{i}"),
+            plugin_id: "timeline".to_string(),
+            plugin_badge: "📰".to_string(),
+            source_tab_id: tl_tab_id,
+            source_label: "Inbox".to_string(),
+            author: Some(format!("Author {i}")),
+            title: Some(format!("Story #{i}")),
+            body_summary: format!("Body summary line for virtualized triage item #{i}."),
+            timestamp_unix: 2_000_000_000 - (i as i64),
+            timestamp_display: format!("10:{:02}", i % 60),
+            thumbnail_path: None,
+            is_unread: false,
+            is_highlighted: false,
+            target_url: format!("timeline://story-{i}"),
+        })
+        .collect();
+    shell
+        .plugin_tabs_mut::<ScopedTimelinePlugin>("timeline")
+        .expect("timeline tabs")
+        .insert(tl_tab_id, items, false);
+
+    // Also add a standalone ChanPlugin Thread tab + a homogeneous ChanPlugin Container tab
+    let chan_route = rschan::model::tab::ChanRoute::Thread {
+        board_code: "g".to_string(),
+        thread_no: 500100,
+        title: "Rust Thread".to_string(),
+        site: "4chan".to_string(),
+    };
+    let chan_meta = shell
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan")
+        .route_meta(&chan_route);
+    let chan_tab_id = shell
+        .modify_focused_tab(TabModifyOp::AddTab {
+            parent_id: None,
+            title: "/g/ - Rust Thread".to_string(),
+            kind: ShellTabKind::View(
+                PluginRoute::from_typed(CHAN_PLUGIN_ID, chan_meta.clone(), &chan_route)
+                    .expect("chan route"),
+            ),
+            force_private: false,
+            select: false,
+        })
+        .0
+        .expect("chan_tab_id");
+
+    let sample_thread = Thread {
+        posts: vec![
+            Post {
+                no: 500100,
+                resto: 0,
+                time: 1_710_000_100,
+                name: "Anonymous".to_string(),
+                com: Some("First post".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 500101,
+                resto: 500100,
+                time: 1_710_000_200,
+                name: "Anonymous".to_string(),
+                com: Some("Second post".to_string()),
+                ..Default::default()
+            },
+            Post {
+                no: 500102,
+                resto: 500100,
+                time: 1_710_000_300,
+                name: "Anonymous".to_string(),
+                com: Some("Third post".to_string()),
+                ..Default::default()
+            },
+        ],
+    };
+    let _ = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        rschan::gui::app::Message::ThreadLoaded {
+            tab_id: chan_tab_id,
+            result: Ok(sample_thread.clone()),
+        },
+    );
+
+    let hom_cid = shell
+        .modify_focused_tab(TabModifyOp::AddContainer {
+            parent_id: None,
+            title: "Chan Homogeneous".to_string(),
+            select: false,
+        })
+        .0
+        .expect("hom_cid");
+    let hom_child_id = shell
+        .modify_focused_tab(TabModifyOp::AddTab {
+            parent_id: Some(hom_cid),
+            title: "/g/ - Hom Child".to_string(),
+            kind: ShellTabKind::View(
+                PluginRoute::from_typed(CHAN_PLUGIN_ID, chan_meta, &chan_route)
+                    .expect("chan route"),
+            ),
+            force_private: false,
+            select: false,
+        })
+        .0
+        .expect("hom_child_id");
+    let _ = shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        rschan::gui::app::Message::ThreadLoaded {
+            tab_id: hom_child_id,
+            result: Ok(sample_thread),
+        },
+    );
+
+    // Select the UnifiedFeed container
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(
+        container_id,
+    )));
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(0));
+
+    let renderer = <iced::Renderer as Headless>::new(
+        renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("headless renderer");
+    let win_size = Size::new(1280.0, 720.0);
+    let limits = layout::Limits::new(Size::ZERO, win_size);
+    let viewport = Rectangle::with_size(win_size);
+
+    let locate = |shell: &BrowserShell,
+                  tree: &mut Tree,
+                  target_id: iced::widget::Id|
+     -> Option<WidgetPlacement> {
+        let mut root = shell.view();
+        tree.diff(&mut root);
+        root.layout(tree, &renderer, &limits);
+        let mut op = find_bounds(target_id);
+        root.operate(
+            tree,
+            Layout::new(tree.size),
+            &viewport,
+            &renderer,
+            &mut widget::operation::black_box(&mut op),
+        );
+        match op.finish() {
+            widget::operation::Outcome::Some(p) => p,
+            _ => None,
+        }
+    };
+
+    let pump_redraw = |shell: &mut BrowserShell, tree: &mut Tree| {
+        let msgs = {
+            let mut root = shell.view();
+            tree.diff(&mut root);
+            root.layout(tree, &renderer, &limits);
+            let sz = tree.size;
+            let mut bus = Bus::new();
+            let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+            root.update(
+                tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(
+                    std::time::Instant::now(),
+                )),
+                Layout::new(sz),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut ui_shell,
+                &viewport,
+            );
+            drop(ui_shell);
+            bus.into_iter().collect::<Vec<_>>()
+        };
+        for m in msgs {
+            let _ = shell.update(m);
+        }
+    };
+
+    let settle_step = |shell: &mut BrowserShell,
+                       tree: &mut Tree,
+                       cid: TabId,
+                       mode: ScrollAlignmentMode| {
+        let scroller = unified_feed_scroller_id(cid);
+        for clear_realign in [false, true] {
+            let Some(f_idx) = shell.unified_feed_focused_idx(cid) else {
+                return;
+            };
+            let placement = locate(shell, tree, unified_feed_card_id(cid, f_idx));
+            let prev_y = shell.unified_feed_scroll_y(cid).unwrap_or(0.0);
+            let _ = shell.update(ShellMessage::DefaultView(
+                DefaultViewMessage::UnifiedFeedStream {
+                    container_id: cid,
+                    message: VirtualStreamMessage::BoundsResolved {
+                        placement,
+                        mode,
+                        clear_realign,
+                    },
+                },
+            ));
+            let new_y = shell.unified_feed_scroll_y(cid).unwrap_or(0.0);
+            let dy = new_y - prev_y;
+            if dy.abs() > 0.1 {
+                struct ScrollByY {
+                    target: iced::widget::Id,
+                    dy: f32,
+                }
+                impl Operation<()> for ScrollByY {
+                    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+                        operate(self);
+                    }
+                    fn scrollable(
+                        &mut self,
+                        id: Option<&iced::widget::Id>,
+                        bounds: Rectangle,
+                        content: Size,
+                        _translation: iced::Vector,
+                        state: &mut dyn widget::operation::Scrollable,
+                    ) {
+                        if id == Some(&self.target) {
+                            state.scroll_by(
+                                iced::widget::operation::scrollable::AbsoluteOffset {
+                                    x: 0.0,
+                                    y: self.dy,
+                                },
+                                iced::widget::operation::Animation::Instant,
+                                bounds,
+                                content,
+                            );
+                        }
+                    }
+                }
+                {
+                    let mut root = shell.view();
+                    tree.diff(&mut root);
+                    root.layout(tree, &renderer, &limits);
+                    let mut op = ScrollByY {
+                        target: scroller.clone(),
+                        dy,
+                    };
+                    root.operate(
+                        tree,
+                        Layout::new(tree.size),
+                        &viewport,
+                        &renderer,
+                        &mut widget::operation::black_box(&mut op),
+                    );
+                }
+                pump_redraw(shell, tree);
+            }
+        }
+    };
+
+    let snap_scroller = |shell: &mut BrowserShell, tree: &mut Tree, cid: TabId, to_end: bool| {
+        struct SnapRel {
+            target: iced::widget::Id,
+            to_end: bool,
+        }
+        impl Operation<()> for SnapRel {
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+                operate(self);
+            }
+            fn scrollable(
+                &mut self,
+                id: Option<&iced::widget::Id>,
+                bounds: Rectangle,
+                content: Size,
+                _translation: iced::Vector,
+                state: &mut dyn widget::operation::Scrollable,
+            ) {
+                if id == Some(&self.target) {
+                    let rel = if self.to_end {
+                        iced::widget::operation::scrollable::RelativeOffset::END
+                    } else {
+                        iced::widget::operation::scrollable::RelativeOffset::START
+                    };
+                    state.snap_to(
+                        rel.into(),
+                        iced::widget::operation::Animation::Instant,
+                        bounds,
+                        content,
+                    );
+                }
+            }
+        }
+        {
+            let mut root = shell.view();
+            tree.diff(&mut root);
+            root.layout(tree, &renderer, &limits);
+            let mut op = SnapRel {
+                target: unified_feed_scroller_id(cid),
+                to_end,
+            };
+            root.operate(
+                tree,
+                Layout::new(tree.size),
+                &viewport,
+                &renderer,
+                &mut widget::operation::black_box(&mut op),
+            );
+        }
+        pump_redraw(shell, tree);
+    };
+
+    let mut ui_tree = Tree::empty();
+    pump_redraw(&mut shell, &mut ui_tree);
+
+    // 2. Step down 12 times with 'j' and twice with 'ArrowDown' -> focused_idx == 14, scrolled into view
+    for _ in 0..12 {
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: None,
+            input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+            is_input_focused: false,
+        });
+        settle_step(
+            &mut shell,
+            &mut ui_tree,
+            container_id,
+            ScrollAlignmentMode::FocusStep { is_down: true },
+        );
+    }
+    for _ in 0..2 {
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: None,
+            input: KeyPressInput::named(DomainNamedKey::ArrowDown, DomainKeyCode::ArrowDown),
+            is_input_focused: false,
+        });
+        settle_step(
+            &mut shell,
+            &mut ui_tree,
+            container_id,
+            ScrollAlignmentMode::FocusStep { is_down: true },
+        );
+    }
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(14));
+    assert!(
+        shell.unified_feed_scroll_y(container_id).unwrap_or(0.0) > 100.0,
+        "Stepping to card #14 must scroll UnifiedFeed downward"
+    );
+    let card14 = locate(&shell, &mut ui_tree, unified_feed_card_id(container_id, 14))
+        .expect("card 14 mounted");
+    assert!(
+        card14.card_screen_bounds.y >= card14.viewport_screen_bounds.y - 1.0
+            && card14.card_screen_bounds.y + card14.card_screen_bounds.height
+                <= card14.viewport_screen_bounds.y + card14.viewport_screen_bounds.height + 1.0,
+        "Card #14 must be scrolled cleanly inside viewport: {:?}",
+        card14
+    );
+
+    // Step backward with 'k' and 'ArrowUp' -> focused_idx == 12
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("k", DomainKeyCode::KeyK),
+        is_input_focused: false,
+    });
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::named(DomainNamedKey::ArrowUp, DomainKeyCode::ArrowUp),
+        is_input_focused: false,
+    });
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(12));
+
+    // Jump to bottom with 'G' -> focused_idx == 320 (last of 321 items) and tail card mounted in view
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("G", DomainKeyCode::KeyG).with_shift(),
+        is_input_focused: false,
+    });
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(320));
+    snap_scroller(&mut shell, &mut ui_tree, container_id, true);
+    let card320 = locate(&shell, &mut ui_tree, unified_feed_card_id(container_id, 320))
+        .expect("tail card 320 mounted after G");
+    assert!(
+        card320.card_screen_bounds.y + card320.card_screen_bounds.height
+            <= card320.viewport_screen_bounds.y + card320.viewport_screen_bounds.height + 2.0
+    );
+
+    // Jump to top with 'g g' (first 'g' stays at 320, second 'g' jumps to 0)
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        shell.unified_feed_focused_idx(container_id),
+        Some(320),
+        "Single 'g' on UnifiedFeed must wait for second 'g' in 'g g' sequence"
+    );
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(0));
+    assert_eq!(shell.unified_feed_scroll_y(container_id), Some(0.0));
+    snap_scroller(&mut shell, &mut ui_tree, container_id, false);
+
+    // 'End' and 'Home' also jump to bottom and top
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::named(DomainNamedKey::End, DomainKeyCode::End),
+        is_input_focused: false,
+    });
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(320));
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::named(DomainNamedKey::Home, DomainKeyCode::Home),
+        is_input_focused: false,
+    });
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(0));
+
+    // 3. Input-focused & modal-overlay guard on UnifiedFeed
+    for blocked in [
+        KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        KeyPressInput::char("G", DomainKeyCode::KeyG).with_shift(),
+        KeyPressInput::named(DomainNamedKey::Enter, DomainKeyCode::Enter),
+        KeyPressInput::char("o", DomainKeyCode::KeyO),
+    ] {
+        let _ = shell.update(ShellMessage::KeyPressed {
+            window_id: None,
+            input: blocked,
+            is_input_focused: true,
+        });
+    }
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(0));
+    assert_eq!(
+        shell.focused_tree().expect("tree").active_tab_id,
+        Some(container_id)
+    );
+
+    // Open closed-history chrome overlay -> stream keys are suppressed while modal overlay is open
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::ToggleHistory));
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        shell.unified_feed_focused_idx(container_id),
+        Some(0),
+        "Modal history overlay must suppress UnifiedFeed stream keybinds"
+    );
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::CloseOverlay));
+
+    // 4. 'Enter' and 'o' open the focused FeedItem as a focused child tab
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(2));
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::named(DomainNamedKey::Enter, DomainKeyCode::Enter),
+        is_input_focused: false,
+    });
+    let opened_enter = shell
+        .focused_tree()
+        .expect("tree")
+        .get_active_tab()
+        .expect("active tab");
+    assert_eq!(opened_enter.parent_id, Some(tl_tab_id));
+    assert_eq!(
+        opened_enter.kind.canonical_uri().as_deref(),
+        Some("timeline://story-2")
+    );
+
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(
+        container_id,
+    )));
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(3));
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("o", DomainKeyCode::KeyO),
+        is_input_focused: false,
+    });
+    let opened_o = shell
+        .focused_tree()
+        .expect("tree")
+        .get_active_tab()
+        .expect("active tab");
+    assert_eq!(opened_o.parent_id, Some(tl_tab_id));
+    assert_eq!(
+        opened_o.kind.canonical_uri().as_deref(),
+        Some("timeline://story-3")
+    );
+
+    // 5. Non-interference on ViewPlugin tabs & homogeneous containers
+    // 5a. ChanPlugin Thread tab: 'j' moves ChanPlugin focus 0 -> 1, single 'g' jumps ChanPlugin 1 -> 0,
+    //     while UnifiedFeed container focus stays untouched at 3!
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(
+        chan_tab_id,
+    )));
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tab_id))
+            .map(|s| s.focused_idx),
+        Some(1)
+    );
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(3));
+
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("g", DomainKeyCode::KeyG),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(chan_tab_id))
+            .map(|s| s.focused_idx),
+        Some(0),
+        "Single 'g' on ChanPlugin tab must execute ChanPlugin NavigateTop without UnifiedFeed 'g g' interference"
+    );
+
+    // 5b. NotesPlugin tab: 'j' and 'o' do not touch UnifiedFeed, and 'a' triggers NotesPlugin new_note
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(
+        notes_tab_id,
+    )));
+    let tab_count_before = shell.focused_tree().expect("tree").nodes.len();
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("o", DomainKeyCode::KeyO),
+        is_input_focused: false,
+    });
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(3));
+    assert_eq!(
+        shell.focused_tree().expect("tree").nodes.len(),
+        tab_count_before
+    );
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("a", DomainKeyCode::KeyA),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        shell.focused_tree().expect("tree").nodes.len(),
+        tab_count_before + 1,
+        "NotesPlugin 'a' (new_note) must remain unaffected"
+    );
+
+    // 5c. Homogeneous ChanPlugin container: in PluginMerged mode 'j' drives ChanPlugin;
+    //     when explicitly switched to UnifiedFeed mode, 'j' drives UnifiedFeed instead!
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(hom_cid)));
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(hom_cid))
+            .map(|s| s.focused_idx),
+        Some(1)
+    );
+    let _ = shell.update(ShellMessage::DefaultView(
+        DefaultViewMessage::SetContainerMode(hom_cid, ContainerViewMode::UnifiedFeed),
+    ));
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: None,
+        input: KeyPressInput::char("j", DomainKeyCode::KeyJ),
+        is_input_focused: false,
+    });
+    assert_eq!(
+        shell.unified_feed_focused_idx(hom_cid),
+        Some(1),
+        "Homogeneous container switched to UnifiedFeed mode must route 'j' to UnifiedFeed"
+    );
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(hom_cid))
+            .map(|s| s.focused_idx),
+        Some(1),
+        "ChanPlugin merged container focus must not advance while container is in UnifiedFeed mode"
+    );
+}
+
+#[tokio::test]
+async fn test_unified_feed_search_bar_match_counts_badges_and_offscreen_jump() {
+    use iced::advanced::Widget as _;
+    use iced::advanced::layout::{self, Layout};
+    use iced::advanced::renderer::{self, Headless};
+    use iced::advanced::shell::{Bus, Waker};
+    use iced::advanced::widget::{Operation, Tree};
+    use iced::advanced::{Shell, widget};
+    use iced::{Element, Rectangle, Size, Task, Widget};
+    use rschan::bough_core::{
+        DomainKeyCode, FeedItem, KeyPressInput, NavAction, TabId, TabModifyOp,
+    };
+    use rschan::bough_iced::{
+        FocusSelectAllRecorder, PluginOutcome, PluginRouteMeta, PluginSnapshot, PluginStateRef,
+        PluginUpdateContext, PluginViewContext, ScrollAlignmentMode, SearchStatus, ViewPlugin,
+        VirtualStreamMessage, WidgetPlacement, bottom_search_input_id, find_bounds,
+        unified_feed_card_id, unified_feed_scroller_id,
+    };
+
+    #[derive(Debug, Default)]
+    struct SearchTimelinePlugin;
+
+    impl ViewPlugin for SearchTimelinePlugin {
+        type Route = String;
+        type Settings = ();
+        type Message = ();
+        type TabState = Vec<FeedItem>;
+
+        fn id(&self) -> &'static str {
+            "timeline"
+        }
+
+        fn name(&self) -> &'static str {
+            "Timeline"
+        }
+
+        fn route_meta(&self, route: &Self::Route) -> PluginRouteMeta {
+            PluginRouteMeta {
+                canonical_uri: Some(format!("timeline://{route}")),
+                default_title: format!("Timeline: {route}"),
+                icon: "📰".to_string(),
+                display_type: "Timeline".to_string(),
+            }
+        }
+
+        fn parse_url(
+            &mut self,
+            input: &str,
+            _active_route: Option<&Self::Route>,
+            _is_private: bool,
+        ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+            let slug = input.strip_prefix("timeline://")?;
+            Some((
+                NavAction::FocusOrOpen {
+                    title: format!("Timeline: {slug}"),
+                    route: slug.to_string(),
+                    focus: true,
+                },
+                Task::none(),
+            ))
+        }
+
+        fn update(
+            &mut self,
+            _ctx: PluginUpdateContext,
+            _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+            _msg: Self::Message,
+        ) -> PluginOutcome<Self::Route, Self::Message> {
+            PluginOutcome::none()
+        }
+
+        fn view<'a>(
+            &'a self,
+            _tab_id: TabId,
+            route: &Self::Route,
+            _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+            ctx: PluginViewContext<'a>,
+        ) -> Element<'a, Self::Message> {
+            iced::widget::text(format!("Timeline {route}"))
+                .color(ctx.palette.text_primary)
+                .boxed()
+        }
+
+        fn feed_items(
+            &self,
+            tab_id: TabId,
+            _route: &Self::Route,
+            snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+        ) -> Vec<FeedItem> {
+            snap.tab(tab_id).cloned().unwrap_or_default()
+        }
+    }
+
+    let sandbox = TestSandbox::new("unified_feed_search_bar");
+    let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
+    let mut router = ViewRouter::new();
+    router.register_plugin(SearchTimelinePlugin);
+    router.register_plugin(NotesPlugin::new());
+    let (mut shell, _) = BrowserShell::new(profile, router);
+    let main_wid = shell.primary_window_id().expect("primary window id");
+
+    let container_id = shell
+        .modify_focused_tab(TabModifyOp::AddContainer {
+            parent_id: None,
+            title: "Searchable Feed".to_string(),
+            select: true,
+        })
+        .0
+        .expect("container_id");
+
+    let tl_route = "all".to_string();
+    let tl_meta = shell
+        .plugin::<SearchTimelinePlugin>("timeline")
+        .expect("timeline")
+        .route_meta(&tl_route);
+    let tl_tab_id = shell
+        .modify_focused_tab(TabModifyOp::AddTab {
+            parent_id: Some(container_id),
+            title: "All Stream".to_string(),
+            kind: ShellTabKind::View(
+                PluginRoute::from_typed("timeline", tl_meta, &tl_route).expect("tl route"),
+            ),
+            force_private: false,
+            select: false,
+        })
+        .0
+        .expect("tl_tab_id");
+
+    let notes_route = NotesRoute {
+        slug: "welcome".to_string(),
+    };
+    let notes_meta = shell
+        .plugin::<NotesPlugin>(NOTES_PLUGIN_ID)
+        .expect("notes")
+        .route_meta(&notes_route);
+    let _notes_tab_id = shell
+        .modify_focused_tab(TabModifyOp::AddTab {
+            parent_id: Some(container_id),
+            title: "Welcome Note".to_string(),
+            kind: ShellTabKind::View(
+                PluginRoute::from_typed(NOTES_PLUGIN_ID, notes_meta, &notes_route)
+                    .expect("notes route"),
+            ),
+            force_private: false,
+            select: false,
+        })
+        .0
+        .expect("notes_tab_id");
+
+    // 320 timeline items with highest timestamps (indices 0..320; welcome note lands at 320):
+    // Seed "zephyr" (case-varied) at exactly 4 indices across all 4 searchable fields:
+    //   - index 5:   title ("Zephyr Kernel Release") + unique token "title_only_token"
+    //   - index 140: author ("Dr. ZEPHYR") + unique token "author_only_token"
+    //   - index 210: body_summary ("...zephyr telemetry...") + unique token "body_only_token"
+    //   - index 295: source_label ("Zephyr-Alerts") + unique token "source_only_token"
+    let generated_items: Vec<FeedItem> = (0..320)
+        .map(|i| FeedItem {
+            id: format!("s_item_{i}"),
+            plugin_id: "timeline".to_string(),
+            plugin_badge: "📰".to_string(),
+            source_tab_id: tl_tab_id,
+            source_label: if i == 295 {
+                "Zephyr-Alerts source_only_token".to_string()
+            } else {
+                "General Feed".to_string()
+            },
+            author: Some(if i == 140 {
+                "Dr. ZEPHYR author_only_token".to_string()
+            } else {
+                format!("Reporter {i}")
+            }),
+            title: Some(if i == 5 {
+                "Zephyr Kernel Release title_only_token".to_string()
+            } else {
+                format!("Dispatch #{i}")
+            }),
+            body_summary: if i == 210 {
+                "Deep dive into zephyr telemetry body_only_token across nodes.".to_string()
+            } else {
+                format!("Standard dispatch summary line for item #{i}.")
+            },
+            timestamp_unix: 2_000_000_000 - (i as i64),
+            timestamp_display: format!("11:{:02}", i % 60),
+            thumbnail_path: None,
+            is_unread: false,
+            is_highlighted: false,
+            target_url: format!("timeline://dispatch-{i}"),
+        })
+        .collect();
+    shell
+        .plugin_tabs_mut::<SearchTimelinePlugin>("timeline")
+        .expect("timeline tabs")
+        .insert(tl_tab_id, generated_items, false);
+
+    let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::TabSelected(
+        container_id,
+    )));
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        renderer::Settings::default(),
+        Some("tiny-skia"),
+    )
+    .await
+    .expect("headless renderer");
+    let win_size = Size::new(1280.0, 720.0);
+    let limits = layout::Limits::new(Size::ZERO, win_size);
+    let viewport = Rectangle::with_size(win_size);
+    let palette = shell.global_palette();
+    let hl_r = (palette.match_highlight.r * 255.0).round() as i32;
+    let hl_g = (palette.match_highlight.g * 255.0).round() as i32;
+    let hl_b = (palette.match_highlight.b * 255.0).round() as i32;
+
+    let locate = |shell: &BrowserShell,
+                  tree: &mut Tree,
+                  renderer: &iced::Renderer,
+                  target_id: iced::widget::Id|
+     -> Option<WidgetPlacement> {
+        let mut root = shell.view_window(main_wid);
+        tree.diff(&mut root);
+        root.layout(tree, renderer, &limits);
+        let mut op = find_bounds(target_id);
+        root.operate(
+            tree,
+            Layout::new(tree.size),
+            &viewport,
+            renderer,
+            &mut widget::operation::black_box(&mut op),
+        );
+        match op.finish() {
+            widget::operation::Outcome::Some(p) => p,
+            _ => None,
+        }
+    };
+
+    let count_highlight_pixels_in = |shell: &BrowserShell,
+                                     tree: &mut Tree,
+                                     renderer: &mut iced::Renderer,
+                                     regions: &[Rectangle]|
+     -> Vec<usize> {
+        let mut union_rect = regions.first().copied().unwrap_or(viewport);
+        for r in regions.iter().skip(1) {
+            let x0 = union_rect.x.min(r.x);
+            let y0 = union_rect.y.min(r.y);
+            let x1 = (union_rect.x + union_rect.width).max(r.x + r.width);
+            let y1 = (union_rect.y + union_rect.height).max(r.y + r.height);
+            union_rect = Rectangle::new(iced::Point::new(x0, y0), Size::new(x1 - x0, y1 - y0));
+        }
+        let mut root = shell.view_window(main_wid);
+        tree.diff(&mut root);
+        root.layout(tree, renderer, &limits);
+        <iced::Renderer as iced::advanced::Renderer>::reset(renderer, union_rect);
+        root.draw(
+            tree,
+            renderer,
+            &iced::Theme::Dark,
+            &iced::advanced::renderer::Style {
+                text_color: palette.text_primary,
+            },
+            Layout::new(tree.size),
+            iced::advanced::mouse::Cursor::Unavailable,
+            &union_rect,
+        );
+        let rgba = <iced::Renderer as Headless>::screenshot(
+            renderer,
+            Size::new(1280, 720),
+            1.0,
+            palette.bg_base,
+        );
+        regions
+            .iter()
+            .map(|region| {
+                let x0 = (region.x.floor() as isize).clamp(0, 1280) as usize;
+                let y0 = (region.y.floor() as isize).clamp(0, 720) as usize;
+                let x1 = ((region.x + region.width).ceil() as isize).clamp(0, 1280) as usize;
+                let y1 = ((region.y + region.height).ceil() as isize).clamp(0, 720) as usize;
+                let mut hits = 0usize;
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let off = (y * 1280 + x) * 4;
+                        if let Some(px) = rgba.get(off..off + 4)
+                            && (px[0] as i32 - hl_r).abs() <= 8
+                            && (px[1] as i32 - hl_g).abs() <= 8
+                            && (px[2] as i32 - hl_b).abs() <= 8
+                        {
+                            hits += 1;
+                        }
+                    }
+                }
+                hits
+            })
+            .collect()
+    };
+
+    let settle_align_top = |shell: &mut BrowserShell,
+                            tree: &mut Tree,
+                            renderer: &iced::Renderer,
+                            cid: TabId| {
+        let scroller = unified_feed_scroller_id(cid);
+        let mode = ScrollAlignmentMode::AlignEdge { align_top: true };
+        for clear_realign in [false, true] {
+            let Some(f_idx) = shell.unified_feed_focused_idx(cid) else {
+                return;
+            };
+            let placement = locate(shell, tree, renderer, unified_feed_card_id(cid, f_idx));
+            let prev_y = shell.unified_feed_scroll_y(cid).unwrap_or(0.0);
+            let _ = shell.update(ShellMessage::DefaultView(
+                DefaultViewMessage::UnifiedFeedStream {
+                    container_id: cid,
+                    message: VirtualStreamMessage::BoundsResolved {
+                        placement,
+                        mode,
+                        clear_realign,
+                    },
+                },
+            ));
+            let new_y = shell.unified_feed_scroll_y(cid).unwrap_or(0.0);
+            let dy = new_y - prev_y;
+            if dy.abs() > 0.1 {
+                struct ScrollByY {
+                    target: iced::widget::Id,
+                    dy: f32,
+                }
+                impl Operation<()> for ScrollByY {
+                    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<()>)) {
+                        operate(self);
+                    }
+                    fn scrollable(
+                        &mut self,
+                        id: Option<&iced::widget::Id>,
+                        bounds: Rectangle,
+                        content: Size,
+                        _translation: iced::Vector,
+                        state: &mut dyn widget::operation::Scrollable,
+                    ) {
+                        if id == Some(&self.target) {
+                            state.scroll_by(
+                                iced::widget::operation::scrollable::AbsoluteOffset {
+                                    x: 0.0,
+                                    y: self.dy,
+                                },
+                                iced::widget::operation::Animation::Instant,
+                                bounds,
+                                content,
+                            );
+                        }
+                    }
+                }
+                {
+                    let mut root = shell.view_window(main_wid);
+                    tree.diff(&mut root);
+                    root.layout(tree, renderer, &limits);
+                    let mut op = ScrollByY {
+                        target: scroller.clone(),
+                        dy,
+                    };
+                    root.operate(
+                        tree,
+                        Layout::new(tree.size),
+                        &viewport,
+                        renderer,
+                        &mut widget::operation::black_box(&mut op),
+                    );
+                }
+                let msgs = {
+                    let mut root = shell.view_window(main_wid);
+                    tree.diff(&mut root);
+                    root.layout(tree, renderer, &limits);
+                    let sz = tree.size;
+                    let mut bus = Bus::new();
+                    let mut ui_shell = Shell::new(&iced::window::Headless, Waker::noop(), &mut bus);
+                    root.update(
+                        tree,
+                        &iced::Event::Window(iced::window::Event::RedrawRequested(
+                            std::time::Instant::now(),
+                        )),
+                        Layout::new(sz),
+                        iced::mouse::Cursor::Unavailable,
+                        renderer,
+                        &mut ui_shell,
+                        &viewport,
+                    );
+                    drop(ui_shell);
+                    bus.into_iter().collect::<Vec<_>>()
+                };
+                for m in msgs {
+                    let _ = shell.update(m);
+                }
+            }
+        }
+    };
+
+    let mut ui_tree = Tree::empty();
+    let recorder = FocusSelectAllRecorder::new();
+
+    // 1. Opening bottom SearchBar via BOTH `Ctrl+f` (even with input focused) and `/` on UnifiedFeed
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(main_wid),
+        input: KeyPressInput::char("f", DomainKeyCode::KeyF).with_ctrl(),
+        is_input_focused: true,
+    });
+    assert!(
+        shell.is_search_open(),
+        "Ctrl+f on an active UnifiedFeed tab must open the bottom SearchBar"
+    );
+    assert_eq!(recorder.take(), vec![bottom_search_input_id(Some(main_wid))]);
+
+    let _ = shell.update(ShellMessage::SearchBar(SearchBarMessage::Close));
+    assert!(!shell.is_search_open());
+
+    let _ = shell.update(ShellMessage::KeyPressed {
+        window_id: Some(main_wid),
+        input: KeyPressInput::char("/", DomainKeyCode::Slash),
+        is_input_focused: false,
+    });
+    assert!(shell.is_search_open());
+    assert_eq!(recorder.take(), vec![bottom_search_input_id(Some(main_wid))]);
+
+    // 2. Verify individual field matching (title, author, body_summary, source_label) & combined count
+    for field_token in [
+        "title_only_token",
+        "author_only_token",
+        "body_only_token",
+        "source_only_token",
+    ] {
+        let _ = shell.update(ShellMessage::SearchBar(SearchBarMessage::QueryChanged(
+            field_token.to_string(),
+        )));
+        assert_eq!(
+            shell.unified_feed_search_status(container_id).match_count,
+            1,
+            "UnifiedFeed search must match {field_token}"
+        );
+    }
+
+    let _ = shell.update(ShellMessage::SearchBar(SearchBarMessage::QueryChanged(
+        "zephyr".to_string(),
+    )));
+    assert_eq!(
+        shell.unified_feed_search_status(container_id),
+        SearchStatus {
+            match_count: 4,
+            current_match_idx: None,
+        }
+    );
+    let card5_initial = locate(
+        &shell,
+        &mut ui_tree,
+        &renderer,
+        unified_feed_card_id(container_id, 5),
+    )
+    .expect("card 5 mounted")
+    .card_screen_bounds;
+    assert_eq!(
+        count_highlight_pixels_in(&shell, &mut ui_tree, &mut renderer, &[card5_initial])[0],
+        0,
+        "MATCH highlight must not render on card #5 while Highlight is OFF"
+    );
+
+    // 3. ToggleHighlight renders "MATCH" pills + match_highlight border strictly on matching UniversalCards
+    let _ = shell.update(ShellMessage::SearchBar(SearchBarMessage::ToggleHighlight));
+    let card0_bounds = locate(
+        &shell,
+        &mut ui_tree,
+        &renderer,
+        unified_feed_card_id(container_id, 0),
+    )
+    .expect("card 0 mounted")
+    .card_screen_bounds;
+    let card5_bounds = locate(
+        &shell,
+        &mut ui_tree,
+        &renderer,
+        unified_feed_card_id(container_id, 5),
+    )
+    .expect("card 5 mounted")
+    .card_screen_bounds;
+    let hl_counts = count_highlight_pixels_in(
+        &shell,
+        &mut ui_tree,
+        &mut renderer,
+        &[card0_bounds, card5_bounds],
+    );
+    assert_eq!(
+        hl_counts[0],
+        0,
+        "Non-matching card #0 must have zero match_highlight pixels"
+    );
+    assert!(
+        hl_counts[1] > 50,
+        "Matching card #5 must render visible MATCH pill + match_highlight pixels when Highlight is ON"
+    );
+
+    // 4. Submit steps focus to match #5 (0/4 -> 1/4) and keeps SearchBar open;
+    //    Next / FindNext steps across offscreen virtualized matches #140, #210, #295 and wraps to #5!
+    let _ = shell.update(ShellMessage::SearchBar(SearchBarMessage::Submit));
+    assert!(shell.is_search_open());
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(5));
+    assert_eq!(
+        shell.unified_feed_search_status(container_id),
+        SearchStatus {
+            match_count: 4,
+            current_match_idx: Some(0),
+        }
+    );
+    settle_align_top(&mut shell, &mut ui_tree, &renderer, container_id);
+
+    // Step Next -> offscreen match #140 (2/4)
+    let _ = shell.update(ShellMessage::SearchBar(SearchBarMessage::Next));
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(140));
+    assert_eq!(
+        shell.unified_feed_search_status(container_id).current_match_idx,
+        Some(1)
+    );
+    settle_align_top(&mut shell, &mut ui_tree, &renderer, container_id);
+    let card140 = locate(
+        &shell,
+        &mut ui_tree,
+        &renderer,
+        unified_feed_card_id(container_id, 140),
+    )
+    .expect("offscreen match #140 mounted");
+    assert!(
+        shell.unified_feed_scroll_y(container_id).unwrap_or(0.0) > 5_000.0
+            && card140.card_screen_bounds.intersects(&card140.viewport_screen_bounds),
+        "Stepping Next to offscreen match #140 must scroll it into the viewport"
+    );
+
+    // Step FindNext ('n') -> offscreen match #210 (3/4), then Next -> #295 (4/4)
+    let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::FindNext));
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(210));
+    assert_eq!(
+        shell.unified_feed_search_status(container_id).current_match_idx,
+        Some(2)
+    );
+    settle_align_top(&mut shell, &mut ui_tree, &renderer, container_id);
+
+    let _ = shell.update(ShellMessage::SearchBar(SearchBarMessage::Next));
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(295));
+    assert_eq!(
+        shell.unified_feed_search_status(container_id).current_match_idx,
+        Some(3)
+    );
+    settle_align_top(&mut shell, &mut ui_tree, &renderer, container_id);
+    let card295 = locate(
+        &shell,
+        &mut ui_tree,
+        &renderer,
+        unified_feed_card_id(container_id, 295),
+    )
+    .expect("offscreen match #295 mounted");
+    assert!(card295.card_screen_bounds.intersects(&card295.viewport_screen_bounds));
+    assert!(
+        count_highlight_pixels_in(
+            &shell,
+            &mut ui_tree,
+            &mut renderer,
+            &[card295.card_screen_bounds],
+        )[0] > 50,
+        "Offscreen match #295 must render its MATCH pill once scrolled into view"
+    );
+
+    // Wrap-around forward (#295 -> #5) and wrap-around backward via Prev (#5 -> #295)
+    let _ = shell.update(ShellMessage::SearchBar(SearchBarMessage::Next));
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(5));
+    assert_eq!(
+        shell.unified_feed_search_status(container_id).current_match_idx,
+        Some(0)
+    );
+    settle_align_top(&mut shell, &mut ui_tree, &renderer, container_id);
+
+    let _ = shell.update(ShellMessage::SearchBar(SearchBarMessage::Prev));
+    assert_eq!(shell.unified_feed_focused_idx(container_id), Some(295));
+    assert_eq!(
+        shell.unified_feed_search_status(container_id).current_match_idx,
+        Some(3)
+    );
+    settle_align_top(&mut shell, &mut ui_tree, &renderer, container_id);
+
+    // 5. Close hides SearchBar and removes MATCH pills without resetting scroll_y
+    let scroll_before_close = shell.unified_feed_scroll_y(container_id).unwrap_or(0.0);
+    let _ = shell.update(ShellMessage::SearchBar(SearchBarMessage::Close));
+    assert!(!shell.is_search_open());
+    assert!(
+        (shell.unified_feed_scroll_y(container_id).unwrap_or(0.0) - scroll_before_close).abs()
+            < 1.0
+    );
+    let card295_after_close = locate(
+        &shell,
+        &mut ui_tree,
+        &renderer,
+        unified_feed_card_id(container_id, 295),
+    )
+    .expect("card 295 still in view")
+    .card_screen_bounds;
+    assert_eq!(
+        count_highlight_pixels_in(&shell, &mut ui_tree, &mut renderer, &[card295_after_close])[0],
+        0,
+        "Closing SearchBar must clear MATCH highlighting on UnifiedFeed cards"
+    );
+}
+
 
 
 

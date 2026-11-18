@@ -76,6 +76,7 @@ pub struct MeasuredLayoutCache {
     pub card_heights: HashMap<u64, f32>,
     pub card_widths: HashMap<u64, f32>,
     pub card_y_offsets: HashMap<u64, f32>,
+    pub estimated_heights: HashMap<u64, f32>,
     pub total_content_height: f32,
 }
 
@@ -86,6 +87,7 @@ impl MeasuredLayoutCache {
             self.card_heights.clear();
             self.card_widths.clear();
             self.card_y_offsets.clear();
+            self.estimated_heights.clear();
             self.total_content_height = 0.0;
         }
     }
@@ -104,6 +106,16 @@ impl MeasuredLayoutCache {
             return None;
         }
         self.card_heights.get(&item_key).copied()
+    }
+
+    pub fn get_any_height(&self, expected_key: u64, item_key: u64) -> Option<f32> {
+        if self.geometry_key != expected_key {
+            return None;
+        }
+        self.card_heights
+            .get(&item_key)
+            .or_else(|| self.estimated_heights.get(&item_key))
+            .copied()
     }
 }
 
@@ -753,6 +765,95 @@ impl<SubKey> VirtualStreamController<SubKey> {
             resolve_card_id,
             map_msg,
         )
+    }
+
+    /// Steps focus forward (`j` / `ArrowDown`) and initiates scroll stabilization into view.
+    pub fn step_next<Message: MaybeSend + 'static>(
+        &mut self,
+        len: usize,
+        sub_items: Option<&dyn Fn(usize) -> Vec<SubKey>>,
+        scroller_id: impl Into<Id>,
+        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
+    ) -> Task<Message>
+    where
+        SubKey: Clone + PartialEq + MaybeSend + 'static,
+    {
+        let Some(target) = self.stream.navigate_next(len, sub_items) else {
+            return Task::none();
+        };
+        self.scroll_to_target(target, scroller_id, resolve_card_id, map_msg)
+    }
+
+    /// Steps focus backward (`k` / `ArrowUp`) and initiates scroll stabilization into view.
+    pub fn step_prev<Message: MaybeSend + 'static>(
+        &mut self,
+        len: usize,
+        sub_items: Option<&dyn Fn(usize) -> Vec<SubKey>>,
+        scroller_id: impl Into<Id>,
+        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
+    ) -> Task<Message>
+    where
+        SubKey: Clone + PartialEq + MaybeSend + 'static,
+    {
+        let Some(target) = self.stream.navigate_prev(len, sub_items) else {
+            return Task::none();
+        };
+        self.scroll_to_target(target, scroller_id, resolve_card_id, map_msg)
+    }
+
+    /// Jumps focus to the top item (`g g` / `Home`) and snaps the scroller to `0.0`.
+    pub fn jump_top<Message: MaybeSend + 'static>(
+        &mut self,
+        len: usize,
+        scroller_id: impl Into<Id>,
+        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
+    ) -> Task<Message>
+    where
+        SubKey: Clone + MaybeSend + 'static,
+    {
+        let Some(target) = self.stream.navigate_top(len) else {
+            return Task::none();
+        };
+        self.scroll_to_target(target, scroller_id, resolve_card_id, map_msg)
+    }
+
+    /// Jumps focus to the bottom item (`G` / `End`) and snaps the scroller to the end.
+    pub fn jump_bottom<Message: MaybeSend + 'static>(
+        &mut self,
+        len: usize,
+        scroller_id: impl Into<Id>,
+        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
+    ) -> Task<Message>
+    where
+        SubKey: Clone + MaybeSend + 'static,
+    {
+        let Some(target) = self.stream.navigate_bottom(len) else {
+            return Task::none();
+        };
+        self.scroll_to_target(target, scroller_id, resolve_card_id, map_msg)
+    }
+
+    /// Steps focus to the next or previous index in `matching_indices` with wrap-around and
+    /// scrolls the target item into view.
+    pub fn step_search_match<Message: MaybeSend + 'static>(
+        &mut self,
+        matching_indices: &[usize],
+        forward: bool,
+        scroller_id: impl Into<Id>,
+        resolve_card_id: impl Fn(usize, Option<&SubKey>) -> Id,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + MaybeSend + 'static,
+    ) -> Task<Message>
+    where
+        SubKey: Clone + MaybeSend + 'static,
+    {
+        let Some(target) = self.stream.step_search_match(matching_indices, forward) else {
+            return Task::none();
+        };
+        self.scroll_to_target(target, scroller_id, resolve_card_id, map_msg)
     }
 
     /// Processes a [`VirtualStreamMessage`] using default [`stream_media_id`] media-slot IDs.
@@ -1489,10 +1590,16 @@ impl<SubKey> VirtualStreamController<SubKey> {
             |idx, exact| {
                 let (raw_key, spec) = spec_for_item(idx);
                 let safe_key = clamp_stream_item_key(raw_key);
-                if let Ok(guard) = self.measured_cache.read()
-                    && let Some((_, cached_h)) = guard.get_dims(geometry_key, safe_key)
-                {
-                    return (safe_key, cached_h);
+                if let Ok(guard) = self.measured_cache.read() {
+                    if let Some((_, cached_h)) = guard.get_dims(geometry_key, safe_key) {
+                        return (safe_key, cached_h);
+                    }
+                    if !exact
+                        && guard.geometry_key == geometry_key
+                        && let Some(&est_h) = guard.estimated_heights.get(&safe_key)
+                    {
+                        return (safe_key, est_h);
+                    }
                 }
                 let (_, outer_w, outer_h) = compute_universal_card_geometry(
                     &spec,
@@ -1503,10 +1610,14 @@ impl<SubKey> VirtualStreamController<SubKey> {
                     h_stream_pad,
                     exact,
                 );
-                if exact && let Ok(mut guard) = self.measured_cache.write() {
+                if let Ok(mut guard) = self.measured_cache.write() {
                     guard.ensure_key(geometry_key);
-                    guard.card_widths.entry(safe_key).or_insert(outer_w);
-                    guard.card_heights.entry(safe_key).or_insert(outer_h);
+                    if exact {
+                        guard.card_widths.entry(safe_key).or_insert(outer_w);
+                        guard.card_heights.entry(safe_key).or_insert(outer_h);
+                    } else {
+                        guard.estimated_heights.entry(safe_key).or_insert(outer_h);
+                    }
                 }
                 (safe_key, outer_h)
             },
@@ -1554,5 +1665,267 @@ impl<SubKey> VirtualStreamController<SubKey> {
             },
             map_msg,
         )
+    }
+
+    /// Renders a virtualized stream of [`crate::universal_card::UniversalCard`]s where item keys
+    /// are resolved up front without allocating [`UniversalCardSpec`]s on [`MeasuredLayoutCache`]
+    /// hits.
+    #[allow(clippy::too_many_arguments)]
+    pub fn view_cards_with_keys<'a, 's, Message: 'a>(
+        &self,
+        len: usize,
+        focused_vis_idx: Option<usize>,
+        config: VirtualStreamConfig,
+        key_for_item: impl Fn(usize) -> u64,
+        spec_for_item: impl Fn(usize) -> UniversalCardSpec<'s>,
+        mut render_card: impl FnMut(usize, Length, f32) -> Element<'a, Message>,
+        map_msg: impl Fn(VirtualStreamMessage<SubKey>) -> Message + 'a,
+    ) -> Element<'a, Message>
+    where
+        SubKey: Eq + Hash + 'a,
+    {
+        let vp_w = self.stream.viewport_width.max(320.0);
+        let vp_h = self.stream.viewport_height.max(240.0);
+        let h_stream_pad = (config.padding.left + config.padding.right).max(0.0);
+        let width_mode = config.width_mode;
+        let max_card_width = config.max_card_width;
+        let geometry_key = self.effective_geometry_key(&config, vp_w, vp_h);
+
+        let safe_keys: Vec<u64> = (0..len)
+            .map(|i| clamp_stream_item_key(key_for_item(i)))
+            .collect();
+        let mut cached_exact: Vec<Option<(f32, f32)>> = vec![None; len];
+        let mut cached_est: Vec<Option<f32>> = vec![None; len];
+        {
+            if let Ok(guard) = self.measured_cache.read()
+                && guard.geometry_key == geometry_key
+            {
+                for (i, &sk) in safe_keys.iter().enumerate() {
+                    if let Some(&h) = guard.card_heights.get(&sk) {
+                        let w = guard.card_widths.get(&sk).copied().unwrap_or(0.0);
+                        cached_exact[i] = Some((w, h));
+                    } else if let Some(&eh) = guard.estimated_heights.get(&sk) {
+                        cached_est[i] = Some(eh);
+                    }
+                }
+            }
+        }
+
+        let mut est_heights = Vec::with_capacity(len);
+        let mut new_exact: Vec<(u64, f32, f32)> = Vec::new();
+        let mut new_est: Vec<(u64, f32)> = Vec::new();
+
+        for i in 0..len {
+            let exact = Self::should_use_exact_shaping(
+                i,
+                len,
+                focused_vis_idx,
+                self.stream.scroll_y,
+                self.stream.content_height,
+            );
+            if let Some((_, h)) = cached_exact[i] {
+                est_heights.push(h.max(24.0));
+                continue;
+            }
+            if !exact && let Some(eh) = cached_est[i] {
+                est_heights.push(eh.max(24.0));
+                continue;
+            }
+            let spec = spec_for_item(i);
+            let (_, outer_w, outer_h) = compute_universal_card_geometry(
+                &spec,
+                width_mode,
+                max_card_width,
+                vp_w,
+                vp_h,
+                h_stream_pad,
+                exact,
+            );
+            if exact {
+                cached_exact[i] = Some((outer_w, outer_h));
+                new_exact.push((safe_keys[i], outer_w, outer_h));
+            } else {
+                cached_est[i] = Some(outer_h);
+                new_est.push((safe_keys[i], outer_h));
+            }
+            est_heights.push(outer_h.max(24.0));
+        }
+
+        let vplan = if config.unvirtualized || len <= VIRTUAL_STREAM_THRESHOLD {
+            VirtualStreamPlan {
+                top_spacer_px: 0.0,
+                first_range: 0..len,
+                middle_spacer_px: 0.0,
+                second_range: None,
+                bottom_spacer_px: 0.0,
+            }
+        } else {
+            let eff_scroll = self.stream.effective_plan_scroll_y();
+            let initial_plan = compute_virtual_stream_plan_with_spacing(
+                &est_heights,
+                eff_scroll,
+                vp_h,
+                focused_vis_idx,
+                config.spacing,
+            );
+            let mut refined = false;
+            for vis_i in initial_plan.mounted_indices() {
+                if cached_exact[vis_i].is_some() {
+                    continue;
+                }
+                let spec = spec_for_item(vis_i);
+                let (_, outer_w, exact_h) = compute_universal_card_geometry(
+                    &spec,
+                    width_mode,
+                    max_card_width,
+                    vp_w,
+                    vp_h,
+                    h_stream_pad,
+                    true,
+                );
+                cached_exact[vis_i] = Some((outer_w, exact_h));
+                new_exact.push((safe_keys[vis_i], outer_w, exact_h));
+                let resolved_h = exact_h.max(24.0);
+                if (est_heights[vis_i] - resolved_h).abs() >= 0.5 {
+                    est_heights[vis_i] = resolved_h;
+                    refined = true;
+                }
+            }
+            if refined {
+                compute_virtual_stream_plan_with_spacing(
+                    &est_heights,
+                    eff_scroll,
+                    vp_h,
+                    focused_vis_idx,
+                    config.spacing,
+                )
+            } else {
+                initial_plan
+            }
+        };
+
+        if (!new_exact.is_empty() || !new_est.is_empty())
+            && let Ok(mut guard) = self.measured_cache.write()
+        {
+            guard.ensure_key(geometry_key);
+            for (sk, w, h) in new_exact {
+                guard.card_widths.entry(sk).or_insert(w);
+                guard.card_heights.entry(sk).or_insert(h);
+            }
+            for (sk, eh) in new_est {
+                guard.estimated_heights.entry(sk).or_insert(eh);
+            }
+        }
+
+        let resolve_width = |idx: usize| -> (Length, f32) {
+            match width_mode {
+                CardWidthMode::Expand => (Length::Fill, (vp_w - h_stream_pad).max(200.0)),
+                CardWidthMode::Fixed => {
+                    let avail = (vp_w - h_stream_pad).max(200.0);
+                    let fw = if max_card_width > 0.0 {
+                        avail.min(max_card_width.max(220.0))
+                    } else {
+                        avail
+                    };
+                    (Length::Fixed(fw), fw)
+                }
+                CardWidthMode::Tight => {
+                    if let Some((w, _)) = cached_exact[idx].filter(|&(w, _)| w > 0.0) {
+                        (Length::Fixed(w), w)
+                    } else {
+                        let spec = spec_for_item(idx);
+                        let (len_v, w, _) = compute_universal_card_geometry(
+                            &spec,
+                            width_mode,
+                            max_card_width,
+                            vp_w,
+                            vp_h,
+                            h_stream_pad,
+                            true,
+                        );
+                        (len_v, w)
+                    }
+                }
+            }
+        };
+
+        let post_layout_msg = self
+            .stream
+            .pending_post_layout_check
+            .is_some()
+            .then(|| map_msg(VirtualStreamMessage::PostLayoutCheck));
+        let mut col = KeyedVirtualColumn::new(Arc::clone(&self.measured_cache), geometry_key)
+            .spacing(config.spacing)
+            .padding(config.padding)
+            .on_post_layout_maybe(post_layout_msg);
+
+        if vplan.top_spacer_px > 0.0 {
+            col.push(
+                TOP_SPACER_KEY,
+                Space::new()
+                    .width(Length::Fill)
+                    .height(Length::Fixed(vplan.top_spacer_px))
+                    .boxed(),
+            );
+        }
+        for idx in vplan.first_range.clone() {
+            let (width_len, outer_w) = resolve_width(idx);
+            col.push(safe_keys[idx], render_card(idx, width_len, outer_w));
+        }
+        if let Some(second_range) = vplan.second_range {
+            if vplan.middle_spacer_px > 0.0 {
+                col.push(
+                    MIDDLE_SPACER_KEY,
+                    Space::new()
+                        .width(Length::Fill)
+                        .height(Length::Fixed(vplan.middle_spacer_px))
+                        .boxed(),
+                );
+            }
+            for idx in second_range {
+                let (width_len, outer_w) = resolve_width(idx);
+                col.push(safe_keys[idx], render_card(idx, width_len, outer_w));
+            }
+        }
+        if vplan.bottom_spacer_px > 0.0 {
+            col.push(
+                BOTTOM_SPACER_KEY,
+                Space::new()
+                    .width(Length::Fill)
+                    .height(Length::Fixed(vplan.bottom_spacer_px))
+                    .boxed(),
+            );
+        }
+
+        if config.unvirtualized {
+            return col.into_element();
+        }
+
+        let prev_scroll_y = self.stream.scroll_y;
+        let prev_vp_h = self.stream.viewport_height;
+        let prev_vp_w = self.stream.viewport_width;
+        let prev_ch = self.stream.content_height;
+        let has_realign = self.stream.pending_scroll_realign.is_some();
+
+        scrollable(col.into_element())
+            .id(config.scroller_id)
+            .auto_scroll(true)
+            .on_scroll(move |scroll| {
+                let vp = scroll.viewport;
+                let new_y = vp.absolute_offset().y;
+                if scroll.origin.is_none()
+                    || has_realign
+                    || (prev_scroll_y - new_y).abs() >= 0.5
+                    || (prev_vp_h - vp.bounds.height).abs() >= 0.5
+                    || (prev_vp_w - vp.bounds.width).abs() >= 0.5
+                    || (prev_ch - vp.content.height).abs() >= 1.0
+                {
+                    Some(map_msg(VirtualStreamMessage::Scrolled(vp)))
+                } else {
+                    None
+                }
+            })
+            .height(Length::Fill)
+            .boxed()
     }
 }
