@@ -3584,3 +3584,143 @@ fn test_settings_dedicated_window_lifecycle_and_resize_persistence() {
     assert!(app.settings_window_id().is_none());
     assert!(!app.is_settings_window_open());
 }
+
+#[test]
+fn test_archive_view_large_thread_list_virtualization_and_fast_jk_navigation() {
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::Operation;
+    use iced::advanced::{Layout, Widget};
+    use iced::{Rectangle, Size};
+    use rschan::bough_iced::scroll_ops::{find_bounds, WidgetPlacement};
+    use rschan::gui::components::archive_view::archive_thread_card_id;
+    use rschan::model::archive_store::ArchiveStore;
+    use rschan::model::db::ArchivedThreadRecord;
+
+    let renderer = iced::futures::executor::block_on(
+        <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        ),
+    )
+    .expect("tiny-skia renderer");
+
+    let mut app = create_test_app();
+    let storage_dir = app.chan().settings.storage_directory.clone();
+    let store = ArchiveStore::new(&storage_dir);
+    let archive_tab = app.add_tab(None, "Archive", TabKind::archive(None));
+    let _ = app.select_tab(archive_tab);
+
+    let records: Vec<ArchivedThreadRecord> = (0..300u64)
+        .map(|i| {
+            let t_no = 600_000 + i;
+            let op_time = 1_700_000_000 + i;
+            let tim = 1_700_000_000_000 + i;
+            ArchivedThreadRecord {
+                board: "g".to_string(),
+                thread_no: t_no,
+                op_time,
+                last_modified: op_time,
+                subject: Some(format!("Archived Thread #{t_no}")),
+                comment: Some(format!(
+                    "OP comment #{t_no}<br>&gt;greentext line<br>Reference &gt;&gt;{}",
+                    t_no - 1
+                )),
+                author: Some("Anonymous".to_string()),
+                tripcode: None,
+                replies_count: 180,
+                images_count: 45,
+                is_closed: false,
+                is_sticky: false,
+                is_dead: true,
+                op_media_tim: Some(tim),
+                op_media_filename: Some(format!("img_{i}")),
+                op_media_ext: Some(".jpg".to_string()),
+                op_media_w: Some(1920),
+                op_media_h: Some(1080),
+                op_media_size: Some(420_000),
+                op_media_md5: None,
+                folder_path: store.thread_dir("g", op_time, t_no).to_string_lossy().to_string(),
+                has_thumbnail: true,
+                has_original_media: true,
+                is_fully_archived: true,
+                scanned_at: op_time,
+            }
+        })
+        .collect();
+
+    let _ = app.send(Message::ArchiveThreadsLoaded {
+        tab_id: archive_tab,
+        result: Ok((records, vec!["g".to_string()])),
+    });
+
+    let win_size = Size::new(1280.0, 840.0);
+    let viewport = Rectangle::with_size(win_size);
+    let mut tree = iced::advanced::widget::Tree::empty();
+
+    let resolve_archive_card = |root: &mut iced::Element<'_, ShellMessage>,
+                                tree: &mut iced::advanced::widget::Tree,
+                                t_no: u64|
+     -> Option<WidgetPlacement> {
+        let mut op = find_bounds(archive_thread_card_id(t_no));
+        root.operate(
+            tree,
+            Layout::new(tree.size),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op),
+        );
+        match op.finish() {
+            iced::advanced::widget::operation::Outcome::Some(p) => p,
+            _ => None,
+        }
+    };
+
+    // Initial layout pass
+    {
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        assert!(resolve_archive_card(&mut root, &mut tree, 600_000).is_some());
+    }
+
+    // Measure 8 j/k steps with full layout + find_bounds on 300 archived threads
+    let t_start = std::time::Instant::now();
+    for step in 1..=6u64 {
+        let _ = app.cmd(AppCommand::NavigateNext);
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        assert!(
+            resolve_archive_card(&mut root, &mut tree, 600_000 + step).is_some(),
+            "Focused archive card #{t_no} must be mounted for find_bounds",
+            t_no = 600_000 + step
+        );
+    }
+    for step in (4..=5u64).rev() {
+        let _ = app.cmd(AppCommand::NavigatePrev);
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        assert!(resolve_archive_card(&mut root, &mut tree, 600_000 + step).is_some());
+    }
+    let avg_step_ms = (t_start.elapsed().as_secs_f64() * 1000.0) / 8.0;
+    assert!(
+        avg_step_ms < 35.0,
+        "ArchiveView j/k step must stay fast via virtualization + width caching (got {avg_step_ms:.2}ms/step on 300 threads)"
+    );
+
+    // Jumping to bottom (`G`) on virtualized ArchiveView must mount the final card for find_bounds
+    let _ = app.cmd(AppCommand::NavigateBottom);
+    assert_eq!(app.tab(archive_tab).focused_idx, 299);
+    {
+        let mut root = app.view();
+        tree.diff(&mut root);
+        root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+        assert!(
+            resolve_archive_card(&mut root, &mut tree, 600_299).is_some(),
+            "Bottom archive card #600299 must be mounted in virtualized focus slice"
+        );
+    }
+}
+

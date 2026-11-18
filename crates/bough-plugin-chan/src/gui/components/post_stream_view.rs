@@ -11,14 +11,12 @@ use crate::gui::components::container_merged_view::{
     CONTAINER_SCROLLABLE_ID,
 };
 use crate::gui::components::post_card::{
-    build_thread_post_media_configured, compute_fitted_expanded_image_dims,
+    build_thread_post_media_configured, compute_stream_post_card_geometry,
     estimate_post_card_height as estimate_card_height, resolve_post_card_width,
-    should_push_down_expanded_media, HeaderItemSpec, MeasuredPostLayoutCache, PostCard,
-    PostCardWidthSpec, PostMediaLayoutConfig,
+    stream_item_cache_key, HeaderItemSpec, MeasuredPostLayoutCache, PostCard, PostCardWidthSpec,
+    PostMediaLayoutConfig,
 };
-use crate::gui::components::rich_comment::{
-    measure_exact_text_height, render_selectable_comment, QuoteAction,
-};
+use crate::gui::components::rich_comment::{render_selectable_comment, QuoteAction};
 use crate::gui::components::thread_view::{
     gallery_post_card_id, post_body_card_id, post_card_id, ThreadViewMode, THREAD_SCROLLABLE_ID,
 };
@@ -439,7 +437,9 @@ impl PostStreamView {
                             false,
                             ctx,
                         );
-                        post_list.push(item.post.no, card_el);
+                        let key =
+                            stream_item_cache_key(variant.is_container(), item.board_code, item.post.no);
+                        post_list.push(key, card_el);
                     }
                 } else {
                     Self::premeasure_window_post_heights(
@@ -528,7 +528,9 @@ impl PostStreamView {
                             false,
                             ctx,
                         );
-                        post_list.push(item.post.no, card_el);
+                        let key =
+                            stream_item_cache_key(variant.is_container(), item.board_code, item.post.no);
+                        post_list.push(key, card_el);
                     }
                     if let Some(second_range) = vplan.second_range {
                         if vplan.middle_spacer_px > 0.0 {
@@ -550,7 +552,9 @@ impl PostStreamView {
                                 false,
                                 ctx,
                             );
-                            post_list.push(item.post.no, card_el);
+                            let key =
+                            stream_item_cache_key(variant.is_container(), item.board_code, item.post.no);
+                        post_list.push(key, card_el);
                         }
                     }
                     if vplan.bottom_spacer_px > 0.0 {
@@ -802,15 +806,31 @@ impl PostStreamView {
         geometry_key: (u32, u32, bool, u64),
         ctx: ViewContext<'_, '_>,
     ) -> f32 {
-        let post_no = item.post.no;
+        let cache_key =
+            stream_item_cache_key(variant.is_container(), item.board_code, item.post.no);
         if let Ok(guard) = ctx.tab_state.measured_layout_cache.read()
             && guard.geometry_key == geometry_key
-            && let Some(&h) = guard.card_heights.get(&post_no)
+            && let Some(&h) = guard.card_heights.get(&cache_key)
         {
             return h;
         }
-        let (exact_w, exact_h) =
-            Self::measure_exact_post_card_size(variant, item, stream_index, ctx);
+        let is_matched = ctx
+            .highlight_matches
+            .map(|m| m.contains(&item.index))
+            .unwrap_or(false);
+        let (exact_w, exact_h) = compute_stream_post_card_geometry(
+            &ctx.tab_state.inner,
+            item,
+            variant.is_container(),
+            stream_index,
+            ctx.font_scale,
+            ctx.viewport_width,
+            ctx.viewport_height,
+            ctx.post_card_width_mode,
+            ctx.post_card_max_width,
+            is_matched,
+            true,
+        );
         if let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write() {
             if guard.geometry_key != geometry_key {
                 guard.geometry_key = geometry_key;
@@ -819,207 +839,10 @@ impl PostStreamView {
                 guard.card_y_offsets.clear();
                 guard.total_content_height = 0.0;
             }
-            guard.card_heights.insert(post_no, exact_h);
-            guard.card_widths.insert(post_no, exact_w);
+            guard.card_heights.insert(cache_key, exact_h);
+            guard.card_widths.insert(cache_key, exact_w);
         }
         exact_h
-    }
-
-    fn measure_exact_post_card_size(
-        variant: PostStreamVariant<'_>,
-        item: &StreamPostRef<'_>,
-        stream_index: &StreamIndexData,
-        ctx: ViewContext<'_, '_>,
-    ) -> (f32, f32) {
-        let post = item.post;
-        let is_container = variant.is_container();
-        let scale = ctx.font_scale.clamp(0.5, 3.0);
-        let s_body = (13.0 * scale).round();
-        let s_sub = (15.0 * scale).round();
-        let line_h = s_body * 1.3;
-        let sub_line_h = s_sub * 1.3;
-
-        let is_you = ctx.tab_state.is_you_post(post.no);
-        let quotes_you = ctx.tab_state.quotes_you_post(post);
-        let is_matched = ctx
-            .highlight_matches
-            .map(|m| m.contains(&item.index))
-            .unwrap_or(false);
-        let is_expanded_media = post.has_file()
-            && ctx
-                .tab_state
-                .expanded_media
-                .iter()
-                .any(|p| p.len() == 1 && p[0] == post.no);
-        let max_thumb_box = if is_container { 175.0 } else { 200.0 };
-        let replies_count = stream_index
-            .replies_map
-            .get(&post.no)
-            .map_or(0, Vec::len);
-        let clean_com = stream_index.clean_comments.get(&post.no).map(String::as_str);
-        let source_label = if is_container {
-            Some(format!("/{}/#{}", item.board_code, item.thread_no))
-        } else {
-            None
-        };
-        let mut leading_items = Vec::new();
-        if let Some(ref lbl) = source_label {
-            leading_items.push(HeaderItemSpec {
-                label: lbl,
-                font_size: 11.0,
-                horizontal_padding: 8.0,
-            });
-        }
-        let avail_stream_w = (ctx.viewport_width - 24.0).max(200.0);
-        let max_card_outer_w = ctx.effective_max_card_width(avail_stream_w);
-        let max_card_inner_w = (max_card_outer_w - 16.0)
-            .min(ctx.viewport_width - 40.0)
-            .max(160.0);
-        let max_exp_h = (ctx.viewport_height - 140.0).max(200.0);
-        let (_, card_outer_w) = resolve_post_card_width(
-            ctx,
-            avail_stream_w,
-            &PostCardWidthSpec {
-                post,
-                font_scale: ctx.font_scale,
-                is_compact: false,
-                horizontal_padding: 16.0,
-                max_outer_width: max_card_outer_w,
-                max_stream_width: avail_stream_w,
-                max_expanded_height: max_exp_h,
-                max_thumb_box,
-                is_expanded_media,
-                show_file_info: true,
-                replies_count,
-                clean_comment: clean_com,
-                number_prefix: "#",
-                has_number_button: true,
-                has_select_button: true,
-                has_delete_button: true,
-                is_you,
-                quotes_you,
-                is_matched,
-                show_op_badge: true,
-                show_sticky_badge: true,
-                show_deleted_badge: true,
-                leading_header_items: &leading_items,
-                trailing_header_items: &[],
-                right_header_items: &[],
-                min_inner_width: 0.0,
-                body_footer_min_width: 0.0,
-            },
-        );
-        let inner_width = (card_outer_w - 16.0).max(160.0);
-
-        let has_tall_badge = post.is_op() || post.is_sticky() || post.is_deleted();
-        let has_you_badge = is_you || quotes_you || is_matched;
-        let mut header_row_h = line_h.max(16.3);
-        if has_tall_badge {
-            header_row_h = header_row_h.max(18.3);
-        }
-        if has_you_badge || is_container {
-            header_row_h = header_row_h.max(17.0);
-        }
-        let mut top_header_col_h = header_row_h;
-        if post.has_file() {
-            top_header_col_h += 2.0 + 14.3;
-        }
-
-        let is_exp_image = is_expanded_media && !post.is_video();
-        let (media_w, media_h) = if post.has_file() {
-            let (tw, th) = match (post.tn_w, post.tn_h, post.w, post.h) {
-                (_, _, Some(w), Some(h)) if is_exp_image && w > 0 && h > 0 => {
-                    (w as f32, h as f32)
-                }
-                (Some(tw), Some(th), _, _) if tw > 0 && th > 0 => (tw as f32, th as f32),
-                (_, _, Some(w), Some(h)) if w > 0 && h > 0 => (w as f32, h as f32),
-                _ => (max_thumb_box, max_thumb_box * 0.75),
-            };
-            if is_exp_image {
-                compute_fitted_expanded_image_dims(
-                    tw.round().max(1.0) as u32,
-                    th.round().max(1.0) as u32,
-                    max_card_inner_w,
-                    max_exp_h,
-                )
-            } else {
-                let scale_f = (max_thumb_box / tw.max(1.0))
-                    .min(max_thumb_box / th.max(1.0))
-                    .min(1.0);
-                let h = (th * scale_f).round().max(35.0)
-                    + if post.is_video() { 22.3 } else { 0.0 };
-                ((tw * scale_f).round().max(35.0), h)
-            }
-        } else {
-            (0.0, 0.0)
-        };
-
-        let should_push_down = is_exp_image
-            && should_push_down_expanded_media(
-                max_card_inner_w,
-                media_w,
-                8.0,
-                scale,
-                0.0,
-            );
-        let right_col_width = if post.has_file() && !should_push_down {
-            (inner_width - media_w - 8.0).max(40.0)
-        } else {
-            inner_width
-        };
-
-        let mut right_col_items = 0usize;
-        let mut right_col_h = 0.0f32;
-
-        if let Some(sub) = post.clean_sub()
-            && !sub.is_empty()
-        {
-            let h = measure_exact_text_height(&sub, s_sub, right_col_width).max(sub_line_h);
-            right_col_h += h;
-            right_col_items += 1;
-        }
-
-        if let Some(replies) = stream_index.replies_map.get(&post.no)
-            && !replies.is_empty()
-        {
-            let pill_w = 88.0;
-            let cols = ((right_col_width / pill_w).floor() as usize).max(1);
-            let rows = replies.len().div_ceil(cols) as f32;
-            right_col_h += rows * 16.3 + (rows - 1.0).max(0.0) * 4.0;
-            right_col_items += 1;
-        }
-
-        if post.com.is_some() {
-            let clean = clean_com.unwrap_or("");
-            let text_h = if clean.is_empty() {
-                line_h
-            } else {
-                measure_exact_text_height(clean, s_body, right_col_width).max(line_h)
-            };
-            // `TextEditor` with `.padding(0)` adds `2.0` (`1px` top + `1px` bottom border inset)
-            right_col_h += text_h + 2.0;
-            right_col_items += 1;
-        }
-
-        if right_col_items > 1 {
-            right_col_h += (right_col_items - 1) as f32 * 4.0;
-        }
-
-        let body_section_h = if post.has_file() {
-            if should_push_down {
-                if right_col_items > 0 {
-                    media_h + 6.0 + right_col_h
-                } else {
-                    media_h
-                }
-            } else {
-                media_h.max(right_col_h)
-            }
-        } else {
-            right_col_h
-        };
-
-        (card_outer_w, 16.0 + top_header_col_h + 6.0 + body_section_h)
     }
 
     fn view_single_post<'a>(
@@ -1118,11 +941,13 @@ impl PostStreamView {
                 }
             }
             PostCardWidthMode::Tight => {
+                let cache_key =
+                    stream_item_cache_key(variant.is_container(), board_code, post.no);
                 let cached_w = if !for_screenshot
                     && nested_max_row_w <= 0.0
                     && let Ok(guard) = ctx.tab_state.measured_layout_cache.read()
                 {
-                    guard.card_widths.get(&post.no).copied()
+                    guard.card_widths.get(&cache_key).copied()
                 } else {
                     None
                 };
@@ -1188,7 +1013,7 @@ impl PostStreamView {
                         && nested_max_row_w <= 0.0
                         && let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write()
                     {
-                        guard.card_widths.insert(post.no, w);
+                        guard.card_widths.insert(cache_key, w);
                     }
                     w
                 };
@@ -1385,7 +1210,7 @@ struct KeyedPostColumnState {
     flex_cache: iced::advanced::layout::flex::Cache,
 }
 
-struct KeyedPostColumn<'a, Message> {
+pub(crate) struct KeyedPostColumn<'a, Message> {
     keys: Vec<u64>,
     children: Vec<Element<'a, Message>>,
     spacing: f32,
@@ -1395,7 +1220,7 @@ struct KeyedPostColumn<'a, Message> {
 }
 
 impl<'a, Message> KeyedPostColumn<'a, Message> {
-    fn new(
+    pub(crate) fn new(
         measured_cache: Arc<RwLock<MeasuredPostLayoutCache>>,
         geometry_key: (u32, u32, bool, u64),
     ) -> Self {
@@ -1409,22 +1234,22 @@ impl<'a, Message> KeyedPostColumn<'a, Message> {
         }
     }
 
-    fn spacing(mut self, spacing: f32) -> Self {
+    pub(crate) fn spacing(mut self, spacing: f32) -> Self {
         self.spacing = spacing;
         self
     }
 
-    fn padding(mut self, padding: impl Into<iced::Padding>) -> Self {
+    pub(crate) fn padding(mut self, padding: impl Into<iced::Padding>) -> Self {
         self.padding = padding.into();
         self
     }
 
-    fn push(&mut self, key: u64, child: Element<'a, Message>) {
+    pub(crate) fn push(&mut self, key: u64, child: Element<'a, Message>) {
         self.keys.push(key);
         self.children.push(child);
     }
 
-    fn into_element(self) -> Element<'a, Message>
+    pub(crate) fn into_element(self) -> Element<'a, Message>
     where
         Message: 'a,
     {
