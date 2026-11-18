@@ -202,7 +202,7 @@ impl BoardView {
                             PostMediaLayoutConfig {
                                 max_inner_width: (max_op_outer_w - 24.0).max(160.0),
                                 max_expanded_height: max_op_exp_h,
-                                col_gap: 8.0,
+                                col_gap: 12.0,
                                 extra_min_text_width: 0.0,
                             },
                         );
@@ -452,7 +452,7 @@ impl BoardView {
                 PostMediaLayoutConfig {
                     max_inner_width: (max_reply_body_outer_w - 16.0).max(160.0),
                     max_expanded_height: max_reply_exp_h,
-                    col_gap: 6.0,
+                    col_gap: 10.0,
                     extra_min_text_width: 0.0,
                 },
             );

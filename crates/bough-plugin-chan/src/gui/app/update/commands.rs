@@ -412,6 +412,38 @@ impl ChanPlugin {
                     }
                 }
             }
+            AppCommand::ToggleMediaZoom => {
+                if let (Some(id), Some(tab_kind)) = (active_id, active_kind)
+                    && matches!(
+                        tab_kind,
+                        TabKind::View(ChanRoute::Thread { .. })
+                            | TabKind::Container
+                            | TabKind::View(ChanRoute::Board { .. })
+                            | TabKind::View(ChanRoute::Archive { .. })
+                    )
+                {
+                    let is_priv = self.is_tab_private(tabs, topo, id);
+                    let target_path = {
+                        let state = tabs.entry_or_default(id, is_priv);
+                        if matches!(tab_kind, TabKind::View(ChanRoute::Board { .. })) {
+                            state
+                                .focused_post_with_context(&tab_kind, &self.compiled_filters)
+                                .map(|(p, _, _)| vec![p.no])
+                        } else {
+                            state.focused_nested_path.clone().or_else(|| {
+                                state
+                                    .focused_post_with_context(&tab_kind, &self.compiled_filters)
+                                    .map(|(p, _, _)| vec![p.no])
+                            })
+                        }
+                    };
+                    if let Some(path) = target_path {
+                        return self.toggle_media_zoom_at_path(
+                            tabs, topo, id, &tab_kind, path, true,
+                        );
+                    }
+                }
+            }
             AppCommand::ToggleAllInlineExpand => {
                 if let (Some(id), Some(tab_kind)) = (active_id, active_kind) {
                     let is_priv = self.is_tab_private(tabs, topo, id);

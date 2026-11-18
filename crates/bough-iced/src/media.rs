@@ -1783,6 +1783,12 @@ impl<Message> CardMedia<Message> {
             None => (None, None),
         };
 
+        let is_static_full_ready = matches!(self.kind, CardMediaKind::StaticImage)
+            && self
+                .full_key
+                .as_ref()
+                .is_some_and(|fk| handle_pixel_dimensions(&cache.resolve_handle(fk.clone())).is_some());
+
         if matches!(self.kind, CardMediaKind::Video { .. }) {
             CardMediaSpec::Thumbnail {
                 tn_w,
@@ -1792,9 +1798,7 @@ impl<Message> CardMedia<Message> {
                 max_box: self.max_thumbnail_box,
                 extra_height: 24.0,
             }
-        } else if matches!(self.kind, CardMediaKind::StaticImage)
-            && self.expansion_mode.is_full_resolution()
-        {
+        } else if is_static_full_ready && self.expansion_mode.is_full_resolution() {
             let (ow, oh) = resolved_nat.unwrap_or((125, 125));
             CardMediaSpec::FullResImage {
                 orig_w: ow,
@@ -2065,12 +2069,18 @@ impl<Message> CardMedia<Message> {
                         )
                     }
                 } else {
-                    container(text("📷 Loading...").size(11).color(p.text_muted))
+                    let loading = container(text("📷 Loading...").size(11).color(p.text_muted))
                         .width(Length::Fixed(thumb_px_w))
                         .height(Length::Fixed(thumb_px_h))
                         .center_x(Length::Fixed(thumb_px_w))
                         .center_y(Length::Fixed(thumb_px_h))
-                        .boxed()
+                        .boxed();
+                    wrap_interactive(
+                        loading,
+                        self.on_toggle,
+                        shift_zoom,
+                        self.on_secondary_press,
+                    )
                 }
             }
         };

@@ -133,6 +133,16 @@ fn subtree_has_valid_layout(tree: &iced::advanced::widget::Tree) -> bool {
     if !tree.children.is_empty() && tree.size == Size::ZERO {
         return false;
     }
+    if tree.tag
+        == iced::advanced::widget::tree::Tag::of::<crate::collapsible::CollapsibleContainerTag>()
+    {
+        return tree.children.first().is_none_or(subtree_has_valid_layout)
+            && tree
+                .children
+                .get(1)
+                .filter(|btn| btn.size.height > 0.0)
+                .is_none_or(subtree_has_valid_layout);
+    }
     tree.children.iter().all(subtree_has_valid_layout)
 }
 

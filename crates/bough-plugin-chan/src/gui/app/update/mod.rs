@@ -124,8 +124,13 @@ impl ChanPlugin {
                 if let Some(state) = tabs.get(tab_id)
                     && let Ok(mut guard) = state.measured_layout_cache.write()
                 {
-                    guard.card_heights.remove(&post_no);
-                    guard.card_widths.remove(&post_no);
+                    if state.archive_threads().is_some() {
+                        guard.card_heights.clear();
+                        guard.card_widths.clear();
+                    } else {
+                        guard.card_heights.remove(&post_no);
+                        guard.card_widths.remove(&post_no);
+                    }
                 }
                 if let Ok(key) = &result {
                     media.invalidate_handle(key);
@@ -848,6 +853,19 @@ impl ChanPlugin {
                 }
                 Task::none()
             }
+            ArchiveMessage::ToggleZoomMedia(thread_no) => {
+                if let Some((id, tab_kind)) = Self::active_tab_kind(topo) {
+                    return self.toggle_media_zoom_at_path(
+                        tabs,
+                        topo,
+                        id,
+                        &tab_kind,
+                        vec![thread_no],
+                        false,
+                    );
+                }
+                Task::none()
+            }
             ArchiveMessage::ToggleExpandComment(thread_no) => {
                 if let Some(id) = topo.active_tab {
                     let is_private = self.is_tab_private(tabs, topo, id);
@@ -901,6 +919,18 @@ impl ChanPlugin {
                     let (realign_nav, view_mode) = {
                         let state = tabs.entry_or_default(id, is_private);
                         let new_y = viewport.absolute_offset().y;
+                        let prior_vs =
+                            state.archive_virtual_stream(state.viewport_width, state.viewport_height);
+                        if state.pending_scroll_realign.is_none()
+                            && prior_vs.is_within_scroll_deadband(
+                                new_y,
+                                viewport.bounds.width,
+                                viewport.bounds.height,
+                                viewport.content.height,
+                            )
+                        {
+                            return Task::none();
+                        }
                         let y_unchanged = (state.scroll_y - new_y).abs() < 0.5;
                         let suppress_clamp =
                             std::mem::take(&mut state.suppress_next_scroll_focus_clamp);
@@ -915,15 +945,71 @@ impl ChanPlugin {
                             && !y_unchanged
                             && nav.is_none()
                             && state.pending_scroll_realign.is_none()
-                            && let Some(ref kind) = active_kind
                         {
-                            state.clamp_focus_to_viewport_with_card_width(
-                                kind,
-                                &self.compiled_filters,
-                                font_scale,
-                                self.settings.post_card_width_mode,
-                                self.settings.effective_post_card_max_width(),
-                            );
+                            let clamped_orig_idx = if let Some(records) = state.archive_threads() {
+                                let filtered: Vec<(usize, &crate::model::db::ArchivedThreadRecord)> =
+                                    records
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(_, r)| state.is_archive_record_visible_in_view(r))
+                                        .collect();
+                                if filtered.is_empty() {
+                                    None
+                                } else {
+                                    let vis_heights: Vec<f32> = {
+                                        let guard = state.measured_layout_cache.read().ok();
+                                        filtered
+                                            .iter()
+                                            .map(|(_, r)| {
+                                                let k = crate::gui::components::archive_view::archive_card_cache_key(
+                                                    &r.board,
+                                                    r.thread_no,
+                                                );
+                                                guard
+                                                    .as_ref()
+                                                    .and_then(|g| {
+                                                        g.card_heights
+                                                            .get(&k)
+                                                            .or_else(|| g.estimated_heights.get(&k))
+                                                            .copied()
+                                                    })
+                                                    .unwrap_or_else(|| {
+                                                        crate::gui::components::archive_view::ArchiveView::fast_archive_card_height_estimate(
+                                                            r,
+                                                            font_scale,
+                                                        )
+                                                    })
+                                            })
+                                            .collect()
+                                    };
+                                    let cur_vis_idx = filtered
+                                        .binary_search_by_key(&state.focused_idx, |&(orig_i, _)| {
+                                            orig_i
+                                        })
+                                        .unwrap_or_else(|pos| {
+                                            pos.min(filtered.len().saturating_sub(1))
+                                        });
+                                    let mut vstream = state.archive_virtual_stream(
+                                        viewport.bounds.width,
+                                        viewport.bounds.height,
+                                    );
+                                    vstream.focused_idx = cur_vis_idx;
+                                    if vstream.clamp_focus_to_viewport(&vis_heights, 12.0, 12.0) {
+                                        filtered.get(vstream.focused_idx).map(|&(orig_i, _)| orig_i)
+                                    } else {
+                                        None
+                                    }
+                                }
+                            } else {
+                                None
+                            };
+                            if let Some(new_orig_idx) = clamped_orig_idx
+                                && new_orig_idx != state.focused_idx
+                            {
+                                state.focused_idx = new_orig_idx;
+                                state.focused_nested_path = None;
+                                state.ensure_comment_content_at(new_orig_idx);
+                            }
                         }
                         (nav, state.view_mode)
                     };

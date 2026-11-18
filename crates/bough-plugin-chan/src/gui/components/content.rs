@@ -33,6 +33,7 @@ impl ContentArea {
         let p = plugin_ctx.palette;
         let image_scaling_mode = plugin_ctx.image_scaling_mode;
         let scale_factor = plugin_ctx.scale_factor;
+        let modifiers = plugin_ctx.modifiers;
         let filters = plugin.compiled_filters.as_slice();
         let route_cloned = route.clone();
         let highlight_on = tab_state.in_page_search_highlight
@@ -97,6 +98,7 @@ impl ContentArea {
                 is_refreshing,
                 image_scaling_mode,
                 scale_factor,
+                modifiers,
             };
 
             match &route_cloned {
@@ -182,6 +184,7 @@ impl ContentArea {
         let p = plugin_ctx.palette;
         let image_scaling_mode = plugin_ctx.image_scaling_mode;
         let scale_factor = plugin_ctx.scale_factor;
+        let modifiers = plugin_ctx.modifiers;
         let filters = plugin.compiled_filters.as_slice();
         let highlight_on = tab_state.in_page_search_highlight
             || plugin_ctx.search.is_some_and(|s| s.highlight_enabled);
@@ -221,6 +224,7 @@ impl ContentArea {
                 is_refreshing,
                 image_scaling_mode,
                 scale_factor,
+                modifiers,
             };
 
             ContainerMergedView::view(container_title, child_thread_count, ctx)

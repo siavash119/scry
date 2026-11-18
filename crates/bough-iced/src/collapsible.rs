@@ -168,11 +168,17 @@ impl<'a, Message> CollapsibleContainer<'a, Message> {
     }
 }
 
+pub(crate) struct CollapsibleContainerTag;
+
 impl<Message> iced::advanced::widget::Meta for CollapsibleContainer<'_, Message> {}
 
 impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
     for CollapsibleContainer<'_, Message>
 {
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<CollapsibleContainerTag>()
+    }
+
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Shrink)
     }

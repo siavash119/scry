@@ -118,14 +118,14 @@ impl TabSession {
             .insert(path, iced::widget::text_editor::Content::with_text(text));
     }
 
-    /// Computes `(viewport_width_px, font_scale_pct, is_container, state_hash)` with `Expand` width mode.
+    /// Computes the `u64` geometry cache key with `Expand` width mode.
     pub fn layout_geometry_key(
         &self,
         viewport_width: f32,
         viewport_height: f32,
         is_container: bool,
         font_scale: f32,
-    ) -> (u32, u32, bool, u64) {
+    ) -> u64 {
         self.layout_geometry_key_with_card_width(
             viewport_width,
             viewport_height,
@@ -136,7 +136,7 @@ impl TabSession {
         )
     }
 
-    /// Computes `(viewport_width_px, font_scale_pct, is_container, state_hash)` including `PostCardWidthMode` and `max_card_width`.
+    /// Computes the `u64` geometry cache key including `PostCardWidthMode` and `max_card_width`.
     pub fn layout_geometry_key_with_card_width(
         &self,
         viewport_width: f32,
@@ -145,7 +145,7 @@ impl TabSession {
         font_scale: f32,
         width_mode: PostCardWidthMode,
         max_card_width: f32,
-    ) -> (u32, u32, bool, u64) {
+    ) -> u64 {
         layout_geometry_key_with_card_width(
             &self.inner,
             viewport_width,

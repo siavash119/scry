@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-pub use bough_core::{CustomColors, TestSandbox};
+pub use bough_core::{CardWidthMode, CustomColors, TestSandbox};
 use serde::{Deserialize, Serialize};
 
 use crate::model::api::endpoint::ChanSite;
@@ -43,20 +43,8 @@ pub enum ScreenshotStorageMode {
     RelativeToData,
 }
 
-/// Configures how post cards are horizontally sized across streams (`Tight`, `Fixed`, or `Expand`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PostCardWidthMode {
-    /// Shrink-to-fit post card width around its content up to `post_card_max_width`
-    /// (or up to the available viewport width when `post_card_max_width <= 0.0`).
-    #[default]
-    Tight,
-    /// Fixed pixel width (`post_card_max_width`), clamped to the available viewport width
-    /// (when `post_card_max_width <= 0.0`, expands to fill the available stream width).
-    Fixed,
-    /// Stretch every post card across 100% of the available stream width (`Length::Fill`).
-    Expand,
-}
+/// Ergonomic alias re-exporting [`bough_core::CardWidthMode`] (`Tight`, `Fixed`, `Expand`).
+pub type PostCardWidthMode = bough_core::CardWidthMode;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(from = "AppSettingsWire", into = "AppSettingsWire")]

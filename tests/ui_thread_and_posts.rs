@@ -5946,6 +5946,202 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
     }
 }
 
+#[test]
+fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
+    use iced::advanced::layout::Limits;
+    use iced::advanced::renderer::Headless;
+    use iced::advanced::widget::Operation;
+    use iced::advanced::{Layout, Widget};
+    use iced::{Rectangle, Size};
+    use rschan::bough_core::CardWidthMode;
+    use rschan::bough_iced::scroll_ops::find_bounds;
+    use rschan::bough_iced::{compute_universal_card_geometry, compute_universal_card_width};
+    use rschan::gui::components::post_card::{
+        HeaderItemSpec, PostCardWidthSpec, build_stream_post_universal_card_spec,
+        compute_natural_post_card_width, compute_stream_post_card_geometry,
+    };
+    use rschan::gui::components::thread_view::post_card_id;
+    use rschan::model::api::Thread;
+    use rschan::model::api::post::Post;
+
+    let renderer = iced::futures::executor::block_on(
+        <iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings::default(),
+            Some("tiny-skia"),
+        ),
+    )
+    .expect("tiny-skia renderer");
+
+    let op = Post {
+        no: 950_000,
+        resto: 0,
+        sticky: Some(1),
+        time: 1_700_000_000,
+        now: Some("11/18/26(Wed)10:00:00".to_string()),
+        name: "Developer".to_string(),
+        trip: Some("!SpecTest".to_string()),
+        country: Some("US".to_string()),
+        country_name: Some("United States".to_string()),
+        sub: Some("UniversalCard Specialization Thread".to_string()),
+        com: Some("OP body line 1<br>&gt;greentext line 2".to_string()),
+        tim: Some(950_000_001),
+        filename: Some("diagram".to_string()),
+        ext: Some(".png".to_string()),
+        w: Some(1280),
+        h: Some(720),
+        tn_w: Some(250),
+        tn_h: Some(140),
+        ..Default::default()
+    };
+    let reply = Post {
+        no: 950_001,
+        resto: 950_000,
+        deleted: Some(1),
+        time: 1_700_000_010,
+        now: Some("11/18/26(Wed)10:01:00".to_string()),
+        name: "Anonymous".to_string(),
+        com: Some("&gt;&gt;950000<br>Quoting OP with badges.".to_string()),
+        ..Default::default()
+    };
+
+    // 1. PostCardWidthSpec::to_universal_card_spec delegates Tight natural width directly to UniversalCardSpec
+    let width_spec = PostCardWidthSpec {
+        post: &op,
+        font_scale: 1.0,
+        is_compact: false,
+        horizontal_padding: 16.0,
+        max_outer_width: 800.0,
+        max_stream_width: 1200.0,
+        max_expanded_height: 700.0,
+        max_thumb_box: 200.0,
+        is_expanded_media: false,
+        show_file_info: true,
+        replies_count: 1,
+        clean_comment: None,
+        number_prefix: "#",
+        has_number_button: true,
+        has_select_button: true,
+        has_delete_button: true,
+        is_you: true,
+        quotes_you: false,
+        is_matched: true,
+        show_op_badge: true,
+        show_sticky_badge: true,
+        show_deleted_badge: true,
+        leading_header_items: &[HeaderItemSpec {
+            label: "/g/#950000",
+            font_size: 11.0,
+            horizontal_padding: 8.0,
+        }],
+        trailing_header_items: &[],
+        right_header_items: &[],
+        min_inner_width: 0.0,
+        body_footer_min_width: 0.0,
+    };
+    let u_spec = width_spec.to_universal_card_spec();
+    let nat_w_post = compute_natural_post_card_width(&width_spec);
+    let nat_w_univ = compute_universal_card_width(&u_spec, 1200.0, 800.0);
+    assert!(
+        (nat_w_post - nat_w_univ).abs() < 1.0,
+        "PostCard Tight natural width ({nat_w_post}) must delegate to UniversalCardSpec ({nat_w_univ})"
+    );
+
+    // 2. Stream PostCard geometry and actual laid-out BrowserShell PostCard bounds match UniversalCardSpec
+    let mut app = create_test_app();
+    app.chan_mut().settings.post_card_width_mode = CardWidthMode::Tight;
+    let tab_id = app.add_tab(
+        None,
+        "/g/ - #950000",
+        TabKind::thread("g", 950_000, "Spec Test", "4chan"),
+    );
+    let _ = app.select_tab(tab_id);
+    let _ = app.send(Message::ThreadLoaded {
+        tab_id,
+        result: Ok(Thread {
+            posts: vec![op.clone(), reply.clone()],
+        }),
+    });
+    app.tab_mut(tab_id)
+        .you_posts
+        .insert(950_000, "Developer".to_string());
+
+    let win_size = Size::new(1280.0, 840.0);
+    let viewport = Rectangle::with_size(win_size);
+    let mut tree = iced::advanced::widget::Tree::empty();
+    let mut root = app.view();
+    tree.diff(&mut root);
+    root.layout(&mut tree, &renderer, &Limits::new(Size::ZERO, win_size));
+
+    let content_vp_w = {
+        let tree_size = tree.size;
+        let mut op_bounds = find_bounds(post_card_id(950_000));
+        root.operate(
+            &mut tree,
+            Layout::new(tree_size),
+            &viewport,
+            &renderer,
+            &mut iced::advanced::widget::operation::black_box(&mut op_bounds),
+        );
+        match op_bounds.finish() {
+            iced::advanced::widget::operation::Outcome::Some(Some(p)) => p,
+            _ => panic!("expected post card 950000 bounds"),
+        }
+    };
+
+    let st = app.tab(tab_id);
+    let idx_data = st.stream_index();
+    let kind = app.chan_kind_of(tab_id).unwrap();
+    let stream = st.post_stream(&kind).unwrap();
+    let item0 = stream.get(0).unwrap();
+    let vp_w = content_vp_w.viewport_screen_bounds.width;
+    let vp_h = content_vp_w.viewport_screen_bounds.height;
+
+    let stream_u_spec = build_stream_post_universal_card_spec(
+        &st.inner,
+        &item0,
+        false,
+        &idx_data,
+        1.0,
+        vp_h,
+        false,
+    );
+    let (_, univ_w, univ_h) = compute_universal_card_geometry(
+        &stream_u_spec,
+        CardWidthMode::Tight,
+        0.0,
+        vp_w,
+        vp_h,
+        24.0,
+        true,
+    );
+    let (stream_w, stream_h) = compute_stream_post_card_geometry(
+        &st.inner,
+        &item0,
+        false,
+        &idx_data,
+        1.0,
+        vp_w,
+        vp_h,
+        CardWidthMode::Tight,
+        0.0,
+        false,
+        true,
+    );
+    assert!((stream_w - univ_w).abs() < 0.5);
+    assert!((stream_h - univ_h).abs() < 0.5);
+    assert!(
+        (content_vp_w.card_screen_bounds.width - univ_w).abs() <= 2.0,
+        "Laid-out PostCard width ({}) must match UniversalCardSpec ({univ_w})",
+        content_vp_w.card_screen_bounds.width
+    );
+    assert!(
+        (content_vp_w.card_screen_bounds.height - univ_h).abs() <= 4.0,
+        "Laid-out PostCard height ({}) must match UniversalCardSpec ({univ_h})",
+        content_vp_w.card_screen_bounds.height
+    );
+}
+
+
 
 
 
