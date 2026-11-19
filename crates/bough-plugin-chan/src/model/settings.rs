@@ -565,9 +565,9 @@ impl AppSettings {
 }
 
 /// Pure domain state machine for `ChanPlugin` settings form inputs, generic over the comment/filter
-/// editor buffer `C` (`()` in headless tests, text editor content in GUI).
+/// editor buffer `C` (`String` by default, `()` in minimal unit tests).
 #[derive(Debug, Clone)]
-pub struct ChanSettingsState<C = ()> {
+pub struct ChanSettingsState<C = String> {
     pub active_filter_category: String,
     pub storage_input: String,
     pub screenshots_input: String,
@@ -1632,6 +1632,877 @@ pub enum SettingsEdit {
     ResetSiteConfig,
 }
 
+/// Toolkit-free settings message emitted by [`chan_settings_section_spec`] and handled by `ChanPlugin`.
+#[derive(Debug, Clone)]
+pub enum SettingsMessage {
+    StorageInputChanged(String),
+    SaveStorageDirectory,
+    BrowseStorageDirectory,
+    StorageDirectoryPicked(Option<PathBuf>),
+    ResetStorageDirectoryToDefault,
+    OpenStorageDirectoryInFileManager,
+    ToggleAutoArchive,
+    ToggleAutoUpdate,
+    ToggleScreenshotSaveToArchive,
+    ToggleScreenshotCopyToClipboard,
+    ScreenshotStorageModeSelected(ScreenshotStorageMode),
+    ScreenshotsInputChanged(String),
+    SaveScreenshotsDirectory,
+    BrowseScreenshotsDirectory,
+    ScreenshotsDirectoryPicked(Option<PathBuf>),
+    ResetScreenshotsDirectoryToDefault,
+    OpenScreenshotsDirectoryInFileManager,
+    ScreenshotThreadTemplateChanged(String),
+    ScreenshotContainerTemplateChanged(String),
+    ScreenshotTargetSingleChanged(String),
+    ScreenshotTargetSelectedChanged(String),
+    ScreenshotTargetFullChanged(String),
+    SaveScreenshotFilenameConfig,
+    ResetScreenshotFilenameConfig,
+    AutoUpdateIntervalInputChanged(String),
+    IncreaseAutoUpdateInterval,
+    DecreaseAutoUpdateInterval,
+    ResetAutoUpdateInterval,
+    IncreaseFontSize,
+    DecreaseFontSize,
+    ResetFontSize,
+    OpCommentMaxHeightInputChanged(String),
+    IncreaseOpCommentMaxHeight,
+    DecreaseOpCommentMaxHeight,
+    ResetOpCommentMaxHeight,
+    PostCardWidthModeSelected(PostCardWidthMode),
+    PostCardMaxWidthInputChanged(String),
+    IncreasePostCardMaxWidth,
+    DecreasePostCardMaxWidth,
+    ZeroPostCardMaxWidth,
+    ResetPostCardMaxWidth,
+    FilterCategorySelected(String),
+    UpdatePostFilter {
+        category: String,
+        filter_text: String,
+    },
+    ClearFilterCategory(String),
+    SavePostFilters,
+    PassTokenChanged(String),
+    PassPinChanged(String),
+    LoginPass,
+    PassLoginCompleted(Result<crate::model::api::PassAuthOutcome, String>),
+    RawCookieInputChanged(String),
+    ImportRawCookies,
+    OpenEmailVerificationSignIn,
+    ClearCookies,
+    UserAgentChanged(String),
+    DefaultNameChanged(String),
+    DeletionPasswordChanged(String),
+    SavePostingDefaults,
+    SiteNameChanged(String),
+    SiteApiBaseChanged(String),
+    SiteImageBaseChanged(String),
+    SiteStaticBaseChanged(String),
+    SiteSysBaseChanged(String),
+    SaveSiteConfig,
+    ResetSiteConfig,
+}
+
+/// Builds the 100% declarative [`bough_runtime::SettingsSectionSpec`] for any of the five
+/// `ChanPlugin` settings sections (`general`, `auth`, `storage`, `screenshots`, `filters`).
+pub fn chan_settings_section_spec(
+    section_id: &str,
+    state: &ChanSettingsState<String>,
+    settings: &AppSettings,
+    default_storage_dir: &Path,
+    default_screenshots_dir: &Path,
+) -> bough_runtime::SettingsSectionSpec<SettingsMessage> {
+    match section_id {
+        "auth" => build_auth_section_spec(state, settings),
+        "storage" => build_storage_section_spec(state, settings, default_storage_dir),
+        "screenshots" => build_screenshots_section_spec(state, settings, default_screenshots_dir),
+        "filters" => build_filters_section_spec(state, settings),
+        _ => build_general_section_spec(state, settings),
+    }
+}
+
+fn site_text_input(
+    label: &str,
+    description: &str,
+    value: &str,
+    placeholder: &str,
+    on_input: impl Fn(String) -> SettingsMessage + Send + Sync + 'static,
+) -> bough_runtime::SettingsControlSpec<SettingsMessage> {
+    bough_runtime::SettingsControlSpec::TextInput {
+        label: label.to_string(),
+        description: Some(description.to_string()),
+        value: value.to_string(),
+        placeholder: placeholder.to_string(),
+        is_password: false,
+        input_width: Some(280.0),
+        on_input: std::sync::Arc::new(on_input),
+        on_submit: Some(SettingsMessage::SaveSiteConfig),
+        trailing_button: None,
+        reset: None,
+    }
+}
+
+fn screenshot_template_input(
+    label: &str,
+    description: &str,
+    value: &str,
+    placeholder: &str,
+    on_input: impl Fn(String) -> SettingsMessage + Send + Sync + 'static,
+) -> bough_runtime::SettingsControlSpec<SettingsMessage> {
+    bough_runtime::SettingsControlSpec::TextInput {
+        label: label.to_string(),
+        description: Some(description.to_string()),
+        value: value.to_string(),
+        placeholder: placeholder.to_string(),
+        is_password: false,
+        input_width: Some(240.0),
+        on_input: std::sync::Arc::new(on_input),
+        on_submit: Some(SettingsMessage::SaveScreenshotFilenameConfig),
+        trailing_button: None,
+        reset: None,
+    }
+}
+
+fn build_general_section_spec(
+    state: &ChanSettingsState<String>,
+    settings: &AppSettings,
+) -> bough_runtime::SettingsSectionSpec<SettingsMessage> {
+    use bough_runtime::{
+        SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption, SettingsControlSpec,
+        SettingsInlineInput, SettingsSectionSpec,
+    };
+
+    let can_dec_font = settings.post_font_scale > MIN_POST_FONT_SCALE + 0.01;
+    let can_inc_font = settings.post_font_scale < MAX_POST_FONT_SCALE - 0.01;
+    let font_modified = (settings.post_font_scale - DEFAULT_POST_FONT_SCALE).abs() > 0.01;
+
+    let width_mode = settings.post_card_width_mode;
+    let effective_card_w = settings.effective_post_card_max_width();
+    let card_w_status = match (width_mode, effective_card_w > 0.0) {
+        (PostCardWidthMode::Expand, _) => "Full Stream Width".to_string(),
+        (PostCardWidthMode::Tight, true) => format!("Max {:.0}px", effective_card_w),
+        (PostCardWidthMode::Tight, false) => "0px (Unlimited)".to_string(),
+        (PostCardWidthMode::Fixed, true) => format!("Fixed {:.0}px", effective_card_w),
+        (PostCardWidthMode::Fixed, false) => "0px (Expand)".to_string(),
+    };
+
+    let effective_op_max_h = settings.effective_op_comment_max_height();
+    let op_max_h_status = if effective_op_max_h > 0.0 {
+        format!("{:.0}px", effective_op_max_h)
+    } else {
+        "Unlimited".to_string()
+    };
+
+    let appearance_card = SettingsCardSpec::new(
+        "Browsing & Appearance",
+        vec![
+            SettingsControlSpec::simple_stepper(
+                "Post Font Scale",
+                Some("Scales post comments, headers, and inline nested replies (0.6x – 2.5x).".to_string()),
+                format!("{:.1}x", settings.post_font_scale),
+                can_dec_font.then_some(SettingsMessage::DecreaseFontSize),
+                can_inc_font.then_some(SettingsMessage::IncreaseFontSize),
+                font_modified.then_some(SettingsMessage::ResetFontSize),
+            ),
+            SettingsControlSpec::SegmentedChoices {
+                label: Some("Post Card Width Mode".to_string()),
+                description: Some(
+                    "Tight shrinks post cards horizontally to fit content up to max width; Fixed forces exact width; Expand stretches to full stream width.".to_string(),
+                ),
+                options: vec![
+                    SettingsChoiceOption::new(
+                        "tight",
+                        "Tight (Hug Content)",
+                        width_mode == PostCardWidthMode::Tight,
+                        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight),
+                    ),
+                    SettingsChoiceOption::new(
+                        "fixed",
+                        "Fixed Width",
+                        width_mode == PostCardWidthMode::Fixed,
+                        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Fixed),
+                    ),
+                    SettingsChoiceOption::new(
+                        "expand",
+                        "Expand (Full Width)",
+                        width_mode == PostCardWidthMode::Expand,
+                        SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Expand),
+                    ),
+                ],
+                trailing_badges: Vec::new(),
+                reset: None,
+            },
+            SettingsControlSpec::Stepper {
+                label: "Post Card Max / Fixed Width".to_string(),
+                description: Some(
+                    "Width in px for Tight max width or Fixed width (0 = unlimited / expand, or >= 240px with no upper limit).".to_string(),
+                ),
+                value_display: card_w_status,
+                inline_input: Some(SettingsInlineInput::new(
+                    &state.post_card_max_width_input,
+                    "0",
+                    68.0,
+                    SettingsMessage::PostCardMaxWidthInputChanged,
+                )),
+                decrement_label: "−40px".to_string(),
+                on_decrement: Some(SettingsMessage::DecreasePostCardMaxWidth),
+                increment_label: "+40px".to_string(),
+                on_increment: Some(SettingsMessage::IncreasePostCardMaxWidth),
+                extra_chips: vec![SettingsButtonSpec::chip(
+                    "0 (No Cap)",
+                    SettingsMessage::ZeroPostCardMaxWidth,
+                )],
+                reset: Some(SettingsButtonSpec::chip(
+                    "Reset",
+                    SettingsMessage::ResetPostCardMaxWidth,
+                )),
+            },
+            SettingsControlSpec::Stepper {
+                label: "OP Post Max Height".to_string(),
+                description: Some(
+                    "Caps long OP comments in Index & Archive views (0 = unlimited).".to_string(),
+                ),
+                value_display: op_max_h_status,
+                inline_input: Some(SettingsInlineInput::new(
+                    &state.op_comment_max_height_input,
+                    "180",
+                    56.0,
+                    SettingsMessage::OpCommentMaxHeightInputChanged,
+                )),
+                decrement_label: "−20px".to_string(),
+                on_decrement: Some(SettingsMessage::DecreaseOpCommentMaxHeight),
+                increment_label: "+20px".to_string(),
+                on_increment: Some(SettingsMessage::IncreaseOpCommentMaxHeight),
+                extra_chips: Vec::new(),
+                reset: Some(SettingsButtonSpec::chip(
+                    "Reset",
+                    SettingsMessage::ResetOpCommentMaxHeight,
+                )),
+            },
+        ],
+    )
+    .with_subtitle("Typography scale, post card horizontal width layout, and OP post preview height.");
+
+    let updates_card = SettingsCardSpec::new(
+        "Thread Auto-Updates",
+        vec![
+            SettingsControlSpec::toggle(
+                "Auto-Update Open Threads",
+                Some("Poll open thread tabs in the background for new replies.".to_string()),
+                settings.auto_update_threads,
+                |_| SettingsMessage::ToggleAutoUpdate,
+            ),
+            SettingsControlSpec::Stepper {
+                label: "Auto-Update Interval".to_string(),
+                description: Some(
+                    "Polling interval in seconds for active thread auto-refresh (10s – 3600s).".to_string(),
+                ),
+                value_display: format!("{}s", settings.effective_auto_update_interval_secs()),
+                inline_input: Some(SettingsInlineInput::new(
+                    &state.auto_update_interval_input,
+                    "30",
+                    54.0,
+                    SettingsMessage::AutoUpdateIntervalInputChanged,
+                )),
+                decrement_label: "−5s".to_string(),
+                on_decrement: Some(SettingsMessage::DecreaseAutoUpdateInterval),
+                increment_label: "+5s".to_string(),
+                on_increment: Some(SettingsMessage::IncreaseAutoUpdateInterval),
+                extra_chips: Vec::new(),
+                reset: Some(SettingsButtonSpec::chip(
+                    "Reset",
+                    SettingsMessage::ResetAutoUpdateInterval,
+                )),
+            },
+        ],
+    )
+    .with_subtitle("Background polling behavior and refresh interval for open thread tabs.");
+
+    let default_site = ChanSite::four_chan();
+    let site_dirty = state.is_site_config_dirty(settings);
+    let site_modified = settings.site != default_site;
+    let mut site_card = SettingsCardSpec::new(
+        "Imageboard Endpoints (ChanSite)",
+        vec![
+            site_text_input(
+                "Site Name",
+                "Display label for the configured imageboard.",
+                &state.site_name_input,
+                &default_site.name,
+                SettingsMessage::SiteNameChanged,
+            ),
+            site_text_input(
+                "API Base URL",
+                "JSON read API base endpoint (boards, catalog, index pages, and threads).",
+                &state.site_api_base_input,
+                &default_site.api_base,
+                SettingsMessage::SiteApiBaseChanged,
+            ),
+            site_text_input(
+                "Image CDN Base URL",
+                "Full-size media and thumbnail CDN base URL.",
+                &state.site_image_base_input,
+                &default_site.image_base,
+                SettingsMessage::SiteImageBaseChanged,
+            ),
+            site_text_input(
+                "Static Assets Base URL",
+                "Spoiler placeholders and country flag assets base URL.",
+                &state.site_static_base_input,
+                &default_site.static_base,
+                SettingsMessage::SiteStaticBaseChanged,
+            ),
+            site_text_input(
+                "System / Posting Base URL",
+                "Post submission, deletion, Pass authentication, and captcha base URL.",
+                &state.site_sys_base_input,
+                &default_site.sys_base,
+                SettingsMessage::SiteSysBaseChanged,
+            ),
+            SettingsControlSpec::ButtonRow {
+                label: None,
+                description: None,
+                buttons: vec![SettingsButtonSpec::primary_active(
+                    "Save Endpoints",
+                    site_dirty,
+                    SettingsMessage::SaveSiteConfig,
+                )],
+            },
+        ],
+    )
+    .with_subtitle("Base URLs for JSON API, uploaded media, static assets, and post/captcha submission.");
+    if site_modified || site_dirty {
+        site_card = site_card.with_reset("Reset", SettingsMessage::ResetSiteConfig);
+    }
+
+    SettingsSectionSpec::new(vec![appearance_card, updates_card, site_card])
+}
+
+fn build_storage_section_spec(
+    state: &ChanSettingsState<String>,
+    settings: &AppSettings,
+    default_storage_dir: &Path,
+) -> bough_runtime::SettingsSectionSpec<SettingsMessage> {
+    use bough_runtime::{
+        FileDialogRequest, SettingsCardSpec, SettingsControlSpec, SettingsPathRowData,
+        SettingsSectionSpec,
+    };
+
+    let auto_archive_card = SettingsCardSpec::new(
+        "Automatic Thread Archiving",
+        vec![SettingsControlSpec::toggle(
+            "Auto-Archive Viewed Threads",
+            Some("Automatically save viewed thread JSON, thumbnails, and archive.db metadata.".to_string()),
+            settings.auto_archive,
+            |_| SettingsMessage::ToggleAutoArchive,
+        )],
+    )
+    .with_subtitle("Offline-first persistence when browsing boards and threads.");
+
+    let active_storage = settings.storage_directory.to_string_lossy().to_string();
+    let path_data = SettingsPathRowData::new(
+        "Archives & Database Directory",
+        "Enter archive directory path...",
+        &state.storage_input,
+        active_storage,
+        SettingsMessage::StorageInputChanged,
+    )
+    .with_description("Root directory for archived thread JSON, downloaded media files, and archive.db.")
+    .with_browse_dialog(FileDialogRequest::pick_directory(
+        "Select Archives & Database Directory",
+        Some(settings.storage_directory.clone()),
+        SettingsMessage::StorageDirectoryPicked,
+    ))
+    .with_on_browse(SettingsMessage::BrowseStorageDirectory)
+    .with_save(SettingsMessage::SaveStorageDirectory)
+    .with_open_folder(SettingsMessage::OpenStorageDirectoryInFileManager)
+    .with_reset(
+        (settings.storage_directory != default_storage_dir)
+            .then_some(SettingsMessage::ResetStorageDirectoryToDefault),
+    );
+
+    let archive_dir_card = SettingsCardSpec::new(
+        "Local Archives & Database",
+        vec![SettingsControlSpec::PathRow(path_data)],
+    )
+    .with_subtitle("SQLite index (archive.db) and per-board archived thread folders.");
+
+    SettingsSectionSpec::new(vec![auto_archive_card, archive_dir_card])
+}
+
+fn build_screenshots_section_spec(
+    state: &ChanSettingsState<String>,
+    settings: &AppSettings,
+    default_screenshots_dir: &Path,
+) -> bough_runtime::SettingsSectionSpec<SettingsMessage> {
+    use bough_runtime::{
+        FileDialogRequest, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption,
+        SettingsControlSpec, SettingsPathRowData, SettingsSectionSpec, SettingsTone,
+    };
+    use crate::model::session::{ScreenshotScope, ThreadViewMode};
+
+    let is_shot_hard_path = settings.screenshot_storage_mode == ScreenshotStorageMode::HardPath;
+    let mut destination_controls = vec![
+        SettingsControlSpec::ButtonRow {
+            label: Some("Capture Outputs".to_string()),
+            description: Some(
+                "Choose whether rendered post/thread screenshots are saved to disk and/or clipboard.".to_string(),
+            ),
+            buttons: vec![
+                SettingsButtonSpec::primary_active(
+                    if settings.screenshot_save_to_archive {
+                        "✓ Save PNG to Disk"
+                    } else {
+                        "○ Disk Save Off"
+                    },
+                    settings.screenshot_save_to_archive,
+                    SettingsMessage::ToggleScreenshotSaveToArchive,
+                ),
+                SettingsButtonSpec::primary_active(
+                    if settings.screenshot_copy_to_clipboard {
+                        "✓ Copy to Clipboard"
+                    } else {
+                        "○ Clipboard Off"
+                    },
+                    settings.screenshot_copy_to_clipboard,
+                    SettingsMessage::ToggleScreenshotCopyToClipboard,
+                ),
+            ],
+        },
+        SettingsControlSpec::SegmentedChoices {
+            label: Some("Storage Location Mode".to_string()),
+            description: Some(
+                "Hard Path uses one dedicated folder; Relative saves inside each thread's archive folder.".to_string(),
+            ),
+            options: vec![
+                SettingsChoiceOption::new(
+                    "hard_path",
+                    "Hard Path (Default)",
+                    is_shot_hard_path,
+                    SettingsMessage::ScreenshotStorageModeSelected(ScreenshotStorageMode::HardPath),
+                ),
+                SettingsChoiceOption::new(
+                    "relative_to_data",
+                    "Relative to Archive / Thread",
+                    !is_shot_hard_path,
+                    SettingsMessage::ScreenshotStorageModeSelected(
+                        ScreenshotStorageMode::RelativeToData,
+                    ),
+                ),
+            ],
+            trailing_badges: Vec::new(),
+            reset: None,
+        },
+    ];
+
+    if is_shot_hard_path {
+        let active_screenshots = settings.screenshots_directory.to_string_lossy().to_string();
+        let path_data = SettingsPathRowData::new(
+            "Screenshots Directory",
+            "Enter screenshots directory path...",
+            &state.screenshots_input,
+            active_screenshots,
+            SettingsMessage::ScreenshotsInputChanged,
+        )
+        .with_description(
+            "Dedicated directory where rendered PNG screenshots are written in Hard Path mode.",
+        )
+        .with_browse_dialog(FileDialogRequest::pick_directory(
+            "Select Screenshots Directory",
+            Some(settings.screenshots_directory.clone()),
+            SettingsMessage::ScreenshotsDirectoryPicked,
+        ))
+        .with_on_browse(SettingsMessage::BrowseScreenshotsDirectory)
+        .with_save(SettingsMessage::SaveScreenshotsDirectory)
+        .with_open_folder(SettingsMessage::OpenScreenshotsDirectoryInFileManager)
+        .with_reset(
+            (settings.screenshots_directory != default_screenshots_dir)
+                .then_some(SettingsMessage::ResetScreenshotsDirectoryToDefault),
+        );
+        destination_controls.push(SettingsControlSpec::PathRow(path_data));
+    } else {
+        destination_controls.push(SettingsControlSpec::InfoCallout {
+            text: format!(
+                "Active (Relative): {}/{{board}}/{{YYYY-MM}}/{{thread_no}}/screenshots/ (or {}/screenshots/ for mixed containers)",
+                settings.storage_directory.display(),
+                settings.storage_directory.display()
+            ),
+            tone: SettingsTone::Muted,
+            trailing_button: Some(SettingsButtonSpec::secondary(
+                "Open Folder",
+                SettingsMessage::OpenStorageDirectoryInFileManager,
+            )),
+        });
+    }
+
+    let destination_card =
+        SettingsCardSpec::new("Screenshot Destinations", destination_controls)
+            .with_subtitle("Offscreen PNG rendering outputs and directory routing.");
+
+    let staged_fn_cfg = state.staged_screenshot_filename_config();
+    let fn_dirty = state.is_screenshot_filename_config_dirty(settings);
+    let sample_single_thread = ("g".to_string(), 110203754);
+    let preview_post = staged_fn_cfg.format_filename(
+        Some(&sample_single_thread),
+        "/g/ - Tech",
+        ScreenshotScope::SelectedOrFocused,
+        &[110203754],
+        ThreadViewMode::All,
+    );
+    let preview_container = staged_fn_cfg.format_filename(
+        None,
+        "Tech Group",
+        ScreenshotScope::EntireThread,
+        &[110203754, 110203800],
+        ThreadViewMode::All,
+    );
+
+    let save_tmpl_btn = if fn_dirty {
+        SettingsButtonSpec::primary(
+            "Save Templates",
+            SettingsMessage::SaveScreenshotFilenameConfig,
+        )
+    } else {
+        SettingsButtonSpec::disabled("Save Templates")
+    };
+
+    let templates_card = SettingsCardSpec::new(
+        "Filename Templates",
+        vec![
+            screenshot_template_input(
+                "Thread Filename Template",
+                "Base pattern for single-thread captures ({%Y%m%d%H%M%S}, {board}, {thread}, {target}, {title}).",
+                &state.screenshot_thread_template_input,
+                DEFAULT_SCREENSHOT_THREAD_TEMPLATE,
+                SettingsMessage::ScreenshotThreadTemplateChanged,
+            ),
+            screenshot_template_input(
+                "Container Filename Template",
+                "Base pattern for multi-thread container captures ({%Y%m%d%H%M%S}, {title}, {target}).",
+                &state.screenshot_container_template_input,
+                DEFAULT_SCREENSHOT_CONTAINER_TEMPLATE,
+                SettingsMessage::ScreenshotContainerTemplateChanged,
+            ),
+            screenshot_template_input(
+                "Single Post {target}",
+                "Expansion of {target} when capturing a single focused post ({post}).",
+                &state.screenshot_target_single_input,
+                DEFAULT_SCREENSHOT_TARGET_SINGLE_POST,
+                SettingsMessage::ScreenshotTargetSingleChanged,
+            ),
+            screenshot_template_input(
+                "Selected Posts {target}",
+                "Expansion of {target} when capturing multiple selected posts ({first}, {last}, {count}).",
+                &state.screenshot_target_selected_input,
+                DEFAULT_SCREENSHOT_TARGET_SELECTED_POSTS,
+                SettingsMessage::ScreenshotTargetSelectedChanged,
+            ),
+            screenshot_template_input(
+                "Full Stream {target}",
+                "Expansion of {target} when capturing an entire thread or container ({mode}).",
+                &state.screenshot_target_full_input,
+                DEFAULT_SCREENSHOT_TARGET_FULL_STREAM,
+                SettingsMessage::ScreenshotTargetFullChanged,
+            ),
+            SettingsControlSpec::InfoCallout {
+                text: format!("Preview: {}  •  {}", preview_post, preview_container),
+                tone: SettingsTone::Muted,
+                trailing_button: Some(save_tmpl_btn),
+            },
+        ],
+    )
+    .with_subtitle("Format tokens for generated PNG filenames.")
+    .with_reset(
+        "Reset Templates",
+        SettingsMessage::ResetScreenshotFilenameConfig,
+    );
+
+    SettingsSectionSpec::new(vec![destination_card, templates_card])
+}
+
+fn build_auth_section_spec(
+    state: &ChanSettingsState<String>,
+    settings: &AppSettings,
+) -> bough_runtime::SettingsSectionSpec<SettingsMessage> {
+    use bough_runtime::{
+        SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec, SettingsControlSpec,
+        SettingsInputField, SettingsSectionSpec, SettingsTone,
+    };
+
+    let posting_card = SettingsCardSpec::new(
+        "Posting Defaults & User-Agent",
+        vec![
+            SettingsControlSpec::InputRow {
+                fields: vec![
+                    SettingsInputField::new(
+                        &state.default_name_input,
+                        "Anonymous",
+                        SettingsMessage::DefaultNameChanged,
+                    )
+                    .with_label("Default Name")
+                    .with_portion(1)
+                    .with_submit(SettingsMessage::SavePostingDefaults),
+                    SettingsInputField::new(
+                        &state.deletion_password_input,
+                        "Deletion password",
+                        SettingsMessage::DeletionPasswordChanged,
+                    )
+                    .with_label("Deletion Password")
+                    .with_portion(1)
+                    .with_submit(SettingsMessage::SavePostingDefaults),
+                ],
+                trailing_buttons: Vec::new(),
+            },
+            SettingsControlSpec::InputRow {
+                fields: vec![
+                    SettingsInputField::new(
+                        &state.user_agent_input,
+                        "Browser User-Agent...",
+                        SettingsMessage::UserAgentChanged,
+                    )
+                    .with_label("HTTP User-Agent")
+                    .with_portion(1)
+                    .with_submit(SettingsMessage::SavePostingDefaults),
+                ],
+                trailing_buttons: Vec::new(),
+            },
+        ],
+    )
+    .with_subtitle(
+        "Saved automatically as you type. User-Agent must match your browser when importing cf_clearance.",
+    );
+
+    let cookie_list_str = if state.active_cookie_names.is_empty() {
+        "Stored cookies in cookies.json: None".to_string()
+    } else {
+        format!(
+            "Stored cookies in cookies.json: {}",
+            state.active_cookie_names.join(", ")
+        )
+    };
+
+    let signin_url = settings.site.signin_url();
+    let signin_display = signin_url
+        .strip_prefix("https://")
+        .or_else(|| signin_url.strip_prefix("http://"))
+        .unwrap_or(&signin_url);
+    let cookies_subtitle = format!(
+        "To bypass IP range blocks, verify your email at {signin_display}, paste your '4chan_pass' cookie or Request Headers JSON below, and click Import Cookies."
+    );
+
+    let cookies_card = SettingsCardSpec::new(
+        "Email Verification & Cookie Jar",
+        vec![
+            SettingsControlSpec::StatusBadges {
+                badges: vec![
+                    SettingsBadgeSpec::new(
+                        if state.has_posting_cookie {
+                            "✓ Email Verified (4chan_pass)"
+                        } else {
+                            "○ Email Unverified"
+                        },
+                        if state.has_posting_cookie {
+                            SettingsTone::Success
+                        } else {
+                            SettingsTone::Warning
+                        },
+                    ),
+                    SettingsBadgeSpec::new(
+                        if state.has_active_pass {
+                            "✓ 4chan Pass Active"
+                        } else {
+                            "○ No 4chan Pass"
+                        },
+                        if state.has_active_pass {
+                            SettingsTone::Success
+                        } else {
+                            SettingsTone::Muted
+                        },
+                    ),
+                    SettingsBadgeSpec::new(
+                        if state.has_captcha_ticket {
+                            "✓ Captcha Ticket Saved"
+                        } else {
+                            "○ No Captcha Ticket"
+                        },
+                        if state.has_captcha_ticket {
+                            SettingsTone::Success
+                        } else {
+                            SettingsTone::Muted
+                        },
+                    ),
+                ],
+            },
+            SettingsControlSpec::InfoCallout {
+                text: cookie_list_str,
+                tone: SettingsTone::Muted,
+                trailing_button: None,
+            },
+            SettingsControlSpec::InputRow {
+                fields: vec![
+                    SettingsInputField::new(
+                        &state.raw_cookie_input,
+                        "Paste 4chan_pass value, Cookie header, or Firefox DevTools Request Headers JSON...",
+                        SettingsMessage::RawCookieInputChanged,
+                    )
+                    .with_portion(1)
+                    .with_submit(SettingsMessage::ImportRawCookies),
+                ],
+                trailing_buttons: vec![SettingsButtonSpec::primary_active(
+                    "📥 Import Cookies",
+                    !state.raw_cookie_input.trim().is_empty(),
+                    SettingsMessage::ImportRawCookies,
+                )],
+            },
+            SettingsControlSpec::ButtonRow {
+                label: None,
+                description: None,
+                buttons: vec![
+                    SettingsButtonSpec::secondary(
+                        format!("🌐 Open {signin_display}"),
+                        SettingsMessage::OpenEmailVerificationSignIn,
+                    ),
+                    SettingsButtonSpec::danger(
+                        "🗑 Clear Cookies",
+                        SettingsMessage::ClearCookies,
+                    ),
+                ],
+            },
+        ],
+    )
+    .with_subtitle(cookies_subtitle);
+
+    let login_pass_btn = if state.is_authenticating_pass {
+        SettingsButtonSpec::disabled("⏳ Authenticating...")
+    } else {
+        SettingsButtonSpec::primary("🔑 Login 4chan Pass", SettingsMessage::LoginPass)
+    };
+
+    let pass_card = SettingsCardSpec::new(
+        "4chan Pass Login",
+        vec![SettingsControlSpec::InputRow {
+            fields: vec![
+                SettingsInputField::new(
+                    &state.pass_token_input,
+                    "4chan Pass Token (10 chars)",
+                    SettingsMessage::PassTokenChanged,
+                )
+                .with_portion(2),
+                SettingsInputField::new(
+                    &state.pass_pin_input,
+                    "PIN",
+                    SettingsMessage::PassPinChanged,
+                )
+                .password(true)
+                .with_portion(1)
+                .with_submit(SettingsMessage::LoginPass),
+            ],
+            trailing_buttons: vec![login_pass_btn],
+        }],
+    )
+    .with_subtitle("Authenticate directly with your 4chan Pass Token and PIN to bypass CAPTCHAs.");
+
+    SettingsSectionSpec::new(vec![posting_card, cookies_card, pass_card])
+}
+
+fn build_filters_section_spec(
+    state: &ChanSettingsState<String>,
+    settings: &AppSettings,
+) -> bough_runtime::SettingsSectionSpec<SettingsMessage> {
+    use bough_runtime::{
+        SettingsBadgeSpec, SettingsButtonSpec, SettingsCardSpec, SettingsChoiceOption,
+        SettingsControlSpec, SettingsSectionSpec,
+    };
+    use crate::model::filter::{FilterField, count_active_filter_rules};
+
+    let selected_cat = FilterField::from_key(&state.active_filter_category);
+    let selected_key = selected_cat.as_key();
+    let selected_spec = selected_cat.spec();
+
+    let mut total_rules = 0usize;
+    let mut options = Vec::with_capacity(FilterField::ALL.len());
+    for category in FilterField::ALL {
+        let key = category.as_key();
+        let count = state
+            .filter_inputs
+            .get(key)
+            .map(|t| count_active_filter_rules(t))
+            .or_else(|| {
+                settings
+                    .post_filters
+                    .get(key)
+                    .map(|t| count_active_filter_rules(t))
+            })
+            .unwrap_or(0);
+        total_rules += count;
+        let pill_label = match category {
+            FilterField::General => "General",
+            other => other.label(),
+        };
+        let mut opt = SettingsChoiceOption::new(
+            key,
+            pill_label,
+            category == selected_cat,
+            SettingsMessage::FilterCategorySelected(key.to_string()),
+        );
+        if count > 0 {
+            opt = opt.with_badge(count.to_string());
+        }
+        options.push(opt);
+    }
+
+    let active_value = state
+        .filter_inputs
+        .get(selected_key)
+        .or_else(|| settings.post_filters.get(selected_key))
+        .cloned()
+        .unwrap_or_default();
+
+    let category_owned = selected_key.to_string();
+    let filters_card = SettingsCardSpec::new(
+        "4chan X Filter Rules",
+        vec![
+            SettingsControlSpec::SegmentedChoices {
+                label: None,
+                description: None,
+                options,
+                trailing_badges: vec![SettingsBadgeSpec::muted(format!(
+                    "{total_rules} total active rules"
+                ))],
+                reset: Some(SettingsButtonSpec::chip(
+                    "↺ Clear Category",
+                    SettingsMessage::ClearFilterCategory(selected_key.to_string()),
+                )),
+            },
+            SettingsControlSpec::TextArea {
+                id: format!("chan_filter_{selected_key}"),
+                label: Some(selected_cat.label().to_string()),
+                description: Some(selected_spec.description.to_string()),
+                summary_badge: None,
+                value: active_value,
+                placeholder: selected_spec.placeholder.to_string(),
+                min_height: 220.0,
+                on_change: std::sync::Arc::new(move |filter_text| {
+                    SettingsMessage::UpdatePostFilter {
+                        category: category_owned.clone(),
+                        filter_text,
+                    }
+                }),
+                header_reset: None,
+                footer_caption: Some(
+                    "Lines starting with # are comments. Rules are compiled and applied immediately as you type.".to_string(),
+                ),
+            },
+        ],
+    )
+    .with_subtitle(
+        "Enter one rule per line: /regex/flags; [boards:g,v;] [op:only|no;] [file:only|no;] [highlight]",
+    );
+
+    SettingsSectionSpec::new(vec![filters_card])
+}
+
 fn dirs_storage_dir() -> PathBuf {
     if let Some(data) = dirs::data_dir() {
         data.join("rschan").join("archives")
@@ -1980,5 +2851,201 @@ mod tests {
         assert!(!modal.has_active_pass);
         modal.clear_all_cookies(&mut cookie_store);
         assert!(modal.active_cookie_names.is_empty());
+    }
+
+    #[test]
+    fn test_declarative_chan_settings_section_specs_cover_all_five_sections() {
+        use bough_runtime::SettingsControlSpec;
+
+        let sandbox = TestSandbox::new("declarative_chan_settings_specs");
+        let default_storage = sandbox.join("default_storage");
+        let default_shots = sandbox.join("default_shots");
+        let custom_storage = sandbox.join("custom_storage");
+
+        let mut settings = AppSettings::default();
+        settings.bind_default_dirs(default_storage.clone(), default_shots.clone());
+        settings.storage_directory = custom_storage.clone();
+        settings.storage_directory_override = Some(custom_storage.clone());
+        settings.post_filters.insert(
+            "subject".to_string(),
+            "# comment\n/general/i; boards:g;\n/hiring/i;".to_string(),
+        );
+
+        let mut cookie_store = CookieStore::default();
+        cookie_store.set("4chan_pass", "verified_tok");
+        let mut state: ChanSettingsState<String> =
+            ChanSettingsState::new_with(&settings, &cookie_store);
+        state.active_filter_category = "subject".to_string();
+
+        // 1. General section: Browsing & Appearance, Thread Auto-Updates, Imageboard Endpoints (ChanSite)
+        let general = chan_settings_section_spec(
+            "general",
+            &state,
+            &settings,
+            &default_storage,
+            &default_shots,
+        );
+        assert_eq!(general.cards.len(), 3);
+        assert_eq!(general.cards[0].title, "Browsing & Appearance");
+        assert_eq!(general.cards[1].title, "Thread Auto-Updates");
+        assert_eq!(general.cards[2].title, "Imageboard Endpoints (ChanSite)");
+
+        // DispatchCardWidthMode via SegmentedChoices
+        let width_msg = general.cards[0]
+            .controls
+            .iter()
+            .find_map(|c| match c {
+                SettingsControlSpec::SegmentedChoices { options, .. } => {
+                    options.iter().find(|o| o.id == "tight").map(|o| o.on_select.clone())
+                }
+                _ => None,
+            })
+            .expect("PostCardWidthMode Tight choice");
+        assert!(matches!(
+            width_msg,
+            SettingsMessage::PostCardWidthModeSelected(PostCardWidthMode::Tight)
+        ));
+
+        // 5 ChanSite text inputs on card 2
+        let site_inputs: Vec<_> = general.cards[2]
+            .controls
+            .iter()
+            .filter_map(|c| match c {
+                SettingsControlSpec::TextInput { label, on_input, .. } => {
+                    Some((label.clone(), (on_input)("https://custom.invalid".to_string())))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(site_inputs.len(), 5);
+        assert!(matches!(
+            site_inputs[1].1,
+            SettingsMessage::SiteApiBaseChanged(_)
+        ));
+
+        // 2. Storage section: Auto-Archive toggle + PathRow with BrowseDialog & Reset
+        let storage = chan_settings_section_spec(
+            "storage",
+            &state,
+            &settings,
+            &default_storage,
+            &default_shots,
+        );
+        assert_eq!(storage.cards.len(), 2);
+        let path_row = storage.cards[1]
+            .controls
+            .iter()
+            .find_map(|c| match c {
+                SettingsControlSpec::PathRow(data) => Some(data),
+                _ => None,
+            })
+            .expect("storage PathRow");
+        assert_eq!(path_row.label, "Archives & Database Directory");
+        assert!(path_row.browse_dialog.is_some());
+        assert!(matches!(
+            path_row.on_reset,
+            Some(SettingsMessage::ResetStorageDirectoryToDefault)
+        ));
+
+        // 3. Screenshots section: HardPath PathRow vs RelativeToData InfoCallout + 5 template inputs
+        let shots_hard = chan_settings_section_spec(
+            "screenshots",
+            &state,
+            &settings,
+            &default_storage,
+            &default_shots,
+        );
+        assert_eq!(shots_hard.cards.len(), 2);
+        assert!(shots_hard.cards[0].controls.iter().any(|c| {
+            matches!(c, SettingsControlSpec::PathRow(d) if d.label == "Screenshots Directory")
+        }));
+        let tmpl_count = shots_hard.cards[1]
+            .controls
+            .iter()
+            .filter(|c| matches!(c, SettingsControlSpec::TextInput { .. }))
+            .count();
+        assert_eq!(tmpl_count, 5);
+
+        settings.screenshot_storage_mode = ScreenshotStorageMode::RelativeToData;
+        let shots_rel = chan_settings_section_spec(
+            "screenshots",
+            &state,
+            &settings,
+            &default_storage,
+            &default_shots,
+        );
+        assert!(shots_rel.cards[0].controls.iter().any(|c| {
+            matches!(c, SettingsControlSpec::InfoCallout { text, .. } if text.contains("Active (Relative):"))
+        }));
+
+        // 4. Auth section: Posting defaults, Cookie status badges + raw import, and 4chan Pass login (password PIN)
+        let auth = chan_settings_section_spec(
+            "auth",
+            &state,
+            &settings,
+            &default_storage,
+            &default_shots,
+        );
+        assert_eq!(auth.cards.len(), 3);
+        assert!(auth.cards[1].controls.iter().any(|c| {
+            matches!(c, SettingsControlSpec::StatusBadges { badges } if badges.len() == 3 && badges[0].label.contains("Email Verified"))
+        }));
+        let has_secure_pin = auth.cards[2].controls.iter().any(|c| match c {
+            SettingsControlSpec::InputRow { fields, .. } => {
+                fields.iter().any(|f| f.placeholder == "PIN" && f.is_password)
+            }
+            _ => false,
+        });
+        assert!(has_secure_pin, "Pass PIN field must be marked is_password");
+
+        // 5. Filters section: 4chan X category pills with active rule badges + TextArea
+        let filters = chan_settings_section_spec(
+            "filters",
+            &state,
+            &settings,
+            &default_storage,
+            &default_shots,
+        );
+        assert_eq!(filters.cards.len(), 1);
+        let (subj_badge, total_badge_txt) = filters.cards[0]
+            .controls
+            .iter()
+            .find_map(|c| match c {
+                SettingsControlSpec::SegmentedChoices {
+                    options,
+                    trailing_badges,
+                    ..
+                } => {
+                    let subj = options.iter().find(|o| o.id == "subject")?;
+                    Some((
+                        subj.badge.clone(),
+                        trailing_badges.first().map(|b| b.label.clone()),
+                    ))
+                }
+                _ => None,
+            })
+            .expect("filter category pills");
+        assert_eq!(subj_badge.as_deref(), Some("2"));
+        assert_eq!(total_badge_txt.as_deref(), Some("2 total active rules"));
+
+        let area = filters
+            .find_text_area("chan_filter_subject")
+            .expect("chan_filter_subject TextArea");
+        if let SettingsControlSpec::TextArea {
+            value, on_change, ..
+        } = area
+        {
+            assert!(value.contains("/general/i; boards:g;"));
+            let emitted = on_change("/newrule/i;".to_string());
+            assert!(matches!(
+                emitted,
+                SettingsMessage::UpdatePostFilter {
+                    ref category,
+                    ref filter_text
+                } if category == "subject" && filter_text == "/newrule/i;"
+            ));
+        } else {
+            panic!("expected TextArea");
+        }
     }
 }

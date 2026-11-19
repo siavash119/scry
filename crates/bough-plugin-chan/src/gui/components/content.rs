@@ -19,6 +19,7 @@ impl ContentArea {
         plugin_ctx: bough_iced::PluginViewContext<'a>,
     ) -> Element<'a, Message> {
         let tab_state = snap.tab(tab_id).unwrap_or(&plugin.default_state);
+        let view_cache = plugin.view_caches.get_or_default(tab_id);
         let is_refreshing = plugin.is_refreshing;
         let auto_update_threads = plugin.settings.auto_update_threads;
         let auto_update_interval_secs = plugin.settings.effective_auto_update_interval_secs();
@@ -82,6 +83,7 @@ impl ContentArea {
             let ctx = ViewContext {
                 tab_id,
                 tab_state,
+                view_cache,
                 client,
                 archive,
                 media,
@@ -172,6 +174,7 @@ impl ContentArea {
         plugin_ctx: bough_iced::PluginViewContext<'a>,
     ) -> Element<'a, Message> {
         let tab_state = snap.tab(container_id).unwrap_or(&plugin.default_state);
+        let view_cache = plugin.view_caches.get_or_default(container_id);
         let is_refreshing = plugin.is_refreshing;
         let font_scale = plugin.settings.post_font_scale;
         let op_comment_max_height = plugin.settings.effective_op_comment_max_height();
@@ -208,6 +211,7 @@ impl ContentArea {
             let ctx = ViewContext {
                 tab_id: container_id,
                 tab_state,
+                view_cache,
                 client,
                 archive,
                 media,

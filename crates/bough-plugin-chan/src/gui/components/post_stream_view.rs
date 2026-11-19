@@ -377,7 +377,8 @@ impl PostStreamView {
                 .boxed()
         } else {
             let vstream = &ctx.tab_state.stream;
-            let geometry_key = ctx.tab_state.layout_geometry_key_with_card_width(
+            let geometry_key = crate::gui::components::post_card::layout_geometry_key_with_card_width(
+                ctx.tab_state,
                 ctx.viewport_width,
                 ctx.viewport_height,
                 variant.is_container(),
@@ -385,11 +386,11 @@ impl PostStreamView {
                 ctx.post_card_width_mode,
                 ctx.post_card_max_width,
             );
-            if let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write() {
+            if let Ok(mut guard) = ctx.view_cache.measured_layout_cache.write() {
                 guard.ensure_key(geometry_key);
             }
             let mut post_list = KeyedVirtualColumn::new(
-                Arc::clone(&ctx.tab_state.measured_layout_cache),
+                Arc::clone(&ctx.view_cache.measured_layout_cache),
                 geometry_key,
             )
             .spacing(12.0)
@@ -416,7 +417,7 @@ impl PostStreamView {
                     &mut post_list,
                     VirtualSliceMountSpec {
                         stream: vstream,
-                        cache: &ctx.tab_state.measured_layout_cache,
+                        cache: &ctx.view_cache.measured_layout_cache,
                         geometry_key,
                         len: rendered_count,
                         focused_vis_idx,
@@ -435,7 +436,7 @@ impl PostStreamView {
                             .highlight_matches
                             .is_some_and(|m| m.contains(&item.index));
                         compute_stream_post_card_geometry(
-                            &ctx.tab_state.inner,
+                            ctx.tab_state,
                             item,
                             &stream_index,
                             StreamPostGeometryParams {
@@ -725,7 +726,7 @@ impl PostStreamView {
                     stream_item_cache_key(variant.is_container(), board_code, post.no);
                 let cached_w = if !for_screenshot
                     && nested_max_row_w <= 0.0
-                    && let Ok(guard) = ctx.tab_state.measured_layout_cache.read()
+                    && let Ok(guard) = ctx.view_cache.measured_layout_cache.read()
                 {
                     guard.card_widths.get(&cache_key).copied()
                 } else {
@@ -787,7 +788,7 @@ impl PostStreamView {
                     );
                     if !for_screenshot
                         && nested_max_row_w <= 0.0
-                        && let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write()
+                        && let Ok(mut guard) = ctx.view_cache.measured_layout_cache.write()
                     {
                         guard.card_widths.insert(cache_key, w);
                     }

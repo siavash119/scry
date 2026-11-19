@@ -101,9 +101,10 @@ impl ChanPlugin {
                 if let Ok(anim) = animation {
                     let is_private = key.is_ephemeral();
                     media.insert_gif(key, anim, is_private);
-                    for (_id, state) in tabs.iter_live() {
+                    for (id, state) in tabs.iter_live() {
                         if !state.is_media_expansion_empty()
-                            && let Ok(mut guard) = state.measured_layout_cache.write()
+                            && let Some(vc) = self.view_caches.get(id)
+                            && let Ok(mut guard) = vc.measured_layout_cache.write()
                         {
                             guard.card_heights.clear();
                             guard.card_widths.clear();
@@ -122,7 +123,8 @@ impl ChanPlugin {
             } => {
                 self.archive.invalidate_negative_caches();
                 if let Some(state) = tabs.get(tab_id)
-                    && let Ok(mut guard) = state.measured_layout_cache.write()
+                    && let Some(vc) = self.view_caches.get(tab_id)
+                    && let Ok(mut guard) = vc.measured_layout_cache.write()
                 {
                     if state.archive_threads().is_some() {
                         guard.card_heights.clear();
@@ -345,7 +347,9 @@ impl ChanPlugin {
                     {
                         let state = tabs.entry_or_default(tab_id, is_private);
                         state.set_board_data(Some(data));
-                        state.ensure_comment_contents();
+                        self.view_caches
+                            .entry_mut(tab_id, is_private)
+                            .ensure_comment_contents(state);
                         state.scroll_y = 0.0;
                     }
                     self.ensure_focused_item_visible(tabs, topo, tab_id);
@@ -404,7 +408,9 @@ impl ChanPlugin {
                     {
                         let state = tabs.entry_or_default(tab_id, is_private);
                         state.set_catalog_data(Some(all_threads));
-                        state.ensure_comment_contents();
+                        self.view_caches
+                            .entry_mut(tab_id, is_private)
+                            .ensure_comment_contents(state);
                         state.scroll_y = 0.0;
                     }
                     self.ensure_focused_item_visible(tabs, topo, tab_id);
@@ -513,7 +519,10 @@ impl ChanPlugin {
                             arch.threads = Some(threads);
                             arch.boards = boards;
                         }
-                        state.ensure_comment_contents();
+                        state.bump_body_pool_clear_epoch();
+                        self.view_caches
+                            .entry_mut(tab_id, is_private)
+                            .ensure_comment_contents(state);
                     }
                     Err(e) => {
                         tracing::error!(tab_id, error = %e, "Failed to load archive threads");
@@ -537,7 +546,10 @@ impl ChanPlugin {
                                 report.threads_found, report.duration
                             ));
                         }
-                        state.ensure_comment_contents();
+                        state.bump_body_pool_clear_epoch();
+                        self.view_caches
+                            .entry_mut(tab_id, is_private)
+                            .ensure_comment_contents(state);
                     }
                     Err(e) => {
                         tracing::error!(tab_id, error = %e, "Archive rescan failed");
@@ -835,7 +847,9 @@ impl ChanPlugin {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let state = tabs.entry_or_default(id, is_private);
                     state.focused_idx = idx;
-                    state.ensure_comment_content_at(idx);
+                    self.view_caches
+                        .entry_mut(id, is_private)
+                        .ensure_comment_content_at(state, idx);
                 }
                 Task::none()
             }
@@ -870,7 +884,9 @@ impl ChanPlugin {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let state = tabs.entry_or_default(id, is_private);
                     state.toggle_comment_expansion(thread_no);
-                    state.ensure_comment_content_for_post_no(thread_no);
+                    self.view_caches
+                        .entry_mut(id, is_private)
+                        .ensure_comment_content_for_post_no(state, thread_no);
                 }
                 Task::none()
             }
@@ -884,7 +900,13 @@ impl ChanPlugin {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let outcome = {
                         let state = tabs.entry_or_default(id, is_private);
-                        state.apply_comment_action(active_kind.as_ref(), path, thread_no, action)
+                        self.view_caches.entry_mut(id, is_private).apply_comment_action(
+                            state,
+                            active_kind.as_ref(),
+                            path,
+                            thread_no,
+                            action,
+                        )
                     };
                     match outcome {
                         crate::gui::app::state::CommentInteractionOutcome::QuoteClicked(
@@ -920,12 +942,15 @@ impl ChanPlugin {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let outcome = {
                         let state = tabs.entry_or_default(id, is_private);
-                        state.apply_comment_body_event(
-                            active_kind.as_ref(),
-                            path,
-                            thread_no,
-                            event,
-                        )
+                        self.view_caches
+                            .entry_mut(id, is_private)
+                            .apply_comment_body_event(
+                                state,
+                                active_kind.as_ref(),
+                                path,
+                                thread_no,
+                                event,
+                            )
                     };
                     match outcome {
                         crate::gui::app::state::CommentInteractionOutcome::QuoteClicked(
@@ -958,11 +983,12 @@ impl ChanPlugin {
                     let is_private = self.is_tab_private(tabs, topo, id);
                     let (realign_nav, view_mode) = {
                         let state = tabs.entry_or_default(id, is_private);
+                        let vcache = self.view_caches.entry_mut(id, is_private);
                         let new_y = viewport.absolute_offset().y;
                         let new_content_h = if viewport.content.height > 0.0 {
                             viewport.content.height
                         } else {
-                            state
+                            vcache
                                 .measured_layout_cache
                                 .read()
                                 .ok()
@@ -988,7 +1014,7 @@ impl ChanPlugin {
                         state.viewport_height = viewport.bounds.height;
                         state.viewport_width = viewport.bounds.width;
                         state.content_height = new_content_h;
-                        let inserted = state.ensure_comment_contents_for_scroll();
+                        let inserted = vcache.ensure_comment_contents_for_scroll(state);
                         let nav = state.take_pending_scroll_realign_nav().filter(|_| inserted);
                         if !suppress_clamp
                             && !y_unchanged
@@ -1006,7 +1032,7 @@ impl ChanPlugin {
                                     None
                                 } else {
                                     let vis_heights: Vec<f32> = {
-                                        let guard = state.measured_layout_cache.read().ok();
+                                        let guard = vcache.measured_layout_cache.read().ok();
                                         filtered
                                             .iter()
                                             .map(|(_, r)| {
@@ -1055,7 +1081,7 @@ impl ChanPlugin {
                             };
                             if let Some(new_orig_idx) = clamped_orig_idx {
                                 state.set_focused_nested_path(None);
-                                state.ensure_comment_content_at(new_orig_idx);
+                                vcache.ensure_comment_content_at(state, new_orig_idx);
                             }
                         }
                         (nav, state.view_mode)
@@ -1084,10 +1110,10 @@ impl ChanPlugin {
             if let Some(id) = topo.active_tab {
                 let is_private = self.is_tab_private(tabs, topo, id);
                 let state = tabs.entry_or_default(id, is_private);
-                let cached_h = state
-                    .measured_layout_cache
-                    .read()
-                    .ok()
+                let cached_h = self
+                    .view_caches
+                    .get(id)
+                    .and_then(|vc| vc.measured_layout_cache.read().ok())
                     .map(|g| g.total_content_height)
                     .filter(|&h| h > 0.0);
                 if let Some(h) = cached_h {
@@ -1207,10 +1233,10 @@ impl ChanPlugin {
                 if let Some(live_content_h) = placement.content_height.filter(|&h| h > 0.0) {
                     state.content_height = live_content_h;
                 } else {
-                    let cached_h = state
-                        .measured_layout_cache
-                        .read()
-                        .ok()
+                    let cached_h = self
+                        .view_caches
+                        .get(id)
+                        .and_then(|vc| vc.measured_layout_cache.read().ok())
                         .map(|g| g.total_content_height)
                         .filter(|&h| h > 0.0);
                     if let Some(h) = cached_h {

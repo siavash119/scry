@@ -3323,8 +3323,16 @@ async fn test_settings_detail_pane_single_subtraction_and_inherit_global_label()
     .expect("headless renderer");
 
     {
-        let chan = shell.plugin::<ChanPlugin>(CHAN_PLUGIN_ID).expect("chan");
-        let mut elem_wide = chan.view_settings_section("storage", pane_size, DARK_PALETTE);
+        let mut elem_wide = shell
+            .router()
+            .view_plugin_settings_section(
+                "chan:storage",
+                pane_size,
+                DARK_PALETTE,
+                shell.shell_settings(),
+                false,
+            )
+            .expect("chan:storage settings section");
         let mut tree_wide = Tree::empty();
         tree_wide.diff(&mut elem_wide);
         elem_wide.layout(
@@ -3334,7 +3342,16 @@ async fn test_settings_detail_pane_single_subtraction_and_inherit_global_label()
         );
 
         let narrow_size = Size::new(480.0, 660.0);
-        let mut elem_narrow = chan.view_settings_section("storage", narrow_size, DARK_PALETTE);
+        let mut elem_narrow = shell
+            .router()
+            .view_plugin_settings_section(
+                "chan:storage",
+                narrow_size,
+                DARK_PALETTE,
+                shell.shell_settings(),
+                false,
+            )
+            .expect("chan:storage settings section");
         let mut tree_narrow = Tree::empty();
         tree_narrow.diff(&mut elem_narrow);
         elem_narrow.layout(

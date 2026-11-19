@@ -483,14 +483,14 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
     {
         let state = app.tab_mut(t1);
         state.set_thread_data(Some(thread.clone()));
-        state.ensure_comment_contents();
     }
+    app.ensure_comment_contents(t1);
 
     // 1. Post 10 has replies from 20 and 30
     assert_eq!(thread.replies_to(10), vec![20, 30]);
 
     // 2. Both posts have selectable comment content in comment_contents
-    let content_10 = app.tab(t1).comment_contents.get(&[10]).unwrap();
+    let content_10 = app.view_cache(t1).comment_contents.get(&[10]).unwrap();
     assert_eq!(content_10.text(), "Original post text that must never disappear");
 
     // Select text on Post 10: selection is active and copyable
@@ -499,7 +499,7 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
         post_no: 10,
         action: iced::widget::text_editor::Action::SelectAll,
     }));
-    let content_10_selected = app.tab(t1).comment_contents.get(&[10]).unwrap();
+    let content_10_selected = app.view_cache(t1).comment_contents.get(&[10]).unwrap();
     assert_eq!(content_10_selected.selection(), Some("Original post text that must never disappear".to_string()));
 
     // 3. Click the reply button for >>20 on Post 10 to nest it
@@ -510,8 +510,8 @@ fn test_post_replies_buttons_and_comment_text_preservation() {
     assert!(app.tab(t1).nested_quotes.contains(&(vec![10], 20)));
 
     // Both top-level Post 10 and nested Post 20 have distinct comment contents!
-    assert!(app.tab(t1).comment_contents.contains_key(&[10]));
-    assert!(app.tab(t1).comment_contents.contains_key(&[10, 20]));
+    assert!(app.view_cache(t1).comment_contents.contains_key(&[10]));
+    assert!(app.view_cache(t1).comment_contents.contains_key(&[10, 20]));
 
     // 4. Render view: original post text must remain intact alongside nested reply (never disappears)
     let _ = app.view();
@@ -605,8 +605,8 @@ fn test_quote_replies_clickable_in_nested_replies() {
     {
         let state = app.tab_mut(t1);
         state.set_thread_data(Some(thread.clone()));
-        state.ensure_comment_contents();
     }
+    app.ensure_comment_contents(t1);
 
     // 1. Nest Post 20 under Post 10
     let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::QuoteLeftClicked {
@@ -659,9 +659,9 @@ fn test_clicking_post_card_selects_it() {
     {
         let state = app.tab_mut(t1);
         state.set_thread_data(Some(thread));
-        state.ensure_comment_contents();
         state.focused_idx = 0;
     }
+    app.ensure_comment_contents(t1);
 
     // 1. Clicking on Post 20's card selects it (focused_idx = 1)
     let _ = app.send(Message::PostStream(rschan::gui::components::PostStreamMessage::PostFocused(1)));
@@ -722,9 +722,9 @@ fn test_c_keybind_toggles_nested_replies_and_quotes() {
     {
         let state = app.tab_mut(t1);
         state.set_thread_data(Some(thread));
-        state.ensure_comment_contents();
         state.focused_idx = 0; // Post 10 selected
     }
+    app.ensure_comment_contents(t1);
 
     // 1. Initially no nested posts; expand post 10's image
     assert!(app.tab(t1).nested_quotes.is_empty());
@@ -792,10 +792,10 @@ fn test_k_on_top_post_scrolls_to_top_and_j_on_bottom_post_scrolls_to_bottom() {
     {
         let state = app.tab_mut(t1);
         state.set_thread_data(Some(thread));
-        state.ensure_comment_contents();
         state.focused_idx = 0; // Top post selected
         state.scroll_y = 350.0; // Scrolled down into long post
     }
+    app.ensure_comment_contents(t1);
 
     // 1. Pressing 'k' on top post when scrolled down resets scroll_y to 0.0 and scrolls to top
     let _ = app.cmd(rschan::model::command::AppCommand::NavigatePrev);
@@ -868,8 +868,8 @@ fn test_post_country_flags_rendering_and_emoji_conversion() {
     {
         let state = app.tab_mut(t1);
         state.set_thread_data(Some(thread));
-        state.ensure_comment_contents();
     }
+    app.ensure_comment_contents(t1);
 
     // Render view confirms country flags render cleanly without error
     let _ = app.view();
@@ -924,8 +924,8 @@ fn test_alternating_odd_even_post_and_nested_background_colors() {
         let state = app.tab_mut(t1);
         state.set_thread_data(Some(thread));
         state.nested_quotes = vec![(vec![100], 101), (vec![100], 102)];
-        state.ensure_comment_contents();
     }
+    app.ensure_comment_contents(t1);
 
     // 2. Render view confirms alternating post backgrounds and nested cards mount cleanly
     let _ = app.view();
@@ -966,8 +966,8 @@ fn test_post_with_many_replies_wraps_cleanly() {
     {
         let state = app.tab_mut(t1);
         state.set_thread_data(Some(thread));
-        state.ensure_comment_contents();
     }
+    app.ensure_comment_contents(t1);
 
     // Verify 40 replies are collected for OP post 1000
     let replies = app.tab(t1).thread_data().unwrap().replies_to(1000);
@@ -1602,8 +1602,8 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
     });
 
     // Both root comments are pre-populated in comment_contents
-    assert!(app.tab(t_id).comment_contents.contains_key(&[100]));
-    assert!(app.tab(t_id).comment_contents.contains_key(&[105]));
+    assert!(app.view_cache(t_id).comment_contents.contains_key(&[100]));
+    assert!(app.view_cache(t_id).comment_contents.contains_key(&[105]));
 
     // Perform SelectAll on OP comment [100] and verify selection text matches
     let _ = app.send(Message::PostStream(PostStreamMessage::CommentAction {
@@ -1612,7 +1612,7 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
         action: Action::SelectAll,
     }));
     let selected = app
-        .tab(t_id)
+        .view_cache(t_id)
         .comment_contents
         .get(&[100])
         .unwrap()
@@ -1668,7 +1668,7 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
         post_no: 100,
         action: Action::SelectWord,
     }));
-    assert!(app.tab(t_id).comment_contents.contains_key(&[100]));
+    assert!(app.view_cache(t_id).comment_contents.contains_key(&[100]));
 
     let _ = app.send(Message::Board(BoardMessage::CommentAction {
         path: vec![100],
@@ -1676,7 +1676,7 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
         action: Action::SelectAll,
     }));
     assert!(
-        app.tab(t_id)
+        app.view_cache(t_id)
             .comment_contents
             .get(&[100])
             .unwrap()
@@ -1690,7 +1690,7 @@ fn test_selectable_comment_text_and_vim_keybind_preservation() {
         action: Action::SelectAll,
     }));
     assert!(
-        app.tab(t_id)
+        app.view_cache(t_id)
             .comment_contents
             .get(&[100])
             .unwrap()
@@ -1994,7 +1994,12 @@ fn test_quick_reply_quote_submit_you_tracking_and_deletion() {
         assert!(state.quotes_you_post(&state.thread_data().unwrap().posts[3]));
         assert_eq!(state.unread_you_count, 1);
         assert_eq!(app.tree().nodes[&t_id].badge.highlight_count, 1);
-        let rendered_703 = state.comment_contents.get(&[703]).unwrap().text();
+        let rendered_703 = app
+            .view_cache(t_id)
+            .comment_contents
+            .get(&[703])
+            .unwrap()
+            .text();
         assert!(
             rendered_703.contains(">>702 (You)"),
             "Comment quoting a (You) post must annotate >>702 (You), got: {}",
@@ -2338,7 +2343,7 @@ fn test_quick_reply_edit_preview_mutual_exclusivity_and_editor_key_isolation() {
     assert!(!app.tab(t_id).draft.preview_mode);
     assert_eq!(app.tab(t_id).draft.comment, ">>110203754\n");
     assert_eq!(
-        app.tab(t_id)
+        app.view_cache(t_id)
             .draft_comment_content
             .as_ref()
             .map(|c| c.text()),
@@ -2746,10 +2751,10 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
         state.you_posts.insert(2005, "pwd".to_string());
         state.set_thread_data(Some(Thread { posts }));
         state.focused_idx = 0;
-        state.ensure_comment_contents();
-        // Before pressing `]`, post #2200 (idx 200) is NOT yet populated in comment_contents
-        assert!(!state.comment_contents.contains_key(&[2200]));
     }
+    app.ensure_comment_contents(t_id);
+    // Before pressing `]`, post #2200 (idx 200) is NOT yet populated in comment_contents
+    assert!(!app.view_cache(t_id).comment_contents.contains_key(&[2200]));
 
     // First time pressing `]` (`NavigateNextYouReply`) jumps to idx 5 (post #2005 `(You)`)
     let _ = app.cmd(AppCommand::NavigateNextYouReply);
@@ -2760,13 +2765,13 @@ fn test_first_time_you_reply_jump_in_large_thread_populates_comments_and_realign
     assert_eq!(app.tab(t_id).focused_idx, 200);
     // `scroll_to_nav_target` must pre-populate `comment_contents` around idx 200 before `find_bounds`
     assert!(
-        app.tab(t_id)
+        app.view_cache(t_id)
             .comment_contents
             .contains_key(&[2200]),
         "Target post and surrounding window must be populated in comment_contents before find_bounds"
     );
     assert!(
-        app.tab(t_id)
+        app.view_cache(t_id)
             .comment_contents
             .get(&[2200])
             .unwrap()
@@ -2907,7 +2912,8 @@ fn test_quick_reply_comment_minimum_height_and_resize_floor() {
 
     let _ = app.send(Message::QuickReply(QuickReplyMessage::Open));
     assert!(
-        app.chan().quick_reply_cache.comment_height() >= QUICK_REPLY_COMMENT_MIN_HEIGHT,
+        app.chan().view_caches.quick_reply_cache.comment_height()
+            >= QUICK_REPLY_COMMENT_MIN_HEIGHT,
         "Comment editor height must always be at least QUICK_REPLY_COMMENT_MIN_HEIGHT"
     );
 
@@ -3900,13 +3906,14 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
             state.scroll_y >= state.content_height,
             "NavigateBottom must immediately advance scroll_y to the bottom before AboutToWait builds the UI"
         );
+        let vcache = app.view_cache(thread_tab);
         let est_heights: Vec<f32> = {
             let idx_cache = state.stream_index();
             let stream = state.post_stream_with_board("g").unwrap();
             (0..200)
                 .map(|i| {
                     let item = stream.get(i).unwrap();
-                    state.estimate_stream_post_height(&item, false, &idx_cache, 1.0)
+                    vcache.estimate_stream_post_height(state, &item, false, &idx_cache, 1.0)
                 })
                 .collect()
         };
@@ -3927,11 +3934,11 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
         for vis_i in vplan.hydration_indices() {
             let post_no = 9000 + vis_i as u64;
             assert!(
-                state.comment_contents.contains_key(&[post_no]),
+                vcache.comment_contents.contains_key(&[post_no]),
                 "Post #{post_no} must be pre-hydrated during NavigateBottom so Scrolled does not swap text->text_editor"
             );
         }
-        (state.comment_contents.len(), vplan)
+        (vcache.comment_contents.len(), vplan)
     };
     let _ = app.view();
 
@@ -3952,13 +3959,14 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
 
     let (comment_count_after_scroll, vplan_after_scroll) = {
         let state = app.tab(thread_tab);
+        let vcache = app.view_cache(thread_tab);
         let est_heights: Vec<f32> = {
             let idx_cache = state.stream_index();
             let stream = state.post_stream_with_board("g").unwrap();
             (0..200)
                 .map(|i| {
                     let item = stream.get(i).unwrap();
-                    state.estimate_stream_post_height(&item, false, &idx_cache, 1.0)
+                    vcache.estimate_stream_post_height(state, &item, false, &idx_cache, 1.0)
                 })
                 .collect()
         };
@@ -3970,7 +3978,7 @@ fn test_navigate_bottom_on_virtualized_thread_stabilizes_in_single_redraw_pass()
             state.scroll_y
         };
         (
-            state.comment_contents.len(),
+            vcache.comment_contents.len(),
             compute_virtual_stream_plan(
                 &est_heights,
                 eff_scroll,
@@ -4061,7 +4069,7 @@ async fn test_rapid_jk_navigation_from_bottom_uses_exact_heights_without_redraw_
     {
         let state = app.tab(thread_tab);
         assert_eq!(state.focused_idx, 219);
-        let cache = state.measured_layout_cache.read().unwrap();
+        let cache = app.view_cache(thread_tab).measured_layout_cache.read().unwrap();
         assert!(
             !cache.card_heights.is_empty(),
             "Exact post heights must be populated in measured_layout_cache during layout"
@@ -4257,7 +4265,7 @@ fn test_post_card_width_modes_tight_fixed_expand_and_zero_cap() {
         tree.diff(&mut elem);
         elem.layout(&mut tree, &renderer, &limits);
         let cache = app
-            .tab(thread_tab)
+            .view_cache(thread_tab)
             .measured_layout_cache
             .read()
             .unwrap();
@@ -4511,7 +4519,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
         tree.diff(&mut elem);
         elem.layout(&mut tree, &renderer, &limits);
         let cache = app
-            .tab(thread_tab)
+            .view_cache(thread_tab)
             .measured_layout_cache
             .read()
             .unwrap();
@@ -4642,7 +4650,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
     }
     {
         let cache = app
-            .tab(thread_tab)
+            .view_cache(thread_tab)
             .measured_layout_cache
             .read()
             .unwrap();
@@ -4673,7 +4681,7 @@ fn test_expanded_media_respects_tight_and_fixed_post_card_widths_without_vertica
     }
     {
         let cache = app
-            .tab(thread_tab)
+            .view_cache(thread_tab)
             .measured_layout_cache
             .read()
             .unwrap();
@@ -4789,7 +4797,7 @@ fn test_tight_layout_keeps_post_headers_on_single_row_when_viewport_permits() {
         tree.diff(&mut elem);
         elem.layout(&mut tree, &renderer, &limits);
         let cache = app
-            .tab(tab_id)
+            .view_cache(tab_id)
             .measured_layout_cache
             .read()
             .unwrap();
@@ -5890,15 +5898,22 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
         pump_redraw(&mut app, &mut tree, win_size);
 
         // 1. Uncached estimator height must match laid-out PostCard height within <= 4px for both OP (many replies) and image replies
-        app.tab_mut(active_tab).measured_layout_cache.write().unwrap().card_heights.clear();
+        app.view_cache(active_tab)
+            .measured_layout_cache
+            .write()
+            .unwrap()
+            .card_heights
+            .clear();
         for check_idx in [0usize, 2usize] {
             let (no, est_h) = {
                 let st = app.tab(active_tab);
+                let vcache = app.view_cache(active_tab);
                 let idx_data = st.stream_index();
                 let kind = app.chan_kind_of(active_tab).unwrap();
                 let stream = st.post_stream(&kind).unwrap();
                 let item = stream.get(check_idx).unwrap();
-                let h = st.estimate_stream_post_height_with_card_width(
+                let h = vcache.estimate_stream_post_height_with_card_width(
+                    st,
                     &item,
                     is_container,
                     &idx_data,
@@ -5925,7 +5940,12 @@ fn test_virtualized_container_and_thread_image_posts_exact_height_and_jk_scroll_
         }
 
         // 2. Jump to bottom (`G`) on uncached upper posts and step `k` upward across the 16-post virtualization boundary (`idx 96 -> 95`)
-        app.tab_mut(active_tab).measured_layout_cache.write().unwrap().card_heights.clear();
+        app.view_cache(active_tab)
+            .measured_layout_cache
+            .write()
+            .unwrap()
+            .card_heights
+            .clear();
         let _ = app.cmd(AppCommand::NavigateBottom);
         {
             let mut root = app.view();
@@ -6146,7 +6166,7 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
         max_card_width: 0.0,
     };
     let stream_u_spec = build_stream_post_universal_card_spec(
-        &st.inner,
+        st,
         &item0,
         &idx_data,
         geo_params,
@@ -6162,7 +6182,7 @@ fn test_post_card_delegates_layout_and_geometry_to_universal_card_and_spec() {
         true,
     );
     let (stream_w, stream_h) = compute_stream_post_card_geometry(
-        &st.inner,
+        st,
         &item0,
         &idx_data,
         geo_params,
@@ -6431,7 +6451,7 @@ fn test_post_stream_thread_container_and_nested_reply_full_resolution_zoom() {
         );
 
         // Verify uncached height estimator matches 1:1 laid-out card height within <= 4px!
-        app.tab_mut(active_tab)
+        app.view_cache(active_tab)
             .measured_layout_cache
             .write()
             .unwrap()
@@ -6444,11 +6464,13 @@ fn test_post_stream_thread_container_and_nested_reply_full_resolution_zoom() {
         }
         let est_1to1_h = {
             let st = app.tab(active_tab);
+            let vcache = app.view_cache(active_tab);
             let idx_data = st.stream_index();
             let kind = app.chan_kind_of(active_tab).unwrap();
             let stream = st.post_stream(&kind).unwrap();
             let item0 = stream.get(0).unwrap();
-            st.estimate_stream_post_height_with_card_width(
+            vcache.estimate_stream_post_height_with_card_width(
+                st,
                 &item0,
                 is_container,
                 &idx_data,
@@ -6628,9 +6650,9 @@ fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
     });
 
     // Pool is backed by bough_iced::HydratedBodyPool<NestedReplyPath> and prunes >80 stream offscreen items
-    assert!(app.tab(tab_id).comment_contents.pool().len() < 80);
-    assert!(app.tab(tab_id).comment_contents.contains_key(&[970_001]));
-    assert!(!app.tab(tab_id).comment_contents.contains_key(&[970_139]));
+    assert!(app.view_cache(tab_id).comment_contents.pool().len() < 80);
+    assert!(app.view_cache(tab_id).comment_contents.contains_key(&[970_001]));
+    assert!(!app.view_cache(tab_id).comment_contents.contains_key(&[970_139]));
 
     let mut tree = iced::advanced::widget::Tree::empty();
     let card1_bounds = {
@@ -6753,10 +6775,10 @@ fn test_chan_body_line_highlighter_and_hydrated_selectable_body_integration() {
 
     // Jumping to bottom ('G') hydrates tail post #970139 and prunes unmounted top root comments
     let _ = app.cmd(AppCommand::NavigateBottom);
-    assert!(app.tab(tab_id).comment_contents.contains_key(&[970_139]));
-    assert!(!app.tab(tab_id).comment_contents.contains_key(&[970_002]));
+    assert!(app.view_cache(tab_id).comment_contents.contains_key(&[970_139]));
+    assert!(!app.view_cache(tab_id).comment_contents.contains_key(&[970_002]));
     assert!(
-        app.tab(tab_id)
+        app.view_cache(tab_id)
             .comment_contents
             .contains_key(&[970_001, 970_000]),
         "Expanded nested reply buffer must remain retained across window pruning"
@@ -6849,7 +6871,7 @@ async fn test_post_stream_projects_virtual_stream_subkey_and_mounts_keyed_virtua
         );
     }
     {
-        let cache = app.tab(thread_id).measured_layout_cache.read().unwrap();
+        let cache = app.view_cache(thread_id).measured_layout_cache.read().unwrap();
         assert!(!cache.card_heights.is_empty());
         assert!(cache.total_content_height > 800.0);
     }
@@ -6867,7 +6889,7 @@ async fn test_post_stream_projects_virtual_stream_subkey_and_mounts_keyed_virtua
         );
     }
     {
-        let cache = app.tab(container_id).measured_layout_cache.read().unwrap();
+        let cache = app.view_cache(container_id).measured_layout_cache.read().unwrap();
         assert!(!cache.card_y_offsets.is_empty());
         assert!(
             cache.card_y_offsets.len() < 80,
@@ -7357,9 +7379,148 @@ async fn test_fast_auto_scroll_on_large_thread_never_exceeds_single_redraw_inval
     );
 }
 
+#[test]
+fn test_chan_plugin_tab_store_holds_pure_domain_session_and_prunes_view_caches_on_close_reset_and_private_teardown() {
+    use rschan::bough_core::{PluginTabStore, ShellCommand, TabModifyOp};
+    use rschan::gui::components::quick_reply::QuickReplyMessage;
+    use rschan::model::api::Thread;
+    use rschan::model::api::post::Post;
 
+    let mut app = create_test_app();
 
+    // 1. PluginTabStore for ChanPlugin holds pure toolkit-free `rschan::model::session::TabSession` directly
+    let _pure_store: &PluginTabStore<rschan::model::session::TabSession> = app.tabs();
 
+    // 2. Public tab populates TabId-keyed presentation cache (`ChanBodyPool` + Quick Reply editor)
+    let pub_tab = app.add_tab(
+        None,
+        "/g/ - #100",
+        TabKind::thread("g", 100, "Public Thread", "4chan"),
+    );
+    let _ = app.select_tab(pub_tab);
+    let _ = app.send(Message::ThreadLoaded {
+        tab_id: pub_tab,
+        result: Ok(Thread {
+            posts: vec![
+                Post {
+                    no: 100,
+                    resto: 0,
+                    com: Some("Public OP body".to_string()),
+                    ..Default::default()
+                },
+                Post {
+                    no: 101,
+                    resto: 100,
+                    com: Some("&gt;&gt;100 Public reply".to_string()),
+                    ..Default::default()
+                },
+            ],
+        }),
+    });
+    let _ = app.send(Message::QuickReply(QuickReplyMessage::QuotePost(100)));
+    assert!(app.chan().view_caches.contains_tab(pub_tab));
+    assert!(app.view_cache(pub_tab).comment_contents.contains_key(&[100]));
+    assert_eq!(
+        app.view_cache(pub_tab)
+            .draft_comment_content
+            .as_ref()
+            .map(|c| c.text()),
+        Some(">>100\n".to_string())
+    );
 
+    // 3. Route-mismatch replacement (`UpdateRouteInPlace` to `/v/ - Catalog`) resets the tab's presentation cache
+    let _ = app.modify_focused_tab(TabModifyOp::UpdateRouteInPlace {
+        tab_id: pub_tab,
+        title: Some("/v/ - Catalog".to_string()),
+        kind: common::chan_tab_kind_to_shell(TabKind::catalog("v", "4chan")),
+        record_history: true,
+    });
+    assert!(
+        !app.view_cache(pub_tab).comment_contents.contains_key(&[100]),
+        "Route mismatch reset must purge stale presentation cache entries for pub_tab"
+    );
+    assert!(app.view_cache(pub_tab).draft_comment_content.is_none());
 
+    // 4. Closing a public tab removes its transient presentation cache, and ReopenClosedTab re-hydrates it
+    let pub_thread_2 = app.add_tab(
+        None,
+        "/g/ - #200",
+        TabKind::thread("g", 200, "Second Public", "4chan"),
+    );
+    let _ = app.select_tab(pub_thread_2);
+    let _ = app.send(Message::ThreadLoaded {
+        tab_id: pub_thread_2,
+        result: Ok(Thread {
+            posts: vec![Post {
+                no: 200,
+                resto: 0,
+                com: Some("Restorable body".to_string()),
+                ..Default::default()
+            }],
+        }),
+    });
+    assert!(app.view_cache(pub_thread_2).comment_contents.contains_key(&[200]));
+    let _ = app.close_tab_by_id(pub_thread_2);
+    assert!(
+        !app.chan().view_caches.contains_tab(pub_thread_2),
+        "Closing a tab must immediately drop its transient widget/layout presentation cache"
+    );
+    let _ = app.shell_cmd(ShellCommand::ReopenClosedTab);
+    assert!(
+        app.view_cache(pub_thread_2).comment_contents.contains_key(&[200]),
+        "Restoring a closed public tab must re-hydrate its presentation cache from pure TabSession"
+    );
+
+    // 5. Two PrivateTabs: closing one immediately purges its presentation cache even while the second stays open,
+    //    and closing the last private context (`AllPrivateClosed`) purges all private presentation caches.
+    let priv_1 = app.add_private_tab(
+        None,
+        "/g/ - #901",
+        TabKind::thread("g", 901, "Secret 1", "4chan"),
+    );
+    let priv_2 = app.add_private_tab(
+        None,
+        "/g/ - #902",
+        TabKind::thread("g", 902, "Secret 2", "4chan"),
+    );
+    let _ = app.select_tab(priv_1);
+    let _ = app.send(Message::ThreadLoaded {
+        tab_id: priv_1,
+        result: Ok(Thread {
+            posts: vec![Post {
+                no: 901,
+                resto: 0,
+                com: Some("Secret body 1".to_string()),
+                ..Default::default()
+            }],
+        }),
+    });
+    let _ = app.select_tab(priv_2);
+    let _ = app.send(Message::ThreadLoaded {
+        tab_id: priv_2,
+        result: Ok(Thread {
+            posts: vec![Post {
+                no: 902,
+                resto: 0,
+                com: Some("Secret body 2".to_string()),
+                ..Default::default()
+            }],
+        }),
+    });
+    assert!(app.chan().view_caches.contains_tab(priv_1));
+    assert!(app.chan().view_caches.contains_tab(priv_2));
+
+    let _ = app.close_tab_by_id(priv_1);
+    assert!(
+        !app.chan().view_caches.contains_tab(priv_1),
+        "Closing PrivateTab priv_1 must immediately purge its presentation cache while priv_2 remains open"
+    );
+    assert!(app.chan().view_caches.contains_tab(priv_2));
+
+    let _ = app.close_tab_by_id(priv_2);
+    assert!(
+        !app.chan().view_caches.contains_tab(priv_2),
+        "Closing last PrivateTab must purge all private presentation caches"
+    );
+}
 

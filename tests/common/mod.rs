@@ -296,6 +296,24 @@ impl TestApp {
         self.tabs_mut().entry_or_default(id, is_priv)
     }
 
+    pub fn view_cache(&self, id: TabId) -> &rschan::gui::app::ChanTabViewCache {
+        self.chan().view_caches.get_or_default(id)
+    }
+
+    pub fn view_cache_mut(&mut self, id: TabId) -> &mut rschan::gui::app::ChanTabViewCache {
+        let is_priv = self.is_tab_private(id);
+        self.chan_mut().view_caches.entry_mut(id, is_priv)
+    }
+
+    pub fn ensure_comment_contents(&mut self, id: TabId) {
+        let is_priv = self.is_tab_private(id);
+        let (chan, tabs) = self.chan_with_tabs_mut();
+        let session = tabs.entry_or_default(id, is_priv);
+        chan.view_caches
+            .entry_mut(id, is_priv)
+            .ensure_comment_contents(session);
+    }
+
     pub fn is_tab_private(&self, id: TabId) -> bool {
         if self.shell.workspace().get_tab(id).is_some() {
             return self.shell.workspace().is_tab_private(id);

@@ -559,11 +559,11 @@ impl ArchiveView {
         // 2. Thread List / Cards (virtualized + cached via Bough's VirtualStream & KeyedVirtualColumn)
         let vstream = &ctx.tab_state.stream;
         let geometry_key = archive_geometry_key(ctx, board_filter);
-        if let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write() {
+        if let Ok(mut guard) = ctx.view_cache.measured_layout_cache.write() {
             guard.ensure_key(geometry_key);
         }
         let mut thread_list =
-            KeyedVirtualColumn::new(Arc::clone(&ctx.tab_state.measured_layout_cache), geometry_key)
+            KeyedVirtualColumn::new(Arc::clone(&ctx.view_cache.measured_layout_cache), geometry_key)
                 .spacing(12.0)
                 .padding(12.0)
                 .cache_item_layouts(true);
@@ -620,7 +620,7 @@ impl ArchiveView {
                         &mut thread_list,
                         VirtualSliceMountSpec {
                             stream: vstream,
-                            cache: &ctx.tab_state.measured_layout_cache,
+                            cache: &ctx.view_cache.measured_layout_cache,
                             geometry_key,
                             len: filtered.len(),
                             focused_vis_idx,
@@ -865,7 +865,7 @@ impl ArchiveView {
         let mut post = record.to_op_post();
 
         let cached_tight_w = if ctx.post_card_width_mode == PostCardWidthMode::Tight
-            && let Ok(guard) = ctx.tab_state.measured_layout_cache.read()
+            && let Ok(guard) = ctx.view_cache.measured_layout_cache.read()
             && guard.geometry_key == geometry_key
         {
             guard.card_widths.get(&cache_key).copied()
@@ -923,7 +923,7 @@ impl ArchiveView {
                 } else {
                     let (_, w, _) =
                         Self::compute_archive_card_geometry(orig_idx, record, true, ctx);
-                    if let Ok(mut guard) = ctx.tab_state.measured_layout_cache.write() {
+                    if let Ok(mut guard) = ctx.view_cache.measured_layout_cache.write() {
                         guard.ensure_key(geometry_key);
                         guard.card_widths.insert(cache_key, w);
                     }

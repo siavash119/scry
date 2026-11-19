@@ -352,9 +352,9 @@ fn test_in_page_bottom_search_bar_flow() {
     {
         let state = app.tab_mut(t1);
         state.set_thread_data(Some(thread));
-        state.ensure_comment_contents();
         state.focused_idx = 0;
     }
+    app.ensure_comment_contents(t1);
 
     // 1. Initially bottom search bar is closed
     assert!(!app.is_search_open());
@@ -676,11 +676,8 @@ fn test_post_font_scaling_keybinds_and_view_rendering() {
         }],
     };
 
-    {
-        let state = app.tab_mut(t1);
-        state.set_thread_data(Some(thread));
-        state.ensure_comment_contents();
-    }
+    app.tab_mut(t1).set_thread_data(Some(thread));
+    app.ensure_comment_contents(t1);
 
     // 1. Initial scale is 1.0
     assert_eq!(app.chan().settings.post_font_scale, 1.0);
@@ -2945,8 +2942,8 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
             ],
         }));
         state.focused_idx = 1; // Focus the long OP post (#5002)
-        state.ensure_comment_contents();
     }
+    app.ensure_comment_contents(board_tab_id);
 
     let _ = app.view();
 
@@ -3008,8 +3005,8 @@ fn test_board_and_archive_op_comment_max_height_and_expansion() {
             scanned_at: 1700000000,
         }]));
         arch_state.focused_idx = 0;
-        arch_state.ensure_comment_contents();
     }
+    app.ensure_comment_contents(archive_id);
 
     let _ = app.view();
     let _ = app.send(Message::Archive(ArchiveMessage::ToggleExpandComment(6001)));
@@ -3915,9 +3912,9 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
         result: Ok((records, vec!["g".to_string(), "v".to_string()])),
     });
 
-    // 1. TabSession embeds Bough's shared MeasuredLayoutCache and VirtualStream directly
-    let shared_cache_ref: &Arc<RwLock<MeasuredLayoutCache>> =
-        &app.tab(archive_tab).measured_layout_cache;
+    // 1. View cache owns Bough's shared MeasuredLayoutCache while TabSession embeds VirtualStream
+    let shared_cache_ref: Arc<RwLock<MeasuredLayoutCache>> =
+        Arc::clone(&app.view_cache(archive_tab).measured_layout_cache);
     let vstream: &VirtualStream<_> = &app.tab(archive_tab).stream;
     assert_eq!(vstream.focused_idx, 0);
 
@@ -4169,6 +4166,123 @@ fn test_archive_view_uses_shared_virtual_stream_layout_cache_crisp_scaling_and_f
         "Enter / OpenSelected on Archive tab must open focused archived thread as active child tab"
     );
 }
+
+#[tokio::test]
+async fn test_chan_declarative_settings_sections_text_area_and_sandboxed_browse_parity() {
+    use iced::Size;
+    use iced::advanced::Widget as _;
+    use iced::advanced::layout;
+    use iced::advanced::renderer::{self, Headless};
+    use iced::advanced::widget::tree::Tree;
+    use iced::widget::text_editor::{Action, Edit, Motion};
+    use rschan::gui::app::CHAN_PLUGIN_ID;
+
+    let renderer = <iced::Renderer as Headless>::new(renderer::Settings::default(), Some("tiny-skia"))
+        .await
+        .expect("headless renderer");
+
+    let mut app = create_test_app();
+
+    // 1. Verify ChanSettingsState uses plain String buffers (`ChanSettingsState<String>`)
+    let _: &rschan::model::settings::ChanSettingsState<String> = &app.chan().settings_state;
+
+    // 2. Open both SettingsWindow and `bough://settings` across all 5 chan sections and verify identical non-empty layout
+    let _ = app.open_settings(Some("chan:filters"));
+    let settings_wid = app.settings_window_id().expect("settings window id");
+    for sec in [
+        "chan:general",
+        "chan:auth",
+        "chan:storage",
+        "chan:screenshots",
+        "chan:filters",
+    ] {
+        app.settings_mut().select_window_section(sec);
+        {
+            let mut win_el = app.view_window(settings_wid);
+            let mut win_tree = Tree::empty();
+            win_tree.diff(&mut win_el);
+            win_el.layout(
+                &mut win_tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(960.0, 720.0)),
+            );
+            assert!(win_tree.size.width > 400.0 && win_tree.size.height > 200.0);
+        }
+
+        let _ = app.open_settings_tab(Some(sec));
+        {
+            let mut tab_el = app.view();
+            let mut tab_tree = Tree::empty();
+            tab_tree.diff(&mut tab_el);
+            tab_el.layout(
+                &mut tab_tree,
+                &renderer,
+                &layout::Limits::new(Size::ZERO, Size::new(960.0, 720.0)),
+            );
+            assert!(tab_tree.size.width > 400.0 && tab_tree.size.height > 200.0);
+        }
+    }
+
+    // 3. Edit multi-line 4chan X filter rules via declarative TextArea in `chan:filters`
+    assert_eq!(app.chan().settings_state.active_filter_category, "comment");
+    let _ = app.perform_plugin_settings_text_area_action(
+        CHAN_PLUGIN_ID,
+        "chan_filter_comment",
+        Action::Edit(Edit::Paste(std::sync::Arc::new(
+            "# comment header\n/spam/i; boards:g;".to_string(),
+        ))),
+    );
+    let _ = app.perform_plugin_settings_text_area_action(
+        CHAN_PLUGIN_ID,
+        "chan_filter_comment",
+        Action::Move(Motion::DocumentEnd),
+    );
+    let _ = app.perform_plugin_settings_text_area_action(
+        CHAN_PLUGIN_ID,
+        "chan_filter_comment",
+        Action::Edit(Edit::Enter),
+    );
+    let _ = app.perform_plugin_settings_text_area_action(
+        CHAN_PLUGIN_ID,
+        "chan_filter_comment",
+        Action::Edit(Edit::Paste(std::sync::Arc::new("/raid/i;".to_string()))),
+    );
+    assert_eq!(
+        app.chan().settings.post_filters.get("comment").map(String::as_str),
+        Some("# comment header\n/spam/i; boards:g;\n/raid/i;")
+    );
+    assert_eq!(app.chan().compiled_filters.len(), 2);
+
+    // Clear category programmatically -> internal TextArea buffer re-syncs to empty string
+    let _ = app.send(Message::Settings(SettingsMessage::ClearFilterCategory(
+        "comment".to_string(),
+    )));
+    assert_eq!(
+        app.router()
+            .plugin_settings_text_area_text(CHAN_PLUGIN_ID, "chan_filter_comment")
+            .as_deref(),
+        Some("")
+    );
+    assert_eq!(app.chan().compiled_filters.len(), 0);
+
+    // 4. Sandboxed PathRow Browse… triggers FileDialogRequest and resolves cleanly without changing path
+    let storage_before = app.chan().settings.storage_directory.clone();
+    let _ = app.trigger_plugin_settings_path_browse(
+        CHAN_PLUGIN_ID,
+        "storage",
+        "Archives & Database Directory",
+    );
+    assert_eq!(app.chan().settings.storage_directory, storage_before);
+
+    let shots_before = app.chan().settings.screenshots_directory.clone();
+    let _ = app.trigger_plugin_settings_path_browse(
+        CHAN_PLUGIN_ID,
+        "screenshots",
+        "Screenshots Directory",
+    );
+    assert_eq!(app.chan().settings.screenshots_directory, shots_before);
+}
+
 
 
 

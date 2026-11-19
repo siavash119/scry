@@ -8,6 +8,7 @@ description = "Imageboard and local SQLite archive ViewPlugin for Bough (4chan &
 [dependencies]
 bough-core.workspace = true
 bough-iced.workspace = true
+bough-runtime.workspace = true
 chrono = "0.4"
 dirs.workspace = true
 httpdate = "1.0.3"

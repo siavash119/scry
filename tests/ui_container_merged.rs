@@ -279,8 +279,9 @@ fn test_container_reply_nesting_and_actions() {
                 thread_no: 600,
             },
         ];
-        state.ensure_comment_contents();
+        state.bump_body_pool_clear_epoch();
     }
+    app.ensure_comment_contents(c1);
 
     // 2. Click quote backlink on post 500 to nest reply 501
     let _ = app.send(Message::PostStream(

@@ -108,28 +108,6 @@ impl ChanPlugin {
                 self.open_directory_in_file_manager(out, &dir);
                 return Task::none();
             }
-            SettingsMessage::FilterAction(action) => {
-                let cat = self.settings_state.active_filter_category.clone();
-                let content = self
-                    .settings_state
-                    .filter_inputs
-                    .entry(cat.clone())
-                    .or_default();
-                content.perform(action);
-                let text = content.text();
-                self.settings.post_filters.insert(cat, text);
-                self.apply_settings_effect(
-                    tabs,
-                    topo,
-                    out,
-                    SettingsEffect {
-                        save_settings: true,
-                        recompile_filters: true,
-                        ..SettingsEffect::none()
-                    },
-                );
-                return Task::none();
-            }
             SettingsMessage::LoginPass => {
                 let token = self.settings_state.pass_token_input.trim().to_string();
                 let pin = self.settings_state.pass_pin_input.trim().to_string();

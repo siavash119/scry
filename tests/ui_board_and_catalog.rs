@@ -554,25 +554,22 @@ fn test_board_view_selectable_post_text() {
         }],
     };
 
-    {
-        let state = app.tab_mut(board_tab_id);
-        state.set_board_data(Some(board_index));
-        state.ensure_comment_contents();
-    }
+    app.tab_mut(board_tab_id).set_board_data(Some(board_index));
+    app.ensure_comment_contents(board_tab_id);
 
     // 1. Verify text_editor content is initialized for both OP and reply
     {
-        let state = app.tab(board_tab_id);
-        assert!(state.comment_contents.contains_key(&[1000]));
-        assert!(state.comment_contents.contains_key(&[1001]));
+        let cache = app.view_cache(board_tab_id);
+        assert!(cache.comment_contents.contains_key(&[1000]));
+        assert!(cache.comment_contents.contains_key(&[1001]));
 
-        let op_content = state.comment_contents.get(&[1000]).unwrap();
+        let op_content = cache.comment_contents.get(&[1000]).unwrap();
         assert_eq!(
             op_content.text(),
             ">greentext on board\nHello selectable board text"
         );
 
-        let reply_content = state.comment_contents.get(&[1001]).unwrap();
+        let reply_content = cache.comment_contents.get(&[1001]).unwrap();
         assert_eq!(reply_content.text(), "Selectable reply preview text");
     }
 

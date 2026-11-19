@@ -691,20 +691,17 @@ pub fn render_settings_section_spec<'a, M: Clone + 'static>(
                     trailing_badges,
                     reset,
                 } => {
-                    let choices: Vec<(String, bool, DeclarativeSettingsEvent<M>)> = options
-                        .into_iter()
-                        .map(|opt| {
-                            let disp = opt.display_label();
-                            (
-                                disp,
-                                opt.is_active,
-                                DeclarativeSettingsEvent::Plugin(opt.on_select),
-                            )
-                        })
-                        .collect();
-                    let mut r = row![settings_segmented_buttons(choices, &p)]
-                        .spacing(6)
-                        .align_y(Alignment::Center);
+                    let mut r: iced::widget::Row<Element<'a, DeclarativeSettingsEvent<M>>> =
+                        row![].spacing(6).align_y(Alignment::Center);
+                    for opt in options {
+                        let disp = opt.display_label();
+                        r = r.push(toolbar_toggle_button(
+                            disp,
+                            opt.is_active,
+                            &p,
+                            DeclarativeSettingsEvent::Plugin(opt.on_select),
+                        ));
+                    }
                     if let Some(rst) = reset {
                         r = r.push(render_settings_button_spec(rst, &p));
                     }
