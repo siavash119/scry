@@ -3777,9 +3777,10 @@ fn test_panel_visibility_escape_skips_view_panel_and_targeted_raw_keypress_dispa
     use iced::Widget as _;
     use rschan::bough_core::{NavAction, TabId};
     use rschan::bough_iced::{
-        AppPalette, DockablePanelContent, PluginHeaderAction, PluginHeaderContext,
-        PluginInputEvent, PluginOutcome, PluginPanelAction, PluginRouteMeta, PluginSnapshot,
-        PluginStateRef, PluginUpdateContext, PluginViewContext,
+        AppPalette, CorePluginOutcome, CorePluginSnapshot, CorePluginStateRef, CoreUpdateContext,
+        DockablePanelContent, PluginHeaderAction, PluginHeaderContext, PluginInputEvent,
+        PluginPanelAction, PluginRouteMeta, PluginSnapshot, PluginTask, PluginView,
+        PluginViewContext, ViewEvent,
     };
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3797,7 +3798,9 @@ fn test_panel_visibility_escape_skips_view_panel_and_targeted_raw_keypress_dispa
         raw_keypress_calls: Arc<AtomicUsize>,
     }
 
-    impl ViewPlugin for SpyPanelPlugin {
+    struct SpyPanelView;
+
+    impl PluginCore for SpyPanelPlugin {
         type Route = String;
         type Settings = ();
         type Message = SpyMsg;
@@ -3825,14 +3828,14 @@ fn test_panel_visibility_escape_skips_view_panel_and_targeted_raw_keypress_dispa
             input: &str,
             _active_route: Option<&Self::Route>,
             _is_private: bool,
-        ) -> Option<(NavAction<Self::Route>, iced::Task<Self::Message>)> {
+        ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
             let slug = input.strip_prefix("spy://")?;
             Some((
                 NavAction::ReplaceActive {
                     route: slug.to_string(),
                     title: format!("Spy {slug}"),
                 },
-                iced::Task::none(),
+                PluginTask::none(),
             ))
         }
 
@@ -3847,13 +3850,13 @@ fn test_panel_visibility_escape_skips_view_panel_and_targeted_raw_keypress_dispa
 
         fn update(
             &mut self,
-            _ctx: PluginUpdateContext,
-            _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+            _ctx: CoreUpdateContext,
+            _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
             msg: Self::Message,
-        ) -> PluginOutcome<Self::Route, Self::Message> {
+        ) -> CorePluginOutcome<Self::Route, Self::Message> {
             match msg {
                 SpyMsg::OpenPinned(tab_id) => {
-                    let mut out = PluginOutcome::none();
+                    let mut out = CorePluginOutcome::none();
                     out.panel_actions.push(PluginPanelAction::Open {
                         panel_key: SPY_PANEL_KEY.to_string(),
                         pin_to_tab: Some(tab_id),
@@ -3865,48 +3868,57 @@ fn test_panel_visibility_escape_skips_view_panel_and_targeted_raw_keypress_dispa
 
         fn on_input(
             &mut self,
-            _ctx: PluginUpdateContext,
-            _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+            _ctx: CoreUpdateContext,
+            _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
             input: PluginInputEvent,
-        ) -> Option<PluginOutcome<Self::Route, Self::Message>> {
+        ) -> Option<CorePluginOutcome<Self::Route, Self::Message>> {
             if matches!(input, PluginInputEvent::RawKeyPress { .. }) {
                 self.raw_keypress_calls.fetch_add(1, Ordering::SeqCst);
             }
             None
         }
 
-        fn view<'a>(
-            &'a self,
-            _tab_id: TabId,
-            _route: &Self::Route,
-            _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
-            _ctx: PluginViewContext<'a>,
-        ) -> iced::Element<'a, Self::Message> {
-            iced::widget::Space::new().boxed()
-        }
-
         fn is_panel_active(
             &self,
             panel_key: &str,
             target_tab: Option<TabId>,
-            snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            snap: CorePluginSnapshot<'_, Self::Route, Self::TabState>,
         ) -> bool {
             panel_key == SPY_PANEL_KEY
                 && snap.is_panel_open(SPY_PANEL_KEY)
                 && target_tab.is_some_and(|tid| snap.tabs.get(tid).is_some())
         }
+    }
+
+    impl PluginView<SpyPanelPlugin> for SpyPanelView {
+        type ViewMessage = ();
+
+        fn view<'a>(
+            &'a self,
+            _core: &'a SpyPanelPlugin,
+            _tab_id: TabId,
+            _route: &String,
+            _snap: PluginSnapshot<'a, String, ()>,
+            _ctx: PluginViewContext<'a>,
+        ) -> iced::Element<'a, ViewEvent<SpyMsg>> {
+            iced::widget::Space::new().boxed()
+        }
 
         fn view_panel<'a>(
             &'a self,
+            core: &'a SpyPanelPlugin,
             panel_key: &str,
             target_tab: Option<TabId>,
-            snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+            snap: PluginSnapshot<'a, String, ()>,
             _window_size: Size,
             _is_detached: bool,
             _palette: AppPalette,
-        ) -> Option<DockablePanelContent<'a, Self::Message>> {
-            self.view_panel_calls.fetch_add(1, Ordering::SeqCst);
-            if !self.is_panel_active(panel_key, target_tab, snap) {
+        ) -> Option<DockablePanelContent<'a, ViewEvent<SpyMsg>>> {
+            core.view_panel_calls.fetch_add(1, Ordering::SeqCst);
+            let active = panel_key == SPY_PANEL_KEY
+                && snap.is_panel_open(SPY_PANEL_KEY)
+                && target_tab.is_some_and(|tid| snap.tabs.get(tid).is_some());
+            if !active {
                 return None;
             }
             Some(DockablePanelContent::new(
@@ -3924,10 +3936,13 @@ fn test_panel_visibility_escape_skips_view_panel_and_targeted_raw_keypress_dispa
     let mut router = ViewRouter::new();
     router.register_plugin(ChanPlugin::new_plugin());
     router.register_plugin(NotesPlugin::new());
-    router.register_plugin(SpyPanelPlugin {
-        view_panel_calls: Arc::clone(&view_panel_calls),
-        raw_keypress_calls: Arc::clone(&raw_keypress_calls),
-    });
+    router.register_plugin(ViewPlugin::new(
+        SpyPanelPlugin {
+            view_panel_calls: Arc::clone(&view_panel_calls),
+            raw_keypress_calls: Arc::clone(&raw_keypress_calls),
+        },
+        SpyPanelView,
+    ));
     let (mut shell, _) = BrowserShell::new(profile, router);
 
     // 1. Open a Spy tab and pin its DockablePanel to `spy_tab`
@@ -5514,18 +5529,22 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
     use iced::advanced::shell::{Bus, Waker};
     use iced::advanced::widget::Operation;
     use iced::advanced::{Layout, Shell};
-    use iced::{Element, Point, Rectangle, Task, Widget};
+    use iced::{Element, Point, Rectangle, Widget};
     use rschan::bough_core::{FeedItem, MediaKey, NavAction, TabId};
     use rschan::bough_iced::{
-        PluginOutcome, PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginUpdateContext,
-        PluginViewContext, WidgetPlacement, find_bounds, unified_feed_card_id,
-        unified_feed_open_btn_id, unified_feed_scroller_id,
+        CorePluginOutcome, CorePluginSnapshot, CorePluginStateRef, CoreUpdateContext,
+        PluginRouteMeta, PluginSnapshot, PluginTask, PluginView, PluginViewContext, ViewEvent,
+        WidgetPlacement, find_bounds, unified_feed_card_id, unified_feed_open_btn_id,
+        unified_feed_scroller_id,
     };
 
     #[derive(Debug, Default)]
     struct TestTimelinePlugin;
 
-    impl ViewPlugin for TestTimelinePlugin {
+    #[derive(Default)]
+    struct TestTimelineView;
+
+    impl PluginCore for TestTimelinePlugin {
         type Route = String;
         type Settings = ();
         type Message = ();
@@ -5553,7 +5572,7 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
             input: &str,
             _active_route: Option<&Self::Route>,
             _is_private: bool,
-        ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+        ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
             let slug = input.strip_prefix("timeline://")?;
             Some((
                 NavAction::FocusOrOpen {
@@ -5561,45 +5580,50 @@ async fn test_unified_feed_virtual_stream_320_items_and_card_mouse_interactions(
                     route: slug.to_string(),
                     focus: true,
                 },
-                Task::none(),
+                PluginTask::none(),
             ))
         }
 
         fn update(
             &mut self,
-            _ctx: PluginUpdateContext,
-            _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+            _ctx: CoreUpdateContext,
+            _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
             _msg: Self::Message,
-        ) -> PluginOutcome<Self::Route, Self::Message> {
-            PluginOutcome::none()
-        }
-
-        fn view<'a>(
-            &'a self,
-            _tab_id: TabId,
-            route: &Self::Route,
-            _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
-            ctx: PluginViewContext<'a>,
-        ) -> Element<'a, Self::Message> {
-            iced::widget::text(format!("Timeline {route}"))
-                .color(ctx.palette.text_primary)
-                .boxed()
+        ) -> CorePluginOutcome<Self::Route, Self::Message> {
+            CorePluginOutcome::none()
         }
 
         fn feed_items(
             &self,
             tab_id: TabId,
             _route: &Self::Route,
-            snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            snap: CorePluginSnapshot<'_, Self::Route, Self::TabState>,
         ) -> Vec<FeedItem> {
             snap.tab(tab_id).cloned().unwrap_or_default()
+        }
+    }
+
+    impl PluginView<TestTimelinePlugin> for TestTimelineView {
+        type ViewMessage = ();
+
+        fn view<'a>(
+            &'a self,
+            _core: &'a TestTimelinePlugin,
+            _tab_id: TabId,
+            route: &String,
+            _snap: PluginSnapshot<'a, String, Vec<FeedItem>>,
+            ctx: PluginViewContext<'a>,
+        ) -> Element<'a, ViewEvent<()>> {
+            iced::widget::text(format!("Timeline {route}"))
+                .color(ctx.palette.text_primary)
+                .boxed()
         }
     }
 
     let sandbox = TestSandbox::new("unified_feed_320_tracer");
     let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
     let mut router = ViewRouter::new();
-    router.register_plugin(TestTimelinePlugin);
+    router.register_plugin(ViewPlugin::new(TestTimelinePlugin, TestTimelineView));
     router.register_plugin(NotesPlugin::new());
     let (mut shell, _) = BrowserShell::new(profile, router);
 
@@ -6179,20 +6203,24 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
     use iced::advanced::shell::{Bus, Waker};
     use iced::advanced::widget::{Operation, Tree};
     use iced::advanced::{Shell, widget};
-    use iced::{Element, Rectangle, Size, Task, Widget};
+    use iced::{Element, Rectangle, Size, Widget};
     use rschan::bough_core::{
         DomainKeyCode, DomainNamedKey, FeedItem, KeyPressInput, NavAction, TabId, TabModifyOp,
     };
     use rschan::bough_iced::{
-        PluginOutcome, PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginUpdateContext,
-        PluginViewContext, ScrollAlignmentMode, ViewPlugin, VirtualStreamMessage, WidgetPlacement,
+        CorePluginOutcome, CorePluginSnapshot, CorePluginStateRef, CoreUpdateContext,
+        PluginRouteMeta, PluginSnapshot, PluginTask, PluginView, PluginViewContext,
+        ScrollAlignmentMode, ViewEvent, ViewPlugin, VirtualStreamMessage, WidgetPlacement,
         find_bounds, unified_feed_card_id, unified_feed_scroller_id,
     };
 
     #[derive(Debug, Default)]
     struct ScopedTimelinePlugin;
 
-    impl ViewPlugin for ScopedTimelinePlugin {
+    #[derive(Default)]
+    struct ScopedTimelineView;
+
+    impl PluginCore for ScopedTimelinePlugin {
         type Route = String;
         type Settings = ();
         type Message = ();
@@ -6220,7 +6248,7 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
             input: &str,
             _active_route: Option<&Self::Route>,
             _is_private: bool,
-        ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+        ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
             let slug = input.strip_prefix("timeline://")?;
             Some((
                 NavAction::FocusOrOpen {
@@ -6228,45 +6256,50 @@ async fn test_unified_feed_scoped_keyboard_navigation_and_plugin_non_interferenc
                     route: slug.to_string(),
                     focus: true,
                 },
-                Task::none(),
+                PluginTask::none(),
             ))
         }
 
         fn update(
             &mut self,
-            _ctx: PluginUpdateContext,
-            _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+            _ctx: CoreUpdateContext,
+            _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
             _msg: Self::Message,
-        ) -> PluginOutcome<Self::Route, Self::Message> {
-            PluginOutcome::none()
-        }
-
-        fn view<'a>(
-            &'a self,
-            _tab_id: TabId,
-            route: &Self::Route,
-            _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
-            ctx: PluginViewContext<'a>,
-        ) -> Element<'a, Self::Message> {
-            iced::widget::text(format!("Timeline {route}"))
-                .color(ctx.palette.text_primary)
-                .boxed()
+        ) -> CorePluginOutcome<Self::Route, Self::Message> {
+            CorePluginOutcome::none()
         }
 
         fn feed_items(
             &self,
             tab_id: TabId,
             _route: &Self::Route,
-            snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            snap: CorePluginSnapshot<'_, Self::Route, Self::TabState>,
         ) -> Vec<FeedItem> {
             snap.tab(tab_id).cloned().unwrap_or_default()
+        }
+    }
+
+    impl PluginView<ScopedTimelinePlugin> for ScopedTimelineView {
+        type ViewMessage = ();
+
+        fn view<'a>(
+            &'a self,
+            _core: &'a ScopedTimelinePlugin,
+            _tab_id: TabId,
+            route: &String,
+            _snap: PluginSnapshot<'a, String, Vec<FeedItem>>,
+            ctx: PluginViewContext<'a>,
+        ) -> Element<'a, ViewEvent<()>> {
+            iced::widget::text(format!("Timeline {route}"))
+                .color(ctx.palette.text_primary)
+                .boxed()
         }
     }
 
     let sandbox = TestSandbox::new("unified_feed_scoped_keybinds");
     let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
     let mut router = ViewRouter::new();
-    router.register_plugin(ScopedTimelinePlugin);
+    router.register_plugin(ViewPlugin::new(ScopedTimelinePlugin, ScopedTimelineView));
     router.register_plugin(NotesPlugin::new());
     router.register_plugin(ChanPlugin::new_plugin());
     let (mut shell, _) = BrowserShell::new(profile, router);
@@ -6926,13 +6959,14 @@ async fn test_unified_feed_search_bar_match_counts_badges_and_offscreen_jump() {
     use iced::advanced::shell::{Bus, Waker};
     use iced::advanced::widget::{Operation, Tree};
     use iced::advanced::{Shell, widget};
-    use iced::{Element, Rectangle, Size, Task, Widget};
+    use iced::{Element, Rectangle, Size, Widget};
     use rschan::bough_core::{
         DomainKeyCode, FeedItem, KeyPressInput, NavAction, TabId, TabModifyOp,
     };
     use rschan::bough_iced::{
-        FocusSelectAllRecorder, PluginOutcome, PluginRouteMeta, PluginSnapshot, PluginStateRef,
-        PluginUpdateContext, PluginViewContext, ScrollAlignmentMode, SearchStatus, ViewPlugin,
+        CorePluginOutcome, CorePluginSnapshot, CorePluginStateRef, CoreUpdateContext,
+        FocusSelectAllRecorder, PluginRouteMeta, PluginSnapshot, PluginTask, PluginView,
+        PluginViewContext, ScrollAlignmentMode, SearchStatus, ViewEvent, ViewPlugin,
         VirtualStreamMessage, WidgetPlacement, bottom_search_input_id, find_bounds,
         unified_feed_card_id, unified_feed_scroller_id,
     };
@@ -6940,7 +6974,10 @@ async fn test_unified_feed_search_bar_match_counts_badges_and_offscreen_jump() {
     #[derive(Debug, Default)]
     struct SearchTimelinePlugin;
 
-    impl ViewPlugin for SearchTimelinePlugin {
+    #[derive(Default)]
+    struct SearchTimelineView;
+
+    impl PluginCore for SearchTimelinePlugin {
         type Route = String;
         type Settings = ();
         type Message = ();
@@ -6968,7 +7005,7 @@ async fn test_unified_feed_search_bar_match_counts_badges_and_offscreen_jump() {
             input: &str,
             _active_route: Option<&Self::Route>,
             _is_private: bool,
-        ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+        ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
             let slug = input.strip_prefix("timeline://")?;
             Some((
                 NavAction::FocusOrOpen {
@@ -6976,45 +7013,50 @@ async fn test_unified_feed_search_bar_match_counts_badges_and_offscreen_jump() {
                     route: slug.to_string(),
                     focus: true,
                 },
-                Task::none(),
+                PluginTask::none(),
             ))
         }
 
         fn update(
             &mut self,
-            _ctx: PluginUpdateContext,
-            _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+            _ctx: CoreUpdateContext,
+            _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
             _msg: Self::Message,
-        ) -> PluginOutcome<Self::Route, Self::Message> {
-            PluginOutcome::none()
-        }
-
-        fn view<'a>(
-            &'a self,
-            _tab_id: TabId,
-            route: &Self::Route,
-            _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
-            ctx: PluginViewContext<'a>,
-        ) -> Element<'a, Self::Message> {
-            iced::widget::text(format!("Timeline {route}"))
-                .color(ctx.palette.text_primary)
-                .boxed()
+        ) -> CorePluginOutcome<Self::Route, Self::Message> {
+            CorePluginOutcome::none()
         }
 
         fn feed_items(
             &self,
             tab_id: TabId,
             _route: &Self::Route,
-            snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+            snap: CorePluginSnapshot<'_, Self::Route, Self::TabState>,
         ) -> Vec<FeedItem> {
             snap.tab(tab_id).cloned().unwrap_or_default()
+        }
+    }
+
+    impl PluginView<SearchTimelinePlugin> for SearchTimelineView {
+        type ViewMessage = ();
+
+        fn view<'a>(
+            &'a self,
+            _core: &'a SearchTimelinePlugin,
+            _tab_id: TabId,
+            route: &String,
+            _snap: PluginSnapshot<'a, String, Vec<FeedItem>>,
+            ctx: PluginViewContext<'a>,
+        ) -> Element<'a, ViewEvent<()>> {
+            iced::widget::text(format!("Timeline {route}"))
+                .color(ctx.palette.text_primary)
+                .boxed()
         }
     }
 
     let sandbox = TestSandbox::new("unified_feed_search_bar");
     let profile = ShellProfile::sandboxed("bough", "Bough", false, sandbox.path());
     let mut router = ViewRouter::new();
-    router.register_plugin(SearchTimelinePlugin);
+    router.register_plugin(ViewPlugin::new(SearchTimelinePlugin, SearchTimelineView));
     router.register_plugin(NotesPlugin::new());
     let (mut shell, _) = BrowserShell::new(profile, router);
     let main_wid = shell.primary_window_id().expect("primary window id");

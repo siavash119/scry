@@ -1916,20 +1916,17 @@ impl BrowserShell {
             _ => {
                 if can_plugin_merge {
                     ContainerViewMode::PluginMerged
+                } else if self.router.has_any_feed_items(
+                    &self.workspace,
+                    tab_tree,
+                    container_id,
+                    &self.media_cache,
+                    &self.settings,
+                    self.settings.profile().is_standalone,
+                ) {
+                    ContainerViewMode::UnifiedFeed
                 } else {
-                    let (feed_items, _) = self.router.collect_feed_items(
-                        &self.workspace,
-                        tab_tree,
-                        container_id,
-                        &self.media_cache,
-                        &self.settings,
-                        self.settings.profile().is_standalone,
-                    );
-                    if !feed_items.is_empty() {
-                        ContainerViewMode::UnifiedFeed
-                    } else {
-                        ContainerViewMode::FolderOverview
-                    }
+                    ContainerViewMode::FolderOverview
                 }
             }
         };
@@ -5587,7 +5584,7 @@ impl BrowserShell {
             self.settings.profile().is_standalone,
         );
         let can_plugin_merge = hom.is_some();
-        let (mut feed_items, unprojected_count) = self.router.collect_feed_items(
+        let has_feed_items = self.router.has_any_feed_items(
             &self.workspace,
             tab_tree,
             container_id,
@@ -5595,7 +5592,6 @@ impl BrowserShell {
             &self.settings,
             self.settings.profile().is_standalone,
         );
-        let has_feed_items = !feed_items.is_empty();
 
         let explicit_mode = tab_tree.container_view_mode(container_id);
         let active_mode = match explicit_mode {
@@ -5613,6 +5609,19 @@ impl BrowserShell {
                     ContainerViewMode::FolderOverview
                 }
             }
+        };
+
+        let (mut feed_items, unprojected_count) = if active_mode == ContainerViewMode::UnifiedFeed {
+            self.router.collect_feed_items(
+                &self.workspace,
+                tab_tree,
+                container_id,
+                &self.media_cache,
+                &self.settings,
+                self.settings.profile().is_standalone,
+            )
+        } else {
+            (Vec::new(), 0)
         };
 
         let mode_bar = build_container_mode_bar(

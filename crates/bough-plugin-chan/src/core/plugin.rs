@@ -839,6 +839,7 @@ impl PluginCore for ChanCore {
                 let Some(td) = tab_state.thread_data() else {
                     return Vec::new();
                 };
+                let idx = tab_state.stream_index();
                 td.posts
                     .iter()
                     .filter(|p| {
@@ -849,6 +850,12 @@ impl PluginCore for ChanCore {
                             self.client
                                 .peek_thread_thumbnail(store, board_code, *thread_no, p);
                         let is_you = tab_state.is_you_post(p.no);
+                        let body_summary = idx
+                            .clean_comments
+                            .get(&p.no)
+                            .cloned()
+                            .or_else(|| p.clean_com())
+                            .unwrap_or_else(|| format!("Post #{}", p.no));
                         FeedItem {
                             id: format!("{}:{}:{}", board_code, thread_no, p.no),
                             plugin_id: CHAN_PLUGIN_ID.to_string(),
@@ -857,9 +864,7 @@ impl PluginCore for ChanCore {
                             source_label: format!("/{}/ #{}", board_code, thread_no),
                             author: Some(p.clean_name()),
                             title: p.clean_sub(),
-                            body_summary: p
-                                .clean_com()
-                                .unwrap_or_else(|| format!("Post #{}", p.no)),
+                            body_summary,
                             timestamp_unix: p.time as i64,
                             timestamp_display: p
                                 .now
@@ -917,6 +922,31 @@ impl PluginCore for ChanCore {
                     .collect()
             }
             _ => Vec::new(),
+        }
+    }
+
+    fn has_feed_items(
+        &self,
+        tab_id: TabId,
+        route: &Self::Route,
+        snap: PluginSnapshot<'_, Self::Route, Self::TabState>,
+    ) -> bool {
+        match route {
+            ChanRoute::Thread { board_code, .. } => snap
+                .tab(tab_id)
+                .and_then(|ts| {
+                    ts.thread_data().map(|td| {
+                        td.posts.iter().any(|p| {
+                            ts.is_post_visible_in_tab(p, board_code, &self.compiled_filters)
+                        })
+                    })
+                })
+                .unwrap_or(false),
+            ChanRoute::Board { .. } => snap
+                .tab(tab_id)
+                .and_then(|ts| ts.board_data().map(|idx| idx.threads.iter().any(|t| t.op().is_some())))
+                .unwrap_or(false),
+            _ => false,
         }
     }
 

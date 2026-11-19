@@ -1042,6 +1042,49 @@ mod core_tests {
         assert_eq!(notes.settings.default_author, "Ada Lovelace");
         assert!(!notes.settings.show_timestamps);
     }
+
+    #[test]
+    fn test_notes_core_has_zero_gui_dependencies_and_optional_iced_feature() {
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let manifest =
+            std::fs::read_to_string(manifest_dir.join("Cargo.toml")).expect("read Cargo.toml");
+        assert!(manifest.contains("default = [\"iced\"]"));
+        assert!(manifest.contains("bough-iced = { workspace = true, optional = true }"));
+        assert!(manifest.contains("iced = { workspace = true, optional = true }"));
+        for banned in ["wgpu", "tiny-skia", "egui", "rfd"] {
+            assert!(
+                !manifest.contains(banned),
+                "bough-plugin-notes Cargo.toml must not depend on '{banned}'"
+            );
+        }
+
+        let lib_src =
+            std::fs::read_to_string(manifest_dir.join("src/lib.rs")).expect("read src/lib.rs");
+        let prod = lib_src
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap_or(&lib_src)
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for banned in [
+            "iced::",
+            "use iced",
+            "bough_iced",
+            "wgpu",
+            "tiny_skia",
+            "tiny-skia",
+            "egui",
+            "rfd::",
+            "use rfd",
+        ] {
+            assert!(
+                !prod.contains(banned),
+                "bough-plugin-notes non-iced source src/lib.rs must not reference '{banned}'"
+            );
+        }
+    }
 }
 
 #[cfg(all(test, feature = "iced"))]

@@ -490,7 +490,8 @@ impl SettingsPluginHost for ViewRouter {
 mod tests {
     use super::*;
     use crate::plugin::{
-        PluginRouteMeta, PluginSnapshot, PluginStateRef, PluginViewContext, ViewPlugin,
+        CorePluginOutcome, CorePluginStateRef, CoreUpdateContext, PluginCore, PluginRouteMeta,
+        PluginSnapshot, PluginTask, PluginView, PluginViewContext, ViewEvent,
     };
     use crate::theme::resolve_palette;
     use bough_core::{
@@ -511,7 +512,7 @@ mod tests {
         settings: MockPluginSettings,
     }
 
-    impl ViewPlugin for MockPlugin {
+    impl PluginCore for MockPlugin {
         type Route = String;
         type Settings = MockPluginSettings;
         type Message = ();
@@ -574,7 +575,7 @@ mod tests {
             input: &str,
             _active: Option<&Self::Route>,
             _is_private: bool,
-        ) -> Option<(NavAction<Self::Route>, Task<Self::Message>)> {
+        ) -> Option<(NavAction<Self::Route>, PluginTask<Self::Message>)> {
             let rest = input.strip_prefix("mock://")?;
             Some((
                 NavAction::FocusOrOpen {
@@ -582,26 +583,34 @@ mod tests {
                     title: rest.to_string(),
                     focus: true,
                 },
-                Task::none(),
+                PluginTask::none(),
             ))
         }
 
         fn update(
             &mut self,
-            _ctx: PluginUpdateContext,
-            _state: PluginStateRef<'_, Self::Route, Self::TabState>,
+            _ctx: CoreUpdateContext,
+            _state: CorePluginStateRef<'_, Self::Route, Self::TabState>,
             _msg: Self::Message,
-        ) -> PluginOutcome<Self::Route, Self::Message> {
-            PluginOutcome::none()
+        ) -> CorePluginOutcome<Self::Route, Self::Message> {
+            CorePluginOutcome::none()
         }
+    }
+
+    #[derive(Default)]
+    struct MockPluginView;
+
+    impl PluginView<MockPlugin> for MockPluginView {
+        type ViewMessage = ();
 
         fn view<'a>(
             &'a self,
+            _core: &'a MockPlugin,
             _tab_id: TabId,
-            route: &Self::Route,
-            _snap: PluginSnapshot<'a, Self::Route, Self::TabState>,
+            route: &String,
+            _snap: PluginSnapshot<'a, String, ()>,
             _ctx: PluginViewContext<'a>,
-        ) -> Element<'a, Self::Message> {
+        ) -> Element<'a, ViewEvent<()>> {
             iced::widget::text(route.clone()).boxed()
         }
     }
@@ -658,7 +667,7 @@ mod tests {
     #[test]
     fn test_in_memory_keybind_editing_malformed_draft_conflict_stripping_and_reset() {
         let mut ctrl = SettingsController::in_memory();
-        let mut router = ViewRouter::new().with_plugin(MockPlugin::default());
+        let mut router = ViewRouter::new().with_plugin((MockPlugin::default(), MockPluginView));
 
         ctrl.set_shell_keybind("new_tab", "Ctrl+NotARealKey!!!");
         assert_eq!(
@@ -771,12 +780,15 @@ mod tests {
     #[test]
     fn test_unified_pending_reset_confirmation_and_escape_cancellation() {
         let mut ctrl = SettingsController::in_memory();
-        let mut router = ViewRouter::new().with_plugin(MockPlugin {
-            settings: MockPluginSettings {
-                font_size: 22,
-                tag: "edited".to_string(),
+        let mut router = ViewRouter::new().with_plugin((
+            MockPlugin {
+                settings: MockPluginSettings {
+                    font_size: 22,
+                    tag: "edited".to_string(),
+                },
             },
-        });
+            MockPluginView,
+        ));
         let _ = ctrl.set_global_theme("dracula");
 
         assert_eq!(ctrl.pending_reset(), None);
@@ -850,12 +862,15 @@ mod tests {
     #[test]
     fn test_portable_settings_bundle_export_import_preserves_local_path_overrides() {
         let mut src_ctrl = SettingsController::in_memory();
-        let src_router = ViewRouter::new().with_plugin(MockPlugin {
-            settings: MockPluginSettings {
-                font_size: 18,
-                tag: "portable".to_string(),
+        let src_router = ViewRouter::new().with_plugin((
+            MockPlugin {
+                settings: MockPluginSettings {
+                    font_size: 18,
+                    tag: "portable".to_string(),
+                },
             },
-        });
+            MockPluginView,
+        ));
         let _ = src_ctrl.relocate_profile_path(
             ProfilePathKind::DataDir,
             Some(PathBuf::from("/machine-a/data")),
@@ -872,7 +887,8 @@ mod tests {
         assert_eq!(exported.shell.custom_data_dir, None);
 
         let mut dst_ctrl = SettingsController::in_memory();
-        let mut dst_router = ViewRouter::new().with_plugin(MockPlugin::default());
+        let mut dst_router =
+            ViewRouter::new().with_plugin((MockPlugin::default(), MockPluginView));
         let machine_b_data = PathBuf::from("/machine-b/local-data");
         let _ = dst_ctrl
             .relocate_profile_path(ProfilePathKind::DataDir, Some(machine_b_data.clone()));

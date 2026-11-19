@@ -22,7 +22,7 @@ use bough_core::{
 use bough_iced::{
     AppPalette, BrowserShell, IntoRegisteredPlugin, PageLayout,
     PluginSnapshot as ViewSnapshot, PluginStateRef as ViewStateRef, PluginView, PluginViewContext,
-    RegisteredPluginBundle, RegisteredPluginTypes, SelectableBodyStyle, ShellProfile, Toolbar,
+    RegisteredPluginBundle, SelectableBodyStyle, ShellProfile, Toolbar,
     UniversalCard, ViewEvent, ViewRouter, VirtualStreamConfig, VirtualStreamController,
     VirtualStreamMessage, VirtualStreamOutcome, VirtualStreamUpdateParams, execute_scroll_intents,
     text_input_style, universal_card_action_button, universal_card_pill,
@@ -386,12 +386,6 @@ impl PluginCore for NotesCore {
 
 #[derive(Default)]
 struct NotesIcedView;
-
-impl RegisteredPluginTypes for NotesCore {
-    type Route = NoteRoute;
-    type Message = NotesMessage;
-    type TabState = NoteTabState;
-}
 
 impl IntoRegisteredPlugin for NotesCore {
     fn into_registered_plugin(self) -> RegisteredPluginBundle {
@@ -1028,12 +1022,6 @@ impl BookmarksIcedView {
             ))
             .into_element()
     }
-}
-
-impl RegisteredPluginTypes for BookmarksCore {
-    type Route = BookmarksRoute;
-    type Message = BookmarksMessage;
-    type TabState = BookmarkTabState;
 }
 
 impl IntoRegisteredPlugin for BookmarksCore {

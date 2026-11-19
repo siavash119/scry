@@ -14,7 +14,7 @@ use bough_iced::scroll_ops::{
 use bough_iced::{
     AppPalette, CorePluginOutcome, CoreUpdateContext, DockablePanelContent, IntoRegisteredPlugin,
     MediaCache, PluginCore, PluginEvent, PluginSnapshot, PluginStateRef, PluginView,
-    PluginViewContext, PluginViewUpdateResult, RegisteredPluginBundle, RegisteredPluginTypes,
+    PluginViewContext, PluginViewUpdateResult, RegisteredPluginBundle,
     ViewEvent,
 };
 use bough_runtime::{
@@ -82,12 +82,6 @@ impl ChanCore {
             .map(|c| bough_iced::CustomColorsExt::to_palette(&c.effective_theme))
             .unwrap_or(bough_iced::DARK_PALETTE)
     }
-}
-
-impl RegisteredPluginTypes for ChanCore {
-    type Route = ChanRoute;
-    type Message = Message;
-    type TabState = TabSession;
 }
 
 impl IntoRegisteredPlugin for ChanCore {

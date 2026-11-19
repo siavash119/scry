@@ -217,7 +217,13 @@ mod architecture_tests {
     }
 
     fn strip_cfg_test_module(source: &str) -> String {
-        let before_test = source.split("#[cfg(test)]").next().unwrap_or(source);
+        let before_test = source
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap_or(source)
+            .split("#[cfg(all(test")
+            .next()
+            .unwrap_or(source);
         before_test
             .lines()
             .filter(|line| !line.trim_start().starts_with("//"))
@@ -243,27 +249,83 @@ mod architecture_tests {
         collect_rs_files(&ws_root.join("crates/bough-core/src"), &mut files);
         collect_rs_files(&ws_root.join("crates/bough-runtime/src"), &mut files);
         files.push(manifest_dir.join("src/cli.rs"));
+        files.push(ws_root.join("crates/bough-plugin-notes/src/lib.rs"));
 
         for file in files {
             let content = std::fs::read_to_string(&file)
                 .unwrap_or_else(|e| panic!("failed to read {}: {}", file.display(), e));
             let non_test = strip_cfg_test_module(&content);
+            for banned in [
+                "crate::gui",
+                "bough_iced",
+                "iced::",
+                "use iced",
+                "wgpu",
+                "tiny_skia",
+                "tiny-skia",
+                "egui",
+                "rfd::",
+                "use rfd",
+            ] {
+                assert!(
+                    !non_test.contains(banned),
+                    "{} must not reference GUI crate or module '{}'",
+                    file.display(),
+                    banned
+                );
+            }
+        }
+
+        // Verify Cargo manifest feature-gate and zero-GUI boundaries across workspace crates
+        let core_toml = std::fs::read_to_string(ws_root.join("crates/bough-core/Cargo.toml"))
+            .expect("read bough-core Cargo.toml");
+        for banned in ["iced", "bough-runtime", "bough-iced", "wgpu", "tiny-skia", "rfd", "tokio"] {
             assert!(
-                !non_test.contains("crate::gui"),
-                "{} must not depend on crate::gui",
-                file.display()
-            );
-            assert!(
-                !non_test.contains("bough_iced"),
-                "{} must not depend on bough_iced",
-                file.display()
-            );
-            assert!(
-                !non_test.contains("iced::") && !non_test.contains("use iced"),
-                "{} must not depend on iced",
-                file.display()
+                !core_toml.contains(banned),
+                "bough-core/Cargo.toml must not reference '{banned}'"
             );
         }
+
+        let runtime_toml =
+            std::fs::read_to_string(ws_root.join("crates/bough-runtime/Cargo.toml"))
+                .expect("read bough-runtime Cargo.toml");
+        for banned in ["iced", "bough-iced", "wgpu", "tiny-skia", "egui", "rfd"] {
+            assert!(
+                !runtime_toml.contains(banned),
+                "bough-runtime/Cargo.toml must not reference '{banned}'"
+            );
+        }
+
+        for rel in [
+            "crates/bough-plugin-chan/Cargo.toml",
+            "crates/bough-plugin-notes/Cargo.toml",
+            "crates/bough/Cargo.toml",
+            "Cargo.toml",
+        ] {
+            let toml_raw = std::fs::read_to_string(ws_root.join(rel))
+                .unwrap_or_else(|e| panic!("read {rel}: {e}"));
+            let pkg_part = if rel == "Cargo.toml" {
+                toml_raw.split("[package]").nth(1).unwrap_or(&toml_raw)
+            } else {
+                toml_raw.as_str()
+            };
+            assert!(
+                pkg_part.contains("bough-iced = { workspace = true, optional = true }"),
+                "{rel} must keep `bough-iced` optional behind Cargo feature `iced`"
+            );
+            assert!(
+                pkg_part.contains("iced = { workspace = true, optional = true }"),
+                "{rel} must keep `iced` optional behind Cargo feature `iced`"
+            );
+        }
+
+        let bough_toml = std::fs::read_to_string(ws_root.join("crates/bough/Cargo.toml"))
+            .expect("read bough Cargo.toml");
+        assert!(bough_toml.contains("default = [\"iced\", \"chan\", \"notes\"]"));
+
+        let rschan_toml =
+            std::fs::read_to_string(ws_root.join("Cargo.toml")).expect("read root Cargo.toml");
+        assert!(rschan_toml.contains("default = [\"iced\"]"));
     }
 
     #[test]
@@ -317,14 +379,28 @@ mod architecture_tests {
     fn test_zero_unwrap_or_expect_across_workspace_production_code() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let ws_root = workspace_root(&manifest_dir);
+        let crate_src_dirs = [
+            "src",
+            "crates/bough-core/src",
+            "crates/bough-runtime/src",
+            "crates/bough-iced/src",
+            "crates/bough-plugin-notes/src",
+            "crates/bough-plugin-chan/src",
+            "crates/bough/src",
+        ];
+        assert_eq!(crate_src_dirs.len(), 7);
         let mut files = Vec::new();
-        collect_rs_files(&ws_root.join("src"), &mut files);
-        collect_rs_files(&ws_root.join("crates/bough-core/src"), &mut files);
-        collect_rs_files(&ws_root.join("crates/bough-runtime/src"), &mut files);
-        collect_rs_files(&ws_root.join("crates/bough-iced/src"), &mut files);
-        collect_rs_files(&ws_root.join("crates/bough-plugin-notes/src"), &mut files);
-        collect_rs_files(&ws_root.join("crates/bough-plugin-chan/src"), &mut files);
-        collect_rs_files(&ws_root.join("crates/bough/src"), &mut files);
+        for rel in crate_src_dirs {
+            let dir = ws_root.join(rel);
+            assert!(dir.is_dir(), "Workspace crate src dir missing: {}", dir.display());
+            let before = files.len();
+            collect_rs_files(&dir, &mut files);
+            assert!(
+                files.len() > before,
+                "Expected at least 1 .rs source file in {}",
+                dir.display()
+            );
+        }
 
         for file in files {
             let content = std::fs::read_to_string(&file)

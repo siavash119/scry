@@ -9,8 +9,9 @@ use std::path::Path;
 
 use bough_core::{
     CompiledKeybinds, CompiledPluginKeybinds, FeedItem, KeyModifiers, KeybindCollision, NavAction,
-    PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, ShellCommand, ShellSettings,
-    ShellTabKind, Size2D, TabBadge, TabId, TabTree, WorkspaceEffects, format_shell_help,
+    ParsedShellCli, PluginCliSubcommand, PluginKeybindSpec, PluginTabStore, ShellCommand,
+    ShellSettings, ShellTabKind, Size2D, TabBadge, TabId, TabTree, WorkspaceEffects,
+    format_shell_help, parse_shell_cli_args, strip_profile_dir_args,
 };
 
 use crate::media::MediaStore;
@@ -22,9 +23,13 @@ use crate::plugin::{
 };
 use crate::profile::{PluginContext, ShellProfile, persist_file_nonblocking};
 use crate::route::{PluginHeaderAction, PluginRoute, PluginSettingsSection, SYSTEM_PLUGIN_ID};
-use crate::settings_controller::{PluginSettingsSummary, SettingsPluginHost};
+use crate::settings_controller::{PluginSettingsSummary, SettingsController, SettingsPluginHost};
 use crate::settings_spec::SettingsSectionSpec;
 use crate::workspace::{RuntimeWindowId, ShellWorkspace};
+
+/// Capability diagnostic returned when a zero-GUI build is invoked without a headless CLI subcommand.
+pub const NO_UI_FRONTEND_ERROR: &str =
+    "No UI frontend feature is enabled (compile with Cargo feature `iced`)";
 
 /// Type-erased cloneable message payload carried by [`RouterMessage`].
 pub trait DynPluginMessage: std::fmt::Debug + Send + 'static {
@@ -998,6 +1003,88 @@ impl RuntimeRouter {
         };
         let ctx = profile.plugin_context_for(plugin_id, shell_settings);
         entry.plugin.execute_cli(&ctx, subcommand, args)
+    }
+
+    /// Parses and executes headless CLI flags (`--help`, `--profile-dir`) and plugin subcommands
+    /// without requiring any GUI toolkit crate.
+    ///
+    /// Returns `Ok(Some(help_text))` for `--help`, `Ok(None)` when a plugin subcommand succeeded,
+    /// or `Err((exit_code, formatted_error))` on invalid arguments, subcommand failure, or when
+    /// a GUI launch is requested in a headless build.
+    pub fn dispatch_headless_cli_args(
+        &self,
+        mut profile: ShellProfile,
+        raw_args: &[String],
+    ) -> Result<Option<String>, (i32, String)> {
+        let (profile_dir_opt, stripped_args) = match strip_profile_dir_args(raw_args) {
+            Ok(pair) => pair,
+            Err(err) => {
+                return Err((1, format!("Error: {err}\n{}", self.format_help(&profile))));
+            }
+        };
+        if let Some(ref dir) = profile_dir_opt {
+            profile = profile.with_profile_dir(dir);
+        }
+
+        let specs = self.cli_subcommand_specs();
+        let subcommand_names: Vec<(&str, Vec<&str>)> = specs
+            .iter()
+            .map(|(pid, list)| (*pid, list.iter().map(|s| s.name).collect()))
+            .collect();
+        let subcommand_slices: Vec<(&str, &[&str])> = subcommand_names
+            .iter()
+            .map(|(pid, v)| (*pid, v.as_slice()))
+            .collect();
+        let standalone_plugin = if profile.is_standalone {
+            subcommand_slices.first().copied()
+        } else {
+            None
+        };
+
+        match parse_shell_cli_args(&stripped_args, standalone_plugin, &subcommand_slices) {
+            Ok(ParsedShellCli::Help) => Ok(Some(self.format_help(&profile))),
+            Ok(ParsedShellCli::PluginSubcommand {
+                plugin_id,
+                subcommand,
+                args,
+            }) => {
+                let settings = SettingsController::load(profile);
+                self.execute_plugin_cli(
+                    settings.profile(),
+                    &settings,
+                    &plugin_id,
+                    &subcommand,
+                    &args,
+                )
+                .map(|()| None)
+                .map_err(|code| (code, String::new()))
+            }
+            Ok(ParsedShellCli::GuiLaunch(_)) => Err((
+                1,
+                format!(
+                    "Error: {NO_UI_FRONTEND_ERROR}\n{}",
+                    self.format_help(&profile)
+                ),
+            )),
+            Err(err) => Err((1, format!("Error: {err}\n{}", self.format_help(&profile)))),
+        }
+    }
+
+    /// Unified headless entry point for binaries compiled with `--no-default-features` (zero UI
+    /// toolkit features enabled).
+    pub fn run_headless(profile: ShellProfile, build_router: impl FnOnce() -> Self) {
+        let raw_args: Vec<String> = std::env::args().skip(1).collect();
+        let router = build_router();
+        match router.dispatch_headless_cli_args(profile, &raw_args) {
+            Ok(Some(help)) => print!("{help}"),
+            Ok(None) => {}
+            Err((code, msg)) => {
+                if !msg.is_empty() {
+                    eprintln!("{msg}");
+                }
+                std::process::exit(code);
+            }
+        }
     }
 
     pub fn save_plugin_settings(

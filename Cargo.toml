@@ -19,8 +19,8 @@ license = "GPL-3.0-or-later"
 bough-core = { path = "crates/bough-core" }
 bough-runtime = { path = "crates/bough-runtime" }
 bough-iced = { path = "crates/bough-iced" }
-bough-plugin-notes = { path = "crates/bough-plugin-notes" }
-bough-plugin-chan = { path = "crates/bough-plugin-chan" }
+bough-plugin-notes = { path = "crates/bough-plugin-notes", default-features = false }
+bough-plugin-chan = { path = "crates/bough-plugin-chan", default-features = false }
 iced = { git = "https://github.com/iced-rs/iced", branch = "master", features = ["image", "tokio", "svg", "advanced", "advanced-shaping"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -37,17 +37,21 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["iced"]
+iced = ["dep:bough-iced", "dep:iced", "bough-plugin-chan/iced"]
+
 [dependencies]
 bough-core.workspace = true
 bough-runtime.workspace = true
-bough-iced.workspace = true
+bough-iced = { workspace = true, optional = true }
 bough-plugin-chan.workspace = true
-iced.workspace = true
+iced = { workspace = true, optional = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [dev-dependencies]
-bough-plugin-notes.workspace = true
+bough-plugin-notes = { workspace = true, features = ["iced"] }
 httpdate = "1.0.3"
 image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg", "webp"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "blocking", "rustls"] }
