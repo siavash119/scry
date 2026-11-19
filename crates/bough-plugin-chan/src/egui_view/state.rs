@@ -33,6 +33,24 @@ pub struct CachedRichComment {
     pub interactive_spans: Arc<Vec<(Range<usize>, QuoteTarget)>>,
 }
 
+/// Decoded RAM-only `egui::TextureHandle`s for a single step in a 2026 multi-task CAPTCHA.
+#[derive(Clone)]
+pub struct CachedEguiCaptchaTaskTextures {
+    pub prompt_images: Vec<egui::TextureHandle>,
+    pub title_image: Option<egui::TextureHandle>,
+    pub item_images: Vec<egui::TextureHandle>,
+}
+
+/// Decoded RAM-only `egui::TextureHandle`s for an active `CaptchaChallenge` on a tab.
+/// Dropping this struct frees all uploaded CAPTCHA textures from `egui`'s `TextureManager`.
+#[derive(Clone)]
+pub struct CachedEguiCaptchaTextures {
+    pub challenge_id: String,
+    pub tasks: Vec<CachedEguiCaptchaTaskTextures>,
+    pub fg_image: Option<egui::TextureHandle>,
+    pub bg_image: Option<egui::TextureHandle>,
+}
+
 /// Per-tab immediate-mode UI cache owned by [`super::ChanEguiView`].
 #[derive(Default)]
 pub struct ChanEguiTabCache {
@@ -57,6 +75,12 @@ pub struct ChanEguiTabCache {
     pub last_seen_clear_epoch: u64,
     pub last_seen_scroll_target: Option<u64>,
     pub last_seen_layout_check: Option<StreamPostLayoutCheck<NestedReplyPath>>,
+    pub qr_last_bottom_height: f32,
+    pub qr_last_min_height: f32,
+    pub qr_last_seen_comment: String,
+    pub qr_sync_cursor_to_end: bool,
+    pub qr_clipboard_preview_tex: Option<(u64, egui::TextureHandle)>,
+    pub qr_captcha_textures: Option<CachedEguiCaptchaTextures>,
 }
 
 impl ChanEguiTabCache {

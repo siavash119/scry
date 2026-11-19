@@ -249,10 +249,17 @@ impl ChanEguiView {
                     entry.is_private = is_private;
                     entry.invalidate_post_comments(post_no);
                 }
+                ViewSyncHint::SyncDraftEditor { tab_id, is_private } => {
+                    let entry = self
+                        .tabs
+                        .entry(tab_id)
+                        .or_insert_with(|| ChanEguiTabCache::new(is_private));
+                    entry.is_private = is_private;
+                    entry.qr_sync_cursor_to_end = true;
+                }
                 ViewSyncHint::EnsurePostAt { .. }
                 | ViewSyncHint::EnsureNestedPath { .. }
                 | ViewSyncHint::HydrateNavTarget { .. }
-                | ViewSyncHint::SyncDraftEditor { .. }
                 | ViewSyncHint::WarmCaptchaChallenge { .. }
                 | ViewSyncHint::SyncGif(_) => {}
             }
@@ -457,12 +464,22 @@ impl PluginView<ChanCore> for ChanEguiView {
         if panel_key != QUICK_REPLY_PANEL_KEY {
             return None;
         }
+        self.drain_core_hints(core);
+        let tid = target_tab?;
+        let is_priv = snap.is_tab_private(tid);
+        let tab_cache = self
+            .tabs
+            .entry(tid)
+            .or_insert_with(|| ChanEguiTabCache::new(is_priv));
+        tab_cache.is_private = is_priv;
+
         let mut out_messages = Vec::new();
         let meta = quick_reply::render_quick_reply_panel(
             ui,
+            tab_cache,
             core,
             snap,
-            target_tab,
+            tid,
             palette,
             &mut out_messages,
         );
@@ -497,6 +514,9 @@ impl PluginView<ChanCore> for ChanEguiView {
             }
             FocusTarget::PluginInput { role, select_all } => {
                 let id = egui_plugin_input_id(role);
+                ctx.data_mut(|d| {
+                    d.insert_temp(Id::unique(("chan_egui_pending_focus", id)), *select_all);
+                });
                 if *select_all {
                     focus_and_select_all_text_edit(ctx, id, 65536);
                 } else {
@@ -523,6 +543,8 @@ impl PluginView<ChanCore> for ChanEguiView {
         if let Some(cache) = self.tabs.get_mut(&tab_id) {
             cache.clear_comments();
             cache.reset_all_layouts();
+            cache.qr_clipboard_preview_tex = None;
+            cache.qr_captcha_textures = None;
         }
     }
 

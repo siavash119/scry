@@ -1,0 +1,1388 @@
+#![cfg(feature = "egui")]
+
+use bough_core::{ShellTabKind, TabTree, TestSandbox};
+use bough_egui::{BrowserShell, DockablePanelId, PluginRoute, ShellProfile, ViewRouter};
+use rschan::core::{PostStreamMessage, QuickReplyMessage};
+use rschan::model::api::{Post, Thread};
+use rschan::model::draft::PostDestination;
+use rschan::model::settings::SettingsMessage;
+use rschan::{CHAN_PLUGIN_ID, ChanPlugin, Message, QUICK_REPLY_PANEL_KEY};
+
+fn collect_shape_texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+    match shape {
+        egui::epaint::Shape::Text(text_shape) => {
+            out.push(text_shape.galley.text().to_string());
+        }
+        egui::epaint::Shape::Vec(shapes) => {
+            for s in shapes {
+                collect_shape_texts(s, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rendered_texts(output: &egui::FullOutput) -> Vec<String> {
+    let mut out = Vec::new();
+    for clipped in &output.shapes {
+        collect_shape_texts(&clipped.shape, &mut out);
+    }
+    out
+}
+
+fn contains_rendered_substr(output: &egui::FullOutput, needle: &str) -> bool {
+    rendered_texts(output).iter().any(|t| t.contains(needle))
+}
+
+fn find_text_center(output: &egui::FullOutput, needle: &str) -> Option<egui::Pos2> {
+    fn search_shape(shape: &egui::epaint::Shape, needle: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::epaint::Shape::Text(t) => {
+                if t.galley.text().contains(needle) {
+                    let rect = egui::Rect::from_min_size(t.pos, t.galley.size());
+                    return Some(rect.center());
+                }
+                None
+            }
+            egui::epaint::Shape::Vec(vec) => vec.iter().find_map(|s| search_shape(s, needle)),
+            _ => None,
+        }
+    }
+    for clipped in &output.shapes {
+        if let Some(p) = search_shape(&clipped.shape, needle) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn click_at(shell: &mut BrowserShell, ctx: &egui::Context, screen: egui::Rect, pos: egui::Pos2) -> egui::FullOutput {
+    shell.run_headless_frame(
+        ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(
+        ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(
+        ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    )
+}
+
+fn press_key(
+    shell: &mut BrowserShell,
+    ctx: &egui::Context,
+    screen: egui::Rect,
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+) -> egui::FullOutput {
+    shell.run_headless_frame(
+        ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        },
+    )
+}
+
+fn create_sandboxed_chan_egui_shell(test_name: &str) -> (TestSandbox, BrowserShell, egui::Context) {
+    let sandbox = TestSandbox::new(test_name);
+    let profile =
+        ShellProfile::sandboxed("rschan-egui", "rschan", true, &sandbox).with_toolkit_id("egui");
+
+    let mut router = ViewRouter::new();
+    router.register_plugin(ChanPlugin::new_plugin());
+
+    let mut init_tree: TabTree<PluginRoute> = TabTree::new();
+    init_tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
+
+    let mut shell = BrowserShell::new_with_tree(profile, router, init_tree);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    );
+    for msg in [
+        SettingsMessage::SiteApiBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::SiteImageBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::SiteStaticBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::SiteSysBaseChanged("http://127.0.0.1:9".to_string()),
+        SettingsMessage::SaveSiteConfig,
+    ] {
+        shell.send_plugin_message::<ChanPlugin>(CHAN_PLUGIN_ID, Message::Settings(msg));
+    }
+    (sandbox, shell, ctx)
+}
+
+fn open_url_and_settle(
+    shell: &mut BrowserShell,
+    ctx: &egui::Context,
+    screen: egui::Rect,
+    url: &str,
+) -> bough_core::TabId {
+    shell.submit_url(url);
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    shell.run_headless_frame(
+        ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            ..Default::default()
+        },
+    );
+    shell
+        .focused_tree()
+        .and_then(|t| t.active_tab_id)
+        .expect("active tab after submit_url")
+}
+
+#[test]
+fn test_quick_reply_docked_and_detached_composer_quoting_destinations_and_preview() {
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_qr_composer_destinations_preview");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/700");
+    let posts = vec![
+        Post {
+            no: 700,
+            resto: 0,
+            sub: Some("Egui Composer Thread".to_string()),
+            com: Some("OP 700".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 701,
+            resto: 700,
+            com: Some("First reply".to_string()),
+            ..Default::default()
+        },
+    ];
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(Thread { posts }),
+        },
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::TogglePostYou(701)),
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    // Focus post #701 (j) and press q to quote into Quick Reply
+    press_key(&mut shell, &ctx, screen, egui::Key::J, egui::Modifiers::NONE);
+    press_key(&mut shell, &ctx, screen, egui::Key::Q, egui::Modifiers::NONE);
+    let out_open = shell.run_headless_frame(&ctx, frame_input());
+
+    // Docked QuickReplyPanel must render title, destination, keep-open toggle, comment editor, attachment controls, and submit button
+    assert!(
+        contains_rendered_substr(&out_open, "✏ Reply — /g/ #700"),
+        "Docked QuickReplyPanel window title must reflect Reply destination; got texts: {:?}",
+        rendered_texts(&out_open)
+    );
+    assert!(contains_rendered_substr(&out_open, "Keep Open"));
+    assert!(contains_rendered_substr(&out_open, "Sage"));
+    assert!(contains_rendered_substr(&out_open, "✏ Edit"));
+    assert!(contains_rendered_substr(&out_open, "👁 Preview"));
+    assert!(contains_rendered_substr(&out_open, "Spoiler"));
+    assert!(contains_rendered_substr(&out_open, "Randomize Filename"));
+    assert!(contains_rendered_substr(&out_open, "Post Reply"));
+
+    // Comment input must be focused by ChanCore's FocusTarget::PluginInput(ComposerBody) and hold >>701
+    let comment_id = bough_plugin_chan::egui_view::egui_plugin_input_id(
+        &bough_runtime::PluginInputRole::ComposerBody,
+    );
+    assert!(
+        ctx.memory(|m| m.has_focus(comment_id)),
+        "Opening QuickReply via quote must focus ComposerBody TextEdit"
+    );
+    let comment_rect: egui::Rect = ctx
+        .data(|d| d.get_temp(egui::Id::unique(("chan_egui_qr_comment_rect", tab_id))))
+        .expect("QuickReplyPanel must record laid-out comment editor rect");
+    assert!(
+        comment_rect.height() >= 110.0,
+        "Comment editor must enforce 110px minimum height floor, got {:.1}",
+        comment_rect.height()
+    );
+
+    // Type additional multiline comment text while focused (single-key 'j'/'q' must NOT fire navigation!)
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Text(">greentext quote line\njust typing q and j".to_string())],
+            ..Default::default()
+        },
+    );
+    let draft_comment = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.draft.comment.clone())
+        .unwrap_or_default();
+    assert_eq!(
+        draft_comment,
+        ">>701\n>greentext quote line\njust typing q and j"
+    );
+
+    // Toggle Sage button by clicking it in UI
+    let sage_pos = find_text_center(&out_open, "Sage").expect("Sage button in QuickReplyPanel");
+    let out_sage = click_at(&mut shell, &ctx, screen, sage_pos);
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .map(|s| s.draft.options.as_str()),
+        Some("sage")
+    );
+
+    // Switch to Preview mode by clicking "👁 Preview"
+    let preview_pos = find_text_center(&out_sage, "👁 Preview").expect("Preview button");
+    let out_preview = click_at(&mut shell, &ctx, screen, preview_pos);
+    assert!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .is_some_and(|s| s.draft.preview_mode)
+    );
+    assert!(
+        contains_rendered_substr(&out_preview, ">>701 (You)"),
+        "Preview mode must annotate >>701 (You)"
+    );
+    assert!(
+        contains_rendered_substr(&out_preview, "[sage]"),
+        "Preview mode must display [sage] indicator"
+    );
+    assert!(contains_rendered_substr(&out_preview, "No. preview"));
+
+    // Switch PostDestination to New Thread -> updates panel header to "✏ New Thread — /g/" and submit button to "Create Thread"
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            tab_id,
+            QuickReplyMessage::DestinationChanged(PostDestination::NewThread {
+                board_code: "g".to_string(),
+            }),
+        ),
+    );
+    let out_new_thread = shell.run_headless_frame(&ctx, frame_input());
+    assert!(contains_rendered_substr(&out_new_thread, "✏ New Thread — /g/"));
+    assert!(contains_rendered_substr(&out_new_thread, "Create Thread"));
+
+    // Switch back to Reply destination and detach QuickReplyPanel via Alt+d
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            tab_id,
+            QuickReplyMessage::DestinationChanged(PostDestination::Reply {
+                board_code: "g".to_string(),
+                thread_no: 700,
+            }),
+        ),
+    );
+    press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::D,
+        egui::Modifiers {
+            alt: true,
+            ..Default::default()
+        },
+    );
+    let _panel_id = DockablePanelId::for_tab(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY, tab_id);
+    assert!(
+        shell.is_panel_open(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY)
+            && shell
+                .settings()
+                .dockable_panels
+                .get("chan:quick_reply")
+                .is_some_and(|prefs| prefs.detached),
+        "Alt+d must detach QuickReplyPanel into AuxiliaryWindow viewport"
+    );
+
+    // Switch active browser tab to /a/ -> detached QuickReplyPanel must remain rendered and bound to /g/ #700!
+    let other_tab = open_url_and_settle(&mut shell, &ctx, screen, "/a/");
+    assert_ne!(other_tab, tab_id);
+    let out_detached = shell.run_headless_frame(&ctx, frame_input());
+    assert!(
+        contains_rendered_substr(&out_detached, "↙ Dock"),
+        "Detached QuickReplyPanel must render '↙ Dock' control even when another tab is active"
+    );
+    assert!(
+        contains_rendered_substr(&out_detached, "Post Reply"),
+        "Detached QuickReplyPanel must remain bound to /g/ #700 composer body"
+    );
+}
+
+fn make_solid_png_bytes(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let mut raw = Vec::with_capacity((w * h * 4) as usize);
+    for _ in 0..(w * h) {
+        raw.extend_from_slice(&rgba);
+    }
+    let img = image::RgbaImage::from_raw(w, h, raw).expect("valid rgba buffer");
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .expect("encode png");
+    out
+}
+
+#[test]
+fn test_quick_reply_ctrl_v_clipboard_text_and_png_paste() {
+    use rschan::model::archive_store::ArchiveStore;
+    use rschan::model::command::AppCommand;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_qr_ctrl_v_text_and_png_paste");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    // Seed ArchiveStore with thread #750 and a 4x4 PNG attachment before opening the URL
+    let storage_dir = shell
+        .router()
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan plugin")
+        .settings
+        .storage_directory
+        .clone();
+    let store = ArchiveStore::new(&storage_dir);
+    let png_bytes = make_solid_png_bytes(4, 4, [40, 180, 240, 255]);
+    let op = Post {
+        no: 750,
+        resto: 0,
+        time: 1_710_750_000,
+        com: Some("Copied text from OP".to_string()),
+        tim: Some(1_710_750_001),
+        filename: Some("diagram".to_string()),
+        ext: Some(".png".to_string()),
+        w: Some(4),
+        h: Some(4),
+        tn_w: Some(4),
+        tn_h: Some(4),
+        fsize: Some(png_bytes.len() as u64),
+        ..Default::default()
+    };
+    let seeded_thread = Thread {
+        posts: vec![op.clone()],
+    };
+    store
+        .save_thread("g", 750, &seeded_thread)
+        .expect("save seeded thread");
+    let orig_path = store
+        .thread_dir("g", 1_710_750_000, 750)
+        .join("1710750001.png");
+    store
+        .write_media_file(&orig_path, &png_bytes)
+        .expect("write test png");
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/750");
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(seeded_thread),
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    // 1. Copy post text -> open Quick Reply -> press Ctrl+v while comment TextEdit is focused
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::CopyPostText),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReply(QuickReplyMessage::Open),
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::V,
+        egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+    let comment_after_text_paste = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.draft.comment.clone())
+        .unwrap_or_default();
+    assert!(
+        comment_after_text_paste.contains("Copied text from OP"),
+        "Ctrl+v with text on clipboard must paste text into comment editor, got: {comment_after_text_paste:?}"
+    );
+
+    // 2. Copy post media (RGBA image) -> clear ChanCore's internal shortcut cache so BrowserShell's
+    //    ClipboardReadRequest(Text -> Image) pipeline runs -> press Ctrl+v while focused!
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::CommandTriggered(AppCommand::CopyPostMedia),
+    );
+    shell
+        .router_mut()
+        .plugin_mut::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan plugin mut")
+        .last_clipboard_payload = None;
+
+    press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::V,
+        egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    );
+    let out_attached = shell.run_headless_frame(&ctx, frame_input());
+
+    assert!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .is_some_and(|s| s.draft.clipboard_image_png.is_some()),
+        "Ctrl+v while comment editor is focused must attach PNG image via ClipboardReadRequest when clipboard holds an image"
+    );
+    assert!(contains_rendered_substr(
+        &out_attached,
+        "Attached image from clipboard"
+    ));
+
+    // 3. Switch to Preview mode (Ctrl+p) -> renders clipboard.png label and preview thumbnail texture
+    let out_preview = press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::P,
+        egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        },
+    );
+    assert!(contains_rendered_substr(&out_preview, "clipboard.png"));
+    assert!(
+        ctx.data(|d| d
+            .get_temp::<egui::Rect>(egui::Id::unique(("chan_egui_qr_preview_thumb_rect", tab_id)))
+            .is_some()),
+        "Preview mode with attached clipboard PNG must render a thumbnail image"
+    );
+
+    // 4. Click Clear Attachment ('✕' in file row) -> clears clipboard_image_png and file_path
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(tab_id, QuickReplyMessage::ClearAttachment),
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+    assert!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .is_some_and(|s| s.draft.clipboard_image_png.is_none() && s.draft.file_path.is_none()),
+        "Clearing attachment must reset clipboard_image_png and file_path"
+    );
+}
+
+#[test]
+fn test_interactive_two_layer_captcha_slider_mouse_drag_arrow_nudging_and_submission() {
+    use rschan::model::api::{CaptchaChallenge, PostSubmissionOutcome};
+    use rschan::model::archive_store::ArchiveStore;
+
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_qr_two_layer_captcha_slider_and_submit");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/810");
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(Thread {
+                posts: vec![Post {
+                    no: 810,
+                    resto: 0,
+                    time: 1_710_810_000,
+                    com: Some("OP 810".to_string()),
+                    ..Default::default()
+                }],
+            }),
+        },
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReply(QuickReplyMessage::Open),
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            tab_id,
+            QuickReplyMessage::CommentChanged(">>810\nTesting interactive slider".to_string()),
+        ),
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    let fg_png = make_solid_png_bytes(220, 80, [20, 20, 20, 180]);
+    let bg_png = make_solid_png_bytes(300, 80, [220, 220, 220, 255]);
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            tab_id,
+            QuickReplyMessage::CaptchaLoaded {
+                tab_id,
+                result: Ok(CaptchaChallenge {
+                    challenge: "slider_chal_810".to_string(),
+                    ttl: 120,
+                    cd: 3,
+                    img_width: 220,
+                    img_height: 80,
+                    bg_width: 300,
+                    img_png_bytes: fg_png,
+                    bg_png_bytes: Some(bg_png),
+                    ..Default::default()
+                }),
+            },
+        ),
+    );
+    let out_cap = shell.run_headless_frame(&ctx, frame_input());
+    assert!(
+        contains_rendered_substr(&out_cap, "Slide:"),
+        "Legacy 2-layer CAPTCHA must render Slide control; got: {:?}",
+        rendered_texts(&out_cap)
+    );
+
+    // ChanCore requests focus on CaptchaAnswer when legacy 2-layer challenge loads
+    let answer_id = bough_plugin_chan::egui_view::egui_plugin_input_id(
+        &bough_runtime::PluginInputRole::CaptchaAnswer,
+    );
+    assert!(
+        ctx.memory(|m| m.has_focus(answer_id)),
+        "CaptchaLoaded on 2-layer CAPTCHA must focus CaptchaAnswer TextEdit"
+    );
+
+    // Mouse drag across the multi-layer egui::Painter puzzle canvas -> aligns captcha_slider_offset
+    let puzzle_rect: egui::Rect = ctx
+        .data(|d| d.get_temp(egui::Id::unique(("chan_egui_qr_captcha_puzzle_rect", tab_id))))
+        .expect("2-layer CAPTCHA must record painted puzzle_rect");
+    let start_pos = puzzle_rect.center();
+    let drag_pos = start_pos + egui::vec2(28.0, 0.0);
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::PointerMoved(start_pos),
+                egui::Event::PointerButton {
+                    pos: start_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::PointerMoved(drag_pos)],
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::PointerButton {
+                pos: drag_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    let dragged_offset = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.draft.captcha_slider_offset)
+        .unwrap_or(0.0);
+    assert!(
+        (dragged_offset - 28.0).abs() < 1.0,
+        "Mouse dragging puzzle canvas by +28px must update captcha_slider_offset to ~28.0, got {dragged_offset}"
+    );
+
+    // Focus the puzzle canvas via Shift+Tab cycling from CaptchaAnswer (or Tab cycling) and nudge with ArrowRight & Shift+ArrowRight
+    let solver_id = bough_plugin_chan::egui_view::egui_plugin_input_id(
+        &bough_runtime::PluginInputRole::CaptchaChallenge,
+    );
+    ctx.memory_mut(|m| m.request_focus(solver_id));
+    shell.run_headless_frame(&ctx, frame_input());
+
+    press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::ArrowRight,
+        egui::Modifiers::NONE,
+    );
+    let after_arrow = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.draft.captcha_slider_offset)
+        .unwrap_or(0.0);
+    assert!(
+        after_arrow > dragged_offset,
+        "ArrowRight when CAPTCHA puzzle is focused must nudge offset right ({after_arrow} > {dragged_offset})"
+    );
+
+    press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::ArrowRight,
+        egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    let after_shift_arrow = shell
+        .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .and_then(|t| t.get(tab_id))
+        .map(|s| s.draft.captcha_slider_offset)
+        .unwrap_or(0.0);
+    assert!(
+        after_shift_arrow > after_arrow,
+        "Shift+ArrowRight when CAPTCHA puzzle is focused must nudge offset right ({after_shift_arrow} > {after_arrow})"
+    );
+
+    // Tab forward from puzzle -> slider -> CaptchaAnswer TextEdit, type solution, and submit
+    press_key(&mut shell, &ctx, screen, egui::Key::Tab, egui::Modifiers::NONE);
+    shell.run_headless_frame(&ctx, frame_input());
+    press_key(&mut shell, &ctx, screen, egui::Key::Tab, egui::Modifiers::NONE);
+    shell.run_headless_frame(&ctx, frame_input());
+    assert!(
+        ctx.memory(|m| m.has_focus(answer_id)),
+        "Tab cycling from puzzle -> slider -> answer must land on CaptchaAnswer TextEdit"
+    );
+
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Text("WXYZ".to_string())],
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .map(|s| s.draft.captcha_response.as_str()),
+        Some("WXYZ")
+    );
+
+    // Complete submission -> records post #811 as (You) in TabSession & ArchiveStore and closes unpinned QuickReply
+    let storage_dir = shell
+        .router()
+        .plugin::<ChanPlugin>(CHAN_PLUGIN_ID)
+        .expect("chan plugin")
+        .settings
+        .storage_directory
+        .clone();
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            tab_id,
+            QuickReplyMessage::PostSubmitted {
+                tab_id,
+                is_new_thread: false,
+                password: "del_secret_810".to_string(),
+                subject: String::new(),
+                comment: ">>810\nTesting interactive slider".to_string(),
+                result: Ok(PostSubmissionOutcome {
+                    board: "g".to_string(),
+                    thread_no: 810,
+                    post_no: 811,
+                    set_cookies: Vec::new(),
+                }),
+            },
+        ),
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    assert!(
+        !shell.is_panel_open(CHAN_PLUGIN_ID, QUICK_REPLY_PANEL_KEY),
+        "Unpinned QuickReplyPanel must close after successful PostSubmitted"
+    );
+    assert!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .is_some_and(|s| s.is_you_post(811)),
+        "Submitted post #811 must be tracked as (You) in TabSession"
+    );
+    let store = ArchiveStore::new(&storage_dir);
+    assert_eq!(
+        store
+            .get_user_posts_for_thread("g", 810)
+            .get(&811)
+            .map(String::as_str),
+        Some("del_secret_810")
+    );
+}
+
+#[test]
+fn test_multi_task_captcha_wizard_and_private_tab_texture_eviction() {
+    use bough_core::ShellCommand;
+    use rschan::model::api::posting::CaptchaTask;
+    use rschan::model::api::CaptchaChallenge;
+
+    let (sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_qr_multitask_captcha_private_eviction");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    // Open a PrivateTab and navigate to /g/thread/920
+    shell.execute_shell_command(None, ShellCommand::NewPrivateTab);
+    let priv_tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/920");
+    assert!(
+        shell
+            .focused_tree()
+            .and_then(|t| t.nodes.get(&priv_tab_id))
+            .is_some_and(|n| n.is_private),
+        "Active tab must be a PrivateTab"
+    );
+
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id: priv_tab_id,
+            result: Ok(Thread {
+                posts: vec![Post {
+                    no: 920,
+                    resto: 0,
+                    time: 1_710_920_000,
+                    com: Some("Private OP".to_string()),
+                    ..Default::default()
+                }],
+            }),
+        },
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReply(QuickReplyMessage::Open),
+    );
+
+    let tile_png = make_solid_png_bytes(48, 48, [120, 60, 200, 255]);
+    let challenge = CaptchaChallenge {
+        challenge: "priv_multitask_920".to_string(),
+        ttl: 120,
+        cd: 3,
+        tasks: vec![
+            CaptchaTask {
+                prompt_text: "Select matching shape 1".to_string(),
+                prompt_images_png: vec![tile_png.clone()],
+                title_image_png: None,
+                items_png: vec![
+                    tile_png.clone(),
+                    tile_png.clone(),
+                    tile_png.clone(),
+                    tile_png.clone(),
+                ],
+            },
+            CaptchaTask {
+                prompt_text: "Select matching shape 2".to_string(),
+                prompt_images_png: Vec::new(),
+                title_image_png: Some(tile_png.clone()),
+                items_png: vec![tile_png.clone(), tile_png.clone(), tile_png],
+            },
+        ],
+        ..Default::default()
+    };
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            priv_tab_id,
+            QuickReplyMessage::CaptchaLoaded {
+                tab_id: priv_tab_id,
+                result: Ok(challenge),
+            },
+        ),
+    );
+    let out_step1 = shell.run_headless_frame(&ctx, frame_input());
+    assert!(contains_rendered_substr(&out_step1, "Step 1/2"));
+    assert!(contains_rendered_substr(
+        &out_step1,
+        "Select matching shape 1"
+    ));
+
+    // Verify CAPTCHA textures were loaded in RAM into egui's TextureManager with ZERO disk files written for /g/920
+    let has_captcha_tex_before: bool = ctx
+        .tex_manager()
+        .read()
+        .allocated()
+        .any(|(_, meta)| meta.name.contains("chan_qr_captcha_"));
+    assert!(
+        has_captcha_tex_before,
+        "Multi-task CAPTCHA images must be uploaded to egui TextureManager in RAM"
+    );
+    let g_archive_dir = sandbox.path().join("data/plugins/chan/g");
+    assert!(
+        !g_archive_dir.exists(),
+        "PrivateTab CAPTCHA loading must never write files to disk"
+    );
+
+    // Step 1/2: press '2' -> selects item index 1 and advances wizard to Step 2/2
+    let out_step2 = press_key(&mut shell, &ctx, screen, egui::Key::Num2, egui::Modifiers::NONE);
+    assert!(contains_rendered_substr(&out_step2, "Step 2/2"));
+    assert!(contains_rendered_substr(
+        &out_step2,
+        "Select matching shape 2"
+    ));
+
+    // Step 2/2: press ArrowRight twice -> focused_captcha_item_idx == 2, then press Space -> completes "12"
+    press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::ArrowRight,
+        egui::Modifiers::NONE,
+    );
+    press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::ArrowRight,
+        egui::Modifiers::NONE,
+    );
+    press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::Space,
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(priv_tab_id))
+            .map(|s| (s.draft.captcha_response.clone(), s.draft.is_captcha_complete())),
+        Some(("12".to_string(), true))
+    );
+
+    // Close the PrivateTab -> cached CAPTCHA TextureHandles must drop and purge from egui TextureManager!
+    shell.execute_shell_command(None, ShellCommand::CloseActiveTab);
+    shell.run_headless_frame(&ctx, frame_input());
+
+    let has_captcha_tex_after: bool = ctx
+        .tex_manager()
+        .read()
+        .allocated()
+        .any(|(_, meta)| meta.name.contains("chan_qr_captcha_"));
+    assert!(
+        !has_captcha_tex_after,
+        "Closing PrivateTab must purge all cached CAPTCHA TextureHandles from egui TextureManager"
+    );
+}
+
+#[test]
+fn test_post_card_inline_delete_confirmation_bar_buttons_toggle_and_shortcuts() {
+    let (_sandbox, mut shell, ctx) =
+        create_sandboxed_chan_egui_shell("egui_post_card_inline_delete_confirm");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0));
+    let frame_input = || egui::RawInput {
+        screen_rect: Some(screen),
+        predicted_dt: 0.016,
+        ..Default::default()
+    };
+
+    let tab_id = open_url_and_settle(&mut shell, &ctx, screen, "/g/thread/980");
+    let posts = vec![
+        Post {
+            no: 980,
+            resto: 0,
+            time: 1_710_980_000,
+            com: Some("OP 980".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 995,
+            resto: 980,
+            time: 1_710_980_005,
+            tim: Some(1_710_980_005),
+            filename: Some("evidence".to_string()),
+            ext: Some(".png".to_string()),
+            w: Some(400),
+            h: Some(300),
+            tn_w: Some(125),
+            tn_h: Some(94),
+            fsize: Some(42_000),
+            com: Some("My reply with image".to_string()),
+            ..Default::default()
+        },
+        Post {
+            no: 996,
+            resto: 980,
+            time: 1_710_980_006,
+            com: Some("Second reply for full delete".to_string()),
+            ..Default::default()
+        },
+    ];
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(Thread { posts }),
+        },
+    );
+    shell.run_headless_frame(&ctx, frame_input());
+
+    // Focus post #981 (j); pressing Shift+D before marking (You) must NOT open delete_confirm
+    press_key(&mut shell, &ctx, screen, egui::Key::J, egui::Modifiers::NONE);
+    press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::D,
+        egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    assert!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .is_some_and(|s| s.delete_confirm.is_none()),
+        "DeleteSelectedPost must ignore non-(You) posts"
+    );
+
+    // Mark post #981 as (You) via Shift+Y, then open inline delete confirmation via Shift+D
+    press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::Y,
+        egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    let out_del_open = press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::D,
+        egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(
+        contains_rendered_substr(&out_del_open, "Delete #995?"),
+        "Inline delete confirmation bar must render inside PostCard #995; got: {:?}",
+        rendered_texts(&out_del_open)
+    );
+    assert!(contains_rendered_substr(&out_del_open, "Image only"));
+    assert!(contains_rendered_substr(&out_del_open, "🖼 File Only"));
+    assert!(contains_rendered_substr(&out_del_open, "🗑 Delete Post"));
+    assert!(contains_rendered_substr(&out_del_open, "Cancel"));
+
+    // ConfirmationSecret input must receive focus automatically
+    let secret_id = bough_plugin_chan::egui_view::egui_plugin_input_id(
+        &bough_runtime::PluginInputRole::ConfirmationSecret,
+    );
+    assert!(
+        ctx.memory(|m| m.has_focus(secret_id)),
+        "Opening inline delete bar must focus ConfirmationSecret password input"
+    );
+
+    // Escape shortcut dismisses delete confirmation bar
+    press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::Escape,
+        egui::Modifiers::NONE,
+    );
+    assert!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .is_some_and(|s| s.delete_confirm.is_none()),
+        "Escape must dismiss active delete_confirm bar"
+    );
+
+    // Re-open via Shift+D, click Cancel button in UI -> dismisses delete_confirm
+    let out_reopen1 = press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::D,
+        egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    let cancel_pos = find_text_center(&out_reopen1, "Cancel").expect("Cancel button in delete bar");
+    click_at(&mut shell, &ctx, screen, cancel_pos);
+    assert!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .is_some_and(|s| s.delete_confirm.is_none()),
+        "Clicking Cancel must dismiss active delete_confirm bar"
+    );
+
+    // Re-open via Shift+D, test wrong password error, then override password + toggle "Image only"
+    let _out_reopen2 = press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::D,
+        egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    // First test wrong password error feedback in the inline confirmation bar
+    bough_egui::focus_and_select_all_text_edit(&ctx, secret_id, 256);
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Text("wrong".to_string())],
+            ..Default::default()
+        },
+    );
+    press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::Enter,
+        egui::Modifiers::NONE,
+    );
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        shell.run_headless_frame(&ctx, frame_input());
+        if shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .and_then(|s| s.delete_confirm.as_ref())
+            .and_then(|c| c.error.as_ref())
+            .is_some()
+        {
+            break;
+        }
+    }
+    let out_err = shell.run_headless_frame(&ctx, frame_input());
+    assert!(
+        contains_rendered_substr(&out_err, "Password incorrect"),
+        "Failed deletion must display inline error inside PostCard delete bar"
+    );
+
+    // Now override password with valid secret, toggle "Image only", and click "🗑 Delete File"
+    bough_egui::focus_and_select_all_text_edit(&ctx, secret_id, 256);
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Text("override_pwd_981".to_string())],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .and_then(|s| s.delete_confirm.as_ref())
+            .map(|c| c.password.as_str()),
+        Some("override_pwd_981")
+    );
+
+    let img_only_pos =
+        find_text_center(&out_err, "Image only").expect("Image only checkbox in delete bar");
+    let out_after_toggle = click_at(&mut shell, &ctx, screen, img_only_pos);
+    assert!(
+        contains_rendered_substr(&out_after_toggle, "🗑 Delete File"),
+        "Checking 'Image only' must switch primary button label to '🗑 Delete File'"
+    );
+    let confirm_pos = find_text_center(&out_after_toggle, "🗑 Delete File")
+        .expect("Confirm delete button in delete bar");
+    // Press + release on "🗑 Delete File" -> dispatches ConfirmDelete { image_only: true } (sets is_deleting = true before async task drains)
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![
+                egui::Event::PointerMoved(confirm_pos),
+                egui::Event::PointerButton {
+                    pos: confirm_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::PointerButton {
+                pos: confirm_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+
+    // Apply image-only completion on #995 and verify filedeleted = Some(1) while deleted remains None
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            tab_id,
+            QuickReplyMessage::DeleteCompleted {
+                tab_id,
+                board_code: "g".to_string(),
+                post_no: 995,
+                image_only: true,
+                result: Ok(()),
+            },
+        ),
+    );
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .and_then(|s| s.thread_data())
+            .and_then(|td| td.posts.iter().find(|p| p.no == 995))
+            .and_then(|p| p.filedeleted),
+        Some(1),
+        "Image-only deletion via 'Image only' toggle must mark post #995 filedeleted = Some(1)"
+    );
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .and_then(|s| s.thread_data())
+            .and_then(|td| td.posts.iter().find(|p| p.no == 995))
+            .and_then(|p| p.deleted),
+        None,
+        "Image-only deletion must NOT mark post.deleted"
+    );
+
+    // Re-open delete bar on #996 via PostCard '🗑' header button and press Enter shortcut -> full post deletion
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    shell.run_headless_frame(&ctx, frame_input());
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(Thread {
+                posts: vec![
+                    Post {
+                        no: 980,
+                        resto: 0,
+                        time: 1_710_980_000,
+                        com: Some("OP 980".to_string()),
+                        ..Default::default()
+                    },
+                    Post {
+                        no: 996,
+                        resto: 980,
+                        time: 1_710_980_006,
+                        com: Some("Second reply for full delete".to_string()),
+                        ..Default::default()
+                    },
+                ],
+            }),
+        },
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::PostStream(PostStreamMessage::TogglePostYou(996)),
+    );
+    let out_before_full = shell.run_headless_frame(&ctx, frame_input());
+    // Find the bare '🗑' header button (distinct from '🗑 Deleted' badge on #995!)
+    let trash_pos = {
+        fn find_exact(shape: &egui::epaint::Shape, exact: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::epaint::Shape::Text(t) => (t.galley.text() == exact)
+                    .then(|| egui::Rect::from_min_size(t.pos, t.galley.size()).center()),
+                egui::epaint::Shape::Vec(v) => v.iter().find_map(|s| find_exact(s, exact)),
+                _ => None,
+            }
+        }
+        out_before_full
+            .shapes
+            .iter()
+            .find_map(|c| find_exact(&c.shape, "🗑"))
+            .expect("PostCard exact '🗑' header button on #996")
+    };
+    click_at(&mut shell, &ctx, screen, trash_pos);
+    assert!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .is_some_and(|s| s.delete_confirm.as_ref().is_some_and(|c| c.post_no == 996)),
+        "Clicking PostCard '🗑' header icon must open inline delete confirmation bar for #996"
+    );
+    // Enter valid password and press Enter shortcut -> dispatches ConfirmDelete { image_only: false }
+    shell.run_headless_frame(
+        &ctx,
+        egui::RawInput {
+            screen_rect: Some(screen),
+            predicted_dt: 0.016,
+            events: vec![egui::Event::Text("valid_del_996".to_string())],
+            ..Default::default()
+        },
+    );
+    press_key(
+        &mut shell,
+        &ctx,
+        screen,
+        egui::Key::Enter,
+        egui::Modifiers::NONE,
+    );
+    // Settle any fixture refresh, then apply full-post DeleteCompleted and verify ghost post + Deleted badge
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    shell.run_headless_frame(&ctx, frame_input());
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::ThreadLoaded {
+            tab_id,
+            result: Ok(Thread {
+                posts: vec![
+                    Post {
+                        no: 980,
+                        resto: 0,
+                        time: 1_710_980_000,
+                        com: Some("OP 980".to_string()),
+                        ..Default::default()
+                    },
+                    Post {
+                        no: 996,
+                        resto: 980,
+                        time: 1_710_980_006,
+                        com: Some("Second reply for full delete".to_string()),
+                        ..Default::default()
+                    },
+                ],
+            }),
+        },
+    );
+    shell.send_plugin_message::<ChanPlugin>(
+        CHAN_PLUGIN_ID,
+        Message::QuickReplyForTab(
+            tab_id,
+            QuickReplyMessage::DeleteCompleted {
+                tab_id,
+                board_code: "g".to_string(),
+                post_no: 996,
+                image_only: false,
+                result: Ok(()),
+            },
+        ),
+    );
+    assert_eq!(
+        shell
+            .plugin_tabs::<ChanPlugin>(CHAN_PLUGIN_ID)
+            .and_then(|t| t.get(tab_id))
+            .and_then(|s| s.thread_data())
+            .and_then(|td| td.posts.iter().find(|p| p.no == 996))
+            .and_then(|p| p.deleted),
+        Some(1)
+    );
+    let out_deleted = shell.run_headless_frame(&ctx, frame_input());
+    assert!(
+        contains_rendered_substr(&out_deleted, "Deleted"),
+        "Deleted ghost post #996 must remain visible with Deleted badge"
+    );
+}
+
+
+

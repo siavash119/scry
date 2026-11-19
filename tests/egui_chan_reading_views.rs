@@ -1019,6 +1019,8 @@ fn test_selectable_layout_job_quotes_greentext_urls_nested_replies_jumplist_and_
     );
 
     // 7. Cross-post drag text selection + Copy (`Ctrl+C` -> `Event::Copy`) copies selected text without triggering quote nesting!
+    press_key_mods(&mut shell, egui::Key::Escape, egui::Modifiers::NONE);
+    shell.run_headless_frame(&ctx, frame_input());
     press_key_mods(&mut shell, egui::Key::G, egui::Modifiers::NONE);
     press_key_mods(&mut shell, egui::Key::G, egui::Modifiers::NONE);
     shell.run_headless_frame(&ctx, frame_input());
