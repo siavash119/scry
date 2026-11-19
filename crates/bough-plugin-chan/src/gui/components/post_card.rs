@@ -1217,7 +1217,7 @@ impl<'a> PostCardWidthSpec<'a> {
         UniversalCardSpec {
             font_scale: self.font_scale,
             is_compact: self.is_compact,
-            padding: Padding {
+            padding: bough_iced::CardPadding {
                 top: v_pad,
                 right: half_h_pad,
                 bottom: v_pad,

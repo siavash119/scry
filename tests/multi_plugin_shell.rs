@@ -1249,11 +1249,13 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
  {
     let sandbox = TestSandbox::new("code_review_regressions");
 
-    // 1. `<runtime_dir>/<profile>/ipc.sock` path & `--profile-dir` override & no-arg IPC forwarding
-    let os_prof = ShellProfile::multi_plugin("bough", "Bough");
+    // 1. `<runtime_dir>/<profile>/<app>-<toolkit>.sock` path & `--profile-dir` override & no-arg IPC forwarding
+    let os_prof = ShellProfile::multi_plugin("bough", "Bough").with_toolkit_id("iced");
     assert!(
-        os_prof.runtime_socket_path.ends_with("bough/ipc.sock"),
-        "Single-instance socket must live at <runtime_dir>/<profile>/ipc.sock, got {:?}",
+        os_prof
+            .runtime_socket_path
+            .ends_with("bough/bough-iced.sock"),
+        "Single-instance socket must live at <runtime_dir>/<profile>/bough-iced.sock, got {:?}",
         os_prof.runtime_socket_path
     );
     let custom_dir = sandbox.path().join("custom_profile");
@@ -1262,7 +1264,7 @@ async fn test_code_review_regressions_ipc_socket_storage_dir_window_dims_keybind
     assert_eq!(custom_prof.data_dir, custom_dir.join("data"));
     assert_eq!(
         custom_prof.runtime_socket_path,
-        custom_dir.join("run").join("bough").join("ipc.sock")
+        custom_dir.join("run").join("bough").join("bough-iced.sock")
     );
 
     std::fs::create_dir_all(custom_prof.runtime_socket_path.parent().expect("sock parent"))
@@ -4150,7 +4152,7 @@ fn test_workspace_multi_window_dedup_blank_hierarchy_and_private_window_isolatio
     let _ = shell.ensure_main_window_opened();
 
     // 1. Child Blank tab replacement preserves `parent_id` hierarchy in place
-    let win1 = shell.workspace().focused_id().expect("initial window");
+    let win1 = shell.focused_window_id().expect("initial window");
     let parent_tab_id = shell
         .focused_tree()
         .expect("tree")
@@ -4216,7 +4218,7 @@ fn test_workspace_multi_window_dedup_blank_hierarchy_and_private_window_isolatio
     //    whereas in-window URL bar navigation scopes to the active window.
     let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewWindow));
     assert_eq!(shell.workspace().len(), 2);
-    let win2 = shell.workspace().focused_id().expect("second window");
+    let win2 = shell.focused_window_id().expect("second window");
     assert_ne!(win1, win2);
 
     // External IPC/CLI request for `https://boards.4chan.org/g/thread/110203754` deduplicates to `win1`'s `child_blank_id`!
@@ -4225,7 +4227,7 @@ fn test_workspace_multi_window_dedup_blank_hierarchy_and_private_window_isolatio
         ..ExternalOpenRequest::default()
     }));
     assert_eq!(
-        shell.workspace().focused_id(),
+        shell.focused_window_id(),
         Some(win1),
         "Workspace-wide ExternalOpen must focus win1 containing the existing thread tab"
     );
@@ -4234,10 +4236,7 @@ fn test_workspace_multi_window_dedup_blank_hierarchy_and_private_window_isolatio
         Some(child_blank_id)
     );
     assert_eq!(
-        shell
-            .workspace()
-            .window(win2)
-            .map(|w| w.tab_tree().nodes.len()),
+        shell.window(win2).map(|w| w.tab_tree().nodes.len()),
         Some(1),
         "win2 must still only have its single initial Blank tab"
     );
@@ -4245,12 +4244,12 @@ fn test_workspace_multi_window_dedup_blank_hierarchy_and_private_window_isolatio
     // Refocus `win2` and navigate via `win2`'s in-window URL bar to `https://boards.4chan.org/g/thread/110203754`:
     // in-window navigation replaces `win2`'s Blank tab locally without jumping back to `win1`.
     let _ = shell.update(ShellMessage::WindowFocused(win2));
-    assert_eq!(shell.workspace().focused_id(), Some(win2));
+    assert_eq!(shell.focused_window_id(), Some(win2));
     let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
         "https://boards.4chan.org/g/thread/110203754".to_string(),
     )));
     let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
-    assert_eq!(shell.workspace().focused_id(), Some(win2));
+    assert_eq!(shell.focused_window_id(), Some(win2));
     assert_eq!(
         shell
             .focused_tree()
@@ -4262,10 +4261,9 @@ fn test_workspace_multi_window_dedup_blank_hierarchy_and_private_window_isolatio
     // 3. PrivateWindow isolation: `is_tab_private` is true via live `PluginTopology` and nothing is archived
     let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewPrivateWindow));
     assert_eq!(shell.workspace().len(), 3);
-    let priv_win = shell.workspace().focused_id().expect("private window");
+    let priv_win = shell.focused_window_id().expect("private window");
     assert!(
         shell
-            .workspace()
             .window(priv_win)
             .is_some_and(|w| w.is_private_window())
     );
@@ -4304,7 +4302,7 @@ async fn test_dockable_panel_docked_drag_persistence_private_close_cross_plugin_
     let tmp = TestSandbox::new("bough-review-regressions");
     let profile = ShellProfile::sandboxed("bough", "Bough", false, tmp.path());
     let mut shell = create_multi_plugin_shell(&tmp);
-    let main_wid = shell.workspace().focused_id().expect("main window");
+    let main_wid = shell.focused_window_id().expect("main window");
 
     // 1. Docked panel drag release persists `(x, y)` into `shell.json` and restores on fresh BrowserShell
     let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
@@ -4449,13 +4447,12 @@ async fn test_dockable_panel_docked_drag_persistence_private_close_cross_plugin_
     // 3. Detached QuickReply opened in a PrivateWindow closes cleanly on `AllPrivateClosed`
     //    (never stranding a blank detached OS window)
     let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewPrivateWindow));
-    let priv_win = shell.workspace().focused_id().expect("private window");
+    let priv_win = shell.focused_window_id().expect("private window");
     let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlInputChanged(
         "https://boards.4chan.org/g/thread/110203754".to_string(),
     )));
     let _ = shell.update(ShellMessage::Sidebar(SidebarMessage::UrlSubmitted));
     let priv_tab = shell
-        .workspace()
         .window(priv_win)
         .and_then(|w| w.tab_tree().active_tab_id)
         .expect("private tab");
@@ -6060,7 +6057,7 @@ fn test_unified_feed_history_eviction_and_private_tab_and_window_immediate_purge
     // 2. PrivateTab Container in normal window + two PrivateWindows:
     // Open two PrivateWindows first so `all_private_closed` stays false when closing a single PrivateTab container!
     let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewPrivateWindow));
-    let pw1_id = shell.workspace().focused_id().expect("pw1");
+    let pw1_id = shell.focused_window_id().expect("pw1");
     let pw1_cid = shell
         .modify_focused_tab(TabModifyOp::AddContainer {
             parent_id: None,
@@ -6082,7 +6079,7 @@ fn test_unified_feed_history_eviction_and_private_tab_and_window_immediate_purge
     assert!(shell.has_unified_feed_state(pw1_cid));
 
     let _ = shell.update(ShellMessage::ShellCmd(ShellCommand::NewPrivateWindow));
-    let pw2_id = shell.workspace().focused_id().expect("pw2");
+    let pw2_id = shell.focused_window_id().expect("pw2");
     let pw2_cid = shell
         .modify_focused_tab(TabModifyOp::AddContainer {
             parent_id: None,

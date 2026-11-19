@@ -9,8 +9,20 @@ pub mod palette;
 pub mod profile;
 pub mod tab;
 pub mod tab_store;
+pub mod universal_card;
 pub mod virtual_stream;
 pub mod workspace;
+
+pub use universal_card::{
+    CardMediaSpec, CardOuterWidth, CardPadding, CollapsibleMetrics,
+    DEFAULT_COLLAPSIBLE_COLLAPSE_LABEL, DEFAULT_COLLAPSIBLE_EXPAND_LABEL,
+    HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE, HeaderItemSpec, MIN_SIDE_BY_SIDE_TEXT_WIDTH, Size2D,
+    TextMeasurer, UniversalCardSpec, WrappedPillsSpec, compute_aspect_fitted_size_2d,
+    compute_collapsible_metrics, compute_fitted_expanded_image_dims,
+    compute_thumbnail_pixel_dims, compute_universal_card_geometry, compute_universal_card_width,
+    is_expanded_image_oversized, min_side_by_side_text_width, resolve_effective_intrinsic_dims,
+    should_push_down_expanded_media,
+};
 
 pub use feed::{
     ContainerViewMode, FeedItem, MediaKey, matching_feed_item_indices,
@@ -96,11 +108,24 @@ mod tests {
                 } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
                     let src = std::fs::read_to_string(&path).expect("read rs file");
                     let prod = src.split("#[cfg(test)]").next().unwrap_or(&src);
-                    assert!(
-                        !prod.contains("iced::") && !prod.contains("use iced"),
-                        "bough-core file {:?} must never depend on iced",
-                        path
-                    );
+                    for forbidden in [
+                        "iced::",
+                        "use iced",
+                        "bough_runtime",
+                        "bough_iced",
+                        "tokio::",
+                        "use tokio",
+                        "wgpu",
+                        "tiny_skia",
+                        "egui",
+                        "rfd::",
+                    ] {
+                        assert!(
+                            !prod.contains(forbidden),
+                            "bough-core file {:?} must never depend on {forbidden}",
+                            path
+                        );
+                    }
                 }
             }
         }
@@ -415,6 +440,7 @@ mod tests {
                 private_tab: true,
                 private_window: false,
                 background: false,
+                no_ipc: false,
                 profile_dir: None,
             })
         );
@@ -450,6 +476,7 @@ mod tests {
                 private_tab: false,
                 private_window: false,
                 background: true,
+                no_ipc: false,
                 profile_dir: None,
             })
         );
@@ -637,6 +664,7 @@ mod tests {
                 private_tab: false,
                 private_window: false,
                 background: false,
+                no_ipc: false,
                 profile_dir: Some(std::path::PathBuf::from("/tmp/custom-prof")),
             })
         );
@@ -1494,5 +1522,206 @@ mod tests {
         assert_eq!(matching_feed_item_indices(&items, "*leading"), vec![1]);
         assert_eq!(matching_feed_item_indices(&items, "(unclosed"), Vec::<usize>::new());
         assert_eq!(matching_feed_item_indices(&items, r"trailing\"), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn test_universal_card_spec_geometry_collapsible_metrics_and_dependency_purity() {
+        use std::borrow::Cow;
+
+        // 1. Cargo.toml must depend strictly on serde and serde_json only
+        let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let manifest = std::fs::read_to_string(&manifest_path).expect("read bough-core Cargo.toml");
+        let deps_section = manifest
+            .split("[dependencies]")
+            .nth(1)
+            .expect("dependencies section")
+            .split("\n[")
+            .next()
+            .expect("dependencies block");
+        for line in deps_section.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let dep_name = trimmed.split(['=', '.']).next().unwrap().trim();
+            assert!(
+                dep_name == "serde" || dep_name == "serde_json",
+                "bough-core must only depend on serde and serde_json, found '{dep_name}'"
+            );
+        }
+
+        // 2. CollapsibleMetrics & compute_collapsible_metrics
+        assert_eq!(
+            compute_collapsible_metrics(120.0, 22.0, 200.0, 6.0, false),
+            (false, 120.0, 120.0)
+        );
+        let collapsed = CollapsibleMetrics::compute(340.0, 22.0, 200.0, 6.0, false);
+        assert_eq!(
+            collapsed,
+            CollapsibleMetrics {
+                overflows: true,
+                visible_body_height: 200.0,
+                total_widget_height: 228.0,
+            }
+        );
+        let expanded = CollapsibleMetrics::compute(340.0, 22.0, 200.0, 6.0, true);
+        assert_eq!(
+            expanded,
+            CollapsibleMetrics {
+                overflows: true,
+                visible_body_height: 340.0,
+                total_widget_height: 368.0,
+            }
+        );
+
+        // 3. Deterministic character-width fallback (`measurer: None`) across Tight, Fixed, Expand
+        let short_spec = UniversalCardSpec {
+            header_items: vec![HeaderItemSpec {
+                label: Cow::Borrowed("Notes"),
+                font_size: 11.0,
+                horizontal_padding: 12.0,
+            }],
+            right_header_items: vec![HeaderItemSpec {
+                label: Cow::Borrowed("Open"),
+                font_size: 12.0,
+                horizontal_padding: 16.0,
+            }],
+            body_text: Some(Cow::Borrowed("Short note")),
+            ..UniversalCardSpec::default()
+        };
+        let (tight_len, tight_w, tight_h) = compute_universal_card_geometry(
+            &short_spec,
+            CardWidthMode::Tight,
+            760.0,
+            1000.0,
+            800.0,
+            24.0,
+            true,
+            None,
+        );
+        assert_eq!(tight_len, CardOuterWidth::Fixed(tight_w));
+        assert!(
+            (220.0..400.0).contains(&tight_w),
+            "got tight_w={tight_w}"
+        );
+        assert!(tight_h > 40.0);
+
+        let (fixed_len, fixed_w, _) = compute_universal_card_geometry(
+            &short_spec,
+            CardWidthMode::Fixed,
+            640.0,
+            1000.0,
+            800.0,
+            24.0,
+            true,
+            None,
+        );
+        assert_eq!(fixed_len, CardOuterWidth::Fixed(640.0));
+        assert_eq!(fixed_w, 640.0);
+
+        let (expand_len, expand_w, _) = compute_universal_card_geometry(
+            &short_spec,
+            CardWidthMode::Expand,
+            640.0,
+            1000.0,
+            800.0,
+            24.0,
+            true,
+            None,
+        );
+        assert_eq!(expand_len, CardOuterWidth::Fill);
+        assert_eq!(expand_w, 976.0);
+
+        // 4. Wide ExpandedImage push-down vs FullResImage 1:1 horizontal scrollbar allowance
+        let mut wide_media_spec = short_spec.clone();
+        wide_media_spec.media = CardMediaSpec::ExpandedImage {
+            orig_w: 1600,
+            orig_h: 900,
+            max_expanded_height: 600.0,
+        };
+        let (_, _, pushed_down_h) = compute_universal_card_geometry(
+            &wide_media_spec,
+            CardWidthMode::Fixed,
+            760.0,
+            1000.0,
+            800.0,
+            24.0,
+            false,
+            None,
+        );
+        assert!(pushed_down_h > 450.0, "got pushed_down_h={pushed_down_h}");
+
+        let mut full_res_spec = short_spec.clone();
+        full_res_spec.body_text = None;
+        full_res_spec.media = CardMediaSpec::FullResImage {
+            orig_w: 1800,
+            orig_h: 900,
+            scrollbar_allowance: HORIZONTAL_MEDIA_SCROLLBAR_ALLOWANCE,
+        };
+        let (_, _, full_res_h) = compute_universal_card_geometry(
+            &full_res_spec,
+            CardWidthMode::Fixed,
+            760.0,
+            1000.0,
+            800.0,
+            24.0,
+            false,
+            None,
+        );
+        // Header (23.6) + gap (8.0) + nat_h (900.0) + scrollbar (12.0) + v_pad (20.0) = 963.6
+        assert!((full_res_h - 963.6).abs() < 0.1, "got full_res_h={full_res_h}");
+
+        // 5. Exact TextMeasurer hook controls shaped Tight width and wrapped multi-line height
+        struct FixedGlyphMeasurer;
+        impl TextMeasurer for FixedGlyphMeasurer {
+            fn measure_text(&self, text_str: &str, font_size: f32, max_width: f32) -> Size2D {
+                let raw_w = (text_str.chars().count() as f32) * (font_size * 0.6);
+                if !max_width.is_finite() || raw_w <= max_width {
+                    Size2D::new(raw_w, font_size * 1.3)
+                } else {
+                    let lines = (raw_w / max_width.max(1.0)).ceil().max(1.0);
+                    Size2D::new(max_width, lines * font_size * 1.3)
+                }
+            }
+        }
+
+        let long_body = "word ".repeat(200);
+        let mut shaped_spec = UniversalCardSpec {
+            padding: CardPadding::from([10.0, 14.0]),
+            heading_text: Some(Cow::Borrowed("Subject Heading")),
+            wrapped_pills: Some(WrappedPillsSpec {
+                prefix_label: Some(Cow::Borrowed("Replies:")),
+                sample_label: Cow::Borrowed(">>12345678"),
+                pill_count: 3,
+                font_size: 11.0,
+                pill_horizontal_padding: 8.0,
+            }),
+            body_text: Some(Cow::Borrowed(&long_body)),
+            ..UniversalCardSpec::default()
+        };
+        let shaped_w = compute_universal_card_width(&shaped_spec, 900.0, 760.0, Some(&FixedGlyphMeasurer));
+        assert_eq!(shaped_w, 760.0);
+        let (_, _, uncollapsed_h) = compute_universal_card_geometry(
+            &shaped_spec,
+            CardWidthMode::Tight,
+            760.0,
+            1000.0,
+            800.0,
+            24.0,
+            true,
+            Some(&FixedGlyphMeasurer),
+        );
+        shaped_spec.body_max_collapsed_height = Some(60.0);
+        let (_, _, capped_h) = compute_universal_card_geometry(
+            &shaped_spec,
+            CardWidthMode::Tight,
+            760.0,
+            1000.0,
+            800.0,
+            24.0,
+            true,
+            Some(&FixedGlyphMeasurer),
+        );
+        assert!(capped_h < uncollapsed_h, "capped_h={capped_h}, uncollapsed_h={uncollapsed_h}");
     }
 }

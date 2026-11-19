@@ -499,6 +499,7 @@ name = "bough-iced"
 version = "0.1.0"
 dependencies = [
  "bough-core",
+ "bough-runtime",
  "dirs",
  "iced",
  "image",
@@ -539,6 +540,19 @@ dependencies = [
  "iced",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "bough-runtime"
+version = "0.1.0"
+dependencies = [
+ "bough-core",
+ "dirs",
+ "image",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -3558,6 +3572,7 @@ dependencies = [
  "bough-iced",
  "bough-plugin-chan",
  "bough-plugin-notes",
+ "bough-runtime",
  "httpdate",
  "iced",
  "image",

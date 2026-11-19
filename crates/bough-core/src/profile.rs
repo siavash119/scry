@@ -407,6 +407,8 @@ pub struct ExternalOpenRequest {
     pub private_tab: bool,
     pub private_window: bool,
     pub background: bool,
+    #[serde(default)]
+    pub no_ipc: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_dir: Option<std::path::PathBuf>,
 }
@@ -559,6 +561,7 @@ where
             "--private-tab" => req.private_tab = true,
             "--private-window" | "--private" | "-p" => req.private_window = true,
             "--background" | "--bg" => req.background = true,
+            "--no-ipc" => req.no_ipc = true,
             "--" => {
                 for rem in &raw[idx + 1..] {
                     req.urls.push(rem.clone());
@@ -631,6 +634,7 @@ pub fn format_shell_help(
 \x20   --private-tab             Open URLs (or a blank tab) as private tabs in an existing regular window\n\
 \x20   -p, --private-window      Open a Private Window (no local session, history, or media saved)\n\
 \x20   --background, --bg        Open tabs in the background without stealing window focus\n\
+\x20   --no-ipc                  Disable single-instance IPC socket forwarding and binding\n\
 \x20   --profile-dir <DIR>       Use <DIR> for config, data, cache, and single-instance IPC socket\n\
 \x20   -h, --help                Print this help message\n",
     );
@@ -701,6 +705,7 @@ pub struct TestSandbox {
 
 impl TestSandbox {
     /// Allocates a unique sandbox path under [`test_temp_root()`] without eagerly creating it on disk.
+    /// Keeps path length compact so nested Unix domain socket paths stay well below `SUN_LEN` (`108` bytes).
     pub fn lazy(prefix: &str) -> Self {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -708,11 +713,18 @@ impl TestSandbox {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
+        let max_prefix = prefix
+            .char_indices()
+            .take_while(|&(i, _)| i < 16)
+            .last()
+            .map(|(i, c)| i + c.len_utf8())
+            .unwrap_or(0);
+        let short_prefix = &prefix[..max_prefix];
         let path = test_temp_root().join(format!(
-            "{}_{}_{}_{}",
-            prefix,
+            "{}_{:x}_{:x}_{:x}",
+            short_prefix,
             std::process::id(),
-            nanos,
+            nanos & 0xffff_ffff_ffff,
             seq
         ));
         Self { path }
@@ -905,5 +917,36 @@ mod tests {
         assert!(bundle_json.contains("\"direct_gpu\""));
         let imported = SettingsBundle::from_json_str(&bundle_json).expect("import bundle");
         assert_eq!(imported.shell.image_scaling_mode, ImageScalingMode::DirectGpu);
+    }
+
+    #[test]
+    fn test_no_ipc_cli_flag_and_help_output() {
+        let parsed = parse_shell_cli_args(
+            ["--no-ipc", "note:bench"],
+            None,
+            &[("chan", &["rescan"])],
+        )
+        .expect("parse --no-ipc with url");
+        assert_eq!(
+            parsed,
+            ParsedShellCli::GuiLaunch(ExternalOpenRequest {
+                urls: vec!["note:bench".to_string()],
+                no_ipc: true,
+                ..ExternalOpenRequest::default()
+            })
+        );
+
+        let parsed_bare = parse_shell_cli_args(["--no-ipc"], Some(("chan", &["rescan"])), &[])
+            .expect("parse bare --no-ipc");
+        match parsed_bare {
+            ParsedShellCli::GuiLaunch(req) => {
+                assert!(req.no_ipc);
+                assert!(req.is_empty_default());
+            }
+            other => panic!("Expected GuiLaunch, got {other:?}"),
+        }
+
+        let help = format_shell_help("bough", "Bough", false, &[]);
+        assert!(help.contains("--no-ipc"));
     }
 }

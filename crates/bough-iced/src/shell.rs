@@ -30,7 +30,7 @@ use crate::dockable_panel::{
 use crate::input_capture::{
     capture_focused_keyboard, focus_and_select_all, key_press_input_from_iced,
 };
-use crate::ipc::{ipc_listener_subscription, send_external_open_if_running};
+use crate::ipc::{ipc_listener_subscription, try_forward_for_profile};
 use crate::media::{MediaCache, MediaCacheEpoch};
 use crate::plugin::{
     CrossUrlMode, CrossUrlRequest, PluginEvent, PluginHeaderContext, PluginInputEvent,
@@ -43,7 +43,8 @@ use crate::search_bar::{
     SearchBar, SearchBarMessage, SearchStatus, TabSearchState, bottom_search_input_id,
 };
 use crate::settings_controller::{
-    SettingsController, SettingsEvent, SettingsOutcome, SettingsSurface,
+    IcedSettingsChrome, SettingsController, SettingsControllerIcedExt, SettingsEvent,
+    SettingsOutcome, SettingsSurface, run_settings_picker_task,
 };
 use crate::settings_view::PendingSettingsReset;
 use crate::sidebar::{
@@ -51,7 +52,7 @@ use crate::sidebar::{
     sidebar_url_input_id, tab_rename_input_id,
 };
 use crate::theme::{AppPalette, palette_to_iced_theme};
-use crate::workspace::{ShellWorkspace, WindowChrome};
+use crate::workspace::{RuntimeWindowId, ShellWorkspace, WindowChrome, WindowIdBijection};
 
 const MIN_SIDEBAR_WIDTH: f32 = 140.0;
 const MAX_SIDEBAR_WIDTH: f32 = 700.0;
@@ -62,6 +63,7 @@ pub enum ShellMessage {
     SearchBar(SearchBarMessage),
     DefaultView(DefaultViewMessage),
     Settings(SettingsEvent),
+    SettingsWindowOpened(iced::window::Id),
     Plugin(RouterMessage),
     ShellCmd(ShellCommand),
     ExternalOpen(ExternalOpenRequest),
@@ -132,9 +134,11 @@ pub enum ShellMessage {
 /// Both multi-plugin `bough` and standalone single-plugin builds (`rschan`) run on this exact struct.
 pub struct BrowserShell {
     pub(crate) settings: SettingsController,
+    pub(crate) settings_chrome: IcedSettingsChrome,
     pub(crate) router: ViewRouter,
     pub(crate) workspace: ShellWorkspace,
-    pub(crate) chrome: HashMap<iced::window::Id, WindowChrome>,
+    pub(crate) window_ids: WindowIdBijection,
+    pub(crate) chrome: HashMap<RuntimeWindowId, WindowChrome>,
     pub(crate) window_scale_factors: HashMap<iced::window::Id, f32>,
     pub(crate) primary_os_window_opened: bool,
     pub(crate) media_cache: MediaCache,
@@ -158,16 +162,25 @@ pub struct BrowserShell {
 }
 
 impl BrowserShell {
+    fn ensure_iced_toolkit_profile(profile: ShellProfile) -> ShellProfile {
+        if profile.toolkit_id == bough_runtime::DEFAULT_TOOLKIT_ID {
+            profile.with_toolkit_id("iced")
+        } else {
+            profile
+        }
+    }
+
     /// Unified application entry point for both multi-plugin `bough` and single-plugin standalone binaries.
     /// Initializes structured tracing + panic logging, parses `--profile-dir` and dynamic plugin CLI
     /// subcommands before launching `iced`, forwards URLs over single-instance Unix socket IPC when
     /// another instance is active, and runs `iced::daemon`.
     pub fn run(
-        mut profile: ShellProfile,
+        profile: ShellProfile,
         build_router: impl Fn() -> ViewRouter + Send + Sync + 'static,
     ) -> iced::Result {
+        let mut profile = Self::ensure_iced_toolkit_profile(profile);
         let default_filter = format!(
-            "warn,wgpu_hal=error,{}=info,bough=info,bough_core=info,bough_iced=info,bough_plugin_chan=info,bough_plugin_notes=info",
+            "warn,wgpu_hal=error,{}=info,bough=info,bough_core=info,bough_runtime=info,bough_iced=info,bough_plugin_chan=info,bough_plugin_notes=info",
             profile.app_id.replace('-', "_")
         );
         let _ = tracing_subscriber::fmt()
@@ -247,9 +260,8 @@ impl BrowserShell {
             }
             Ok(ParsedShellCli::GuiLaunch(mut ext_req)) => {
                 ext_req.profile_dir = profile_dir_opt;
-                if profile.ipc_enabled
-                    && send_external_open_if_running(&profile.runtime_socket_path, &ext_req)
-                {
+                profile.apply_cli_open_request(&ext_req);
+                if try_forward_for_profile(&profile, &ext_req) {
                     return Ok(());
                 }
                 let initial_req = (!ext_req.is_empty_default()).then_some(ext_req);
@@ -279,6 +291,7 @@ impl BrowserShell {
     }
 
     pub fn new(profile: ShellProfile, mut router: ViewRouter) -> (Self, Task<ShellMessage>) {
+        let profile = Self::ensure_iced_toolkit_profile(profile);
         let settings = SettingsController::load(profile);
         let init_geom = WindowGeometry {
             width: settings.window_width.max(480.0),
@@ -290,7 +303,7 @@ impl BrowserShell {
                 (ws, fx)
             } else {
                 let tree = router.default_tree(settings.profile().is_standalone);
-                ShellWorkspace::from_single_tree(iced::window::Id::unique(), tree, init_geom)
+                ShellWorkspace::from_single_tree(RuntimeWindowId::unique(), tree, init_geom)
             };
         Self::new_with_settings_and_workspace(settings, router, workspace, startup_fx)
     }
@@ -306,6 +319,7 @@ impl BrowserShell {
         router: ViewRouter,
         tab_tree: TabTree<PluginRoute>,
     ) -> (Self, Task<ShellMessage>) {
+        let profile = Self::ensure_iced_toolkit_profile(profile);
         let settings = SettingsController::load(profile);
         let init_geom = WindowGeometry {
             width: settings.window_width.max(480.0),
@@ -313,7 +327,7 @@ impl BrowserShell {
             sidebar_visible: true,
         };
         let (workspace, startup_fx) =
-            ShellWorkspace::from_single_tree(iced::window::Id::unique(), tab_tree, init_geom);
+            ShellWorkspace::from_single_tree(RuntimeWindowId::unique(), tab_tree, init_geom);
         Self::new_with_settings_and_workspace(settings, router, workspace, startup_fx)
     }
 
@@ -321,17 +335,20 @@ impl BrowserShell {
         settings: SettingsController,
         mut router: ViewRouter,
         workspace: ShellWorkspace,
-        startup_fx: WorkspaceEffects<iced::window::Id, PluginRoute>,
+        startup_fx: WorkspaceEffects<RuntimeWindowId, PluginRoute>,
     ) -> (Self, Task<ShellMessage>) {
         let init_plugins_task = router
             .init_all(settings.profile(), &settings)
             .map(ShellMessage::Plugin);
+        let settings_chrome = IcedSettingsChrome::from_controller(&settings);
 
         let open_multi_os_windows = workspace.len() > 1;
         let mut shell = Self {
             settings,
+            settings_chrome,
             router,
             workspace,
+            window_ids: WindowIdBijection::default(),
             chrome: HashMap::new(),
             window_scale_factors: HashMap::new(),
             primary_os_window_opened: false,
@@ -402,6 +419,14 @@ impl BrowserShell {
 
     // --- Public Accessors & Query Helpers ---
 
+    fn to_runtime_wid(&self, window_id: iced::window::Id) -> Option<RuntimeWindowId> {
+        self.window_ids.to_runtime(window_id)
+    }
+
+    fn to_iced_wid(&self, runtime_id: RuntimeWindowId) -> Option<iced::window::Id> {
+        self.window_ids.to_iced(runtime_id)
+    }
+
     pub fn profile(&self) -> &ShellProfile {
         self.settings.profile()
     }
@@ -446,7 +471,8 @@ impl BrowserShell {
     }
 
     pub fn chrome(&self, window_id: iced::window::Id) -> Option<&WindowChrome> {
-        self.chrome.get(&window_id)
+        self.to_runtime_wid(window_id)
+            .and_then(|rid| self.chrome.get(&rid))
     }
 
     pub fn focused_chrome(&self) -> Option<&WindowChrome> {
@@ -460,19 +486,24 @@ impl BrowserShell {
     }
 
     pub fn focused_window_id(&self) -> Option<iced::window::Id> {
-        self.workspace.focused_id()
+        self.workspace
+            .focused_id()
+            .and_then(|rid| self.to_iced_wid(rid))
     }
 
     pub fn primary_window_id(&self) -> Option<iced::window::Id> {
-        self.workspace.primary_id()
+        self.workspace
+            .primary_id()
+            .and_then(|rid| self.to_iced_wid(rid))
     }
 
     pub fn window(&self, id: iced::window::Id) -> Option<&WorkspaceWindow<PluginRoute>> {
-        self.workspace.window(id)
+        self.to_runtime_wid(id)
+            .and_then(|rid| self.workspace.window(rid))
     }
 
     pub fn window_ids(&self) -> &[iced::window::Id] {
-        self.workspace.window_ids()
+        self.window_ids.ordered_iced_ids()
     }
 
     /// Returns the tracked HiDPI physical pixel scale factor for `window_id`, defaulting to `1.0`
@@ -550,7 +581,7 @@ impl BrowserShell {
     }
 
     pub fn settings_window_id(&self) -> Option<iced::window::Id> {
-        self.settings.window_id()
+        self.settings_chrome.window_id
     }
 
     pub fn settings_window_section(&self) -> &str {
@@ -768,11 +799,11 @@ impl BrowserShell {
         fallback_geom: WindowGeometry,
     ) -> Option<(
         ShellWorkspace,
-        WorkspaceEffects<iced::window::Id, PluginRoute>,
+        WorkspaceEffects<RuntimeWindowId, PluginRoute>,
     )> {
         let content = settings.read_session_json()?;
         if let Ok((mut ws, fx)) =
-            ShellWorkspace::from_session_json(&content, iced::window::Id::unique)
+            ShellWorkspace::from_session_json(&content, RuntimeWindowId::unique)
         {
             if ws.len() == 1
                 && let Some(pid) = ws.primary_id()
@@ -794,7 +825,7 @@ impl BrowserShell {
         // Backward-compatible fallback for single-tree session.json files
         let tree: TabTree<PluginRoute> = serde_json::from_str(&content).ok()?;
         Some(ShellWorkspace::from_single_tree(
-            iced::window::Id::unique(),
+            RuntimeWindowId::unique(),
             tree,
             fallback_geom,
         ))
@@ -810,19 +841,18 @@ impl BrowserShell {
         }
     }
 
-    fn rekey_window_and_chrome(&mut self, old_id: iced::window::Id, new_id: iced::window::Id) {
-        if old_id == new_id {
-            return;
-        }
-        self.workspace.rekey_window(old_id, new_id);
-        if let Some(sf) = self.window_scale_factors.remove(&old_id) {
+    fn bind_os_window_id(&mut self, rid: RuntimeWindowId, new_id: iced::window::Id) {
+        if let Some(old_id) = self.window_ids.bind_os_window(rid, new_id)
+            && old_id != new_id
+            && let Some(sf) = self.window_scale_factors.remove(&old_id)
+        {
             self.window_scale_factors.entry(new_id).or_insert(sf);
         }
-        if let Some(ch) = self.chrome.remove(&old_id) {
-            self.chrome.insert(new_id, ch);
-        } else if let Some(win) = self.workspace.window(new_id) {
+        if !self.chrome.contains_key(&rid)
+            && let Some(win) = self.workspace.window(rid)
+        {
             self.chrome
-                .insert(new_id, WindowChrome::for_tree(win.tab_tree()));
+                .insert(rid, WindowChrome::for_tree(win.tab_tree()));
         }
     }
 
@@ -846,16 +876,16 @@ impl BrowserShell {
             geom.height,
             iced::window::Position::Centered,
         ));
-        if let Some(old_primary) = self.workspace.primary_id() {
-            self.rekey_window_and_chrome(old_primary, main_id);
+        if let Some(primary_rid) = self.workspace.primary_id() {
+            self.window_ids.sync_from_workspace(&self.workspace);
+            self.bind_os_window_id(primary_rid, main_id);
         } else {
             let mut tree = TabTree::new();
             tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
-            let _ = self.workspace.open_window(main_id, tree, geom, true);
-            if let Some(win) = self.workspace.window(main_id) {
-                self.chrome
-                    .insert(main_id, WindowChrome::for_tree(win.tab_tree()));
-            }
+            let primary_rid = RuntimeWindowId::unique();
+            let _ = self.workspace.open_window(primary_rid, tree, geom, true);
+            self.window_ids.sync_from_workspace(&self.workspace);
+            self.bind_os_window_id(primary_rid, main_id);
         }
         self.primary_os_window_opened = true;
         open_task.map(ShellMessage::MainWindowOpened)
@@ -880,15 +910,18 @@ impl BrowserShell {
     }
 
     pub fn is_app_window(&self, window_id: iced::window::Id) -> bool {
-        self.workspace.contains_window(window_id)
+        self.to_runtime_wid(window_id)
+            .is_some_and(|rid| self.workspace.contains_window(rid))
     }
 
     pub fn tab_tree_for_window(&self, window_id: iced::window::Id) -> Option<&TabTree<PluginRoute>> {
-        self.workspace.window(window_id).map(|w| w.tab_tree())
+        self.window(window_id).map(|w| w.tab_tree())
     }
 
     pub fn window_owning_tab(&self, id: TabId) -> Option<iced::window::Id> {
-        self.workspace.window_containing_tab(id)
+        self.workspace
+            .window_containing_tab(id)
+            .and_then(|rid| self.to_iced_wid(rid))
     }
 
     pub fn can_move_tab_to_new_window_any_window(&self, id: TabId) -> bool {
@@ -904,8 +937,9 @@ impl BrowserShell {
         &self,
         window_id: iced::window::Id,
     ) -> Option<(bool, f32, f32, Option<iced::Point>)> {
-        self.workspace.window(window_id).map(|w| {
-            let pos = self.chrome.get(&window_id).and_then(|c| c.screen_position);
+        let rid = self.to_runtime_wid(window_id)?;
+        self.workspace.window(rid).map(|w| {
+            let pos = self.chrome.get(&rid).and_then(|c| c.screen_position);
             (
                 w.geometry.sidebar_visible,
                 w.geometry.width,
@@ -917,7 +951,7 @@ impl BrowserShell {
 
     pub fn query_all_app_window_positions(&self) -> Task<ShellMessage> {
         let mut tasks = Vec::new();
-        for &wid in self.workspace.window_ids() {
+        for &wid in self.window_ids.ordered_iced_ids() {
             tasks.push(iced::window::position(wid).map(move |position| {
                 ShellMessage::WindowPositionUpdated {
                     window_id: wid,
@@ -930,7 +964,10 @@ impl BrowserShell {
 
     /// Focuses `target_window_id` in O(1) via [`WindowWorkspace::focus_window`].
     pub fn focus_app_window(&mut self, target_window_id: iced::window::Id) -> bool {
-        let fx = self.workspace.focus_window(target_window_id);
+        let Some(rid) = self.to_runtime_wid(target_window_id) else {
+            return false;
+        };
+        let fx = self.workspace.focus_window(rid);
         fx.focused_window.is_some()
     }
 
@@ -989,7 +1026,7 @@ impl BrowserShell {
         }
         if !cleared.is_empty() {
             self.sync_plugins_open_panels();
-            let ctx = self.make_plugin_update_ctx(self.workspace.focused_id());
+            let ctx = self.make_plugin_update_ctx(None);
             for id in cleared {
                 let out = self.router.dispatch_event(
                     &self.workspace,
@@ -1047,34 +1084,39 @@ impl BrowserShell {
     /// [`ViewRouter::reconcile`], and persists `session.json` when `fx.session_dirty` is set.
     pub(crate) fn commit(
         &mut self,
-        fx: WorkspaceEffects<iced::window::Id, PluginRoute>,
+        fx: WorkspaceEffects<RuntimeWindowId, PluginRoute>,
     ) -> Task<ShellMessage> {
         self.commit_inner(fx, true, true)
     }
 
     fn commit_inner(
         &mut self,
-        mut fx: WorkspaceEffects<iced::window::Id, PluginRoute>,
+        fx: WorkspaceEffects<RuntimeWindowId, PluginRoute>,
         open_os_windows: bool,
         emit_os_window_close: bool,
     ) -> Task<ShellMessage> {
         let mut tasks: Vec<Task<ShellMessage>> = Vec::new();
 
-        // 1. Open real OS windows for newly created workspace windows (rekeying placeholder IDs).
+        // 1. Sync per-window WindowChrome & close OS windows for closed RuntimeWindowIds before pruning bijection.
+        for wid in &fx.closed_windows {
+            self.chrome.remove(wid);
+            if let Some(iid) = self.window_ids.to_iced(*wid) {
+                self.window_scale_factors.remove(&iid);
+                if emit_os_window_close {
+                    tasks.push(iced::window::close(iid));
+                }
+            }
+        }
+        self.window_ids.sync_from_workspace(&self.workspace);
+
+        // 2. Open real OS windows for newly created workspace windows and bind them in window_ids.
         if !fx.opened_windows.is_empty() && open_os_windows {
-            let old_primary_before = self.workspace.primary_id();
             let was_primary_opened = self.primary_os_window_opened;
             let main_task = self.ensure_main_window_opened();
-            if !was_primary_opened
-                && let (Some(old_p), Some(new_p)) = (old_primary_before, self.workspace.primary_id())
-            {
-                fx.rekey_window(old_p, new_p);
-            }
             tasks.push(main_task);
 
-            let pending_opens = fx.opened_windows.clone();
-            for (idx, (placeholder_wid, geom)) in pending_opens.into_iter().enumerate() {
-                if !was_primary_opened && idx == 0 && Some(placeholder_wid) == self.workspace.primary_id() {
+            for (idx, (rid, geom)) in fx.opened_windows.iter().copied().enumerate() {
+                if !was_primary_opened && idx == 0 && Some(rid) == self.workspace.primary_id() {
                     continue;
                 }
                 let w = geom.width.max(480.0);
@@ -1085,23 +1127,15 @@ impl BrowserShell {
                     h,
                     iced::window::Position::Default,
                 ));
-                self.rekey_window_and_chrome(placeholder_wid, real_wid);
-                fx.rekey_window(placeholder_wid, real_wid);
+                self.bind_os_window_id(rid, real_wid);
                 tasks.push(open_task.map(ShellMessage::AppWindowOpened));
             }
         }
 
-        // 2. Sync per-window WindowChrome for opened, closed, and tab-mutated windows.
         for (wid, _) in &fx.opened_windows {
             if let Some(win) = self.workspace.window(*wid) {
                 self.chrome
                     .insert(*wid, WindowChrome::for_tree(win.tab_tree()));
-            }
-        }
-        for wid in &fx.closed_windows {
-            self.chrome.remove(wid);
-            if emit_os_window_close {
-                tasks.push(iced::window::close(*wid));
             }
         }
         for (tid, _, is_priv) in &fx.stashed_tabs {
@@ -1431,7 +1465,7 @@ impl BrowserShell {
         self.sync_plugins_open_panels();
 
         if notify_plugin {
-            let ctx = self.make_plugin_update_ctx(self.workspace.focused_id());
+            let ctx = self.make_plugin_update_ctx(None);
             let mut tasks = vec![close_win_task];
             if had_pin {
                 let pin_out = self.router.dispatch_event(
@@ -1600,7 +1634,7 @@ impl BrowserShell {
             return panel_id;
         }
         let active_tab = window_id
-            .and_then(|wid| self.workspace.window(wid))
+            .and_then(|wid| self.window(wid))
             .or_else(|| self.workspace.focused_window())
             .and_then(|w| w.active_tab_id());
         if let Some(tid) = active_tab {
@@ -1637,7 +1671,7 @@ impl BrowserShell {
                     return Task::none();
                 }
                 let active_tab = window_id
-                    .and_then(|wid| self.workspace.window(wid))
+                    .and_then(|wid| self.window(wid))
                     .or_else(|| self.workspace.focused_window())
                     .and_then(|w| w.active_tab_id());
                 let active_is_priv = active_tab.is_some_and(|tid| self.current_context_is_private(Some(tid)));
@@ -1648,7 +1682,7 @@ impl BrowserShell {
                     st.opened_in_private = active_is_priv;
                 }
                 self.sync_plugins_open_panels();
-                let ctx = self.make_plugin_update_ctx(self.workspace.focused_id());
+                let ctx = self.make_plugin_update_ctx(None);
                 let out = self.router.dispatch_event(
                     &self.workspace,
                     &panel_id.plugin_id,
@@ -1701,7 +1735,6 @@ impl BrowserShell {
         position: iced::Point,
     ) -> Task<ShellMessage> {
         let (win_w, win_h) = self
-            .workspace
             .window(window_id)
             .or_else(|| self.workspace.focused_window())
             .map(|w| (w.geometry.width, w.geometry.height))
@@ -2127,26 +2160,26 @@ impl BrowserShell {
     }
 
     pub fn global_palette(&self) -> AppPalette {
-        self.settings.global_palette()
+        self.settings_chrome.global_palette(&self.settings)
     }
 
     pub fn content_palette_for_plugin(&self, plugin_id: Option<&str>) -> AppPalette {
-        self.settings.content_palette(plugin_id)
+        self.settings_chrome
+            .content_palette(&self.settings, plugin_id)
     }
 
     pub fn content_palette_for_tree(&self, tab_tree: &TabTree<PluginRoute>) -> AppPalette {
-        self.settings
-            .content_palette(self.active_plugin_for_tree(tab_tree))
+        self.content_palette_for_plugin(self.active_plugin_for_tree(tab_tree))
     }
 
     pub fn sidebar_palette_for_tree(&self, tab_tree: &TabTree<PluginRoute>) -> AppPalette {
-        self.settings
-            .sidebar_palette(self.active_plugin_for_tree(tab_tree))
+        self.settings_chrome
+            .sidebar_palette(&self.settings, self.active_plugin_for_tree(tab_tree))
     }
 
     pub fn theme(&self, window_id: iced::window::Id) -> iced::Theme {
         let app_name = &self.settings.profile().app_name;
-        if self.settings.is_window(window_id) {
+        if self.settings_chrome.is_window(window_id) {
             let pal = self.global_palette();
             return palette_to_iced_theme(app_name, &pal);
         }
@@ -2155,7 +2188,6 @@ impl BrowserShell {
             return palette_to_iced_theme(app_name, &pal);
         }
         let pal = if let Some(win) = self
-            .workspace
             .window(window_id)
             .or_else(|| self.workspace.focused_window())
         {
@@ -2168,7 +2200,7 @@ impl BrowserShell {
 
     pub fn window_title(&self, window_id: iced::window::Id) -> String {
         let app_name = &self.settings.profile().app_name;
-        if self.settings.is_window(window_id) {
+        if self.settings_chrome.is_window(window_id) {
             return format!("{app_name} — Settings");
         }
         if let Some((panel_id, panel_state)) = self.find_detached_panel_by_window(window_id) {
@@ -2194,7 +2226,6 @@ impl BrowserShell {
             return format!("{app_name} — {}", panel_id.panel_key);
         }
         let Some(win) = self
-            .workspace
             .window(window_id)
             .or_else(|| self.workspace.focused_window())
         else {
@@ -2219,7 +2250,7 @@ impl BrowserShell {
     }
 
     pub fn title(&self) -> String {
-        if let Some(id) = self.workspace.focused_id() {
+        if let Some(id) = self.focused_window_id() {
             self.window_title(id)
         } else {
             self.settings.profile().app_name.clone()
@@ -2239,7 +2270,7 @@ impl BrowserShell {
                 .or_else(|| self.focused_tree().and_then(|t| t.active_tab_id));
             let is_priv = panel_st.opened_in_private || self.current_context_is_private(target_tab);
             let host_win = target_tab
-                .and_then(|t| self.window_owning_tab(t))
+                .and_then(|t| self.workspace.window_containing_tab(t))
                 .or_else(|| self.workspace.focused_id());
             return PluginUpdateContext {
                 active_tab: target_tab,
@@ -2249,8 +2280,9 @@ impl BrowserShell {
                 modifiers: self.current_modifiers,
             };
         }
-        let win = current_window
-            .and_then(|wid| self.workspace.window(wid))
+        let runtime_wid = current_window.and_then(|wid| self.to_runtime_wid(wid));
+        let win = runtime_wid
+            .and_then(|rid| self.workspace.window(rid))
             .or_else(|| self.workspace.focused_window());
         let (active_tab, is_priv, w_size) = if let Some(w) = win {
             let act = w.active_tab_id();
@@ -2273,7 +2305,7 @@ impl BrowserShell {
         PluginUpdateContext {
             active_tab,
             is_private: is_priv,
-            current_window: current_window.or_else(|| self.workspace.focused_id()),
+            current_window: runtime_wid.or_else(|| self.workspace.focused_id()),
             window_size: w_size,
             modifiers: self.current_modifiers,
         }
@@ -2288,13 +2320,17 @@ impl BrowserShell {
     /// Opens or focuses the standalone singleton `SettingsWindow` (optional `section` selects the
     /// left-rail category) without creating or modifying any tab in any browser window.
     pub fn open_settings(&mut self, section: Option<&str>) -> Task<ShellMessage> {
-        self.settings.open_window(section).map(ShellMessage::Settings)
+        self.settings_chrome.open_window(
+            &mut self.settings,
+            section,
+            ShellMessage::SettingsWindowOpened,
+        )
     }
 
     /// Closes the standalone singleton `SettingsWindow` if open, preserving `window_section`
     /// for the current session without adding any entry to closed-tab or closed-window history.
     pub fn close_settings_window(&mut self) -> Task<ShellMessage> {
-        self.settings.close_window().map(ShellMessage::Settings)
+        self.settings_chrome.close_window(&mut self.settings)
     }
 
     /// Opens or focuses an inline `SettingsTab` (`bough://settings[/<section>]`) inside the active
@@ -2355,9 +2391,16 @@ impl BrowserShell {
     }
 
     fn apply_settings_outcome(&mut self, out: SettingsOutcome) -> Task<ShellMessage> {
-        let mut tasks = vec![out.task.map(ShellMessage::Settings)];
-        if let Some(wid) = out.close_window {
-            tasks.push(iced::window::close(wid));
+        self.settings_chrome.sync_palettes(&self.settings);
+        let mut tasks = Vec::new();
+        if let Some(fut) = out.async_task {
+            tasks.push(Task::future(fut).map(ShellMessage::Settings));
+        }
+        if let Some(req) = out.picker_request {
+            tasks.push(run_settings_picker_task(req).map(ShellMessage::Settings));
+        }
+        if out.close_window {
+            tasks.push(self.settings_chrome.close_window(&mut self.settings));
         }
         if let Some(sec) = out.select_tab_section
             && let Some(wid) = self.workspace.focused_id()
@@ -2386,7 +2429,7 @@ impl BrowserShell {
             tasks.push(self.commit(fx));
         }
         if let Some(persist_settings) = out.rebind_plugins {
-            let ctx = self.make_plugin_update_ctx(self.workspace.focused_id());
+            let ctx = self.make_plugin_update_ctx(None);
             let outcomes = self.settings.rebind_plugins(
                 &self.workspace,
                 &mut self.router,
@@ -2417,15 +2460,18 @@ impl BrowserShell {
         height: f32,
         sidebar_visible: bool,
     ) -> (iced::window::Id, Task<ShellMessage>) {
-        let placeholder_wid = iced::window::Id::unique();
+        let rid = RuntimeWindowId::unique();
         let geom = WindowGeometry {
             width: width.max(480.0),
             height: height.max(360.0),
             sidebar_visible,
         };
-        let fx = self.workspace.open_window(placeholder_wid, tree, geom, true);
+        let fx = self.workspace.open_window(rid, tree, geom, true);
         let task = self.commit(fx);
-        let real_wid = self.workspace.focused_id().unwrap_or(placeholder_wid);
+        let real_wid = self
+            .to_iced_wid(rid)
+            .or_else(|| self.focused_window_id())
+            .unwrap_or_else(iced::window::Id::unique);
         (real_wid, task)
     }
 
@@ -2518,7 +2564,7 @@ impl BrowserShell {
         }
 
         for cmd in outcome.shell_commands {
-            let win = self.workspace.focused_id();
+            let win = self.focused_window_id();
             tasks.push(self.execute_shell_command(win, cmd));
         }
 
@@ -2620,10 +2666,10 @@ impl BrowserShell {
 
     fn exec_nav_in_window(
         &mut self,
-        wid: iced::window::Id,
+        wid: RuntimeWindowId,
         source_tab: Option<TabId>,
         nav: NavAction<PluginRoute>,
-    ) -> WorkspaceEffects<iced::window::Id, PluginRoute> {
+    ) -> WorkspaceEffects<RuntimeWindowId, PluginRoute> {
         let update_matched = Self::should_update_matched_in_place(&nav);
         let router_ref = &self.router;
         self.workspace.navigate_in_window(
@@ -2639,7 +2685,7 @@ impl BrowserShell {
         &mut self,
         nav: NavAction<PluginRoute>,
         is_private: bool,
-    ) -> WorkspaceEffects<iced::window::Id, PluginRoute> {
+    ) -> WorkspaceEffects<RuntimeWindowId, PluginRoute> {
         let update_matched = Self::should_update_matched_in_place(&nav);
         let default_geom = self.default_window_geometry();
         let router_ref = &self.router;
@@ -2649,7 +2695,7 @@ impl BrowserShell {
             default_geom,
             |a, b| router_ref.routes_match(a, b),
             update_matched,
-            iced::window::Id::unique,
+            RuntimeWindowId::unique,
         )
     }
 
@@ -2741,7 +2787,7 @@ impl BrowserShell {
                     tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
                 }
             }
-            let new_wid = iced::window::Id::unique();
+            let new_wid = RuntimeWindowId::unique();
             fx.merge(self.workspace.open_window(new_wid, tree, geom, true));
             let want_priv = req.private_window || req.private_tab;
             for raw_url in &req.urls {
@@ -2755,7 +2801,7 @@ impl BrowserShell {
             }
             let commit_task = self.commit(fx);
             tasks.insert(0, commit_task);
-            if focus && let Some(wid) = self.workspace.focused_id() {
+            if focus && let Some(wid) = self.focused_window_id() {
                 tasks.push(iced::window::gain_focus(wid));
             }
             return Task::batch(tasks);
@@ -2780,7 +2826,7 @@ impl BrowserShell {
                 } else {
                     let mut tree = TabTree::new();
                     tree.add_tab(None, "New Tab".to_string(), ShellTabKind::Blank);
-                    let new_wid = iced::window::Id::unique();
+                    let new_wid = RuntimeWindowId::unique();
                     fx.merge(self.workspace.open_window(new_wid, tree, geom, true));
                 }
             } else if req.private_tab
@@ -2797,7 +2843,7 @@ impl BrowserShell {
             }
             let commit_task = self.commit(fx);
             tasks.push(commit_task);
-            if focus && let Some(wid) = self.workspace.focused_id() {
+            if focus && let Some(wid) = self.focused_window_id() {
                 tasks.push(iced::window::gain_focus(wid));
             }
             return Task::batch(tasks);
@@ -2815,7 +2861,7 @@ impl BrowserShell {
         }
         let commit_task = self.commit(fx);
         tasks.insert(0, commit_task);
-        if focus && let Some(wid) = self.workspace.focused_id() {
+        if focus && let Some(wid) = self.focused_window_id() {
             tasks.push(iced::window::gain_focus(wid));
         }
         Task::batch(tasks)
@@ -2823,7 +2869,7 @@ impl BrowserShell {
 
     fn open_external_urls_in_window(
         &mut self,
-        wid: iced::window::Id,
+        wid: RuntimeWindowId,
         urls: &[String],
         want_private: bool,
         focus: bool,
@@ -2854,7 +2900,7 @@ impl BrowserShell {
                 .or_default()
                 .sync_url_from_tree(win.tab_tree());
         }
-        let ctx = self.make_plugin_update_ctx(Some(wid));
+        let ctx = self.make_plugin_update_ctx(self.to_iced_wid(wid));
         let outcomes = self.router.activate_window_current_tab(
             &self.workspace,
             wid,
@@ -2875,12 +2921,12 @@ impl BrowserShell {
     pub fn update(&mut self, message: ShellMessage) -> Task<ShellMessage> {
         match message {
             ShellMessage::ExternalOpen(req) => self.handle_external_open(req),
+            ShellMessage::SettingsWindowOpened(_) => Task::none(),
             ShellMessage::MainWindowOpened(id) => {
-                if let Some(old_primary) = self.workspace.primary_id()
-                    && old_primary != id
-                    && !self.workspace.contains_window(id)
+                if let Some(primary_rid) = self.workspace.primary_id()
+                    && self.to_runtime_wid(id).is_none()
                 {
-                    self.rekey_window_and_chrome(old_primary, id);
+                    self.bind_os_window_id(primary_rid, id);
                 }
                 self.primary_os_window_opened = true;
                 self.query_all_app_window_positions()
@@ -2918,8 +2964,10 @@ impl BrowserShell {
                 window_id,
                 position,
             } => {
-                if self.workspace.contains_window(window_id) && position.is_some() {
-                    self.chrome.entry(window_id).or_default().screen_position = position;
+                if let Some(rid) = self.to_runtime_wid(window_id)
+                    && position.is_some()
+                {
+                    self.chrome.entry(rid).or_default().screen_position = position;
                 } else if let Some(pos) = position
                     && let Some(panel_id) = self
                         .find_detached_panel_by_window(window_id)
@@ -2935,7 +2983,7 @@ impl BrowserShell {
             ShellMessage::WindowFocused(window_id) => {
                 if self.dragged_tab.is_none()
                     && self.is_app_window(window_id)
-                    && self.workspace.focused_id() != Some(window_id)
+                    && self.focused_window_id() != Some(window_id)
                 {
                     self.focus_app_window(window_id);
                 }
@@ -2946,7 +2994,12 @@ impl BrowserShell {
                 width,
                 height,
             } => {
-                if self.settings.on_window_resized(window_id, width, height) {
+                if self.settings_chrome.on_window_resized(
+                    &mut self.settings,
+                    window_id,
+                    width,
+                    height,
+                ) {
                     return Task::none();
                 }
                 if let Some(panel_id) = self
@@ -2960,11 +3013,9 @@ impl BrowserShell {
                     self.persist_dockable_panel_prefs(&panel_id);
                     return Task::none();
                 }
-                let resolved_wid = if self.workspace.contains_window(window_id) {
-                    Some(window_id)
-                } else {
-                    self.workspace.focused_id()
-                };
+                let resolved_wid = self
+                    .to_runtime_wid(window_id)
+                    .or_else(|| self.workspace.focused_id());
                 if let Some(wid) = resolved_wid {
                     let is_focused = self.workspace.focused_id() == Some(wid);
                     let (active_tab, sb_vis) = self
@@ -2998,7 +3049,7 @@ impl BrowserShell {
                             ctrl.stream.viewport_width = content_w;
                             ctrl.stream.viewport_height = content_h;
                         }
-                        let ctx = self.make_plugin_update_ctx(Some(wid));
+                        let ctx = self.make_plugin_update_ctx(self.to_iced_wid(wid));
                         let outcomes = self.router.notify_window_resized(
                             &self.workspace,
                             active_tab,
@@ -3017,7 +3068,7 @@ impl BrowserShell {
                 Task::none()
             }
             ShellMessage::WindowCloseRequested(window_id) => {
-                if self.settings.is_window(window_id) {
+                if self.settings_chrome.is_window(window_id) {
                     return self.close_settings_window();
                 }
                 if let Some(panel_id) = self
@@ -3030,7 +3081,10 @@ impl BrowserShell {
             }
             ShellMessage::WindowClosed(window_id) => {
                 self.window_scale_factors.remove(&window_id);
-                if self.settings.on_window_closed(window_id) {
+                if self
+                    .settings_chrome
+                    .on_window_closed(&mut self.settings, window_id)
+                {
                     return Task::none();
                 }
                 if let Some(panel_id) = self
@@ -3042,7 +3096,7 @@ impl BrowserShell {
                     }
                     return self.close_dockable_panel(&panel_id, true);
                 }
-                if self.workspace.contains_window(window_id) {
+                if self.is_app_window(window_id) {
                     return self.close_browser_window_by_id(window_id, false);
                 }
                 Task::none()
@@ -3070,13 +3124,13 @@ impl BrowserShell {
                 if let ShellMessage::Sidebar(SidebarMessage::Drop) = *inner_msg {
                     let target_win = self.drop_target_window.unwrap_or(window_id);
                     if self.is_app_window(target_win)
-                        && self.workspace.focused_id() != Some(target_win)
+                        && self.focused_window_id() != Some(target_win)
                     {
                         self.focus_app_window(target_win);
                     }
                     return self.update(*inner_msg);
                 }
-                if self.is_app_window(window_id) && self.workspace.focused_id() != Some(window_id) {
+                if self.is_app_window(window_id) && self.focused_window_id() != Some(window_id) {
                     self.focus_app_window(window_id);
                 }
                 self.update(*inner_msg)
@@ -3126,14 +3180,14 @@ impl BrowserShell {
                         ctx,
                         &mut self.media_cache,
                         PluginEvent::FileDropped {
-                            window_id,
+                            window_id: ctx.current_window,
                             active_tab: target_tab,
                             path,
                         },
                     );
                     return self.apply_plugin_outcome(Some(&panel_id.plugin_id), out);
                 }
-                if self.is_app_window(window_id) && self.workspace.focused_id() != Some(window_id) {
+                if self.is_app_window(window_id) && self.focused_window_id() != Some(window_id) {
                     self.focus_app_window(window_id);
                 }
                 let active_tab = self.focused_tree().and_then(|t| t.active_tab_id);
@@ -3149,7 +3203,7 @@ impl BrowserShell {
                         ctx,
                         &mut self.media_cache,
                         PluginEvent::FileDropped {
-                            window_id,
+                            window_id: ctx.current_window,
                             active_tab,
                             path,
                         },
@@ -3160,7 +3214,7 @@ impl BrowserShell {
             }
             ShellMessage::Plugin(rmsg) => {
                 let pid = rmsg.plugin_id.clone();
-                let ctx = self.make_plugin_update_ctx(self.workspace.focused_id());
+                let ctx = self.make_plugin_update_ctx(None);
                 let out =
                     self.router
                         .update_plugin(&self.workspace, ctx, &mut self.media_cache, rmsg);
@@ -3174,7 +3228,7 @@ impl BrowserShell {
             ShellMessage::SearchBar(smsg) => self.handle_search_bar_message(smsg),
             ShellMessage::Sidebar(smsg) => self.handle_sidebar_message(smsg),
             ShellMessage::ShellCmd(cmd) => {
-                self.execute_shell_command(self.workspace.focused_id(), cmd)
+                self.execute_shell_command(self.focused_window_id(), cmd)
             }
             ShellMessage::KeyPressed {
                 window_id,
@@ -3255,7 +3309,15 @@ impl BrowserShell {
         window_id: iced::window::Id,
         emit_os_close: bool,
     ) -> Task<ShellMessage> {
-        if self.workspace.len() <= 1 && self.workspace.contains_window(window_id) {
+        let Some(rid) = self.to_runtime_wid(window_id) else {
+            return if emit_os_close {
+                iced::window::close(window_id)
+            } else {
+                Task::none()
+            };
+        };
+
+        if self.workspace.len() <= 1 && self.workspace.contains_window(rid) {
             let close_settings_task = self.close_settings_window();
             let mut close_panel_tasks = Vec::new();
             let detached_ids: Vec<iced::window::Id> = self
@@ -3269,10 +3331,10 @@ impl BrowserShell {
             let mut fx = WorkspaceEffects::default();
             if self
                 .workspace
-                .window(window_id)
+                .window(rid)
                 .is_some_and(|w| w.is_private_window())
             {
-                fx.merge(self.workspace.close_window(window_id));
+                fx.merge(self.workspace.close_window(rid));
             }
             fx.merge(self.workspace.purge_all_private_state());
             let commit_task = self.commit_inner(fx, false, false);
@@ -3282,8 +3344,8 @@ impl BrowserShell {
             return Task::batch(tasks);
         }
 
-        if self.workspace.contains_window(window_id) {
-            let fx = self.workspace.close_window(window_id);
+        if self.workspace.contains_window(rid) {
+            let fx = self.workspace.close_window(rid);
             return self.commit_inner(fx, false, emit_os_close);
         }
 
@@ -3320,7 +3382,7 @@ impl BrowserShell {
                     let commit_task = self.commit(fx);
                     return Task::batch(vec![
                         commit_task,
-                        focus_and_select_all(sidebar_url_input_id(Some(wid))),
+                        focus_and_select_all(sidebar_url_input_id(self.to_iced_wid(wid))),
                     ]);
                 }
                 Task::none()
@@ -3331,7 +3393,7 @@ impl BrowserShell {
                     let commit_task = self.commit(fx);
                     return Task::batch(vec![
                         commit_task,
-                        focus_and_select_all(sidebar_url_input_id(Some(wid))),
+                        focus_and_select_all(sidebar_url_input_id(self.to_iced_wid(wid))),
                     ]);
                 }
                 focus_and_select_all(sidebar_url_input_id(None))
@@ -3529,7 +3591,7 @@ impl BrowserShell {
             }
             return Task::none();
         };
-        let ctx = self.make_plugin_update_ctx(self.workspace.focused_id());
+        let ctx = self.make_plugin_update_ctx(None);
         match smsg {
             SearchBarMessage::QueryChanged(q) => {
                 self.search_states.entry(active_id).or_default().query = q.clone();
@@ -3648,7 +3710,7 @@ impl BrowserShell {
     ) -> Task<ShellMessage> {
         if let Some(wid) = window_id
             && self.is_app_window(wid)
-            && self.workspace.focused_id() != Some(wid)
+            && self.focused_window_id() != Some(wid)
         {
             self.focus_app_window(wid);
         }
@@ -3697,12 +3759,16 @@ impl BrowserShell {
 
         // 0. Standalone SettingsWindow shortcuts
         if let Some(wid) = window_id
-            && let Some(task) =
-                self.settings
-                    .on_window_key(wid, &input, is_input_focused, &self.router)
+            && let Some(task) = self.settings_chrome.on_window_key(
+                &mut self.settings,
+                wid,
+                &input,
+                is_input_focused,
+                &self.router,
+            )
         {
             self.key_seq_state.clear();
-            return task.map(ShellMessage::Settings);
+            return task;
         }
 
         // 1. Detached DockablePanel window shortcuts
@@ -3766,7 +3832,7 @@ impl BrowserShell {
 
         if let Some(wid) = window_id
             && self.is_app_window(wid)
-            && self.workspace.focused_id() != Some(wid)
+            && self.focused_window_id() != Some(wid)
         {
             self.focus_app_window(wid);
         }
@@ -4046,8 +4112,11 @@ impl BrowserShell {
             self.handle_dockable_panel_pointer_released();
             return Task::none();
         }
-        let target_wid = current_window.or_else(|| self.workspace.focused_id());
-        if let Some(wid) = target_wid
+        let target_iid = current_window.or_else(|| self.focused_window_id());
+        let target_rid = current_window
+            .and_then(|wid| self.to_runtime_wid(wid))
+            .or_else(|| self.workspace.focused_id());
+        if let Some(wid) = target_rid
             && let Some(ch) = self.chrome.get_mut(&wid)
         {
             if ch.renaming_tab.is_some() {
@@ -4073,8 +4142,8 @@ impl BrowserShell {
 
         // If an input inside a docked panel or page is focused, unfocus it first unless plugin consumes Escape;
         // otherwise close any visible docked DockablePanel on this window before background plugin overlays.
-        let ctx = self.make_plugin_update_ctx(target_wid);
-        let active_tab = target_wid
+        let ctx = self.make_plugin_update_ctx(target_iid);
+        let active_tab = target_rid
             .and_then(|wid| self.workspace.window(wid))
             .or_else(|| self.workspace.focused_window())
             .and_then(|w| w.active_tab_id());
@@ -4088,8 +4157,8 @@ impl BrowserShell {
             return self.close_dockable_panel(&det_panel_id, true);
         }
         let visible_docked_panel = if !is_input_focused {
-            let is_focused_win = target_wid == self.workspace.focused_id();
-            let target_tree = target_wid
+            let is_focused_win = target_rid == self.workspace.focused_id();
+            let target_tree = target_rid
                 .and_then(|wid| self.workspace.window(wid).map(|w| w.tab_tree()))
                 .or_else(|| self.focused_tree());
             let mut candidates: Vec<DockablePanelId> = self
@@ -4196,7 +4265,7 @@ impl BrowserShell {
                     let commit_task = self.commit(fx);
                     return Task::batch(vec![
                         commit_task,
-                        focus_and_select_all(sidebar_url_input_id(Some(wid))),
+                        focus_and_select_all(sidebar_url_input_id(self.to_iced_wid(wid))),
                     ]);
                 }
                 Task::none()
@@ -4222,7 +4291,7 @@ impl BrowserShell {
                     let commit_task = self.commit(fx);
                     return Task::batch(vec![
                         commit_task,
-                        focus_and_select_all(tab_rename_input_id(Some(wid))),
+                        focus_and_select_all(tab_rename_input_id(self.to_iced_wid(wid))),
                     ]);
                 }
                 Task::none()
@@ -4243,7 +4312,7 @@ impl BrowserShell {
                     let commit_task = self.commit(fx);
                     return Task::batch(vec![
                         commit_task,
-                        focus_and_select_all(sidebar_url_input_id(Some(wid))),
+                        focus_and_select_all(sidebar_url_input_id(self.to_iced_wid(wid))),
                     ]);
                 }
                 Task::none()
@@ -4301,7 +4370,7 @@ impl BrowserShell {
                 let fx = self.workspace.reopen_closed_window(
                     self.workspace.focused_id(),
                     None,
-                    iced::window::Id::unique,
+                    RuntimeWindowId::unique,
                 );
                 self.commit(fx)
             }
@@ -4388,7 +4457,7 @@ impl BrowserShell {
                     let commit_task = self.commit(fx);
                     return Task::batch(vec![
                         commit_task,
-                        focus_and_select_all(sidebar_url_input_id(Some(wid))),
+                        focus_and_select_all(sidebar_url_input_id(self.to_iced_wid(wid))),
                     ]);
                 }
                 focus_and_select_all(sidebar_url_input_id(None))
@@ -4398,7 +4467,7 @@ impl BrowserShell {
                 if let Some(wid) = wid {
                     self.chrome.entry(wid).or_default().is_search_open = true;
                 }
-                focus_and_select_all(bottom_search_input_id(wid))
+                focus_and_select_all(bottom_search_input_id(self.focused_window_id()))
             }
             ShellCommand::FindNext => self.handle_search_bar_message(SearchBarMessage::Next),
             ShellCommand::FindPrev => self.handle_search_bar_message(SearchBarMessage::Prev),
@@ -4413,7 +4482,7 @@ impl BrowserShell {
                     let ch = self.chrome.entry(wid).or_default();
                     ch.renaming_tab = Some(tid);
                     ch.renaming_title = title;
-                    return focus_and_select_all(tab_rename_input_id(Some(wid)));
+                    return focus_and_select_all(tab_rename_input_id(self.to_iced_wid(wid)));
                 }
                 Task::none()
             }
@@ -4425,7 +4494,7 @@ impl BrowserShell {
     pub fn move_tab_subtree_to_new_window(&mut self, id: TabId) -> Task<ShellMessage> {
         let fx = self
             .workspace
-            .tear_off_subtree(id, iced::window::Id::unique);
+            .tear_off_subtree(id, RuntimeWindowId::unique);
         if fx.opened_windows.is_empty() {
             return Task::none();
         }
@@ -4513,7 +4582,7 @@ impl BrowserShell {
                 plugin_id,
                 action_id,
             }) => {
-                let ctx = self.make_plugin_update_ctx(self.workspace.focused_id());
+                let ctx = self.make_plugin_update_ctx(None);
                 let out = self.router.dispatch_event(
                     &self.workspace,
                     &plugin_id,
@@ -4549,7 +4618,7 @@ impl BrowserShell {
                     let commit_task = self.commit(fx);
                     return Task::batch(vec![
                         commit_task,
-                        focus_and_select_all(sidebar_url_input_id(Some(wid))),
+                        focus_and_select_all(sidebar_url_input_id(self.to_iced_wid(wid))),
                     ]);
                 }
                 Task::none()
@@ -4559,7 +4628,7 @@ impl BrowserShell {
                     self.chrome.entry(wid).or_default().context_menu_tab = None;
                 }
                 self.execute_shell_command(
-                    self.workspace.focused_id(),
+                    self.focused_window_id(),
                     ShellCommand::NewPrivateWindow,
                 )
             }
@@ -4588,7 +4657,7 @@ impl BrowserShell {
                 let fx = self.workspace.reopen_closed_window(
                     self.workspace.focused_id(),
                     Some(idx),
-                    iced::window::Id::unique,
+                    RuntimeWindowId::unique,
                 );
                 self.commit(fx)
             }
@@ -4628,7 +4697,7 @@ impl BrowserShell {
                 self.dragged_tab = None;
                 self.dragged_source_window = self
                     .window_owning_tab(id)
-                    .or_else(|| self.workspace.focused_id());
+                    .or_else(|| self.focused_window_id());
                 self.drop_target = None;
                 self.drop_target_window = None;
                 self.drag_outside_sidebar = false;
@@ -4640,7 +4709,7 @@ impl BrowserShell {
                 self.dragged_tab = Some(id);
                 self.dragged_source_window = self
                     .window_owning_tab(id)
-                    .or_else(|| self.workspace.focused_id());
+                    .or_else(|| self.focused_window_id());
                 self.drop_target = None;
                 self.drop_target_window = None;
                 self.drag_outside_sidebar = false;
@@ -4651,7 +4720,7 @@ impl BrowserShell {
                     && (target.position == DropPosition::RootEnd || dragged_id != target.target_id)
                 {
                     self.drop_target = Some(target);
-                    self.drop_target_window = self.workspace.focused_id();
+                    self.drop_target_window = self.focused_window_id();
                     self.drag_outside_sidebar = false;
                 }
                 Task::none()
@@ -4694,7 +4763,7 @@ impl BrowserShell {
                         let ch = self.chrome.entry(wid).or_default();
                         ch.renaming_tab = Some(id);
                         ch.renaming_title = title;
-                        return focus_and_select_all(tab_rename_input_id(Some(wid)));
+                        return focus_and_select_all(tab_rename_input_id(self.to_iced_wid(wid)));
                     }
                 }
                 Task::none()
@@ -4833,7 +4902,7 @@ impl BrowserShell {
             if resolved_sidebar.is_none()
                 && let Some(src_pos) = src_win_pos
             {
-                for &other_id in self.workspace.window_ids() {
+                for &other_id in self.window_ids() {
                     if other_id == window_id {
                         continue;
                     }
@@ -4900,7 +4969,7 @@ impl BrowserShell {
         {
             if let Some(src_win) = dragged_src_win
                 && self.is_app_window(src_win)
-                && self.workspace.focused_id() != Some(src_win)
+                && self.focused_window_id() != Some(src_win)
             {
                 self.focus_app_window(src_win);
             }
@@ -4917,10 +4986,12 @@ impl BrowserShell {
             } else {
                 self.window_owning_tab(drop_target.target_id)
                     .or(drop_target_win)
-            }
-            .or_else(|| self.workspace.focused_id());
+            };
+            let target_rid = target_win_id
+                .and_then(|iid| self.to_runtime_wid(iid))
+                .or_else(|| self.workspace.focused_id());
 
-            let Some(target_wid) = target_win_id else {
+            let Some(target_wid) = target_rid else {
                 return Task::none();
             };
 
@@ -4943,7 +5014,7 @@ impl BrowserShell {
     // --- Rendering (`view`, `view_window`, `view_settings_window`, `subscription`) ---
 
     pub fn view(&self) -> Element<'_, ShellMessage> {
-        let wid = self.workspace.focused_id();
+        let wid = self.focused_window_id();
         let Some(win) = self.workspace.focused_window() else {
             return Space::new()
                 .width(Length::Fill)
@@ -4959,13 +5030,14 @@ impl BrowserShell {
         self.settings.view(
             SettingsSurface::Window,
             &self.router,
+            self.global_palette(),
             ShellMessage::Settings,
             ShellMessage::Plugin,
         )
     }
 
     pub fn view_window(&self, window_id: iced::window::Id) -> Element<'_, ShellMessage> {
-        if self.settings.is_window(window_id) {
+        if self.settings_chrome.is_window(window_id) {
             return self.view_settings_window();
         }
         if let Some((panel_id, panel_state)) = self.find_detached_panel_by_window(window_id) {
@@ -5008,11 +5080,11 @@ impl BrowserShell {
                 .height(Length::Fill)
                 .boxed();
         }
-        if let Some(win) = self.workspace.window(window_id) {
+        if let Some(win) = self.window(window_id) {
             let content_pal = self.content_palette_for_tree(win.tab_tree());
             let sidebar_pal = self.sidebar_palette_for_tree(win.tab_tree());
             let el = self.render_window_chrome(Some(window_id), win, sidebar_pal, content_pal);
-            if self.workspace.focused_id() == Some(window_id) {
+            if self.focused_window_id() == Some(window_id) {
                 return el;
             }
             return el
@@ -5038,7 +5110,10 @@ impl BrowserShell {
         let tab_tree = win.tab_tree();
         let window_size = iced::Size::new(win.geometry.width, win.geometry.height);
         let sidebar_visible = win.geometry.sidebar_visible;
-        let chrome = window_id.and_then(|wid| self.chrome.get(&wid));
+        let runtime_wid = window_id
+            .and_then(|wid| self.to_runtime_wid(wid))
+            .or_else(|| self.workspace.focused_id());
+        let chrome = runtime_wid.and_then(|rid| self.chrome.get(&rid));
         let url_input = chrome.map(|c| c.sidebar_url_input.as_str()).unwrap_or("");
         let context_menu_tab = chrome.and_then(|c| c.context_menu_tab);
         let renaming_tab = chrome.and_then(|c| c.renaming_tab);
@@ -5065,7 +5140,7 @@ impl BrowserShell {
                 is_settings_active,
             );
             let drop_target = if self.drop_target_window == window_id
-                || (window_id == self.workspace.focused_id() && self.drop_target_window.is_none())
+                || (window_id == self.focused_window_id() && self.drop_target_window.is_none())
             {
                 self.drop_target
             } else {
@@ -5074,7 +5149,7 @@ impl BrowserShell {
             let params = SidebarViewParams {
                 window_id,
                 tab_tree,
-                closed_history: self.workspace.closed_history(window_id),
+                closed_history: self.workspace.closed_history(runtime_wid),
                 url_input,
                 url_placeholder: &self.settings.profile().url_placeholder,
                 header_buttons,
@@ -5109,7 +5184,7 @@ impl BrowserShell {
                 let is_priv = tab_tree.is_private_window || active_tab.is_private;
                 let search_state = self.search_states.get(&active_tab.id);
                 let eff_scale_factor = window_id
-                    .or_else(|| self.workspace.focused_id())
+                    .or_else(|| self.focused_window_id())
                     .map(|wid| self.window_scale_factor(wid))
                     .unwrap_or(1.0);
                 let view_ctx = PluginViewContext {
@@ -5149,6 +5224,7 @@ impl BrowserShell {
                                     surface_size,
                                 },
                                 &self.router,
+                                self.global_palette(),
                                 ShellMessage::Settings,
                                 ShellMessage::Plugin,
                             )
@@ -5285,7 +5361,7 @@ impl BrowserShell {
             .boxed();
 
         let mut layers = vec![base];
-        let is_focused_win = window_id == self.workspace.focused_id();
+        let is_focused_win = window_id == self.focused_window_id();
         let active_tab_id = tab_tree.active_tab_id;
         let mut candidate_panels: Vec<&DockablePanelId> = self
             .dockable_panels

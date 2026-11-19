@@ -1,0 +1,15 @@
+[package]
+name = "bough-runtime"
+description = "Toolkit-independent runtime services for Bough shells: profiles, Unix IPC, workspace, settings controller, and background RGBA/GIF/tile media decoding"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bough-core.workspace = true
+dirs.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
